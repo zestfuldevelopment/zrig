@@ -182,6 +182,10 @@ pub trait Connection {
 }
 
 /// What the host does or publishes, in order.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "outputs are few and short-lived, and a box would burden every adapter"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     /// Write these bytes to the provider's standard input or stream, and flush.
