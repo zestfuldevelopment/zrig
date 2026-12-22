@@ -10,7 +10,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use support::*;
 use zrig_client::auth::{Bytes32, Key};
-use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
+use zrig_host::host::{
+    Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, stored_events,
+};
 use zrig_proto::*;
 
 fn world(disk: &MemDisk, seed: u64) -> World<MemDisk> {
@@ -489,6 +491,20 @@ fn the_digest_of_a_command_has_a_key_that_no_client_sees() {
                     .contains(&key)
             );
         }
+        // After a restart the key comes from the log. With another one, a retry
+        // would look like a different command.
+        let first = world.clients["phone"].results()[0].clone();
+        drop(world);
+        assert!(
+            disk.files()
+                .iter()
+                .all(|(name, _)| !name.starts_with("snap-"))
+        );
+        let mut world = World::open(disk, seed + 2, Limits::default()).unwrap();
+        world.connect("phone").unwrap();
+        world.send("phone", &ClientFrame::Command(command)).unwrap();
+        world.pump().unwrap();
+        assert_eq!(*world.clients["phone"].results()[0], first);
         key
     });
     assert_ne!(first, second, "each session has its own key");
@@ -757,6 +773,89 @@ fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
     assert_eq!(world.effects, []);
     let stored = stored_events(&mut disk.clone()).unwrap();
     assert!(stored.iter().all(|event| event.kind != "command.recorded"));
+}
+
+/// Session logic that makes a mistake after a loss.
+struct Careless<const ADMITS_AGAIN: bool>(StandIn);
+
+impl<const ADMITS_AGAIN: bool> Logic for Careless<ADMITS_AGAIN> {
+    type Provider = Vec<EventBody>;
+    type Effect = Task;
+
+    fn new(key: [u8; 32]) -> Self {
+        Self(StandIn::new(key))
+    }
+    fn load(key: [u8; 32], saved: &serde_json::value::RawValue) -> Result<Self, String> {
+        StandIn::load(key, saved).map(Self)
+    }
+    fn save(&self) -> Result<Box<serde_json::value::RawValue>, String> {
+        self.0.save()
+    }
+    fn state(&self) -> &State {
+        self.0.state()
+    }
+    fn apply(&mut self, event: &Event) {
+        self.0.apply(event);
+    }
+    fn decide(&self, cause: Cause<Self::Provider>, ids: &mut Ids) -> Decision<Task> {
+        let lost = matches!(cause, Cause::Restarted { lost_from: Some(_) });
+        let mut decision = self.0.decide(cause, ids);
+        if lost && ADMITS_AGAIN {
+            let admitted = ActorAdmitted {
+                actor: actor("tablet"),
+                label: "tablet".into(),
+                can: Vec::new(),
+            };
+            decision.events.push(admitted.into());
+        } else if lost {
+            decision.events.remove(0);
+        }
+        decision
+    }
+}
+
+/// RIG-EVT-005: the host does not take the word of the session logic for it.
+#[test]
+fn a_session_that_keeps_access_after_a_loss_does_not_open() {
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    let admit = Input::Admit {
+        actor: actor("tablet"),
+        label: "tablet".into(),
+        can: Vec::new(),
+        key: Some(Key(Bytes32([3; 32]))),
+    };
+    first.input(admit).unwrap();
+    first.pump().unwrap();
+    first.provider(ready()).unwrap();
+    first.pump().unwrap();
+    drop(first);
+    let limits = Limits::default();
+    Host::<Careless<true>, _>::open(disk.fork(), ids(2), limits, 1).unwrap();
+    disk.corrupt("log-00000000000000000001", |content| {
+        *content.last_mut().unwrap() ^= 1
+    });
+    let events = stored_events(&mut disk.clone()).unwrap();
+    let forgot = Host::<Careless<false>, _>::open(disk.clone(), ids(2), limits, 1);
+    assert!(matches!(forgot, Err(HostError::Unfenced)));
+    let admitted = Host::<Careless<true>, _>::open(disk.clone(), ids(2), limits, 1);
+    assert!(matches!(admitted, Err(HostError::Unfenced)));
+    assert_eq!(stored_events(&mut disk.clone()).unwrap(), events);
+    World::open(disk, 2, limits).unwrap();
+
+    // Without a device there is no access to keep, but clients still have to
+    // learn of the loss.
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    first.provider(ready()).unwrap();
+    first.pump().unwrap();
+    drop(first);
+    disk.corrupt("log-00000000000000000001", |content| {
+        *content.last_mut().unwrap() ^= 1
+    });
+    let forgot = Host::<Careless<false>, _>::open(disk.clone(), ids(2), limits, 1);
+    assert!(matches!(forgot, Err(HostError::Unfenced)));
+    World::open(disk, 2, limits).unwrap();
 }
 
 /// Connects `name` by hand and returns the answer to an attach at `after`, with

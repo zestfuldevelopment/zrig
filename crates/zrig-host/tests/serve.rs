@@ -615,6 +615,62 @@ async fn a_frame_is_not_carried_over_to_the_next_connection() {
     assert_eq!(wire.receive::<ClientFrame>().await, None);
 }
 
+/// Otherwise the view would attach at the same position and get it again.
+#[tokio::test]
+async fn a_view_is_told_about_a_frame_that_cannot_be_read() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let target = Target::Loopback {
+        port: listener.local_addr().unwrap().port(),
+        device: actor("phone"),
+        key: KEY,
+    };
+    let session = SessionId::new("s").unwrap();
+    let incarnation = IncarnationId::new("i").unwrap();
+    let _phone = Remote::attach(target, session.clone());
+    let welcome = HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: actor("phone"),
+    });
+    let body = SessionCreated { title: None }.into();
+    let sequence = 1;
+    let cursor = Cursor {
+        incarnation: incarnation.clone(),
+        sequence,
+    };
+    let id = EventId::new("e1").unwrap();
+    let mut event = Event::new(session.clone(), cursor, id, 1, &body);
+    event.ends_commit = true;
+    let unreadable = serde_json::json!({"kind": "event", "body": {"cursor": null}});
+    // Nothing yet, then the position after the one event, then none again.
+    for named in [None, Some(1), None] {
+        let mut wire = Wire::accept(&listener).await;
+        assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
+        wire.send(std::slice::from_ref(&welcome)).await;
+        let Some(ClientFrame::Attach(attach)) = wire.receive().await else {
+            panic!("no attach");
+        };
+        let position = attach.after.map(|after| after.cursor.sequence);
+        assert_eq!(position, named);
+        let attached = HostFrame::Attached(Attached {
+            session: session.clone(),
+            attach: attach.attach,
+            incarnation: incarnation.clone(),
+            head: 1 + named.unwrap_or(0),
+            next: Next::Events,
+        });
+        wire.send(std::slice::from_ref(&attached)).await;
+        if named.is_none() {
+            let event = HostFrame::Event(event.clone());
+            wire.send(&[event, HostFrame::Ping(Ping { n: 1 })]).await;
+            // It has read both of them.
+            assert!(matches!(wire.receive().await, Some(ClientFrame::Pong(_))));
+        } else {
+            wire.send(std::slice::from_ref(&unreadable)).await;
+            assert!(wire.receive::<ClientFrame>().await.is_none());
+        }
+    }
+}
+
 #[tokio::test]
 async fn leaving_does_not_wait_for_a_host_that_is_down() {
     let root = tempfile::tempdir().unwrap();

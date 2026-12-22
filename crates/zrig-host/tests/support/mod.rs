@@ -8,8 +8,11 @@ pub mod script;
 
 use std::collections::BTreeMap;
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::Sha256;
+use zrig_client::auth::Bytes32;
 use zrig_core::{Delivery, Replica, Sync, apply, check_decide, check_submit};
 use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
 use zrig_proto::*;
@@ -17,8 +20,10 @@ use zrig_store::Disk;
 
 /// Just enough of the session logic to exercise the host. The real one belongs
 /// to zrig-core.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct StandIn {
+    #[serde(skip)]
+    key: [u8; 32],
     state: State,
     receipts: BTreeMap<CommandId, (ActorId, String, Outcome, u64)>,
     /// Recorded by the commit that is being applied.
@@ -37,12 +42,16 @@ impl Logic for StandIn {
     type Provider = Vec<EventBody>;
     type Effect = Task;
 
-    fn new() -> Self {
-        Self::default()
+    fn new(key: [u8; 32]) -> Self {
+        Self {
+            key,
+            ..Self::default()
+        }
     }
 
-    fn load(saved: &RawValue) -> Result<Self, String> {
-        serde_json::from_str(saved.get()).map_err(|error| error.to_string())
+    fn load(key: [u8; 32], saved: &RawValue) -> Result<Self, String> {
+        let saved: Self = serde_json::from_str(saved.get()).map_err(|error| error.to_string())?;
+        Ok(Self { key, ..saved })
     }
 
     fn save(&self) -> Result<Box<RawValue>, String> {
@@ -86,7 +95,10 @@ impl Logic for StandIn {
                 );
                 decision.effects.push(Task::StartRun(1));
             }
-            Cause::Restarted { .. } => {
+            Cause::Restarted { lost_from } => {
+                if lost_from.is_some() {
+                    decision.events.push(HistoryLost {}.into());
+                }
                 decision.events.push(SessionRestarted {}.into());
                 for (dispatch, target) in &self.pending {
                     let (dispatch, target) = (dispatch.clone(), target.clone());
@@ -109,25 +121,23 @@ impl Logic for StandIn {
             Cause::Revoke { actor } => decision.events.push(ActorRevoked { actor }.into()),
             Cause::Provider(events) => decision.events = events,
             Cause::Tick => {}
-            Cause::Command {
-                actor,
-                command,
-                digest,
-            } => return self.command(actor, command, digest, ids),
+            Cause::Command { actor, command } => return self.command(actor, command, ids),
         }
         decision
     }
 }
 
 impl StandIn {
-    fn command(
-        &self,
-        actor: ActorId,
-        command: Command,
-        digest: String,
-        ids: &mut Ids,
-    ) -> Decision<Task> {
+    fn digest(&self, command: &Command) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).unwrap();
+        mac.update(&serde_json::to_vec(command).unwrap());
+        let mac = Bytes32(mac.finalize().into_bytes().into());
+        format!("hmac-sha256:{}", String::from(mac))
+    }
+
+    fn command(&self, actor: ActorId, command: Command, ids: &mut Ids) -> Decision<Task> {
         let mut decision = Decision::default();
+        let digest = self.digest(&command);
         if let Some((by, earlier, outcome, at)) = self.receipts.get(&command.id) {
             let same = *by == actor && *earlier == digest;
             let refused = Outcome::Refused {

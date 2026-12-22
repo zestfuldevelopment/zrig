@@ -56,7 +56,7 @@ A diverged position affects only the client that named it. Events from before a 
 The lost part may have held a decision or a revocation. So the host:
 
 - starts a new incarnation with `history.lost` and refuses commands from the old one with `wrong_incarnation`, without recording them
-- lets nobody in until access is given again. `history.lost` clears the list of actors, in the same record as the restart. A device that comes back is told `unauthorized`, and it can be admitted again under the same name. The user of this computer gets access again when the host starts, because the operating system vouches for them.
+- lets nobody in until access is given again. `history.lost` clears the list of actors. The session logic writes it as the first event of the restart record, and the host checks this. If it is missing, or a device is admitted in the same record, the session does not open and nothing is written. A device that comes back is told `unauthorized`, and it can be admitted again under the same name. The user of this computer gets access again when the host starts, because the operating system vouches for them.
 
 ### Limits
 
@@ -79,14 +79,14 @@ What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-h
 | Guarantee | How | Test |
 | --- | --- | --- |
 | Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash`, `nothing_is_visible_before_the_commit` |
-| A loss fences old commands and grants | See above | `after_a_loss_no_device_keeps_its_access`, `a_command_from_a_lost_history_is_refused_and_leaves_no_trace` |
+| A loss fences old commands and grants | See above | `after_a_loss_no_device_keeps_its_access`, `a_command_from_a_lost_history_is_refused_and_leaves_no_trace`, `a_session_that_keeps_access_after_a_loss_does_not_open` |
 | A retry is never run again | Results are part of the snapshot and kept for the life of the session, so none is ever too old | `rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart` |
 | The actor is authorized before a stored result is returned | Checked when the frame arrives and again when the result is sent | `a_revoked_device_gets_nothing_more_and_changes_nothing_more` |
 | A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
 | Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
 | Events of one commit are delivered as a unit | One input makes one record, whose last event has the mark. No position inside a commit is continued. The client holds events until the mark. | `a_commit_is_marked_on_its_last_event_only`, `no_position_inside_a_commit_is_continued`, `a_commit_that_is_too_long_for_clients_does_not_stop_them` |
-| Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` has a digest in place of the content. The digest is keyed, because a short command could be guessed from a plain hash, and no client gets the key. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content`, `a_rejected_command_leaves_no_content`, `the_digest_of_a_command_has_a_key_that_no_client_sees` |
+| Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` has a digest in place of the content. The digest is keyed, because a short command could be guessed from a plain hash, and no client gets the key. The host makes the key, keeps it in the first record and in its snapshots, and gives it to the session logic, which computes the digest. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content`, `a_rejected_command_leaves_no_content`, `the_digest_of_a_command_has_a_key_that_no_client_sees` |
 | Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
 
 ## Store
@@ -131,7 +131,7 @@ The last two rows state what the store guarantees. How the session reports them 
 ### Not covered
 
 - Two faults together: power loss that drops `mark`, and corruption of a last batch that had been synced. This looks like a torn tail, so nothing is fenced, even if that batch held a revocation. Closing it would cost a second sync per commit.
-- A whole directory restored from an older copy, which is an accepted limit for M0. Nothing inside it shows this, so access that was revoked after the copy was made comes back. A client that names an event this log does not have is evidence, but only that client is fenced.
+- A whole directory restored from an older copy. Nothing inside it shows this, so access that was revoked after the copy was made comes back. A client that names an event this log does not have is evidence, but it is only told to resync. Its earlier commands are not refused, so this part of RIG-EVT-005 is **not met**. It needs an addition to the protocol.
 - Network file systems, which may not honour the lock.
 - Windows has no directory sync, so the time at which a rename becomes durable is not known there.
 - Windows access is restricted when the directory is created. An existing directory's access list is not checked.
@@ -181,7 +181,7 @@ The reasons belong to the session protocol. A client believes a reason only afte
 
 ### The client's side
 
-`zrig-client` keeps a connection: it authenticates, says `hello`, delivers every frame in order and connects again after a loss, with pauses from 0.1 to 2 seconds. It stops for good after `revoked`, `unauthorized` or `unsupported_schema`. It never attaches or sends a command again by itself, because that depends on the replica, which the view holds. A frame is never carried over to the next connection.
+`zrig-client` keeps a connection: it authenticates, says `hello`, delivers every frame in order and connects again after a loss, with pauses from 0.1 to 2 seconds. It stops for good after `revoked`, `unauthorized` or `unsupported_schema`. It never attaches or sends a command again by itself, because that depends on the replica, which the view holds. When a frame can't be read, it tells the view before it reports the loss. The view then attaches without a position, or it would get the same frame again. A frame is never carried over to the next connection.
 
 A local client reads the session ID from `endpoint.json` before it connects, and does not connect if a host of another session runs in that directory later.
 

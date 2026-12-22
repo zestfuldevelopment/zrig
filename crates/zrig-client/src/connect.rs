@@ -62,6 +62,10 @@ pub enum Incoming {
     /// `welcome` is the first one of every connection. Pings are answered here
     /// and not delivered.
     Frame(Box<HostFrame>),
+    /// The host sent something that this version cannot read. It may have been
+    /// an event, so the next attach must not name a position, or the same frame
+    /// would come again. `Disconnected` follows.
+    Unreadable,
     /// The connection was lost without a `closed` frame.
     Disconnected,
 }
@@ -160,6 +164,7 @@ enum End {
     /// The host said that it closes, and has not refused this client for good.
     Closed,
     Lost,
+    Unreadable,
 }
 
 struct Worker<F> {
@@ -182,10 +187,17 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 self.open.store(true, Ordering::SeqCst);
                 let end = self.connection(stream, decoder).await;
                 self.open.store(false, Ordering::SeqCst);
+                if matches!(end, End::Unreadable) && !(self.deliver)(Incoming::Unreadable) {
+                    return;
+                }
                 match end {
                     End::Finished => return,
-                    End::Lost if !(self.deliver)(Incoming::Disconnected) => return,
-                    End::Lost | End::Closed => {}
+                    End::Closed => {}
+                    End::Lost | End::Unreadable => {
+                        if !(self.deliver)(Incoming::Disconnected) {
+                            return;
+                        }
+                    }
                 }
                 // A host that closes at once each time is not asked faster.
                 if since.elapsed() > LAST_RETRY {
@@ -225,9 +237,11 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                         let frame = match decoder.next() {
                             Ok(Some(body)) => serde_json::from_slice::<HostFrame>(&body),
                             Ok(None) => break,
-                            Err(_) => return End::Lost,
+                            Err(_) => return End::Unreadable,
                         };
-                        let Ok(frame) = frame else { return End::Lost };
+                        let Ok(frame) = frame else {
+                            return End::Unreadable;
+                        };
                         match frame {
                             HostFrame::Ping(ping) => {
                                 let pong = serde_json::to_vec(&ClientFrame::Pong(ping));

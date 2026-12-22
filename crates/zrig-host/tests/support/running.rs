@@ -55,6 +55,14 @@ impl Remote {
                     }
                     frame = incoming.recv() => match frame {
                         Some(Incoming::Frame(frame)) => *frame,
+                        Some(Incoming::Unreadable) => {
+                            replica.unreadable();
+                            let next = incoming.recv().await;
+                            assert!(matches!(next, Some(Incoming::Disconnected)), "{next:?}");
+                            replica.disconnected();
+                            let _ = tell.send(Seen::Changed(Box::new(replica.clone())));
+                            continue;
+                        }
                         Some(Incoming::Disconnected) => {
                             replica.disconnected();
                             let _ = tell.send(Seen::Changed(Box::new(replica.clone())));
