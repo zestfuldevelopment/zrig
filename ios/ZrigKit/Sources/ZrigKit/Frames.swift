@@ -1,5 +1,7 @@
+import Foundation
+
 /// What the host sends. A client ignores a kind it does not know.
-public enum HostFrame: Sendable, Equatable, Decodable {
+public enum HostFrame: Sendable, Equatable {
     case welcome(Welcome)
     case attached(Attached)
     case snapshot(Snapshot)
@@ -8,18 +10,22 @@ public enum HostFrame: Sendable, Equatable, Decodable {
     case closed(Closed)
     case other(String)
 
-    private enum Keys: String, CodingKey { case kind, body }
+    public struct Malformed: Error, Equatable, Sendable {}
 
-    public init(from decoder: any Decoder) throws {
-        let frame = try decoder.container(keyedBy: Keys.self)
-        let kind = try frame.decode(String.self, forKey: .kind)
+    /// The only way in from host bytes.
+    public init(parsing data: Data) throws {
+        try self.init(StrictJSON.parse(data))
+    }
+
+    public init(_ value: JSONValue) throws {
+        guard case .string(let kind) = value["kind"], let body = value["body"] else { throw Malformed() }
         switch kind {
-        case "welcome": self = .welcome(try frame.decode(Welcome.self, forKey: .body))
-        case "attached": self = .attached(try frame.decode(Attached.self, forKey: .body))
-        case "snapshot": self = .snapshot(try frame.decode(Snapshot.self, forKey: .body))
-        case "event": self = .event(try frame.decode(Event.self, forKey: .body))
-        case "result": self = .result(try frame.decode(CommandResult.self, forKey: .body))
-        case "closed": self = .closed(try frame.decode(Closed.self, forKey: .body))
+        case "welcome": self = .welcome(try body.decode(Welcome.self))
+        case "attached": self = .attached(try body.decode(Attached.self))
+        case "snapshot": self = .snapshot(try body.decode(Snapshot.self))
+        case "event": self = .event(try Event(body))
+        case "result": self = .result(try body.decode(CommandResult.self))
+        case "closed": self = .closed(try body.decode(Closed.self))
         default: self = .other(kind)
         }
     }
@@ -54,7 +60,8 @@ public enum ClientFrame: Sendable, Equatable, Encodable {
     }
 }
 
-public struct Hello: Sendable, Equatable, Encodable {
+/// Never prints its credential.
+public struct Hello: Sendable, Equatable, Encodable, CustomStringConvertible, CustomReflectable {
     public var schemas: [UInt32]
     public var client: String
     public var credential: String?
@@ -64,6 +71,9 @@ public struct Hello: Sendable, Equatable, Encodable {
         self.client = client
         self.credential = credential
     }
+
+    public var description: String { "Hello(\(client), credential \(credential == nil ? "none" : "hidden"))" }
+    public var customMirror: Mirror { Mirror(self, children: ["client": client, "schemas": schemas]) }
 }
 
 public struct Welcome: Sendable, Equatable, Decodable {

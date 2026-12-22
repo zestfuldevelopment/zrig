@@ -1,6 +1,6 @@
 /// One committed fact about a session. The whole object is kept, so an event of
 /// any kind can be written again unchanged (RIG-EVT-003).
-public struct Event: Sendable, Equatable, Codable {
+public struct Event: Sendable, Equatable, Encodable {
     public let schema: UInt32
     public let session: SessionID
     public let cursor: Cursor
@@ -17,14 +17,11 @@ public struct Event: Sendable, Equatable, Codable {
         "schema", "session", "cursor", "id", "at", "kind", "skippable", "body",
     ]
 
-    public init(from decoder: any Decoder) throws {
-        let value = try decoder.singleValueContainer()
-        let members = try value.decode([String: JSONValue].self)
+    public init(_ value: JSONValue) throws {
+        struct Missing: Error { var member: String }
+        guard case .object(let members) = value else { throw Missing(member: "object") }
         func member<T: Decodable>(_ name: String) throws -> T {
-            guard let member = members[name] else {
-                throw DecodingError.dataCorruptedError(
-                    in: value, debugDescription: "event has no \(name)")
-            }
+            guard let member = members[name] else { throw Missing(member: name) }
             return try member.decode(T.self)
         }
         schema = try member("schema")
@@ -34,9 +31,8 @@ public struct Event: Sendable, Equatable, Codable {
         at = try member("at")
         kind = try member("kind")
         skippable = try members["skippable"]?.decode(Bool.self) ?? false
-        guard let body = members["body"] else {
-            throw DecodingError.dataCorruptedError(in: value, debugDescription: "event has no body")
-        }
+        // The body keeps its nulls: an unknown member may hold one.
+        guard let body = members["body"] else { throw Missing(member: "body") }
         self.body = body
         self.members = members
     }
@@ -50,7 +46,7 @@ public struct Event: Sendable, Equatable, Codable {
     /// values; the Rust core compares their bytes.
     public static func == (a: Event, b: Event) -> Bool {
         a.schema == b.schema && a.session == b.session && a.cursor == b.cursor && a.id == b.id
-            && a.at == b.at && a.kind == b.kind && a.skippable == b.skippable && a.body == b.body
+            && a.at == b.at && a.kind.utf8.elementsEqual(b.kind.utf8) && a.skippable == b.skippable && a.body == b.body
             && a.members.filter { !known.contains($0.key) } == b.members.filter { !known.contains($0.key) }
     }
 }

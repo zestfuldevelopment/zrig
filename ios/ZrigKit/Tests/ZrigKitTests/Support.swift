@@ -16,9 +16,9 @@ func sharedPath(_ variable: String, _ repositoryPath: String) -> URL? {
 }
 
 func json(_ text: String) throws -> JSONValue {
-    try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+    try StrictJSON.parse(Data(text.utf8))
 }
 
 func frame(_ text: String) throws -> HostFrame {
-    try JSONDecoder().decode(HostFrame.self, from: Data(text.utf8))
+    try HostFrame(parsing: Data(text.utf8))
 }

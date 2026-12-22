@@ -4,6 +4,10 @@
 /// A string with known values. One this version does not know is kept as it is.
 public protocol OpenValue: RawRepresentable, Hashable, Sendable, Codable where RawValue == String {}
 
+extension OpenValue {
+    public static func == (a: Self, b: Self) -> Bool { a.rawValue.utf8.elementsEqual(b.rawValue.utf8) }
+}
+
 public struct ItemKind: OpenValue {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -155,6 +159,13 @@ public struct ApprovalOption: Hashable, Sendable, Codable, Identifiable {
     public var scope: ApprovalScope
     public var endsTurn: Bool
 
+    /// Whether this may be offered for a request that says `expandsAccess`. A
+    /// grant is offered only when the host says it does not widen access and it
+    /// does not outlive the session. Unknown counts as widening.
+    public func isOffered(expandsAccess: Bool?) -> Bool {
+        effect == .deny || (expandsAccess == false && scope != .persistent)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, label, effect, scope
         case endsTurn = "ends_turn"
@@ -162,9 +173,9 @@ public struct ApprovalOption: Hashable, Sendable, Codable, Identifiable {
 }
 
 public struct Question: Hashable, Sendable, Codable, Identifiable {
-    public var id: String
+    public var id: WireString
     public var prompt: String
-    public var options: [String]
+    public var options: [WireString]
     public var freeText: Bool
     public var multiple: Bool
     public var secret: Bool
@@ -227,10 +238,10 @@ public enum Ask: Hashable, Sendable, Codable {
 }
 
 public struct QuestionAnswer: Hashable, Sendable, Codable {
-    public var question: String
-    public var values: [String]
+    public var question: WireString
+    public var values: [WireString]
 
-    public init(question: String, values: [String]) {
+    public init(question: WireString, values: [WireString]) {
         self.question = question
         self.values = values
     }

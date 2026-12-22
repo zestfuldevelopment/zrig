@@ -23,7 +23,7 @@ private func load() throws -> [Fixture] {
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
     try #require(!files.isEmpty)
     return try files.map { file in
-        let fixture = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+        let fixture = try StrictJSON.parse(Data(contentsOf: file))
         guard case .string(let name) = fixture["name"],
             case .array(let events) = fixture["events"],
             case .array(let steps) = fixture["steps"]
@@ -61,7 +61,7 @@ func everyCheckpointMatches() throws {
         var checks = 0
 
         func receive(_ value: JSONValue, _ at: String) throws {
-            let frame = try value.decode(HostFrame.self)
+            let frame = try HostFrame(value)
             let session: SessionID? =
                 switch frame {
                 case .attached(let body): body.session
@@ -115,7 +115,7 @@ func everyCheckpointMatches() throws {
 func everySharedEventSurvivesARewrite() throws {
     for fixture in try load() {
         for value in fixture.events {
-            let event = try value.decode(Event.self)
+            let event = try Event(value)
             #expect(try JSONValue(encoding: event) == value, "\(fixture.name)")
         }
     }

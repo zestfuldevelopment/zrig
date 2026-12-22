@@ -41,6 +41,7 @@ private func waitingForApproval(text: String = "Run this") throws -> Replica {
             body: #"""
                 {"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"rm -r build"},
+                "expands_access":false,
                 "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
                 """#))
     return replica
@@ -91,7 +92,7 @@ func unknownMembersSurvive() throws {
         {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,
         "kind":"later.thing","body":{"a":[1,null,{"b":true}]},"later":{"c":-1},"skippable":true}
         """#)
-    let event = try source.decode(Event.self)
+    let event = try Event(source)
     #expect(try JSONValue(encoding: event) == source)
 }
 
@@ -149,19 +150,6 @@ func divergedSnapshot() throws {
     #expect(replica.cursor?.incarnation == IncarnationID("inc_2"))
 }
 
-@Test("RIG-EVT-001: an unasked snapshot of a shorter new history is live")
-func unaskedSnapshot() throws {
-    var replica = try waitingForApproval()
-    replica.receive(
-        try frame(
-            #"""
-            {"kind":"snapshot","body":{"schema":0,"session":"ses_1",
-            "cursor":{"incarnation":"inc_2","sequence":1},"event":"x1",
-            "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
-            """#))
-    #expect(replica.sync == .live)
-}
-
 @Test("RIG-AUTH-002: a revoked close is terminal for the view")
 func revoked() throws {
     var replica = try waitingForApproval()
@@ -183,4 +171,142 @@ func invalidID() throws {
 @Test("JSON strings compare by bytes, as the host compares them")
 func stringsCompareByBytes() {
     #expect(JSONValue.string("\u{e9}") != JSONValue.string("e\u{301}"))
+}
+
+private func emptySnapshot(_ sequence: Int, incarnation: String = "inc_1", schema: Int = 0) throws -> HostFrame {
+    try frame(
+        #"""
+        {"kind":"snapshot","body":{"schema":\#(schema),"session":"ses_1",
+        "cursor":{"incarnation":"\#(incarnation)","sequence":\#(sequence)},"event":"x",
+        "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
+        """#)
+}
+
+@Test("RIG-EVT-001: a conflict survives disconnect and re-attach until rebuilt and caught up")
+func conflictNeedsFreshRecovery() throws {
+    var replica = try waitingForApproval()
+    replica.receive(try event(4, kind: "later.thing", body: "{}", id: "other"))
+    replica.disconnected()
+    #expect(replica.attach.after == nil)
+    replica.receive(try attached(head: 2))
+    #expect(replica.sync == .catchingUp(head: 2))
+    replica.receive(try event(1, kind: "session.created", body: "{}"))
+    replica.disconnected()
+    // Half rebuilt: still not offering a position.
+    #expect(replica.attach.after == nil)
+    replica.receive(try attached(head: 2))
+    replica.receive(try event(1, kind: "session.created", body: "{}"))
+    replica.receive(try event(2, kind: "session.restarted", body: "{}"))
+    #expect(replica.sync == .live)
+    #expect(replica.attach.after?.cursor.sequence == 2)
+}
+
+@Test(
+    "A snapshot of the wrong schema, incarnation or an older head is refused",
+    arguments: [(5, "inc_1", 1), (5, "inc_2", 0), (3, "inc_1", 0)])
+func badSnapshot(sequence: Int, incarnation: String, schema: Int) throws {
+    var replica = try waitingForApproval()
+    let delivery = replica.receive(try emptySnapshot(sequence, incarnation: incarnation, schema: schema))
+    #expect(delivery == .stopped)
+    #expect(replica.state.requests.count == 1)
+    #expect(replica.controls(for: phone).actions.isEmpty)
+}
+
+@Test("An attach reply behind our position, or of another history, is refused")
+func badAttachReply() throws {
+    for reply in [try attached(head: 2), try attached(head: 9, incarnation: "inc_2")] {
+        var replica = try waitingForApproval()
+        replica.disconnected()
+        let delivery = replica.receive(reply)
+        #expect(delivery == .stopped)
+        #expect(replica.attach.after == nil)
+    }
+}
+
+@Test("No decision once the turn is interrupted or ended, or the run has ended")
+func noDecisionAfterTheEnd() throws {
+    let turn = [
+        try event(5, kind: "turn.started", body: #"{"turn":"t","run":1}"#),
+        try event(
+            6, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},"expands_access":false,
+                "options":[{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}
+                """#),
+    ]
+    let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
+    for ending in [
+        try event(7, kind: "turn.ended", body: #"{"turn":"t","outcome":"completed"}"#),
+        try event(7, kind: "interrupt.requested", body: #"{"turn":"t","by":"act_phone","command":"c"}"#),
+    ] {
+        var replica = try waitingForApproval()
+        for frame in turn { replica.receive(frame) }
+        #expect(replica.checkpoint(for: phone).allows(decide))
+        replica.receive(ending)
+        #expect(!replica.checkpoint(for: phone).allows(decide))
+    }
+    var replica = try waitingForApproval()
+    replica.receive(try event(5, kind: "run.starting", body: #"{"run":1,"label":"r"}"#))
+    replica.receive(try event(6, kind: "run.ended", body: #"{"run":1,"reason":"exited"}"#))
+    #expect(!replica.checkpoint(for: phone).allows(.decide(request, revision: 1)))
+}
+
+@Test("A grant is offered only when the host says it does not widen access")
+func grantRule() throws {
+    let option = { (effect: String, scope: String) in
+        try json(#"{"id":"o","label":"l","effect":"\#(effect)","scope":"\#(scope)","ends_turn":false}"#)
+            .decode(ApprovalOption.self)
+    }
+    let once = try option("allow", "once")
+    #expect(once.isOffered(expandsAccess: false))
+    #expect(!once.isOffered(expandsAccess: true))
+    #expect(!once.isOffered(expandsAccess: nil))
+    #expect(try !option("allow", "persistent").isOffered(expandsAccess: false))
+    #expect(try option("deny", "persistent").isOffered(expandsAccess: nil))
+}
+
+@Test(
+    "Host JSON is read strictly",
+    arguments: [
+        #"{"a":1,"a":2}"#, "{\"\u{212B}\":1,\"\u{C5}\":2}", "9007199254740992", "-9007199254740992", "1.5", "1e3",
+        "01", #""\uD800""#, "{} x", "[1,]", String(repeating: "[", count: 200),
+    ])
+func strictRefuses(text: String) {
+    #expect(throws: StrictJSON.Invalid.self) { try json(text) }
+}
+
+@Test("Host JSON keeps what it accepts")
+func strictAccepts() throws {
+    let value = try json(#"{"big":9007199254740991,"low":-9007199254740991,"s":"\uD83D\uDE00\n","n":null}"#)
+    #expect(value["big"] == .integer(9_007_199_254_740_991))
+    #expect(value["s"] == .string("\u{1F600}\n"))
+    #expect(value["n"] == .null)
+}
+
+@Test("An explicit null in a known field is not a missing member")
+func explicitNull() throws {
+    #expect(throws: (any Error).self) {
+        try frame(
+            #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":null}}"#)
+    }
+    var replica = try waitingForApproval()
+    replica.receive(try event(5, kind: "session.created", body: #"{"title":null}"#, skippable: true))
+    #expect(replica.state.unsupported.map(\.kind) == ["session.created"])
+}
+
+@Test("Option values that differ only in spelling stay distinct")
+func wireStrings() {
+    #expect(WireString("\u{e9}") != WireString("e\u{301}"))
+    #expect(Set([WireString("\u{212B}"), WireString("\u{C5}")]).count == 2)
+    #expect(CloseReason(rawValue: "\u{212A}") != CloseReason(rawValue: "K"))
+}
+
+@Test("The connection credential is never printed")
+func credentialIsHidden() {
+    let hello = Hello(client: "c", credential: "s3cret-value")
+    var dumped = ""
+    dump(ClientFrame.hello(hello), to: &dumped)
+    #expect(!"\(hello) \(ClientFrame.hello(hello))".contains("s3cret"))
+    #expect(!dumped.contains("s3cret"))
 }

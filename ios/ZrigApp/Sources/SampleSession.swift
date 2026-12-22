@@ -47,7 +47,7 @@ actor SampleSession: SessionSource {
         event("sample.unknown", "{}", skippable: true)
         event(
             "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"expands_access":false,"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}}"#)
@@ -58,7 +58,7 @@ actor SampleSession: SessionSource {
 
     private func receive(_ json: String) {
         // Fixed, known-good text: a failure here is a bug in the sample.
-        replica.receive(try! JSONDecoder().decode(HostFrame.self, from: Data(json.utf8)))
+        replica.receive(try! HostFrame(parsing: Data(json.utf8)))
     }
 
     private func event(_ kind: String, _ body: String, skippable: Bool = false) {
