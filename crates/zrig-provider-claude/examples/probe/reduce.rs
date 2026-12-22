@@ -86,6 +86,17 @@ fn identifier(text: &str) -> Option<(usize, &'static str)> {
         .then_some((36, "uuid"))
 }
 
+/// Reasoning is not copied, only whether there was any.
+fn placeholder(from: &Value, to: &mut Value) {
+    if let Some(thinking) = from["thinking"].as_str() {
+        to["thinking"] = json!(if thinking.is_empty() {
+            ""
+        } else {
+            "(reasoning)"
+        });
+    }
+}
+
 fn pick(value: &Value, keys: &[&str]) -> Value {
     let kept: Map<String, Value> = keys
         .iter()
@@ -124,18 +135,24 @@ fn provider(message: &Value) -> Value {
         kept = pick(message, &["type", "subtype"]);
     }
     if kept.get("usage").is_some() {
-        kept["usage"] = pick(
-            &message["usage"],
-            &[
-                "input_tokens",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
-                "output_tokens",
-            ],
-        );
+        // Real counts say something about the account. Keep only the shape.
+        kept["usage"] = json!({
+            "input_tokens": 10,
+            "cache_read_input_tokens": 200,
+            "cache_creation_input_tokens": 3000,
+            "output_tokens": 40,
+        });
     }
     if kept.get("response").is_some() {
-        kept["response"] = pick(&message["response"], &["subtype", "request_id"]);
+        let response = &message["response"];
+        kept["response"] = pick(response, &["subtype", "request_id"]);
+        // A settings reply holds the user's own configuration. Keep one flag.
+        if let Some(effective) = response["response"].get("effective") {
+            let sandbox = effective
+                .get("sandbox")
+                .map_or_else(|| json!({}), |s| json!({"sandbox": pick(s, &["enabled"])}));
+            kept["response"]["response"] = json!({"effective": sandbox});
+        }
     }
     if kept.get("event").is_some() {
         let event = &message["event"];
@@ -151,6 +168,7 @@ fn provider(message: &Value) -> Value {
             .filter(|_| event["type"] == "content_block_delta")
         {
             short["delta"] = pick(delta, &["type", "text"]);
+            placeholder(delta, &mut short["delta"]);
         }
         kept["event"] = short;
     }
@@ -161,7 +179,7 @@ fn provider(message: &Value) -> Value {
             Some(blocks) => blocks
                 .iter()
                 .map(|block| {
-                    pick(
+                    let mut short = pick(
                         block,
                         &[
                             "type",
@@ -173,7 +191,9 @@ fn provider(message: &Value) -> Value {
                             "is_error",
                             "content",
                         ],
-                    )
+                    );
+                    placeholder(block, &mut short);
+                    short
                 })
                 .collect(),
             None => inner["content"].clone(),
