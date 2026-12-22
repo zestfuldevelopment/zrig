@@ -66,6 +66,8 @@ The verification matrix asks for these situations by name. The simulator counts 
 
 This shows that the checks work, not that the product meets the requirements. The same rules have to run against the real host for that.
 
+One guess is not caught. A host hears that a command was delivered, its write fails, and it stops. If the next host records the command as delivered, the checker accepts it, because a host was told so, although this one cannot know. The statement is true, and this comes after the two windows that RIG-CMD-004 names. Seed 1162 shows it: compare `--seed 1162 --log` with and without `--plant AssumeDelivered`. The real host has to be tested for this order too.
+
 The stand-in cannot cover RIG-EVT-005 and RIG-EVT-006. It never loses committed history, and its queues have no limit.
 
 ## Faults covered
