@@ -346,12 +346,48 @@ func loopback() async throws {
     #expect(echoed == Data("hello".utf8))
 }
 
+// Each of these hung now and then, or could, so one attempt proves little.
+
 @Test("Connecting from an already cancelled task returns", .timeLimit(.minutes(1)))
 func cancelledConnect() async throws {
-    let attempt = Task {
-        withUnsafeCurrentTask { $0?.cancel() }
-        _ = try await LoopbackTransport.connect(port: 9)
+    for _ in 0..<500 {
+        let attempt = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await LoopbackTransport.connect(port: 9)
+        }
+        let result = await attempt.result
+        #expect(throws: (any Error).self) { try result.get() }
     }
-    let result = await attempt.result
-    #expect(throws: (any Error).self) { try result.get() }
+}
+
+@Test("A transport that has been closed still returns from send and receive", .timeLimit(.minutes(1)))
+func closedTransport() async throws {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    listener.newConnectionHandler = { $0.start(queue: .global()) }
+    let ready = AsyncStream<UInt16> { continuation in
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port?.rawValue { continuation.yield(port) }
+        }
+        listener.start(queue: .global())
+    }
+    var ports = ready.makeAsyncIterator()
+    let listening = try #require(await ports.next())
+    defer { listener.cancel() }
+
+    for _ in 0..<100 {
+        let transport = try await LoopbackTransport.connect(port: listening)
+        transport.close()
+        // What they report does not matter, only that they come back.
+        _ = try? await transport.receive()
+        try? await transport.send(Data("late".utf8))
+
+        // And closing releases a receive that is already waiting.
+        let waiting = try await LoopbackTransport.connect(port: listening)
+        let pending = Task { _ = try? await waiting.receive() }
+        await Task.yield()
+        waiting.close()
+        await pending.value
+    }
 }

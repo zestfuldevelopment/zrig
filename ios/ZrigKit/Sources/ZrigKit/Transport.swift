@@ -21,27 +21,31 @@ public final class LoopbackTransport: Transport {
     public static func connect(port: UInt16) async throws -> LoopbackTransport {
         guard let port = NWEndpoint.Port(rawValue: port) else { throw POSIXError(.EINVAL) }
         let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, any Error>) in
-                // The handler runs on one queue, and is removed once it has answered.
-                connection.stateUpdateHandler = { [weak connection] state in
-                    let result: Result<Void, any Error>
-                    switch state {
-                    case .ready: result = .success(())
-                    // A refused connection waits for the network to change.
-                    case .waiting(let error), .failed(let error): result = .failure(error)
-                    case .cancelled: result = .failure(CancellationError())
-                    default: return
-                    }
-                    connection?.stateUpdateHandler = nil
-                    if case .failure = result { connection?.cancel() }
-                    ready.resume(with: result)
-                }
-                connection.start(queue: DispatchQueue(label: "zrig.transport"))
+        let ready = Gate()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.open(.success(()))
+            // A refused connection waits for the network to change.
+            case .waiting(let error), .failed(let error): ready.open(.failure(error))
+            case .cancelled: ready.open(.failure(CancellationError()))
+            default: break
             }
-        } onCancel: {
-            connection.cancel()
         }
+        do {
+            try await withTaskCancellationHandler {
+                connection.start(queue: DispatchQueue(label: "zrig.transport"))
+                try await ready.wait()
+            } onCancel: {
+                // Not left to the state handler: a connection cancelled before it
+                // has started may report nothing at all.
+                ready.open(.failure(CancellationError()))
+                connection.cancel()
+            }
+        } catch {
+            connection.cancel()
+            throw error
+        }
+        connection.stateUpdateHandler = nil
         return LoopbackTransport(connection: connection)
     }
 
@@ -71,5 +75,30 @@ public final class LoopbackTransport: Transport {
 
     public func close() {
         connection.cancel()
+    }
+}
+
+/// One waiter, resumed by whichever result arrives first, before or after it
+/// starts waiting.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var result: Result<Void, any Error>?
+    private var waiter: CheckedContinuation<Void, any Error>?
+
+    func open(_ result: Result<Void, any Error>) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard self.result == nil else { return }
+        self.result = result
+        waiter?.resume(with: result)
+        waiter = nil
+    }
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            defer { lock.unlock() }
+            if let result { continuation.resume(with: result) } else { waiter = continuation }
+        }
     }
 }
