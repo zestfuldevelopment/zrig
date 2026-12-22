@@ -81,8 +81,8 @@ What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-h
 | The actor is authorized before a stored result is returned | Checked when the frame arrives and again when the result is sent | `a_revoked_device_gets_nothing_more_and_changes_nothing_more` |
 | A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
-| Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. The limits on connections and on waiting provider events have no test yet. |
-| Events of one commit are delivered as a unit | **Not met.** Needs a commit boundary in the event envelope. | None |
+| Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
+| Events of one commit are delivered as a unit | **Not met.** One input already makes one record. The `ends_commit` mark is settled in the session protocol and not in its types yet. | None |
 | Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` still holds the whole of a rejected command. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content` |
 | Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
 
@@ -128,7 +128,7 @@ The last two rows state what the store guarantees. How the session reports them 
 ### Not covered
 
 - Two faults together: power loss that drops `mark`, and corruption of a last batch that had been synced. This looks like a torn tail, so nothing is fenced, even if that batch held a revocation. Closing it would cost a second sync per commit.
-- A whole directory restored from an older copy. Nothing inside it shows this, so access that was revoked after the copy was made comes back. A client that names an event this log does not have is evidence, but only that client is fenced.
+- A whole directory restored from an older copy, which is an accepted limit for M0. Nothing inside it shows this, so access that was revoked after the copy was made comes back. A client that names an event this log does not have is evidence, but only that client is fenced.
 - Network file systems, which may not honour the lock.
 - Windows has no directory sync, so the time at which a rename becomes durable is not known there.
 - Windows access is restricted when the directory is created. An existing directory's access list is not checked.

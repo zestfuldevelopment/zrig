@@ -1,0 +1,244 @@
+//! A running host and remote clients, over real sockets.
+
+use std::path::Path;
+use std::time::Duration;
+
+use super::{StandIn, Task, actor};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::timeout;
+use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, HostAuth, Key};
+use zrig_client::connect::{Target, Update, run};
+use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
+use zrig_core::{Replica, Sync};
+use zrig_host::host::{Host, Ids, Input, Limits};
+use zrig_host::serve::Server;
+use zrig_proto::*;
+use zrig_store::FsDisk;
+
+pub const KEY: Key = Key(Bytes32([7; 32]));
+
+/// What a client's callback saw.
+pub enum Seen {
+    Changed(Box<Replica>),
+    Result(CommandResult),
+}
+
+pub struct Remote {
+    pub commands: UnboundedSender<Command>,
+    pub seen: UnboundedReceiver<Seen>,
+    pub results: Vec<CommandResult>,
+    pub replica: Option<Replica>,
+    pub end: tokio::task::JoinHandle<Option<CloseReason>>,
+}
+
+impl Remote {
+    pub fn attach(target: Target) -> Self {
+        let (commands, to_send) = unbounded_channel();
+        let (tell, seen) = unbounded_channel();
+        let end = tokio::spawn(async move {
+            let update = |update: Update<'_>| {
+                let _ = tell.send(match update {
+                    Update::Changed(replica) => Seen::Changed(Box::new(replica.clone())),
+                    Update::Result(result) => Seen::Result(result.clone()),
+                });
+            };
+            run(&target, to_send, update).await
+        });
+        Self {
+            commands,
+            seen,
+            results: Vec::new(),
+            replica: None,
+            end,
+        }
+    }
+
+    /// Waits until this client shows what is asked for.
+    pub async fn until(&mut self, what: &str, ready: impl Fn(&Replica, &[CommandResult]) -> bool) {
+        let wait = async {
+            loop {
+                if let Some(replica) = &self.replica
+                    && ready(replica, &self.results)
+                {
+                    return;
+                }
+                match self.seen.recv().await.expect("the client has ended") {
+                    Seen::Changed(replica) => self.replica = Some(*replica),
+                    Seen::Result(result) => self.results.push(result),
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), wait)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for: {what}"));
+    }
+
+    /// Everything seen from now on until `ready`, in order.
+    pub async fn watch(&mut self, ready: impl Fn(&Seen) -> bool) -> Vec<Seen> {
+        let mut seen = Vec::new();
+        while !seen.last().is_some_and(&ready) {
+            let next = timeout(Duration::from_secs(10), self.seen.recv()).await;
+            seen.push(next.expect("timed out").expect("the client has ended"));
+        }
+        seen
+    }
+
+    pub async fn until_text(&mut self, text: &str) {
+        self.until(text, |replica, _| {
+            *replica.sync() == Sync::Live
+                && replica.state().items.iter().any(|item| item.text == text)
+        })
+        .await;
+    }
+
+    pub fn command(&self, id: &str, body: CommandBody) -> Command {
+        let replica = self.replica.as_ref().unwrap();
+        Command {
+            schema: SCHEMA,
+            session: replica.session().clone(),
+            incarnation: replica.cursor().unwrap().incarnation.clone(),
+            id: CommandId::new(id).unwrap(),
+            body,
+        }
+    }
+}
+
+pub fn random_ids() -> Ids {
+    Ids::new(|| {
+        zrig_host::listen::random().unwrap().0[..16]
+            .try_into()
+            .unwrap()
+    })
+}
+
+pub struct Running {
+    pub server: Server<Vec<EventBody>>,
+    pub session: SessionId,
+    pub effects: std::sync::mpsc::Receiver<Task>,
+}
+
+pub async fn start(directory: &Path) -> Running {
+    let (tell, effects) = std::sync::mpsc::channel();
+    let tell = move |effect| {
+        let _ = tell.send(effect);
+    };
+    start_with(directory, true, effects, tell).await
+}
+
+pub async fn start_with(
+    directory: &Path,
+    loopback: bool,
+    effects: std::sync::mpsc::Receiver<Task>,
+    on_effect: impl FnMut(Task) + Send + 'static,
+) -> Running {
+    let disk = FsDisk::open(directory).unwrap();
+    let mut host: Host<StandIn, _> =
+        Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+    if !host.knows(&actor("phone")) {
+        let admit = Input::Admit {
+            actor: actor("phone"),
+            label: "phone".into(),
+            can: vec![CommandKind::Submit, CommandKind::Decide],
+            key: Some(KEY),
+        };
+        host.input(1000, admit).unwrap();
+        host.commit().unwrap();
+    }
+    let session = host.session().clone();
+    let server = Server::start(host, directory, loopback, on_effect)
+        .await
+        .unwrap();
+    Running {
+        server,
+        session,
+        effects,
+    }
+}
+
+impl Running {
+    pub fn provider(&self, events: Vec<EventBody>) {
+        assert!(self.server.inputs().send(Input::Provider(events)));
+    }
+
+    pub fn phone(&self) -> Target {
+        Target::Loopback {
+            port: self.server.port().unwrap(),
+            session: self.session.clone(),
+            device: actor("phone"),
+            key: KEY,
+        }
+    }
+}
+
+/// One connection to a phone, spoken frame by frame.
+pub struct Wire {
+    stream: TcpStream,
+    decoder: Decoder,
+}
+
+impl Wire {
+    fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            decoder: Decoder::new(MAX_TO_CLIENT),
+        }
+    }
+
+    /// Connects as the phone and authenticates.
+    pub async fn phone(port: u16) -> Self {
+        let stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut wire = Self::new(stream);
+        let nonce = zrig_host::listen::random().unwrap();
+        let at = Endpoint::Loopback(port);
+        let (auth, opening) = ClientAuth::open("phone".into(), KEY, nonce, at);
+        wire.send(&[opening]).await;
+        let challenge = wire.receive().await.unwrap();
+        wire.send(&[auth.answer(&challenge).unwrap()]).await;
+        wire
+    }
+
+    /// Accepts a phone, as a host that holds its key.
+    pub async fn accept(listener: &TcpListener) -> Self {
+        let port = listener.local_addr().unwrap().port();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut wire = Self::new(stream);
+        let opening = wire.receive().await.unwrap();
+        let random = [(); 2].map(|()| zrig_host::listen::random().unwrap());
+        let at = Endpoint::Loopback(port);
+        let (auth, challenge) = HostAuth::challenge(&opening, at, random, |_| Some(KEY)).unwrap();
+        wire.send(&[challenge]).await;
+        auth.verify(&wire.receive().await.unwrap()).unwrap();
+        wire
+    }
+
+    /// Accepts anyone and proves nothing.
+    pub async fn accept_unproven(listener: &TcpListener) -> Self {
+        Self::new(listener.accept().await.unwrap().0)
+    }
+
+    /// Writes all of them at once.
+    pub async fn send(&mut self, messages: &[impl serde::Serialize]) {
+        let frames = messages.iter().flat_map(|message| {
+            encode(&serde_json::to_vec(message).unwrap(), MAX_TO_CLIENT).unwrap()
+        });
+        let bytes: Vec<u8> = frames.collect();
+        self.stream.write_all(&bytes).await.unwrap();
+    }
+
+    /// The next message, or `None` once the other side has closed.
+    pub async fn receive<T: serde::de::DeserializeOwned>(&mut self) -> Option<T> {
+        let mut buffer = [0; 4096];
+        loop {
+            if let Some(body) = self.decoder.next().unwrap() {
+                return Some(serde_json::from_slice(&body).unwrap());
+            }
+            let read = timeout(Duration::from_secs(5), self.stream.read(&mut buffer));
+            match read.await.expect("the other side is silent") {
+                Ok(read) if read > 0 => self.decoder.push(&buffer[..read]),
+                _ => return None,
+            }
+        }
+    }
+}
