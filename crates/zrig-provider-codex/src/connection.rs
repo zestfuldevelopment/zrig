@@ -87,7 +87,10 @@ pub(crate) struct CodexConnection {
     tokens: Option<u64>,
     /// The thread has had a turn, so Codex should be able to resume it.
     stored: bool,
-    items: BTreeMap<ItemId, ItemKind>,
+    /// Open items and the turn each belongs to.
+    items: BTreeMap<ItemId, (TurnId, ItemKind)>,
+    /// Ended turns, items and requests. One that is announced again stays ended.
+    over: BTreeSet<String>,
     pending: Vec<Pending>,
     /// Input that arrived before the thread was open. Not sent yet.
     held: Vec<(OpId, String)>,
@@ -241,6 +244,7 @@ impl CodexConnection {
             started: BTreeSet::new(),
             tokens: None,
             items: BTreeMap::new(),
+            over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
             closing: false,
@@ -500,8 +504,16 @@ impl CodexConnection {
             return sink.unrecognized(format!("request during shutdown: {method}"));
         }
         let item = text(params, "/itemId").map(ItemId::from);
-        let subject = match (method, item.as_ref().and_then(|item| self.items.get(item))) {
-            ("item/commandExecution/requestApproval", _) => {
+        let turn = text(params, "/turnId").map(TurnId::from);
+        // Only a request for a running item of a running turn can be answered.
+        let running = item
+            .as_ref()
+            .and_then(|item| self.items.get(item))
+            .filter(|(owner, _)| turn.as_ref() == Some(owner) && self.turns.contains(owner))
+            .filter(|_| !self.over.contains(&format!("request {rpc_id}")))
+            .map(|(_, kind)| kind);
+        let subject = match (method, running) {
+            ("item/commandExecution/requestApproval", Some(_)) => {
                 text(params, "/command").map(|command| Subject::Command {
                     command: command.to_owned(),
                     cwd: text(params, "/cwd").map(str::to_owned),
@@ -517,7 +529,8 @@ impl CodexConnection {
             }
             _ => None,
         };
-        // Refuse what cannot be shown in full. Codex treats an error as "no".
+        // Refuse what cannot be shown in full or is already over. Codex treats an
+        // error as "no".
         let (Some(subject), true) = (subject, self.is_ours(params)) else {
             sink.write(&json!({"id": rpc_id, "error": {
                 "code": -32601, "message": "not supported by this client",
@@ -552,17 +565,11 @@ impl CodexConnection {
         }
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         self.next_request += 1;
-        let turn = text(params, "/turnId").map(TurnId::from);
-        let turn_is_over = turn.as_ref().is_some_and(|turn| !self.turns.contains(turn));
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
             turn: turn.clone(),
-            state: if turn_is_over {
-                Reply::TooLate
-            } else {
-                Reply::Awaited
-            },
+            state: Reply::Awaited,
             rpc_id: rpc_id.clone(),
             decisions,
         });
@@ -672,6 +679,19 @@ impl CodexConnection {
         let item = text(params, "/itemId")
             .or_else(|| text(params, "/item/id"))
             .map(ItemId::from);
+        let ended = match (method, &turn, &item) {
+            ("turn/started" | "turn/completed", Some(turn), _) => Some(format!("turn {}", turn.0)),
+            ("item/started" | "item/completed", _, Some(item)) => Some(format!("item {}", item.0)),
+            _ => None,
+        };
+        if let Some(ended) = ended {
+            if method.ends_with("/started") && self.over.contains(&ended) {
+                return sink.unrecognized(format!("{method} after its end"));
+            }
+            if method.ends_with("/completed") {
+                self.over.insert(ended);
+            }
+        }
         match (method, turn, item) {
             ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
                 self.stored = true;
@@ -696,7 +716,8 @@ impl CodexConnection {
                 if self.turns.contains(&turn) && !self.items.contains_key(&item) =>
             {
                 let kind = item_kind(&params["item"]);
-                self.items.insert(item.clone(), kind.clone());
+                self.items
+                    .insert(item.clone(), (turn.clone(), kind.clone()));
                 sink.emit(Body::ItemStarted { turn, item, kind });
             }
             // May arrive after the turn has ended.
@@ -733,6 +754,9 @@ impl CodexConnection {
             }
             ("serverRequest/resolved", ..) => {
                 let rpc_id = params.get("requestId");
+                if let Some(id) = rpc_id {
+                    self.over.insert(format!("request {id}"));
+                }
                 // Refused requests were never opened, so they resolve quietly.
                 if let Some(at) = self.pending.iter().position(|p| Some(&p.rpc_id) == rpc_id) {
                     let closed = self.pending.remove(at);
@@ -819,10 +843,10 @@ impl CodexConnection {
     /// longer matches, so it is declined.
     fn patch_updated(&mut self, sink: &mut Sink, item: ItemId, params: &Value) {
         let kind = file_change(&params["changes"]);
-        if self.items.get(&item) == Some(&kind) {
-            return;
+        match self.items.get_mut(&item) {
+            Some((_, shown)) if *shown != kind => *shown = kind,
+            _ => return,
         }
-        self.items.insert(item.clone(), kind);
         for pending in &mut self.pending {
             let shown = !matches!(pending.state, Reply::Sent { .. });
             if shown && !self.closing && pending.item.as_ref() == Some(&item) {

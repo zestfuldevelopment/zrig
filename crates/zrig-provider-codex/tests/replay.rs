@@ -289,10 +289,14 @@ fn running_as(
     connection.start(&mut Vec::new());
     let turn = json!({"method": "turn/started",
         "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+    let command = json!({"method": "item/started", "params": {"threadId": "thread-1",
+        "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+            "command": "make"}}});
     let messages = [
         json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
         opened(policy, sandbox),
         turn,
+        command,
     ];
     feed(&mut *connection, &messages);
     connection
@@ -313,7 +317,7 @@ fn access(connection: &mut dyn Connection, extra: Value) -> Option<bool> {
 }
 
 fn approval(rpc_id: Value, extra: Value) -> Value {
-    let mut params = json!({"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1",
+    let mut params = json!({"threadId": "thread-1", "turnId": "turn-1", "itemId": "command-1",
         "command": "make", "cwd": "/work"});
     params
         .as_object_mut()
@@ -387,9 +391,7 @@ fn interleaved_requests_keep_their_own_answers() {
 #[test]
 fn an_unexpected_exit_closes_everything_and_names_the_cut_line() {
     let mut connection = running(1, TESTED_VERSION);
-    let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
-        "turnId": "turn-1", "item": {"id": "item-1", "type": "commandExecution", "command": "make"}}});
-    feed(&mut *connection, &[item, approval(json!(0), json!({}))]);
+    feed(&mut *connection, &[approval(json!(0), json!({}))]);
     operate(&mut *connection, "answer", choose("1-1", "c0"));
     operate(
         &mut *connection,
@@ -968,10 +970,8 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
 
 #[test]
 fn rig_cmd_002_an_answer_after_the_item_or_turn_ended_is_not_sent() {
-    let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
-        "turnId": "turn-1", "item": {"id": "item-1", "type": "commandExecution", "command": "make"}}});
     let declined = json!({"method": "item/completed", "params": {"threadId": "thread-1",
-        "turnId": "turn-1", "item": {"id": "item-1", "type": "commandExecution",
+        "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
             "status": "declined"}}});
     let ended = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
         "turn": {"id": "turn-1", "status": "interrupted"}}});
@@ -985,7 +985,7 @@ fn rig_cmd_002_an_answer_after_the_item_or_turn_ended_is_not_sent() {
     for end in [&declined, &ended] {
         // The answer comes before the request is resolved.
         let mut connection = running(1, TESTED_VERSION);
-        let shown = [item.clone(), approval(json!(0), json!({})), end.clone()];
+        let shown = [approval(json!(0), json!({})), end.clone()];
         feed(&mut *connection, &shown);
         let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
         assert!(
@@ -1249,4 +1249,82 @@ fn rig_auth_003_changed_settings_close_a_session_that_asks_first() {
         assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
         assert_eq!(feed(&mut *connection, &[change]), (vec![], vec![]));
     }
+}
+
+fn orders(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.is_empty() {
+        return vec![vec![]];
+    }
+    let mut all = Vec::new();
+    for (at, first) in items.iter().enumerate() {
+        let rest = [&items[..at], &items[at + 1..]].concat();
+        for mut order in orders(&rest) {
+            order.insert(0, *first);
+            all.push(order);
+        }
+    }
+    all
+}
+
+#[test]
+fn rig_cmd_002_only_a_running_request_takes_an_answer_in_any_order() {
+    const TURN: usize = 0;
+    const ITEM: usize = 1;
+    const ASK: usize = 2;
+    let message = |method: &str, body: Value| {
+        let mut params = json!({"threadId": "thread-1"});
+        let fields = params.as_object_mut().expect("object");
+        fields.extend(body.as_object().expect("object").clone());
+        json!({"method": method, "params": params})
+    };
+    let item = json!({"id": "command-1", "type": "commandExecution", "command": "make",
+        "status": "declined"});
+    let messages = [
+        message("turn/started", json!({"turn": {"id": "turn-1"}})),
+        message("item/started", json!({"turnId": "turn-1", "item": item})),
+        approval(json!(0), json!({})),
+        message("item/completed", json!({"turnId": "turn-1", "item": item})),
+        message(
+            "turn/completed",
+            json!({"turn": {"id": "turn-1", "status": "interrupted"}}),
+        ),
+        message("serverRequest/resolved", json!({"requestId": 0})),
+    ];
+    let mut accepted = 0;
+    for order in orders(&[0, 1, 2, 3, 4, 5]) {
+        for cut in 0..=order.len() {
+            let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            feed(
+                &mut *connection,
+                &[agent, opened("untrusted", "workspaceWrite")],
+            );
+            let (before, after) = order.split_at(cut);
+            let pick = |part: &[usize]| -> Vec<Value> {
+                part.iter().map(|at| messages[*at].clone()).collect()
+            };
+            let (mut events, mut written) = feed(&mut *connection, &pick(before));
+            let (_, answer) = operate(&mut *connection, "answer", choose("1-1", "c0"));
+            // Nothing has ended, and the turn, item and request came in order.
+            let running = before == [TURN, ITEM, ASK];
+            let accept = json!({"id": 0, "result": {"decision": "accept"}});
+            assert_eq!(answer.contains(&accept), running, "{order:?} cut at {cut}");
+            accepted += usize::from(running);
+
+            written.extend(answer);
+            let (more, late) = feed(&mut *connection, &pick(after));
+            events.extend(more);
+            written.extend(late);
+            let mut out = Vec::new();
+            connection.receive(Input::Exited(Exit { code: Some(0) }), &mut out);
+            events.extend(split(out).0);
+            let count = |wanted: fn(&Body) -> bool| events.iter().filter(|e| wanted(e)).count();
+            let shown = count(|event| matches!(event, Body::RequestOpened(_)));
+            let closed = count(|event| matches!(event, Body::RequestClosed { .. }));
+            assert_eq!(shown, closed, "{order:?} cut at {cut}: {events:?}");
+            assert!(written.len() <= 1, "{order:?} cut at {cut}: {written:?}");
+        }
+    }
+    assert_eq!(accepted, 6, "one for each order of what comes after");
 }
