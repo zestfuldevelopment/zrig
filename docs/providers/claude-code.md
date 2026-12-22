@@ -6,34 +6,37 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 
 ## Summary
 
-- A Rust host can receive and answer permission requests through a documented CLI flag, [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference). No TypeScript SDK or extra runtime is needed for the adapter.
+- A Rust host can receive and answer permission requests through a documented CLI flag, [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference). No TypeScript SDK or extra runtime is needed.
 - The flag and the reply format are documented. The arguments the tool receives are not.
-- The documented way to interrupt a turn, SIGINT, ends the process afterwards. Keeping the process alive needs a control message whose format the vendor does not specify.
-- Closing the CLI's input does **not** cancel a pending permission request. The host must deny or interrupt first.
+- Keeping the process alive through an interrupt needs a control message whose format the vendor does not specify. The documented SIGINT ends the process.
+- Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
+- Commands the model runs **can read the callback token**. They cannot answer a request, but could cancel a real one.
 - Whether zrig may launch a user's signed-in `claude` is [not settled by the published terms](#terms). That is a product decision.
 
 ## Transport
 
-The adapter in [`crates/zrig-provider-claude`](../../crates/zrig-provider-claude) launches the installed binary, unmodified:
+[`crates/zrig-provider-claude`](../../crates/zrig-provider-claude) implements the [provider interface](../../crates/zrig-provider/README.md) without doing I/O. The host launches the installed binary, unmodified:
 
 ```text
 claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --replay-user-messages --permission-mode manual
-  --permission-prompt-tool mcp__zrig__approve --mcp-config <private file>
-  --setting-sources user --strict-mcp-config [--model <m>] [--resume <id>]
+  --setting-sources user --strict-mcp-config [--model=<m>] [--resume=<id>]
+  --permission-prompt-tool mcp__zrig__approve --mcp-config <inline JSON>
 ```
 
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
-- **Output** is one JSON object per line. The adapter splits on newlines across reads and keeps unrecognised events with their payload.
-- **Permission server.** A loopback HTTP [MCP](https://code.claude.com/docs/en/mcp) server inside the host, with a random bearer token in a file only the user can read.
-- **Environment.** The child gets an explicit list of variables. Variables describing an enclosing agent session are dropped.
-- **Settings.** `user` by default. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. In the default, the user's own MCP servers are not loaded either.
+- **Output** is one JSON object per line. Events the adapter does not know are reported by name, without their content.
+- **Permission calls** go to the host's loopback endpoint, which speaks HTTP [MCP](https://code.claude.com/docs/en/mcp). The arguments name `${ZRIG_CALLBACK_TOKEN}`, which Claude Code expands, so the token is not visible in `ps`.
+- **The host must** send `202 Accepted` with no body for an empty reply, `200` for any other, refuse when there is none, and answer anything but `POST` with `405`.
+- **Environment.** Only the variables the adapter names. Those describing an enclosing agent session are left out.
+- **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
+- **Permission mode.** `AskFirst` passes `manual`; the adapter closes the run if the CLI reports another mode. The user's own allow rules still apply.
 - The adapter never passes `--bare` or a mode that skips prompts.
 
 Behaviour an adapter has to expect:
 
-- Nothing is printed until the first input. `system/init` then repeats at the start of **every** turn.
-- One model message arrives as several `assistant` events with the same `message.id`, one per content block, each before its `content_block_stop`.
+- Nothing is printed until the first input, but control requests are answered. `system/init` then repeats at the start of **every** turn.
+- One model message arrives as several `assistant` events with the same `message.id`, one per content block.
 - A non-zero exit can follow an interrupted turn. It is not by itself a crash.
 
 ## Capability record
@@ -42,24 +45,22 @@ Behaviour an adapter has to expect:
 
 | Operation | Support | Basis | Notes |
 | --- | --- | --- | --- |
-| Streaming with partial messages | Supported | Documented | Text and tool-input deltas |
-| Several turns in one process | Supported | Documented | Context carried over |
+| Streamed text | Supported | Documented | Partial message events |
+| Streamed tool output | Unsupported | Observed | A result arrives once, when the tool ends |
+| Interrupt | Supported | **Observed, undocumented** | `control_request` `interrupt`; the process stays |
+| Interrupt stops a running command | Supported | **Observed, undocumented** | One foreground command. Its result claims the call was rejected, so the adapter reports the outcome as unresolved. Background commands were not probed |
 | Sign-in state | Supported | Documented | `claude auth status --json`, exit 1 when signed out. Also prints email and organisation; the adapter keeps neither |
-| Approve or deny a tool call | Supported | Documented | Only calls that would have prompted reach the host |
-| Permission request fields `tool_name`, `input`, `tool_use_id` | Supported | **Observed** | Not specified by the vendor |
-| Answer a question from the model | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. The answer format is documented for the SDK callback, not for this tool |
-| Interrupt, process then exits | Supported | Documented | SIGINT. Unix only |
-| Interrupt, process stays | Supported | **Observed, undocumented** | `control_request` with subtype `interrupt` |
-| Interrupt acknowledgement | Supported | **Observed, undocumented** | `control_response`; only for the control message |
-| Resume by session ID | Supported | Documented | Same ID, context kept. Flags must be passed again |
-| Pending request asked again after resume | Unsupported | Observed | Not re-asked after SIGINT, SIGTERM or a control interrupt |
-| Permission request from a subagent | Unknown | | Not probed |
+| Command approval | Supported | Documented | Only calls that would have prompted reach the host. The arguments `tool_name`, `input` and `tool_use_id` are observed, not specified. **The token can be read by commands the model runs** |
+| File change approval | Supported | Documented | Arrives as a tool with its raw input, not as a diff. `Write` probed |
+| Questions | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. That format is documented for the SDK callback, not for this tool |
+| Resume by session ID | Supported | Documented | Same ID, context kept |
+| Pending request asked again after resume | Unsupported | Observed | |
+| Input added during a turn | Supported | **Observed** | Joins the turn at the next tool result |
+| Usage | Supported | Documented | On the `result` event. The adapter counts cached input inside input tokens |
+| Permission request from a subagent | Supported | **Observed** | Its tool call appears in the stream |
 | Several requests pending at once | Unknown | | Two calls in one response were asked one at a time. Do not assume that holds |
-| File-edit approvals | Unknown | | Only Bash and `AskUserQuestion` were probed |
-| Input added during a running turn | Unknown | Documented for the SDK | `priority` on the message; not probed |
-| Usage and estimated cost | Supported | Documented | On the `result` event. Cost is a client-side estimate |
-| Windows, macOS, Linux x86-64 | Unknown | | Not probed. No documented interrupt signal on Windows |
-| Signed in with an API key or cloud provider | Unknown | Documented | Not probed: no key was used |
+| Windows, macOS, Linux x86-64 | Unknown | | Not probed |
+| Signed in with an API key or cloud provider | Unknown | | Not probed: no key was used |
 
 ## Probes
 
@@ -69,42 +70,62 @@ Each needs a signed-in `claude` and no API key:
 cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 ```
 
-Each runs in an empty temporary directory on the `haiku` model. Apart from `workspace-hooks`, no settings files are loaded. Results below are from claude 2.1.356, Linux aarch64, 2026-12-22.
+Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
-| `sign-in` | Existing sign-in: `logged_in: true`, `claude.ai`. Empty `CLAUDE_CONFIG_DIR`: `false`, `none`. The real configuration was not touched |
-| `streaming` | Text deltas, two turns, the second recalled a word from the first |
-| `approval` | Allowed `touch` ran; denied one did not and appears in `permission_denials`. A second answer to either request is refused by the adapter |
-| `parallel-approvals` | Two requests, never more than one pending |
-| `question` | Chosen option reached the model |
-| `interrupt-signal` | Turn ended `aborted_streaming`, then the process exited 0 |
-| `interrupt-control` | Acknowledged, turn ended `aborted_streaming`, the same process ran another turn |
-| `pending-interrupt` | Late allow refused, tool did not run, turn Interrupted, process later exited 1 |
-| `pending-close` | `close` denied the request; tool did not run |
-| `pending-stdin-eof` | Process still waiting 8 s after input closed; a late allow **ran the tool** |
-| `pending-terminate` | SIGTERM, exit 143. The CLI recorded that the tool "may have run" (it had not). Not re-asked on resume |
+| `sign-in` | Existing sign-in: signed in. Empty `CLAUDE_CONFIG_DIR`: signed out, exit 1. The real configuration was not touched |
+| `signed-out` | The turn failed with "Not logged in" |
+| `stream` | Text streamed, two turns, the second recalled a word from the first |
+| `approve`, `deny` | An allowed `touch` ran, a denied one did not. A second answer is refused |
+| `parallel` | Two requests, never more than one pending |
+| `question` | The chosen option reached the model |
+| `file-write` | `Write` asked with its path and content; the file was created after approval |
+| `subagent` | A subagent's call asked and matched its tool call in the stream |
+| `sandbox-setting` | No sandbox: expansion reported as no. Turned on in project settings during the run: unknown |
+| `interrupt` | Turn interrupted, the same process ran another turn |
+| `interrupt-pending` | A late answer was refused, the tool did not run, the process later exited 1 |
+| `interrupt-tool` | `sleep 10; touch` interrupted: the file never appeared |
+| `input-during-turn` | One turn answered both inputs |
+| `shutdown-pending` | The request was refused before input closed. The tool did not run |
+| `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
+| `exit-pending` | SIGTERM, exit 143. Resumable, not asked again, no file |
 | `resume` | Same session ID, word recalled |
-| `long-approval` | Allow sent after 330 s was accepted and the tool ran |
-| `default-mcp-timeout` | Without a per-server `timeout` the call failed with "The operation timed out" after about 62 s |
+| `token-visibility` | A command run by the model saw the token variable |
+| `signal-interrupt` | SIGINT ended the turn, then the process exited 0 |
+| `long-approval` | LONG_APPROVAL |
+| `default-mcp-timeout` | DEFAULT_TIMEOUT |
 | `hook-permission-request` | HTTP hook allowed the call. Its input has no `tool_use_id` |
 | `hook-defer` | Turn ended `tool_deferred`; after `--resume` with streaming input the call ran only once input was closed |
 | `control-protocol` | `can_use_tool` request answered over stdin |
 | `workspace-hooks` | `claude -p` ran a never-trusted directory's `SessionStart` hook with the `project` source. It did not run with `user`, with none, or through the adapter's defaults |
 
-SIGINT while a request was pending was also observed by hand: the CLI cancelled the request, a late allow did nothing, and the turn ended `aborted_tools`.
+SIGINT while a request was pending was also observed by hand: the CLI cancelled the request and a late allow did nothing.
 
-Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are reduced by hand to synthetic values and replay without an account: `cargo test -p zrig-provider-claude`.
+Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. A path split across text deltas and one random agent ID were replaced by hand, as was reasoning text.
 
 ## Approvals
 
-The CLI calls the MCP tool and waits. The reply is one text block holding `{"behavior":"allow"}` or `{"behavior":"deny","message":"..."}`, with no `structuredContent` ([documented](https://code.claude.com/docs/en/errors)).
+The CLI calls the MCP tool and waits. The reply is one text block holding `{"behavior":"allow","updatedInput":...}` or `{"behavior":"deny","message":"..."}`, with no `structuredContent` ([documented](https://code.claude.com/docs/en/errors)). Only "allow once" and "deny" are offered. Nothing saves a rule or changes the permission mode.
 
-**Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to its approval expiry (24 hours by default) plus a minute. Expiry denies.
+**Matching requests to calls.** Because commands the model runs can reach the endpoint, the adapter shows a request only when its ID, tool name and input match a tool call already in the stream, and only once per call. In every recorded trace the call came first. A request with no matching call is refused when the turn ends. What this cannot stop: a forged cancellation closes a real request, and an exact copy of a real call can take its place, in which case the real one is refused. Both end in "not allowed".
 
-**How a request can end.** Answered, cancelled by the CLI (`notifications/cancelled`, observed), interrupted, expired, or session ended. All but an explicit allow deny, and the first one wins.
+**Sandbox.** Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off by default and any settings layer can turn it on. The adapter asks the running CLI with the `get_settings` control request, which is **undocumented** for this transport, when the session opens and again for each permission call, because a change to a settings file was picked up within 0.2 s.
 
-**What the host does not see.** Calls allowed by the user's own rules or needing no approval run without asking. `permission_denials` also lists calls cancelled by an interrupt, so it does not prove a user refused.
+| Reading | Expansion reported | Shown |
+| --- | --- | --- |
+| Off, on the probed version and host | No | "Runs without a sandbox", on the run and on each approval |
+| On, and the call sets `dangerouslyDisableSandbox` | Yes | |
+| On, otherwise | Unknown | |
+| No usable reply, or another version or host | Unknown | |
+
+The interface has no field for "this run has no sandbox", so the adapter says it in a notice and in the request's reason. Not observed: a sandbox actually running (this host lacks `socat`), so the "Yes" row is tested by hand-built input only; and managed settings, which the vendor ranks above all others.
+
+**Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to 24 hours. It has no clock: a host that expires a request withdraws it.
+
+**How a request can end.** Answered, withdrawn by the host, cancelled by the CLI (`notifications/cancelled`, observed), refused at shutdown, or the run ended. Only an explicit allow lets the call run. After an interrupt the adapter refuses answers and lets the CLI withdraw its own request.
+
+**What the host does not see.** Calls allowed by the user's own rules or needing no approval run without asking.
 
 **Alternatives considered:**
 
@@ -113,14 +134,13 @@ The CLI calls the MCP tool and waits. The reply is one text block holding `{"beh
 | [`PermissionRequest` hook](https://code.claude.com/docs/en/hooks) | Documented and works over HTTP, but carries no `tool_use_id` to tie a decision to a call |
 | `PreToolUse` hook returning `defer` | Documented and survives a host restart, but needs a process per answer. Worth revisiting for recovery (ZH-M5) |
 | `PreToolUse` hook as a gate | A timed-out or failing hook does **not** block the call unless configured to |
-| Control protocol (`--permission-prompt-tool stdio`) | Carries more detail and fits a stdin/stdout interface, but its format is unspecified |
+| Control protocol (`--permission-prompt-tool stdio`) | Carries more detail and needs no endpoint, so no token for commands to read, but its format is unspecified |
 
 ## Unsupported, undocumented, unknown
 
-- **Unsupported:** re-asking a pending request after the process ends.
-- **Undocumented and used:** the permission tool's arguments; `AskUserQuestion` answers through that tool; `notifications/cancelled` on interrupt.
-- **Undocumented and opt-in:** `Interrupt::ControlMessage` and its acknowledgement. The default documented path is `Interrupt::Signal`.
-- **Unknown:** see the Unknown rows above. Also whether an interrupt stops a command already running and its descendants; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit.
+- **Unsupported:** re-asking a pending request after the process ends; streamed tool output.
+- **Undocumented and used:** the permission tool's arguments; `AskUserQuestion` answers through that tool; `notifications/cancelled`; the `interrupt` and `get_settings` control requests.
+- **Unknown:** see the Unknown rows above. Also background commands and descendants after an interrupt; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit.
 
 The vendor says `--bare`, which cannot use a claude.ai sign-in, [will become the default for `-p`](https://code.claude.com/docs/en/headless) in a future release. A new version could change sign-in behaviour; probe before trusting it.
 
@@ -160,7 +180,7 @@ The second is from its 2026-06-15 update, which paused an announced change.
 
 ## Limits of this prototype
 
-- Not yet behind the `zrig-provider` interface (ZRIG-14). Its draft carries stdin and stdout only, and the permission server needs a second channel.
-- `Drop` and `close` kill only the direct child. Managing descendants belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Sessions have been run live on Linux aarch64 only. CI runs the offline tests on the other hosts, which is not evidence of provider support there.
+- The probe is the only host that has driven the adapter. No session host has.
+- Ending a run's descendant processes belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Decisions are not durable. The session protocol owns that.

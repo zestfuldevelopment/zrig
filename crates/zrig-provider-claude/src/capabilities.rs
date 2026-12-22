@@ -2,7 +2,7 @@ use zrig_provider::Capability as C;
 use zrig_provider::Evidence::Observed;
 use zrig_provider::Stability::{Documented, NotApplicable, Undocumented};
 use zrig_provider::Support::{Supported, Unsupported};
-use zrig_provider::{CapabilityRecord, Entry};
+use zrig_provider::{CapabilityRecord, Entry, Probed};
 
 /// The only Claude Code version and host these entries describe.
 pub const TESTED_VERSION: &str = "2.1.356";
@@ -50,7 +50,8 @@ pub(crate) fn record() -> CapabilityRecord {
             Supported,
             Documented,
             Observed,
-            "--permission-prompt-tool; the arguments it receives are not specified",
+            "--permission-prompt-tool, arguments unspecified; commands the model runs can read \
+             the callback token, so they could cancel a request but not answer one",
         ),
         (
             C::FileChangeApproval,
@@ -95,6 +96,10 @@ pub(crate) fn record() -> CapabilityRecord {
         transport: "stdio stream-json with an MCP callback".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
+        probed: vec![Probed {
+            provider_version: TESTED_VERSION.into(),
+            host: TESTED_HOST.into(),
+        }],
         entries: entries
             .into_iter()
             .map(|(capability, support, stability, evidence, note)| {
