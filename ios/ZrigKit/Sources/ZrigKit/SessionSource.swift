@@ -4,7 +4,7 @@ public enum SessionIntent: Equatable, Sendable {
     case submit(text: String)
     case interrupt(TurnID)
     /// Carries the digest of the request as it was shown.
-    case decide(RequestID, revision: UInt64, digest: String, answer: Answer)
+    case decide(RequestID, revision: UInt64, digest: WireString, answer: Answer)
 }
 
 /// The views' only way to a session.

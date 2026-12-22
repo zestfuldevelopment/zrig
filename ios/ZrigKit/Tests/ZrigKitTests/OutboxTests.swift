@@ -5,7 +5,7 @@ import ZrigKit
 private func command(_ id: String, incarnation: String = "inc_1") -> Command {
     Command(
         session: SessionID("ses_1")!, incarnation: IncarnationID(incarnation)!, id: CommandID(id)!,
-        body: .submit(Submit(text: id)))
+        body: .submit(Submit(text: WireString(id))))
 }
 
 private func attached(_ next: String, incarnation: String = "inc_1") throws -> Attached {

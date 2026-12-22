@@ -51,7 +51,7 @@ enum EventBody {
     }
 }
 
-struct SessionCreated: Decodable { var title: String? }
+struct SessionCreated: Decodable { var title: WireString? }
 
 /// Has no members, but the body must still be an object.
 struct SessionRestarted: Decodable {
@@ -67,7 +67,7 @@ struct CommandRecorded: Decodable {
 
 struct ActorAdmitted: Decodable {
     var actor: ActorID
-    var label: String
+    var label: WireString
     var can: [CommandKind]
 }
 
@@ -75,7 +75,7 @@ struct ActorRevoked: Decodable { var actor: ActorID }
 
 struct RunStarting: Decodable {
     var run: UInt64
-    var label: String
+    var label: WireString
 }
 
 struct RunReady: Decodable {
@@ -97,14 +97,14 @@ struct TurnStarted: Decodable {
 struct TurnEnded: Decodable {
     var turn: TurnID
     var outcome: TurnOutcome
-    var detail: String?
+    var detail: WireString?
 }
 
 struct ItemAdded: Decodable {
     var item: ItemID
     var turn: TurnID?
     var kind: ItemKind
-    var text: String
+    var text: WireString
     var operation: ToolOperation?
     var outcome: ItemOutcome?
     var by: ActorID?
@@ -113,13 +113,13 @@ struct ItemAdded: Decodable {
 
 struct ItemDelta: Decodable {
     var item: ItemID
-    var text: String
+    var text: WireString
 }
 
 struct ItemEnded: Decodable {
     var item: ItemID
     var outcome: ItemOutcome
-    var text: String?
+    var text: WireString?
     var exit_code: Int64?
 }
 
@@ -129,7 +129,7 @@ struct RequestOpened: Decodable {
     var turn: TurnID?
     var item: ItemID?
     var ask: Ask
-    var digest: String
+    var digest: WireString
 }
 
 struct RequestDecided: Decodable {
@@ -185,6 +185,6 @@ struct DispatchUpdated: Decodable {
     var dispatch: DispatchID
     var target: Target
     var status: DispatchStatus
-    var detail: String?
+    var detail: WireString?
     var turn: TurnID?
 }

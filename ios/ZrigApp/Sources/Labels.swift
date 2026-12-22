@@ -18,7 +18,7 @@ extension Checkpoint {
     }
 
     func actorName(_ id: ActorID) -> String {
-        state.actors.first { $0.id == id }?.label ?? id.text
+        state.actors.first { $0.id == id }?.label.text ?? id.text
     }
 
     /// Why the composer is off, when the host would say.

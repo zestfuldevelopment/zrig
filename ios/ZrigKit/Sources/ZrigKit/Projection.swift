@@ -12,14 +12,14 @@ extension SessionState {
     private mutating func recordUnsupported(_ event: Event) {
         let sequence = event.cursor.sequence
         if let index = unsupported.firstIndex(where: {
-            $0.kind.utf8.elementsEqual(event.kind.utf8) && $0.skippable == event.skippable
+            $0.kind == WireString(event.kind) && $0.skippable == event.skippable
         }) {
             unsupported[index].count += 1
             unsupported[index].last = sequence
         } else {
             unsupported.append(
                 Unsupported(
-                    kind: event.kind, skippable: event.skippable, count: 1, first: sequence,
+                    kind: WireString(event.kind), skippable: event.skippable, count: 1, first: sequence,
                     last: sequence))
         }
     }
@@ -73,7 +73,7 @@ extension SessionState {
                     operation: e.operation, outcome: e.outcome, by: e.by, command: e.command))
         case .itemDelta(let e):
             guard let index = openItem(e.item) else { return false }
-            items[index].text += e.text
+            items[index].text.append(e.text)
         case .itemEnded(let e):
             guard let index = openItem(e.item) else { return false }
             items[index].outcome = e.outcome
@@ -262,7 +262,7 @@ extension SessionState {
         let answerable =
             switch request.ask {
             case .approval(let approval):
-                approval.options.contains { $0.isOffered(expandsAccess: approval.expandsAccess) }
+                approval.options.contains(where: approval.offers)
             case .question(let questions):
                 !questions.isEmpty && questions.allSatisfy { !$0.secret }
             }

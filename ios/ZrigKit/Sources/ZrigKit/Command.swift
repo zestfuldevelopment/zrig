@@ -61,18 +61,18 @@ public enum CommandBody: Hashable, Sendable {
 }
 
 public struct Submit: Hashable, Sendable, Codable {
-    public var text: String
-    public init(text: String) { self.text = text }
+    public var text: WireString
+    public init(text: WireString) { self.text = text }
 }
 
 public struct Decide: Hashable, Sendable, Codable {
     public var request: RequestID
     public var revision: UInt64
     /// The digest of the request as it was shown.
-    public var digest: String
+    public var digest: WireString
     public var answer: Answer
 
-    public init(request: RequestID, revision: UInt64, digest: String, answer: Answer) {
+    public init(request: RequestID, revision: UInt64, digest: WireString, answer: Answer) {
         self.request = request
         self.revision = revision
         self.digest = digest
