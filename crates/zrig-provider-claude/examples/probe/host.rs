@@ -43,8 +43,6 @@ pub struct Options {
     pub resume: Option<ProviderSessionId>,
     /// Loads no settings files, so a probe does not depend on the user's.
     pub isolated: bool,
-    /// Leaves the settings unread, as the adapter does unless asked.
-    pub default_settings: bool,
     /// Saves the session, for a probe that resumes it.
     pub persists: bool,
     /// Changes the launch, to probe behavior the adapter guards against.
@@ -56,7 +54,6 @@ impl Default for Options {
         Self {
             resume: None,
             isolated: true,
-            default_settings: false,
             persists: false,
             edit: |_| {},
         }
@@ -98,7 +95,6 @@ impl Host {
         };
         let provider = ClaudeCode {
             model: Some(MODEL.into()),
-            reads_settings: !options.default_settings,
             ..ClaudeCode::default()
         };
         let (send, input) = channel();

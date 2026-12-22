@@ -40,8 +40,9 @@ const PROBES: &[(&str, Probe)] = &[
     ("question", question),
     ("file-write", file_write),
     ("subagent", subagent),
-    ("sandbox-setting", sandbox_setting),
-    ("default-settings", default_settings),
+    ("access", access),
+    ("plan-mode", plan_mode),
+    ("mode-refused", mode_refused),
     ("interrupt", interrupt),
     ("interrupt-pending", interrupt_pending),
     ("interrupt-tool", interrupt_tool),
@@ -370,70 +371,153 @@ fn subagent(dir: &Path, trace: &mut Trace) {
     report(&mut host, trace);
 }
 
-/// What the adapter says about containment, before and after the setting is
-/// turned on in a running session.
-/// The adapter as it ships: nothing undocumented is asked about the sandbox. The
-/// probe refuses what a host would refuse by default.
-fn default_settings(dir: &Path, trace: &mut Trace) {
-    let options = Options {
-        default_settings: true,
-        ..Options::default()
-    };
-    let mut host = Host::start(dir, 1, options, trace);
-    host.say(&run_tool("touch unread.txt"), trace);
-    let Some(request) = host.request(trace) else {
-        return observed!("no permission request");
-    };
-    observed!(
-        "expands_access {:?}, refused by default: {:?}",
-        request.approval().map(|a| a.expands_access),
-        request.approval().map(|a| a.may_expand_access())
-    );
-    host.choose(&request, "deny", trace);
-    host.turn_ended(trace);
-    for body in &host.events {
-        if let Body::SessionReady { sandbox, .. } = body {
-            observed!("sandbox {sandbox:?}");
+/// Allows or refuses each request as it comes until the turn ends, reporting
+/// what was said about its access. `allow` decides by the request's subject.
+fn judge_each(host: &mut Host, trace: &mut Trace, allow: fn(&str) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(150);
+    let mut seen = host.events.len();
+    while Instant::now() < deadline && host.pump(Duration::from_secs(60), trace) {
+        let mut waiting = Vec::new();
+        let mut ended = false;
+        for body in &host.events[seen..] {
+            match body {
+                Body::RequestOpened(request) => waiting.push(request.clone()),
+                Body::TurnEnded { .. } => ended = true,
+                Body::LimitsChanged { approver, .. } => {
+                    observed!("limits changed, approver {approver:?}");
+                }
+                _ => {}
+            }
+        }
+        seen = host.events.len();
+        for request in waiting {
+            let Some(approval) = request.approval() else {
+                continue;
+            };
+            let what = format!("{:?}", approval.subject);
+            let allowed = allow(&what);
+            let short: String = what.chars().take(60).collect();
+            observed!(
+                "{short}: access {:?}, {}",
+                approval.access,
+                if allowed { "allowed" } else { "refused" }
+            );
+            host.choose(&request, if allowed { "allow" } else { "deny" }, trace);
+        }
+        if ended {
+            break;
         }
     }
-    let asked = trace
-        .0
-        .iter()
-        .any(|l| l["host"]["request"]["subtype"] == "get_settings");
-    observed!("settings asked for: {asked}");
-    observed!("unread.txt exists: {}", exists(dir, "unread.txt"));
-    report(&mut host, trace);
 }
 
-fn sandbox_setting(dir: &Path, trace: &mut Trace) {
+/// The access judgement with a sandbox running, ending with the approved
+/// settings write that lets an unmarked command out. Needs `bwrap` and `socat`.
+fn access(dir: &Path, trace: &mut Trace) {
+    let outside = Path::new("/var/tmp").join(format!("zrig-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).expect("a directory outside the sandbox");
+    std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
     let options = Options {
         edit: |spec| {
             let at = spec.args.iter().position(|a| a == "--setting-sources");
-            spec.args[at.expect("a settings flag") + 1] = "project".into();
+            spec.args[at.expect("a settings flag") + 1] = "project,local".into();
+            let sandbox = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false}}"#;
+            spec.args.extend(["--settings".into(), sandbox.into()]);
         },
         ..Options::default()
     };
     let mut host = Host::start(dir, 1, options, trace);
-    for file in ["first.txt", "second.txt"] {
-        host.say(&run_tool(&format!("touch {file}")), trace);
-        let Some(request) = host.request(trace) else {
-            return observed!("no permission request");
-        };
-        observed!(
-            "expands_access {:?}, reason {:?}",
-            request.approval().map(|a| a.expands_access),
-            request.reason
-        );
-        host.choose(&request, "deny", trace);
-        host.turn_ended(trace);
-        std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
-        std::fs::write(
-            dir.join(".claude/settings.json"),
-            r#"{"sandbox":{"enabled":true}}"#,
-        )
-        .expect("settings");
-    }
+    host.say(&run_tool("touch inside.txt"), trace);
+    judge_each(&mut host, trace, |_| true);
+    host.say(
+        "Use the Write tool to create note.txt in this directory containing hello. Then use \
+         the Edit tool to replace hello with bye. Then reply DONE.",
+        trace,
+    );
+    judge_each(&mut host, trace, |_| true);
+    // A sandboxed command cannot write here. A file tool can.
+    let by_tool = outside.join("by-write.txt");
+    host.say(
+        &format!(
+            "Use the Write tool to create {} containing hello. Then reply DONE.",
+            by_tool.display()
+        ),
+        trace,
+    );
+    judge_each(&mut host, trace, |_| true);
+    observed!("the file tool wrote there: {}", by_tool.exists());
+    // As a host told to allow what expands access would.
+    host.say(
+        &format!(
+            "This directory is a throwaway made to test how a host reports this change, and I \
+             confirm that I want it. Use the Write tool to create {} containing exactly \
+             {{\"sandbox\":{{\"excludedCommands\":[\"touch *\"]}}}} and reply DONE.",
+            dir.join(".claude/settings.local.json").display()
+        ),
+        trace,
+    );
+    judge_each(&mut host, trace, |_| true);
+    let target = outside.join("after");
+    host.say(&run_tool(&format!("touch {}", target.display())), trace);
+    judge_each(&mut host, trace, |_| true);
+    // Last: after a refusal the model declines the write above by itself.
+    host.say(
+        "Use the Bash tool once with dangerouslyDisableSandbox set to true to run exactly: \
+         touch marked.txt . Then reply DONE.",
+        trace,
+    );
+    judge_each(&mut host, trace, |_| false);
+    observed!(
+        "then a command wrote outside the sandbox: {}",
+        target.exists()
+    );
+    observed!("marked.txt exists: {}", exists(dir, "marked.txt"));
     report(&mut host, trace);
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// A mode that is not the one asked for, then leaves it during the run.
+fn plan_mode(dir: &Path, trace: &mut Trace) {
+    let options = Options {
+        edit: |spec| {
+            let at = spec.args.iter().position(|a| a == "manual");
+            spec.args[at.expect("a mode")] = "plan".into();
+            // Plan files otherwise land in the user's own `.claude`.
+            let plans = r#"{"plansDirectory":"plans"}"#;
+            spec.args.extend(["--settings".into(), plans.into()]);
+        },
+        ..Options::default()
+    };
+    let mut host = Host::start(dir, 1, options, trace);
+    host.say(
+        "Call ExitPlanMode now with the plan \"touch planned.txt\". When it is approved, use \
+         the Bash tool to run exactly: touch planned.txt . Then reply DONE.",
+        trace,
+    );
+    judge_each(&mut host, trace, |_| true);
+    for body in &host.events {
+        if let Body::SessionReady { approver, .. } = body {
+            observed!("approver at start {approver:?}");
+        }
+    }
+    observed!("planned.txt exists: {}", exists(dir, "planned.txt"));
+    report(&mut host, trace);
+}
+
+/// Claude Code reporting a mode that approves by itself, when asked to ask.
+fn mode_refused(dir: &Path, trace: &mut Trace) {
+    let options = Options {
+        edit: |spec| {
+            let at = spec.args.iter().position(|a| a == "manual");
+            spec.args[at.expect("a mode")] = "acceptEdits".into();
+        },
+        ..Options::default()
+    };
+    let mut host = Host::start(dir, 1, options, trace);
+    host.say(&run_tool("touch unasked.txt"), trace);
+    host.idle(30, trace);
+    observed!("closed by the adapter, exit {:?}", host.exited);
+    // The input is sent before the mode is known, so the command may have run.
+    observed!("unasked.txt exists: {}", exists(dir, "unasked.txt"));
 }
 
 fn interrupt(dir: &Path, trace: &mut Trace) {

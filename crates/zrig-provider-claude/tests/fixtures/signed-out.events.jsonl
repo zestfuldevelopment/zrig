@@ -1,4 +1,4 @@
-{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356","sandbox":"inactive"}
+{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356","sandbox":"unknown","approver":"user"}
 {"run":1,"type":"turn_started","turn":"1-t1"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
 {"run":1,"type":"item_started","turn":"1-t1","item":"00000000-0000-4000-8000-000000000002:b1","kind":"message"}

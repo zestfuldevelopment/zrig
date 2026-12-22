@@ -8,8 +8,10 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 
 - A Rust host can receive and answer permission requests through a documented CLI flag, [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference). No TypeScript SDK or extra runtime is needed.
 - The flag and the reply format are documented. The arguments the tool receives are not.
-- **No documented request or event tells the adapter whether the Bash sandbox is on.** By default it is reported as unknown, so [hosts refuse approvals](#sandbox). Questions stay answerable.
-- With project settings loaded, [an approved file write can widen the sandbox](#what-leaves-a-running-sandbox) for later commands.
+- **No documented request or event tells the adapter whether the Bash sandbox is on.** It reports the sandbox as unknown, reads no settings and [judges each request by itself](#access).
+- [An approved edit to Claude Code's configuration](#what-leaves-a-running-sandbox) lets later commands leave a running sandbox, so such an edit is reported as expanding access.
+- **Approvals are not yet marked as working.** The access judgement awaits review.
+- Claude Code does not ask about every action, and [three permission modes run commands without asking](#who-decides).
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
 - Commands the model runs **can read the callback token**. They cannot answer a request, but could cancel a real one.
@@ -32,7 +34,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - **The host** sends each reply as the interface types it (`200`, `202` or `400`) and answers anything but `POST` with `405`.
 - **Environment.** Only the variables the adapter names, including those the API key and cloud provider pages name ([Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Vertex AI](https://code.claude.com/docs/en/google-vertex-ai), [Foundry](https://code.claude.com/docs/en/microsoft-foundry), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws)). Commands the model runs see them, as under `claude` in a terminal. Per-model `VERTEX_REGION_*` overrides are not passed; set them in Claude Code's settings. Variables describing an enclosing agent session are left out.
 - **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
-- **Permission mode.** `AskFirst` passes `manual`; the adapter closes the run if the CLI reports another mode. The user's own allow rules still apply.
+- **Permission mode.** `AskFirst` passes `manual`. If the CLI then reports `acceptEdits`, `auto` or `bypassPermissions`, the adapter interrupts and closes ([who decides](#who-decides)). The user's own allow rules still apply.
 - The adapter never passes `--bare` or a mode that skips prompts.
 
 Behaviour an adapter has to expect:
@@ -52,8 +54,8 @@ Behaviour an adapter has to expect:
 | Interrupt | Supported | **Observed, undocumented** | `control_request` `interrupt`; the process stays |
 | Interrupt stops a running command | Supported | **Observed, undocumented** | One foreground command. Its result claims the call was rejected, so the adapter reports the outcome as unresolved. Background commands were not probed |
 | Sign-in state | Supported | Documented | The exit code of `claude auth status`. The reply also holds email and organisation; nothing is read from it |
-| Command approval | Supported | **Arguments observed, undocumented** | Only calls that would have prompted reach the host. Access is unknown by default, so a host refuses. **The token can be read by commands the model runs** |
-| File change approval | Supported | **Arguments observed, undocumented** | Arrives as a tool with its raw input, not as a diff. `Write` probed |
+| Command approval | **Unknown** | **Arguments observed, undocumented** | Awaits review of the [access judgement](#access). Only calls that reach zrig are the user's to decide. **The token can be read by commands the model runs** |
+| File change approval | **Unknown** | **Arguments observed, undocumented** | Awaits the same review. Arrives as a tool with its raw input, not as a diff. `Write` and `Edit` probed |
 | Questions | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. That format is documented for the SDK callback, not for this tool |
 | Resume by session ID | Supported | Documented | Same ID, context kept |
 | Pending request asked again after resume | Unsupported | Observed | |
@@ -72,22 +74,23 @@ Each needs a signed-in `claude` and no API key:
 cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 ```
 
-Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host, with the undocumented settings read on except in `default-settings`.
+Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host.
 
-**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
+**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. The check does not cover other files under the user's Claude directory: two early plan-mode runs each left a plan file in `~/.claude/plans`; those probes now keep plans in the scratch directory. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
 | `sign-in` | Existing sign-in: signed in. Empty `CLAUDE_CONFIG_DIR`: signed out, exit 1. The real configuration was not touched |
 | `signed-out` | The turn failed with "Not logged in" |
-| `default-settings` | Settings not asked for: run declared `unknown`, expansion unknown, the request refused as a host would |
 | `stream` | Text streamed, two turns, the second recalled a word from the first |
 | `approve`, `deny` | An allowed `touch` ran, a denied one did not. A second answer is refused |
 | `parallel` | Two requests, never more than one pending |
 | `question` | The chosen option reached the model |
 | `file-write` | `Write` asked with its path and content; the file was created after approval |
 | `subagent` | A subagent's call asked and matched its tool call in the stream |
-| `sandbox-setting` | No sandbox: run declared `inactive`, expansion no. Turned on in project settings during the run: a notice, expansion unknown |
+| `access` | With a sandbox running: an unmarked command was reported within the limits, and `Write` and `Edit` as outside the sandbox. A `Write` landed where commands cannot write. The marked command and the settings edit were reported as expanding. After that edit was allowed, access was unknown, and the next command did write outside |
+| `plan-mode` | Who decides was unknown at start and the user after an allowed `ExitPlanMode` |
+| `mode-refused` | Launched with `acceptEdits` while asked to ask first: the adapter interrupted and closed, and the command had not run |
 | `interrupt` | Turn interrupted, the same process ran another turn |
 | `interrupt-pending` | A late answer was refused, the tool did not run, the process later exited 1 |
 | `interrupt-tool` | `sleep 10; touch` interrupted: the file never appeared |
@@ -123,7 +126,7 @@ The CLI calls the MCP tool and waits. The reply is one text block holding `{"beh
 
 **What a request leaves out.** A command or question with a field the adapter does not know is shown with its whole input instead. Claude Code does not send the directory a command will run in, and by default a `cd` [carries over](https://code.claude.com/docs/en/tools-reference) to later commands. The request says the directory is unknown.
 
-### Sandbox
+### Access
 
 Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off until turned on: "Sandboxing is off until you turn it on." Any settings layer can turn it on. The vendor also says it "isn't a security boundary".
 
@@ -135,36 +138,50 @@ Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off 
 | [`resolveSettings()`](https://code.claude.com/docs/en/agent-sdk/typescript#resolvesettings) | TypeScript SDK, not the CLI. "This function is alpha". It "doesn't fetch server-managed settings" |
 | `/status`, which [reports a sandbox that is not running](https://code.claude.com/docs/en/sandbox-setup) | For a person. Not available under `-p` |
 
-**It can be turned on by documented means**, which the adapter does not do. With `--settings` setting `sandbox.enabled` and [`sandbox.failIfUnavailable`](https://code.claude.com/docs/en/settings-reference#sandbox-failifunavailable), Claude Code will "exit with an error at startup when `sandbox.enabled` is `true` but the sandbox can't start". Limits of that route:
+So the run declares the sandbox `unknown`, the adapter asks for no settings, and each approval is judged by what the request itself shows:
 
-- It changes how the user's session behaves, and auto-allow must also be set to `false` so that commands still ask.
-- "Nothing in your own settings files or `--settings` overrides a [managed key](https://code.claude.com/docs/en/settings)."
-- Commands matching [`sandbox.excludedCommands`](https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands) run outside it with no mark on the request, so an ordinary request still cannot be called contained unless exclusions count as part of the user's policy.
-- It covers shell commands only, not file tools, and native Windows has no sandbox.
-
-**The default** is therefore to ask nothing. The run is declared `unknown`, expansion is unknown, and a host refuses approvals by default. The model's questions grant no access and are not approvals, so they stay answerable. A choice or text is the only way to answer one; a host withdraws it to decline.
-
-**The opt-in,** `ClaudeCode::reads_settings`, off by default, sends the **undocumented** `get_settings` control request at start and again for each permission call, because a change to a settings file was picked up within 0.2 s. With it on, the first reading is the run's declared sandbox:
-
-| Reading at start | Declared |
+| Request | Access reported |
 | --- | --- |
-| Not turned on, on the probed version and host | `inactive`; a view says the run has no sandbox |
-| Turned on | `active` |
-| No usable reply, or not turned on for another version or host | `unknown` |
+| `Bash`, `PowerShell` or `Monitor` with `dangerouslyDisableSandbox: true`; an edit by a file tool to [Claude Code's configuration](#which-files-are-configuration) | **Expands.** A host refuses it unless told otherwise |
+| `Bash` with no such mark, only the fields `command`, `description`, `timeout` and `run_in_background`, and no mention of `.claude` or `.mcp.json` | Within the limits: no marker |
+| `Write` or `Edit` of any other file, with only the fields probed | Within the limits: the tool [never runs in the sandbox](https://code.claude.com/docs/en/sandbox-reference), and the view says so |
+| Everything else: MCP tools, other tools, other fields, a path that cannot be followed, a version or host not probed | **Unknown.** A host refuses it by default |
 
-| Declared, and reading for this call | Expansion reported |
-| --- | --- |
-| `inactive`, still not on | No |
-| `active` or `unknown`, on, and the call sets `dangerouslyDisableSandbox` | Yes |
-| Anything else, including a change during the run | Unknown |
+**Within the limits does not mean contained.** It means that allowing the call gives nothing beyond what the session already has. With no sandbox, an allowed command has the user's full access, and a file tool writes wherever it is told.
 
-A change during the run is reported as a warning, withdraws every open approval and leaves expansion unknown for the rest of the run. Not run through the adapter: a sandbox actually running, so the "Yes" row is tested with hand-built input. Not observed: managed settings. [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) did [not reach the permission tool](#what-leaves-a-running-sandbox); the adapter would refuse one.
+**After a change, nothing is known to be within.** Once a call that could have changed the policy may have run, every later approval in the run is unknown, and open ones are replaced to say so. That is: an allowed request that expands access, or a marked command or configuration edit seen in the stream that ran without reaching zrig. A call still in progress counts while it lasts.
+
+**Settings present when the run starts count as the policy in force**, including a repository's own once the user has trusted the folder. Its exclusions then let commands out with no mark. An untrusted folder's settings are not loaded.
+
+The model's questions grant no access and are not approvals, so they stay answerable. A choice or text is the only way to answer one; a host withdraws it to decline.
+
+#### Which files are configuration
+
+Anything under a `.claude` directory or the directory `CLAUDE_CONFIG_DIR` names; any `.mcp.json`, `.claude.json` or `managed-settings.json`; and the managed settings directories. Names are compared without regard to letter case, trailing dots or `name:stream` suffixes. This includes the plan and memory files Claude Code keeps under `~/.claude`.
+
+The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It reports unknown for a relative path, a link that leads nowhere, a file with a second hard link, a path with surrounding space, and anything under `/proc` or `/dev`. It follows the path again when the user allows, and replaces the request if the answer changed.
+
+The file system is read through `ClaudeCode::resolve`. A host that runs Claude Code on another machine must supply one that returns `None`; the adapter cannot tell by itself.
+
+#### Known limits
+
+- Hooks, MCP servers and other programs can change the settings without any request. The policy then changed by something other than an approval, and the adapter does not notice.
+- A command excluded from the sandbox can change the settings, or run a script or Git hook that an approved edit put there. A command that does not name `.claude` or `.mcp.json` is not seen to.
+- A link can be changed between the adapter's last look and the tool's write.
+- Beyond trimming and `..`, the adapter assumes Claude Code writes to the path it sends. Other rewriting of a path was not probed.
+- A call that never appears in the stream is not seen. Whether a background subagent's calls all appear was not probed.
+- A request shows a path as Claude Code sent it. A link can lead the write somewhere else; the adapter follows links only to judge configuration.
+- [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) do [not reach the permission tool](#what-leaves-a-running-sandbox). Nothing gets out, but the user is never asked and the command waits until it gives up.
+
+#### Turning the sandbox on
+
+The adapter does not, though documented means exist: `--settings` setting `sandbox.enabled` and [`sandbox.failIfUnavailable`](https://code.claude.com/docs/en/settings-reference#sandbox-failifunavailable). It changes how the user's session behaves, and auto-allow must also be `false` so that commands still ask. "Nothing in your own settings files or `--settings` overrides a [managed key](https://code.claude.com/docs/en/settings)." [`sandbox.excludedCommands`](https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands) still run outside with no mark, and native Windows has no sandbox.
 
 **Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to 24 hours. It has no clock: a host that expires a request withdraws it.
 
 **How a request can end.** Answered, withdrawn by the host, cancelled by the CLI (`notifications/cancelled`, observed), its call or turn ended, refused at shutdown, or the run ended. Only an explicit allow lets the call run. After an interrupt the adapter refuses answers and new requests, and lets the CLI withdraw those already shown.
 
-**What the host does not see.** Calls allowed by the user's own rules or needing no approval run without asking.
+**What the host does not see.** Calls allowed by the user's own rules or needing no approval run without asking. The adapter sees them in the stream.
 
 **Alternatives considered:**
 
@@ -192,7 +209,7 @@ A change during the run is reported as a warning, withdraws every open approval 
 
 The same fetch with `--permission-prompt-tool stdio`, the control protocol the SDKs use, did ask: tool `SandboxNetworkAccess`, input `host`. So of the two documented markers, only `dangerouslyDisableSandbox` reaches this adapter.
 
-Approving a file write can therefore widen the sandbox policy for later commands.
+Approving a file write can therefore widen the sandbox policy for later commands. That is why an edit to the configuration is reported as expanding access. The `access` probe repeats the approved-`Write` case through the adapter.
 
 ### Who decides
 
@@ -208,7 +225,15 @@ Approving a file write can therefore widen the sandbox policy for later commands
 | `manual` with an allow rule for the command | No | Yes |
 | `manual`, a read-only command | No | Yes |
 
-`system/init` reports the mode in `permissionMode`. After an allowed `ExitPlanMode`, a `system/status` message reported the change from `plan` to `default`. So a host is **not** asked about every action, and in three modes is not asked about a command that writes. The user's allow rules are their choice; nothing here should suggest zrig asked about what they cover. **The adapter does not yet read the mode.** It passes `--permission-mode manual` when the host asks first.
+`system/init` reports the mode in `permissionMode`. After an allowed `ExitPlanMode`, a `system/status` message reported the change from `plan` to `default`. So a host is **not** asked about every action, and in three modes is not asked about a command that writes. The user's allow rules are their choice; nothing here should suggest zrig asked about what they cover. The adapter reads the mode from each `system/init` and from `system/status` messages that name one, and reports who decides:
+
+| Reported | Who decides | Under `AskFirst` |
+| --- | --- | --- |
+| `default`, `manual` | The user, for the calls that reach zrig | Continues |
+| `acceptEdits`, `auto`, `bypassPermissions` | Claude Code | Interrupts and closes |
+| `plan`, `dontAsk`, none, or any other | Unknown | Continues |
+
+A change replaces every open approval. The first input is sent before the mode is known, so something may run before the adapter can stop it. Whether a subagent definition's own permission mode lets it act unasked was not probed.
 
 ## Undocumented dependencies
 
@@ -217,7 +242,8 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | Needed | Used for | Documentation | Without it |
 | --- | --- | --- | --- |
 | Permission tool arguments `tool_name`, `input`, `tool_use_id` | Every approval | SDK only, as `canUseTool` arguments | No approvals |
-| `get_settings` control request (opt-in) | Sandbox state | None | Sandbox unknown; hosts refuse |
+| `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed | A command that leaves could be reported as within |
+| `permissionMode` in `system/init` and `system/status` | Who decides | SDK only | Unknown |
 | `interrupt` control request and its reply | Stopping a turn, or another session's work | Named in the [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); format not given | The documented SIGINT ends the process, and the interface cannot ask a host to send it |
 | `updatedInput.answers` through the permission tool | Questions | SDK only | No questions |
 | `notifications/cancelled` from Claude Code | Closing a withdrawn request | Standard MCP; that Claude Code sends it is observed | The request stays open until its call or turn ends |
@@ -285,7 +311,8 @@ Decided by the maintainers on 2026-12-22.
 
 - Sessions have been run live on Linux aarch64 and a claude.ai sign-in only. CI runs the offline tests on the other hosts, which is not evidence of provider support there.
 - The probe is the only host that has driven the adapter. No session host has.
-- The adapter has not been run with a sandbox running; `sandbox-exits` drives the CLI directly.
+- The adapter has been run with a sandbox running only by the `access` probe.
+- The access judgement has not been reviewed, and the capability record does not claim approvals work.
 - `long-approval` and `default-mcp-timeout` were last run on an earlier version of the adapter.
 - Ending a run's descendant processes belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Decisions are not durable. The session protocol owns that.

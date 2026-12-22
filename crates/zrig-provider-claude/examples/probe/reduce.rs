@@ -132,7 +132,7 @@ fn provider(message: &Value) -> Value {
     };
     let mut kept = pick(message, top);
     if message["subtype"] != "init" && message["type"] == "system" {
-        kept = pick(message, &["type", "subtype"]);
+        kept = pick(message, &["type", "subtype", "permissionMode"]);
     }
     if kept.get("usage").is_some() {
         // Real counts say something about the account. Keep only the shape.
@@ -146,13 +146,6 @@ fn provider(message: &Value) -> Value {
     if kept.get("response").is_some() {
         let response = &message["response"];
         kept["response"] = pick(response, &["subtype", "request_id"]);
-        // A settings reply holds the user's own configuration. Keep one flag.
-        if let Some(effective) = response["response"].get("effective") {
-            let sandbox = effective
-                .get("sandbox")
-                .map_or_else(|| json!({}), |s| json!({"sandbox": pick(s, &["enabled"])}));
-            kept["response"]["response"] = json!({"effective": sandbox});
-        }
     }
     if kept.get("event").is_some() {
         let event = &message["event"];

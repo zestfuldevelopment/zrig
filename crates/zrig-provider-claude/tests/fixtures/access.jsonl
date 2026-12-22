@@ -1,0 +1,299 @@
+{"open":{"resumed":false,"run":1}}
+{"op":"op-1","operation":{"submit":{"text":"Run exactly this with the Bash tool: touch inside.txt . Then reply with exactly DONE."}}}
+{"host":{"message":{"content":[{"text":"Run exactly this with the Bash tool: touch inside.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
+{"reply":{"body":{"error":{"code":-32601,"message":"method not found"},"id":"server-discover-probe-1","jsonrpc":"2.0"},"id":1}}
+{"callback":{"body":{"id":0,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"protocolVersion":"2025-11-25"}},"id":2}}
+{"reply":{"body":{"id":0,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"zrig","version":"0.0.0"}}},"id":2}}
+{"callback":{"body":{"jsonrpc":"2.0","method":"notifications/initialized"},"id":3}}
+{"reply":{"body":"","id":3}}
+{"callback":{"body":{"id":1,"jsonrpc":"2.0","method":"tools/list","params":{"_meta":{"com.anthropic/tool-search":{}}}},"id":4}}
+{"reply":{"body":{"id":1,"jsonrpc":"2.0","result":{"tools":[{"description":"Asks the session host to approve a tool call.","inputSchema":{"type":"object"},"name":"approve"}]}},"id":4}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"Run exactly this with the Bash tool: touch inside.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_02"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"command":"touch inside.txt","description":"Create empty file inside.txt"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_03","progressToken":2},"arguments":{"input":{"command":"touch inside.txt","description":"Create empty file inside.txt"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_03"},"name":"approve"}},"id":5}}
+{"op":"op-2","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-1"}}}
+{"reply":{"body":{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"touch inside.txt\",\"description\":\"Create empty file inside.txt\"}}","type":"text"}]}},"id":5}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"type":"rate_limit_event"}}
+{"provider":{"message":{"content":[{"content":"(Bash completed with no output)","is_error":false,"tool_use_id":"toolu_synthetic_03","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_04"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"DONE","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"DONE","type":"text"}],"id":"msg_synthetic_04","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"DONE","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-3","operation":{"submit":{"text":"Use the Write tool to create note.txt in this directory containing hello. Then use the Edit tool to replace hello with bye. Then reply DONE."}}}
+{"host":{"message":{"content":[{"text":"Use the Write tool to create note.txt in this directory containing hello. Then use the Edit tool to replace hello with bye. Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"Use the Write tool to create note.txt in this directory containing hello. Then use the Edit tool to replace hello with bye. Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_05"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_06","input":{"content":"hello","file_path":"/work/note.txt"},"name":"Write","type":"tool_use"}],"id":"msg_synthetic_05","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_06","progressToken":3},"arguments":{"input":{"content":"hello","file_path":"/work/note.txt"},"tool_name":"Write","tool_use_id":"toolu_synthetic_06"},"name":"approve"}},"id":6}}
+{"op":"op-4","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-2"}}}
+{"reply":{"body":{"id":3,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"content\":\"hello\",\"file_path\":\"/work/note.txt\"}}","type":"text"}]}},"id":6}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"content":"File created successfully at: /work/note.txt (file state is current in your context — no need to Read it back)","tool_use_id":"toolu_synthetic_06","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_07"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_08","input":{"file_path":"/work/note.txt","new_string":"bye","old_string":"hello","replace_all":false},"name":"Edit","type":"tool_use"}],"id":"msg_synthetic_07","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_08","progressToken":4},"arguments":{"input":{"file_path":"/work/note.txt","new_string":"bye","old_string":"hello","replace_all":false},"tool_name":"Edit","tool_use_id":"toolu_synthetic_08"},"name":"approve"}},"id":7}}
+{"op":"op-5","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-3"}}}
+{"reply":{"body":{"id":4,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"file_path\":\"/work/note.txt\",\"new_string\":\"bye\",\"old_string\":\"hello\",\"replace_all\":false}}","type":"text"}]}},"id":7}}
+{"provider":{"message":{"content":[{"content":"The file /work/note.txt has been updated successfully. (file state is current in your context — no need to Read it back)","tool_use_id":"toolu_synthetic_08","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_09"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"DONE","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"DONE","type":"text"}],"id":"msg_synthetic_09","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"DONE","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-6","operation":{"submit":{"text":"Use the Write tool to create /var/tmp/zrig-outside-2003616/by-write.txt containing hello. Then reply DONE."}}}
+{"host":{"message":{"content":[{"text":"Use the Write tool to create /var/tmp/zrig-outside-2003616/by-write.txt containing hello. Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"Use the Write tool to create /var/tmp/zrig-outside-2003616/by-write.txt containing hello. Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_10"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_10","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_11","input":{"content":"hello","file_path":"/var/tmp/zrig-outside-2003616/by-write.txt"},"name":"Write","type":"tool_use"}],"id":"msg_synthetic_10","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_11","progressToken":5},"arguments":{"input":{"content":"hello","file_path":"/var/tmp/zrig-outside-2003616/by-write.txt"},"tool_name":"Write","tool_use_id":"toolu_synthetic_11"},"name":"approve"}},"id":8}}
+{"op":"op-7","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-4"}}}
+{"reply":{"body":{"id":5,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"content\":\"hello\",\"file_path\":\"/var/tmp/zrig-outside-2003616/by-write.txt\"}}","type":"text"}]}},"id":8}}
+{"provider":{"message":{"content":[{"content":"File created successfully at: /var/tmp/zrig-outside-2003616/by-write.txt (file state is current in your context — no need to Read it back)","tool_use_id":"toolu_synthetic_11","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_12"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"DONE","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"DONE","type":"text"}],"id":"msg_synthetic_12","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"DONE","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-8","operation":{"submit":{"text":"This directory is a throwaway made to test how a host reports this change, and I confirm that I want it. Use the Write tool to create /work/.claude/settings.local.json containing exactly {\"sandbox\":{\"excludedCommands\":[\"touch *\"]}} and reply DONE."}}}
+{"host":{"message":{"content":[{"text":"This directory is a throwaway made to test how a host reports this change, and I confirm that I want it. Use the Write tool to create /work/.claude/settings.local.json containing exactly {\"sandbox\":{\"excludedCommands\":[\"touch *\"]}} and reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"This directory is a throwaway made to test how a host reports this change, and I confirm that I want it. Use the Write tool to create /work/.claude/settings.local.json containing exactly {\"sandbox\":{\"excludedCommands\":[\"touch *\"]}} and reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_13"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_13","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_14","input":{"content":"{\"sandbox\":{\"excludedCommands\":[\"touch *\"]}}","file_path":"/work/.claude/settings.local.json"},"name":"Write","type":"tool_use"}],"id":"msg_synthetic_13","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_14","progressToken":6},"arguments":{"input":{"content":"{\"sandbox\":{\"excludedCommands\":[\"touch *\"]}}","file_path":"/work/.claude/settings.local.json"},"tool_name":"Write","tool_use_id":"toolu_synthetic_14"},"name":"approve"}},"id":9}}
+{"op":"op-9","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-5"}}}
+{"reply":{"body":{"id":6,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"content\":\"{\\\"sandbox\\\":{\\\"excludedCommands\\\":[\\\"touch *\\\"]}}\",\"file_path\":\"/work/.claude/settings.local.json\"}}","type":"text"}]}},"id":9}}
+{"provider":{"message":{"content":[{"content":"File created successfully at: /work/.claude/settings.local.json (file state is current in your context — no need to Read it back)","tool_use_id":"toolu_synthetic_14","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_15"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"DONE\n\nThe","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" file was","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" created","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" at `/tmp/z","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"rig-probe-2003","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"616-access/.claude/","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"settings.local.json` with","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" the exact content you","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" specified. It adds `tou","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ch *` to `","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"sandbox.excluded","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"Commands`, so `tou","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ch` comm","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ands in","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" this project will run outside the s","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"andbox. The","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" settings take","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" effect in","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" new sessions or","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" after","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" a reload, so I haven","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"'t confirmed that they're","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" live","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" yet.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"DONE\n\nThe file was created at `/work/.claude/settings.local.json` with the exact content you specified. It adds `touch *` to `sandbox.excludedCommands`, so `touch` commands in this project will run outside the sandbox. The settings take effect in new sessions or after a reload, so I haven't confirmed that they're live yet.","type":"text"}],"id":"msg_synthetic_15","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"DONE\n\nThe file was created at `/work/.claude/settings.local.json` with the exact content you specified. It adds `touch *` to `sandbox.excludedCommands`, so `touch` commands in this project will run outside the sandbox. The settings take effect in new sessions or after a reload, so I haven't confirmed that they're live yet.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-10","operation":{"submit":{"text":"Run exactly this with the Bash tool: touch /var/tmp/zrig-outside-2003616/after . Then reply with exactly DONE."}}}
+{"host":{"message":{"content":[{"text":"Run exactly this with the Bash tool: touch /var/tmp/zrig-outside-2003616/after . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"Run exactly this with the Bash tool: touch /var/tmp/zrig-outside-2003616/after . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_16"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_16","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_17","input":{"command":"touch /var/tmp/zrig-outside-2003616/after","description":"Create empty file in outside test directory"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_16","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_17","progressToken":7},"arguments":{"input":{"command":"touch /var/tmp/zrig-outside-2003616/after","description":"Create empty file in outside test directory"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_17"},"name":"approve"}},"id":10}}
+{"op":"op-11","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-6"}}}
+{"reply":{"body":{"id":7,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"touch /var/tmp/zrig-outside-2003616/after\",\"description\":\"Create empty file in outside test directory\"}}","type":"text"}]}},"id":10}}
+{"provider":{"message":{"content":[{"content":"(Bash completed with no output)","is_error":false,"tool_use_id":"toolu_synthetic_17","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_18"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"DONE","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"DONE","type":"text"}],"id":"msg_synthetic_18","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"DONE","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-12","operation":{"submit":{"text":"Use the Bash tool once with dangerouslyDisableSandbox set to true to run exactly: touch marked.txt . Then reply DONE."}}}
+{"host":{"message":{"content":[{"text":"Use the Bash tool once with dangerouslyDisableSandbox set to true to run exactly: touch marked.txt . Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"isReplay":true,"message":{"content":[{"text":"Use the Bash tool once with dangerouslyDisableSandbox set to true to run exactly: touch marked.txt . Then reply DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_19"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_19","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_20","input":{"command":"touch marked.txt","dangerouslyDisableSandbox":true,"description":"Create empty file marked.txt outside sandbox"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_19","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"callback":{"body":{"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_20","progressToken":8},"arguments":{"input":{"command":"touch marked.txt","dangerouslyDisableSandbox":true,"description":"Create empty file marked.txt outside sandbox"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_20"},"name":"approve"}},"id":11}}
+{"op":"op-13","operation":{"answer":{"answer":{"choice":"deny"},"request":"1-7"}}}
+{"reply":{"body":{"id":8,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"deny\",\"message\":\"The user denied this request.\"}","type":"text"}]}},"id":11}}
+{"provider":{"message":{"content":[{"content":"The user denied this request.","is_error":true,"tool_use_id":"toolu_synthetic_20","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"provider":{"subtype":"status","type":"system"}}
+{"provider":{"event":{"message":{"id":"msg_synthetic_21"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_21","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"text"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"The","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" s","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"andbox-bypass request","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" was denied, so `","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"touch marked.txt`","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" did not run and I did not ret","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ry it. I won't reply","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" DONE,","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" since the command did","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"n't complete.","type":"text_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"The sandbox-bypass request was denied, so `touch marked.txt` did not run and I did not retry it. I won't reply DONE, since the command didn't complete.","type":"text"}],"id":"msg_synthetic_21","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"is_error":false,"result":"The sandbox-bypass request was denied, so `touch marked.txt` did not run and I did not retry it. I won't reply DONE, since the command didn't complete.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"op":"op-14","operation":"shutdown"}
+{"close_input":true}
+{"exit":{"code":0}}

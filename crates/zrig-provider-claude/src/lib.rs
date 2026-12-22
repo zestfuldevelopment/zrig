@@ -4,13 +4,16 @@
 //! Code calls the tool named by `--permission-prompt-tool` over MCP. Observed
 //! behavior and its limits are in `docs/providers/claude-code.md`.
 
+mod access;
 mod capabilities;
 mod connection;
 mod mcp;
 
+pub use access::{Resolve, resolve_path};
 pub use capabilities::{TESTED_HOST, TESTED_VERSION};
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
     Provider, RunId, SignIn, current_host,
@@ -119,10 +122,12 @@ pub struct ClaudeCode {
     pub model: Option<String>,
     /// Where it runs, as [`current_host`] writes it.
     pub host: String,
-    /// Ask Claude Code for its settings, to tell whether its Bash sandbox is
-    /// on. The vendor does not document this request. Without it the sandbox is
-    /// unknown, so hosts refuse approvals by default.
-    pub reads_settings: bool,
+    /// Follows the links in a path Claude Code wants to write, to tell whether
+    /// it is Claude Code's own configuration. The adapter's one use of the file
+    /// system.
+    pub resolve: Resolve,
+    /// Where Claude Code's configuration is, if not only in `.claude`.
+    pub config_dirs: Vec<PathBuf>,
 }
 
 impl Default for ClaudeCode {
@@ -131,13 +136,17 @@ impl Default for ClaudeCode {
             program: "claude".into(),
             model: None,
             host: current_host(),
-            reads_settings: false,
+            resolve: resolve_path,
+            config_dirs: std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .into_iter()
+                .collect(),
         }
     }
 }
 
 impl ClaudeCode {
-    fn spec(&self, args: Vec<OsString>, cwd: std::path::PathBuf) -> LaunchSpec {
+    fn spec(&self, args: Vec<OsString>, cwd: PathBuf) -> LaunchSpec {
         LaunchSpec {
             program: self.program.clone(),
             args,
@@ -150,7 +159,7 @@ impl ClaudeCode {
 
 impl Provider for ClaudeCode {
     fn capabilities(&self) -> CapabilityRecord {
-        capabilities::record(self.reads_settings)
+        capabilities::record()
     }
 
     fn needs_callback(&self) -> bool {
@@ -232,9 +241,12 @@ impl Provider for ClaudeCode {
         Box::new(connection::ClaudeConnection::new(
             run,
             open.clone(),
-            capabilities::record(self.reads_settings),
+            capabilities::record(),
             self.host.clone(),
-            self.reads_settings,
+            access::Judge {
+                resolve: self.resolve,
+                config_dirs: self.config_dirs.clone(),
+            },
         ))
     }
 }
