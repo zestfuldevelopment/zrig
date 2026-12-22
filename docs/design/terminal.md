@@ -56,7 +56,7 @@ Core keeps what was decided, whether the provider took it and what the operation
 
 ## Commands in flight
 
-A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same. A message the host turns down goes back to the composer. Nothing in flight survives a restart of the client.
+A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same, and so does detaching before an answer. A message the host turns down goes back to the composer. Nothing in flight survives a restart of the client.
 
 ## Lost events
 

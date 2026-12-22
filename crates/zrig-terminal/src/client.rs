@@ -82,6 +82,12 @@ impl Client {
         &self.outbox
     }
 
+    /// Commands whose outcome this client has not learned. Leaving now, it
+    /// never will.
+    pub fn unanswered(&self) -> usize {
+        self.outbox.len() + self.doubtful.len()
+    }
+
     pub fn awaiting_decision(&self, request: &RequestId) -> bool {
         self.outbox
             .iter()

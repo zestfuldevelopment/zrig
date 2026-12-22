@@ -9,7 +9,7 @@ use zrig_core::proto::*;
 use zrig_core::{Sync, offered};
 
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
-use crate::client::{Client, Reaction};
+use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
     option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
@@ -128,6 +128,21 @@ impl Plain {
     pub fn unreadable(&mut self, now: Instant) -> Vec<String> {
         self.client.unreadable();
         self.react(Reaction::default(), now).0
+    }
+
+    /// The last rows of a run: what is left open behind it.
+    pub fn leaving(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        if !pending(self.client.state()).is_empty() {
+            let words = "* Detached with a request still waiting.";
+            self.page.say(&mut rows, Style::Chrome, words);
+        }
+        let unanswered = self.client.unanswered();
+        if unanswered > 0 {
+            let note = Note::Unknown(unanswered);
+            note_rows(self.page, &self.client, &note, &mut rows);
+        }
+        texts(rows)
     }
 
     /// The connection dropped.

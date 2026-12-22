@@ -834,3 +834,31 @@ fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
         assert_eq!(*app.client().sync(), Sync::Live);
     }
 }
+
+/// A command that will never be settled must not look as if it were under way.
+#[test]
+fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(21, Next::Diverged)));
+    assert_eq!(app.client().unanswered(), 1);
+    app.receive(HostFrame::Closed(Closed {
+        reason: CloseReason::Unauthorized,
+    }));
+    assert_eq!(app.client().unanswered(), 0);
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("outcome is unknown"), "{screen}");
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        printer.receive(frame, now);
+    }
+    assert!(printer.leaving().is_empty());
+    assert!(matches!(printer.line("say hello", now), Line::Send(_)));
+    let rows = printer.leaving().join("\n");
+    assert!(rows.contains("outcome is unknown"), "{rows}");
+}

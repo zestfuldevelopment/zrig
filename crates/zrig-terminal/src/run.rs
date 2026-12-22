@@ -133,7 +133,7 @@ pub fn interactive(
     let color = std::env::var_os("NO_COLOR").is_none();
 
     crossterm::terminal::enable_raw_mode()?;
-    let _restore = Restore;
+    let restore = Restore;
     let mut out = io::stdout();
     crossterm::execute!(
         out,
@@ -210,6 +210,14 @@ pub fn interactive(
     })();
     stop.store(true, Ordering::Relaxed);
     let _ = reader.join();
+    drop(restore);
+    let unanswered = app.client().unanswered();
+    if unanswered > 0 {
+        writeln!(
+            io::stdout(),
+            "zrig: commands whose outcome is unknown: {unanswered}. They are not sent again."
+        )?;
+    }
     result
 }
 
@@ -304,14 +312,8 @@ pub fn plain(
             break;
         }
     }
-    if printer
-        .client()
-        .state()
-        .requests
-        .iter()
-        .any(|r| r.status == zrig_core::proto::RequestStatus::Pending)
-    {
-        writeln!(output, "* Detached with a request still waiting.")?;
+    for row in printer.leaving() {
+        writeln!(output, "{row}")?;
     }
     output.flush()
 }
