@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf, split};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use zrig_client::auth::Key;
@@ -24,6 +24,10 @@ use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending, Stream};
 
 /// Peers of one listener that may be authenticating at once.
 const AUTHENTICATING: usize = 16;
+/// Connections that one listener keeps open. Further ones wait to be accepted.
+const CONNECTIONS: usize = 64;
+/// Inputs from the rest of the process that may wait for the host.
+const WAITING: usize = 1024;
 /// How long a client may take to read one frame.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(45);
 /// How long clients get to read why the host is stopping.
@@ -37,7 +41,10 @@ enum Message<P> {
         actor: ActorId,
         link: Link,
     },
+    /// From a connection.
     Input(Input<P>),
+    /// From [`Inputs`].
+    Given(Input<P>),
     /// The connection's writer can take a frame.
     Writable(ConnId),
     Stop,
@@ -57,7 +64,7 @@ type Keys = Arc<Mutex<BTreeMap<ActorId, Key>>>;
 
 /// A running host. Dropping it stops the listeners and the host.
 pub struct Server<P> {
-    inputs: std_mpsc::Sender<Message<P>>,
+    inputs: Inputs<P>,
     listeners: Vec<JoinHandle<()>>,
     done: oneshot::Receiver<Result<(), HostError>>,
     port: Option<u16>,
@@ -104,23 +111,34 @@ impl<P: Send + 'static> Server<P> {
         #[cfg(not(windows))]
         let local_key = None;
 
-        let (inputs, received) = std_mpsc::channel();
+        let (sender, received) = std_mpsc::channel();
+        let waiting = Arc::new(Waiting {
+            count: Mutex::new(Some(0)),
+            changed: Condvar::new(),
+        });
+        let inputs = Inputs {
+            inputs: sender,
+            waiting: waiting.clone(),
+        };
         let (finished, done) = oneshot::channel();
         let thread = Thread {
             host,
             links: BTreeMap::new(),
             keys: keys.clone(),
             effects,
+            waiting: waiting.clone(),
         };
         thread.publish_keys();
         std::thread::Builder::new()
             .name("zrig-host".into())
             .spawn(move || {
-                let _ = finished.send(thread.run(&received));
+                let result = thread.run(&received);
+                waiting.stop();
+                let _ = finished.send(result);
             })?;
 
         let door = Door {
-            inputs: inputs.clone(),
+            inputs: inputs.inputs.clone(),
             keys,
             local_key,
             next: Arc::default(),
@@ -144,7 +162,7 @@ impl<P: Send + 'static> Server<P> {
 
     /// A sender for provider events, admissions and revocations.
     pub fn inputs(&self) -> Inputs<P> {
-        Inputs(self.inputs.clone())
+        self.inputs.clone()
     }
 
     /// Waits until the host fails. The process must then exit.
@@ -158,7 +176,7 @@ impl<P: Send + 'static> Server<P> {
     /// Tells every client, then stops.
     pub async fn stop(mut self) -> Result<(), HostError> {
         self.close_listeners();
-        let _ = self.inputs.send(Message::Stop);
+        let _ = self.inputs.inputs.send(Message::Stop);
         (&mut self.done).await.unwrap_or(Err(HostError::Failed))
     }
 
@@ -174,23 +192,69 @@ impl<P> Drop for Server<P> {
         for listener in &self.listeners {
             listener.abort();
         }
-        let _ = self.inputs.send(Message::Stop);
+        let _ = self.inputs.inputs.send(Message::Stop);
     }
 }
 
 /// Where the rest of the process gives input to the host.
-pub struct Inputs<P>(std_mpsc::Sender<Message<P>>);
+pub struct Inputs<P> {
+    inputs: std_mpsc::Sender<Message<P>>,
+    waiting: Arc<Waiting>,
+}
 
 impl<P> Clone for Inputs<P> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self {
+            inputs: self.inputs.clone(),
+            waiting: self.waiting.clone(),
+        }
     }
 }
 
 impl<P> Inputs<P> {
-    /// False once the host has stopped.
+    /// Blocks while too much input is waiting, so a provider that produces
+    /// faster than the disk takes is slowed down. Do not call it from the
+    /// `effects` callback, which runs on the thread that it would wait for.
+    ///
+    /// Returns false once the host has stopped.
     pub fn send(&self, input: Input<P>) -> bool {
-        self.0.send(Message::Input(input)).is_ok()
+        self.waiting.enter() && self.inputs.send(Message::Given(input)).is_ok()
+    }
+}
+
+/// Counts what waits for the host. `None` once the host has stopped.
+struct Waiting {
+    count: Mutex<Option<usize>>,
+    changed: Condvar,
+}
+
+impl Waiting {
+    fn enter(&self) -> bool {
+        let count = self.count.lock().expect("no holder panics");
+        let full = |count: &mut Option<usize>| count.is_some_and(|count| count >= WAITING);
+        let mut count = self
+            .changed
+            .wait_while(count, full)
+            .expect("no holder panics");
+        match count.as_mut() {
+            Some(count) => {
+                *count += 1;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn leave(&self) {
+        if let Some(count) = self.count.lock().expect("no holder panics").as_mut() {
+            *count -= 1;
+        }
+        self.changed.notify_one();
+    }
+
+    fn stop(&self) {
+        *self.count.lock().expect("no holder panics") = None;
+        self.changed.notify_all();
     }
 }
 
@@ -199,6 +263,7 @@ struct Thread<L: Logic, D, F> {
     links: BTreeMap<ConnId, Link>,
     keys: Keys,
     effects: F,
+    waiting: Arc<Waiting>,
 }
 
 impl<L: Logic, D: Disk, F: FnMut(L::Effect)> Thread<L, D, F> {
@@ -235,9 +300,13 @@ impl<L: Logic, D: Disk, F: FnMut(L::Effect)> Thread<L, D, F> {
                                     link.owes_read = true;
                                 }
                             }
-                            Input::Admit { .. } => new_keys = true,
                             _ => {}
                         }
+                        self.host.input(now(), input)?;
+                    }
+                    Message::Given(input) => {
+                        self.waiting.leave();
+                        new_keys |= matches!(input, Input::Admit { .. });
                         self.host.input(now(), input)?;
                     }
                     Message::Stop => {
@@ -291,6 +360,29 @@ fn now() -> u64 {
     })
 }
 
+/// The limits of one listener.
+struct Slots {
+    authenticating: Arc<Semaphore>,
+    open: Arc<Semaphore>,
+}
+
+type Slot = (Option<OwnedSemaphorePermit>, Option<OwnedSemaphorePermit>);
+
+impl Slots {
+    fn new() -> Self {
+        Self {
+            authenticating: Arc::new(Semaphore::new(AUTHENTICATING)),
+            open: Arc::new(Semaphore::new(CONNECTIONS)),
+        }
+    }
+
+    async fn take(&self) -> Slot {
+        let open = self.open.clone().acquire_owned().await.ok();
+        let authenticating = self.authenticating.clone().acquire_owned().await.ok();
+        (authenticating, open)
+    }
+}
+
 /// Lets connections in.
 struct Door<P> {
     inputs: std_mpsc::Sender<Message<P>>,
@@ -312,24 +404,24 @@ impl<P> Clone for Door<P> {
 
 impl<P: Send + 'static> Door<P> {
     async fn admit_local(self, mut local: Local) {
-        let slots = Arc::new(Semaphore::new(AUTHENTICATING));
+        let slots = Slots::new();
         loop {
             // Each listener has its own slots, so strangers on the loopback
             // port cannot keep a local client out.
-            let slot = slots.clone().acquire_owned().await;
+            let slot = slots.take().await;
             match local.accept().await {
-                Ok(pending) => self.admit(pending, slot.ok(), self.local_key),
+                Ok(pending) => self.admit(pending, slot, self.local_key),
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
     }
 
     async fn admit_loopback(self, loopback: Loopback) {
-        let slots = Arc::new(Semaphore::new(AUTHENTICATING));
+        let slots = Slots::new();
         loop {
-            let slot = slots.clone().acquire_owned().await;
+            let slot = slots.take().await;
             match loopback.accept().await {
-                Ok(pending) => self.admit(pending, slot.ok(), None),
+                Ok(pending) => self.admit(pending, slot, None),
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
@@ -337,7 +429,7 @@ impl<P: Send + 'static> Door<P> {
 
     /// `local_key` is what the device `local` proves on this listener. Without
     /// one, a peer that claims to be `local` is a stranger.
-    fn admit(&self, pending: Pending, slot: Option<impl Send + 'static>, local_key: Option<Key>) {
+    fn admit(&self, pending: Pending, slot: Slot, local_key: Option<Key>) {
         let door = self.clone();
         tokio::spawn(async move {
             let keys = door.keys.clone();
@@ -352,7 +444,9 @@ impl<P: Send + 'static> Door<P> {
             let Ok(peer) = pending.authenticate(find).await else {
                 return;
             };
-            drop(slot);
+            // The other permit is held until the connection has ended.
+            let (authenticating, _open) = slot;
+            drop(authenticating);
             let Ok(actor) = ActorId::new(peer.device_id) else {
                 return;
             };
