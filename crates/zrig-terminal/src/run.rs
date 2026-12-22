@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zrig_core::Sync;
-use zrig_core::proto::{ClientFrame, CloseReason, CommandId, HostFrame, SessionId};
+use zrig_core::proto::{ClientFrame, CommandId, HostFrame, SessionId};
 
 use crate::app::{App, Effect, Key};
 use crate::client::Client;
@@ -19,7 +19,7 @@ use crate::plain::{Line, Plain};
 ///
 /// The implementation owns the socket: it says `hello`, answers `ping`, delivers
 /// the `welcome` and every later frame in order, reports a drop, and connects
-/// again unless the host closed for good. A frame it cannot read it reports as
+/// again only after a reason that is not final (`CloseReason::is_final`). A frame it cannot read it reports as
 /// [`Incoming::Unreadable`], then drops the connection and waits longer after
 /// each such failure. What to attach and what to resend is decided here.
 pub trait Session {
@@ -28,7 +28,7 @@ pub trait Session {
 
     /// Hands over an `attach` or a `command`. `InvalidInput` means the frame can
     /// never be sent: it is forgotten and the person told. After any other error
-    /// an unanswered command is sent again on the next connection.
+    /// the command stays unanswered and may be sent again after a reconnect.
     fn send(&mut self, frame: &ClientFrame) -> io::Result<()>;
 }
 
@@ -300,14 +300,7 @@ pub fn plain(
             read_lines(input, tx.clone());
         }
         // Nothing more will come once the host has closed for good.
-        if matches!(
-            printer.client().sync(),
-            Sync::Closed {
-                reason: CloseReason::Revoked
-                    | CloseReason::Unauthorized
-                    | CloseReason::UnsupportedSchema
-            }
-        ) {
+        if matches!(printer.client().sync(), Sync::Closed { reason } if reason.is_final()) {
             break;
         }
     }

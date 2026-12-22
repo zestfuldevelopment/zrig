@@ -1,4 +1,5 @@
 zrig · live · turn running · cursor 40 · ‹Long session›
+! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! unsupported event ×2 ‹future.note›
 reasoning (cut off):
@@ -19,7 +20,6 @@ approval request rev 2 ‹req_2›
 command:
 │ make install
   waiting for an answer
-
 
 
 

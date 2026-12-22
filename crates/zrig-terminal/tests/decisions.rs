@@ -115,17 +115,15 @@ fn text_to_approve_is_never_cut_by_a_wide_terminal() {
 }
 
 /// The waiting state with its approval changed.
-fn asking(expands: Option<bool>, choices: Vec<ApprovalOption>) -> State {
+fn asking(basis: Option<Access>, choices: Vec<ApprovalOption>) -> State {
     let mut state = waiting();
     let Ask::Approval {
-        options,
-        expands_access,
-        ..
+        options, access, ..
     } = &mut state.requests[0].ask
     else {
         unreachable!()
     };
-    *expands_access = expands;
+    *access = basis;
     *options = choices;
     state
 }
@@ -133,7 +131,7 @@ fn asking(expands: Option<bool>, choices: Vec<ApprovalOption>) -> State {
 #[test]
 fn a_label_cannot_disguise_what_an_option_does() {
     let choice = option("a", "Deny", Effect::Allow, Scope::Session);
-    let mut app = app(asking(Some(false), vec![choice]), (80, 30));
+    let mut app = app(asking(Some(Access::NoMarker), vec![choice]), (80, 30));
     let screen = shown(&mut app, Instant::now());
     assert!(
         screen.contains("[1] (allow for the SESSION) ‹Deny›"),
@@ -167,20 +165,28 @@ fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
             option("no", "Deny", Effect::Deny, Scope::Once),
         ]
     };
-    for expands in [Some(true), None] {
-        let state = asking(expands, choices());
+    let unknown = Access::Other("trusted".into());
+    // The last says there is no sandbox, and the run does not say so.
+    for access in [
+        Some(Access::Expands),
+        None,
+        Some(unknown),
+        Some(Access::NoSandbox),
+    ] {
+        let state = asking(access, choices());
         let mut app = app(state.clone(), (80, 40));
         assert!(!can_decide(&app));
         let mut person = Person::new(&mut app);
         assert!(person.press(&mut app, &APPROVE).is_empty());
         let screen = shown(&mut app, person.now);
-        assert!(screen.contains("so it cannot be"), "{screen}");
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words(&screen).contains("cannot be allowed"), "{screen}");
         assert!(screen.contains("Answering is off"), "{screen}");
         assert!(!screen.contains("[1]"), "{screen}");
 
         let (out, frames) = plain_after(state, &["answer 1 1", "answer 1 2"]);
         assert!(frames.is_empty());
-        assert!(out.contains("so it cannot be"), "{out}");
+        assert!(words(&out).contains("cannot be allowed"), "{out}");
         assert!(!out.contains("to answer"), "{out}");
     }
 }
@@ -188,7 +194,7 @@ fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
 #[test]
 fn rig_auth_003_only_what_core_offers_is_numbered() {
     let state = asking(
-        Some(false),
+        Some(Access::NoMarker),
         vec![
             option("always", "Always", Effect::Allow, Scope::Persistent),
             option("once", "Allow once", Effect::Allow, Scope::Once),
@@ -327,13 +333,90 @@ fn nothing_is_sent_again_into_a_diverged_history() {
     app.disconnected();
     app.receive(welcome());
     assert!(
-        app.receive(on(2, attached(3, Next::Diverged)))
+        app.receive(on(2, attached(21, Next::Diverged)))
             .send
             .is_empty()
     );
     assert!(app.client().awaiting().is_empty());
+    assert!(app.receive(on(2, snapshot(21, waiting()))).send.is_empty());
     let screen = shown(&mut app, person.now);
     assert!(screen.contains("outcome is unknown"), "{screen}");
+}
+
+/// The unreadable frame may have been an event or `diverged`, so the next attach
+/// names no position, and nothing is safe to send again after it.
+#[test]
+fn rig_cmd_001_an_attach_without_a_position_never_resends() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &APPROVE);
+    app.unreadable();
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(2, attached(20, Next::Snapshot)))
+            .send
+            .is_empty()
+    );
+    assert!(!app.client().may_resend());
+    app.receive(on(2, snapshot(20, waiting())));
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("outcome is unknown"), "{screen}");
+
+    // A later attach that the host confirms does not bring it back.
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(3, attached(20, Next::Events)))
+            .send
+            .is_empty()
+    );
+    assert!(app.client().may_resend());
+}
+
+#[test]
+fn a_command_that_the_state_shows_is_not_called_unknown() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(22, Next::Diverged)));
+    let mut state = decided(waiting(), "once", "me", DispatchStatus::Sent);
+    state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
+    app.receive(on(2, snapshot(22, state)));
+    let screen = shown(&mut app, person.now);
+    assert!(!screen.contains("unknown"), "{screen}");
+}
+
+#[test]
+fn rig_cmd_001_a_fenced_command_is_unknown_not_refused() {
+    for reason in [Reason::Fenced, Reason::WrongIncarnation] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        app.receive(result(&out[0], Outcome::Refused { reason }));
+        assert!(app.client().awaiting().is_empty());
+        let screen = shown(&mut app, person.now);
+        assert!(screen.contains("outcome is unknown"), "{screen}");
+        assert!(!screen.contains("nothing happened"), "{screen}");
+    }
+}
+
+#[test]
+fn rig_auth_003_a_tool_outside_the_sandbox_and_an_unknown_approver_are_said() {
+    let mut state = waiting();
+    state.run.as_mut().unwrap().approver = None;
+    if let Ask::Approval { access, .. } = &mut state.requests[0].ask {
+        *access = Some(Access::NeverSandboxed);
+    }
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("runs OUTSIDE the sandbox"), "{screen}");
+    assert!(screen.contains("not known who decides"), "{screen}");
+    assert!(screen.contains("[1] (allow once)"), "{screen}");
+    let (out, _) = plain_after(state, &[]);
+    assert!(out.contains("runs OUTSIDE the sandbox"), "{out}");
 }
 
 #[test]
@@ -384,6 +467,9 @@ fn rig_cmd_001_a_late_answer_to_an_earlier_attach_changes_nothing() {
 fn without_a_sandbox() -> State {
     let mut state = waiting();
     state.run.as_mut().unwrap().sandbox = Some(Sandbox::Inactive);
+    if let Ask::Approval { access, .. } = &mut state.requests[0].ask {
+        *access = Some(Access::NoSandbox);
+    }
     state
 }
 

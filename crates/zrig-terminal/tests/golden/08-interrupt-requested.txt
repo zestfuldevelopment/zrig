@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 24 · ‹ses-1›
+zrig · live · turn running · cursor 34 · ‹ses-1›
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
 you:

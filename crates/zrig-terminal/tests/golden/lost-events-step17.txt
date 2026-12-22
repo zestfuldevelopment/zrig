@@ -1,7 +1,7 @@
 zrig · live · idle · cursor 9 · ‹ses_1›
+! It is not known who decides approvals in this run.
 assistant (streaming):
 │ abcd
-
 
 
 

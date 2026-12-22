@@ -1,6 +1,6 @@
 zrig · revoked · idle · cursor 4 · ‹ses_1›
 ! REVOKED: this client's access was removed. Nothing can be sent.
-
+! It is not known who decides approvals in this run.
 
 
 

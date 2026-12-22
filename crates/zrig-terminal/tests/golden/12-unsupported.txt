@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 28 · ‹ses-1›
+zrig · live · idle · cursor 38 · ‹ses-1›
 ! unsupported event ×3 · actions off ‹example.new-event›
 
 

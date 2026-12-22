@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 31 · ‹ses-1›
+zrig · live · turn running · cursor 41 · ‹ses-1›
 ! NO SANDBOX: whatever is allowed runs with your own access.
 ! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
 assistant:

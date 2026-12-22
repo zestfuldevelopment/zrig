@@ -1,5 +1,5 @@
 zrig · live · turn running · cursor 16 · ‹ses_1›
-│ make install
+! It is not known who decides approvals in this run.
 ! The provider does not say whether this widens its access, so it
   cannot be allowed. The host declines it.
   refused by the host: it might widen access

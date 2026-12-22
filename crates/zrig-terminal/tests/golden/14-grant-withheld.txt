@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 30 · ‹ses-1›
+zrig · live · turn running · cursor 40 · ‹ses-1›
 approval request rev 1 ‹req-3›
 the provider's reason:
 │ The command deletes files

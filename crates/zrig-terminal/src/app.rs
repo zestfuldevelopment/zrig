@@ -669,13 +669,7 @@ impl App {
         }
 
         let room = height - head.len() - controls.len();
-        let (body, focused) = transcript(
-            page,
-            state,
-            self.client.actor(),
-            self.details,
-            self.focus.as_ref(),
-        );
+        let (body, focused) = transcript(page, &self.client, self.details, self.focus.as_ref());
         let last = body.len().saturating_sub(room);
         let top = match (self.scroll.top, &focused) {
             (Some(top), _) => top.min(last),

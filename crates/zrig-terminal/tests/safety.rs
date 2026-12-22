@@ -68,6 +68,7 @@ fn hostile(s: &str) -> State {
     let run = state.run.as_mut().unwrap();
     run.label = s.into();
     run.sandbox = Some(Sandbox::Other(s.into()));
+    run.approver = Some(Approver::Other(s.into()));
     run.provider = Some(RunProvider {
         version: Some(s.into()),
         host: s.into(),
@@ -119,7 +120,7 @@ fn hostile(s: &str) -> State {
     let ask = |operation: Operation| Ask::Approval {
         operation,
         reason: Some(s.into()),
-        expands_access: Some(false),
+        access: Some(Access::NoMarker),
         options: vec![option("a", s, Effect::Allow, Scope::Once)],
     };
     for (n, operation) in operations.iter().enumerate() {
@@ -131,8 +132,8 @@ fn hostile(s: &str) -> State {
     }
     // One that core will not let anyone answer.
     let mut unknown = ask(command(s));
-    if let Ask::Approval { expands_access, .. } = &mut unknown {
-        *expands_access = None;
+    if let Ask::Approval { access, .. } = &mut unknown {
+        *access = Some(Access::Other(s.into()));
     }
     state.requests.push(request("unknown", 29, unknown));
     let mut done = decided(

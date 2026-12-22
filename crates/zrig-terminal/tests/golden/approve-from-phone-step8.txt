@@ -1,4 +1,5 @@
 zrig · live · turn running · cursor 19 · ‹Demo›
+! It is not known who decides approvals in this run.
 you:
 │ Remove the build directory
 assistant:
@@ -17,7 +18,6 @@ in directory:
   (allow once)
   │ Allow once
   the provider has not confirmed it
-
 
 
 

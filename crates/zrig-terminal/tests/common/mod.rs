@@ -59,7 +59,7 @@ pub fn snapshot(sequence: u64, state: State) -> HostFrame {
         session: session(),
         attach: 1,
         cursor: cursor(sequence),
-        event: id("e-last"),
+        event: id(&format!("e-{sequence}")),
         state,
     })
 }
@@ -97,15 +97,14 @@ pub fn sent(frame: &ClientFrame) -> &Command {
 
 /// An event after `sequence`, for making gaps.
 pub fn event(sequence: u64) -> HostFrame {
-    let mut event = Event::new(
+    HostFrame::Event(Event::new(
         session(),
         cursor(sequence),
         id(&format!("e-{sequence}")),
         0,
         &SessionRestarted {}.into(),
-    );
-    event.ends_commit = true;
-    HostFrame::Event(event)
+        true,
+    ))
 }
 
 pub fn ready() -> State {
@@ -118,6 +117,7 @@ pub fn ready() -> State {
             CommandKind::Interrupt,
         ],
         revoked: false,
+        fence: id("e-admitted"),
     };
     State {
         actors: vec![actor("me", "Terminal"), actor("phone", "Phone")],
@@ -127,6 +127,7 @@ pub fn ready() -> State {
             status: RunStatus::Ready,
             capabilities: [("interrupt".to_string(), Support::Supported)].into(),
             sandbox: None,
+            approver: Some(Approver::User),
             provider: None,
             reason: None,
             exit_code: None,
@@ -202,7 +203,7 @@ pub fn approval_of(operation: Operation) -> Ask {
     Ask::Approval {
         operation,
         reason: Some("The command deletes files".into()),
-        expands_access: Some(false),
+        access: Some(Access::NoMarker),
         options: vec![
             option("once", "Allow once", Effect::Allow, Scope::Once),
             option("no", "Deny", Effect::Deny, Scope::Once),

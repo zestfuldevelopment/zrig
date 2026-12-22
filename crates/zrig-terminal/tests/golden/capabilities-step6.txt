@@ -1,6 +1,8 @@
 zrig · live · turn running · cursor 15 · ‹ses_1›
-! NO SANDBOX: whatever is allowed runs with your own access.
+! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.3.0› on ‹linux-aarch64›
+command:
+│ make install
   waiting for an answer
 approval request rev 1 ‹req_2›
 file change ‹update›:
@@ -8,12 +10,10 @@ file change ‹update›:
 diff:
 │ -a
 │ +b
-! NO SANDBOX: whatever is allowed runs with your own access.
   waiting for an answer
 approval request rev 1 ‹req_3›
 tool ‹deploy›:
 │ {"to":"test"}
-! NO SANDBOX: whatever is allowed runs with your own access.
   waiting for an answer
 question request rev 1 ‹req_4›
 question 1 of 1:

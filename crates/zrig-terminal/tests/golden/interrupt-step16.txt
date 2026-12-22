@@ -1,4 +1,5 @@
 zrig · live · turn running · cursor 24 · ‹ses_1›
+! It is not known who decides approvals in this run.
 ! Interrupt requested, not acknowledged; the turn has not ended.
   Earlier attempts: 1 refused, 0 unresolved.
 approval request rev 1 ‹req_1›
@@ -21,7 +22,6 @@ approval request rev 1 ‹req_5›
 command:
 │ make install
   withdrawn without an answer: the turn was interrupted
-
 
 
 == approval needed 1/1 rev 1 ‹req_3› ==

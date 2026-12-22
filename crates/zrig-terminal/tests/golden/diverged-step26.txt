@@ -1,5 +1,7 @@
-zrig · live · idle · cursor 8 · ‹ses_1›
+zrig · live · idle · cursor 10 · ‹ses_1›
 ! The provider was lost; it may still be running.
+notice:
+│ Restored
 
 
 
@@ -26,10 +28,8 @@ zrig · live · idle · cursor 8 · ‹ses_1›
 
 
 
-
-
-> (sending is off: this device has no access)
+> (sending is off: the provider is not ready)
 Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
-{"kind":"submit","reason":"not_admitted"}
+{"kind":"submit","reason":"not_ready"}

@@ -40,10 +40,11 @@ An approval is hard to take back, so it takes deliberate input.
 - The request must have been on screen for 500 ms and the choice for 100 ms, so type-ahead and pasted keystrokes decide nothing. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
-- A request that widens access, or does not say whether it does, cannot be allowed: the view says why and offers no choice, and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too.
+- A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
 - A file change that also moves a file shows both paths.
-- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. If that is first said after a request was shown, the request has to be read again: plain mode gives it a new number.
+- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
+- When the run says the provider may approve in the user's place, or does not say who decides approvals, the view says so.
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - A request whose turn was interrupted or is over offers no choices, and the view says why.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
@@ -55,7 +56,7 @@ Core keeps what was decided, whether the provider took it and what the operation
 
 ## Commands in flight
 
-A command stays with the client until its result arrives. After a reconnect it is sent again with the same ID, so the host can treat it as a retry (RIG-CMD-001). It is not sent again if the history diverged or changed incarnation, or the host closed the connection for good; the person is told its outcome is unknown. A message the host turns down goes back to the composer. Only the answer to the latest attach can drop or resend a command. Nothing in flight survives a restart of the client.
+A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same. A message the host turns down goes back to the composer. Nothing in flight survives a restart of the client.
 
 ## Lost events
 
@@ -100,12 +101,13 @@ pub trait Session {
 }
 ```
 
-The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure an unanswered command is sent again. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
+The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
 
 ## Limitations
 
 - Faults found in review of the replica (PR 13) are still to be fixed under ZRIG-12.
-- A sandbox is warned about only when the run says it has none. A provider that does not say is not warned about.
+- After a final close the view offers no way to try again; the command has to be started again.
+- A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
 - The client library under ZRIG-13 does not yet report a frame it cannot read.
 - The full-screen input loop has no automated test; it is checked by hand.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.

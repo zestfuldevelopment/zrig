@@ -4,7 +4,7 @@
 use std::io;
 
 use zrig_core::proto::*;
-use zrig_core::{Replica, Sync, check_decide};
+use zrig_core::{Delivery, Replica, Sync, check_decide};
 
 /// Something that happened to our commands, for the person to hear about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,10 +31,13 @@ pub struct Client {
     replica: Replica,
     actor: Option<ActorId>,
     outbox: Vec<Command>,
+    /// Never to be sent again. What became of them is told once the state is
+    /// current.
+    doubtful: Vec<Command>,
+    /// The host has the position that the latest attach named.
+    confirmed: bool,
     /// A new connection has to repeat what is still unanswered.
     resend: bool,
-    /// The number of the attach whose answer is still to come.
-    asking: Option<u64>,
     dropped: bool,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
@@ -46,8 +49,9 @@ impl Client {
             replica: Replica::new(session),
             actor: None,
             outbox: Vec::new(),
+            doubtful: Vec::new(),
+            confirmed: false,
             resend: false,
-            asking: None,
             dropped: false,
             new_id: Box::new(new_id),
         }
@@ -140,21 +144,25 @@ impl Client {
     /// The connection dropped without a `closed` frame.
     pub fn disconnected(&mut self) {
         self.dropped = true;
-        self.asking = None;
         self.replica.disconnected();
     }
 
     /// The host sent a frame that could not be read. It may have been an event,
     /// so the next attach starts from nothing. The connection has to be dropped.
     pub fn unreadable(&mut self) {
-        self.asking = None;
+        self.confirmed = false;
         self.replica.unreadable();
     }
 
     fn ask(&mut self) -> ClientFrame {
-        let attach = self.replica.attach();
-        self.asking = Some(attach.attach);
-        ClientFrame::Attach(attach)
+        self.confirmed = false;
+        ClientFrame::Attach(self.replica.attach())
+    }
+
+    /// Whether unanswered commands may be sent again: the host has confirmed the
+    /// position that the latest attach named (RIG-CMD-001).
+    pub fn may_resend(&self) -> bool {
+        self.confirmed
     }
 
     /// The attach to send when events were lost or the state cannot be
@@ -165,61 +173,74 @@ impl Client {
 
     pub fn receive(&mut self, frame: HostFrame) -> Reaction {
         let mut out = Reaction::default();
-        match &frame {
+        let result = match &frame {
             HostFrame::Welcome(welcome) => {
                 self.actor = Some(welcome.actor.clone());
                 self.resend = true;
                 out.send.push(self.ask());
                 return out;
             }
-            HostFrame::Attached(attached) if attached.session == *self.session() => {
-                let incarnation = attached.incarnation.clone();
-                let diverged = attached.next == Next::Diverged;
-                let expected = self.asking == Some(attached.attach);
-                self.replica.receive(frame.clone());
-                // An answer to an earlier attach, or one the replica could not
-                // use, says nothing about what became of our commands.
-                if !expected || matches!(self.sync(), Sync::Resync { .. }) {
-                    return out;
-                }
-                self.asking = None;
-                // Without the record of the first attempt a repeat could run twice.
-                let before = self.outbox.len();
-                self.outbox
-                    .retain(|c| !diverged && c.incarnation == incarnation);
-                let dropped = before - self.outbox.len();
-                if dropped > 0 {
-                    out.notes.push(Note::Unknown(dropped));
-                }
-                if std::mem::take(&mut self.resend) {
-                    out.send
-                        .extend(self.outbox.iter().cloned().map(ClientFrame::Command));
-                }
-                return out;
-            }
-            HostFrame::Result(result) if result.session == *self.session() => {
-                let result = result.clone();
-                self.replica.receive(frame);
-                self.settle(result, &mut out);
-                return out;
-            }
+            HostFrame::Result(result) if result.session == *self.session() => Some(result.clone()),
             HostFrame::Closed(closed) => {
-                self.asking = None;
-                let last = matches!(
-                    closed.reason,
-                    CloseReason::Revoked
-                        | CloseReason::Unauthorized
-                        | CloseReason::UnsupportedSchema
-                );
-                if last && !self.outbox.is_empty() {
-                    out.notes.push(Note::Unknown(self.outbox.len()));
+                let unanswered = self.outbox.len() + self.doubtful.len();
+                if closed.reason.is_final() && unanswered > 0 {
+                    out.notes.push(Note::Unknown(unanswered));
                     self.outbox.clear();
+                    self.doubtful.clear();
                 }
+                None
             }
-            _ => {}
+            _ => None,
+        };
+        if let Delivery::Attached { confirmed } = self.replica.receive(frame) {
+            self.confirmed = confirmed;
+            if !confirmed {
+                // The receipt that would stop a second run may be gone.
+                self.doubtful.append(&mut self.outbox);
+            } else if std::mem::take(&mut self.resend) {
+                out.send
+                    .extend(self.outbox.iter().cloned().map(ClientFrame::Command));
+            }
         }
-        self.replica.receive(frame);
+        if let Some(result) = result {
+            self.settle(result, &mut out);
+        }
+        self.reconcile(&mut out);
         out
+    }
+
+    /// Once the state is current: a command it shows was accepted, and one that
+    /// will not be sent again and is not there has an unknown outcome.
+    fn reconcile(&mut self, out: &mut Reaction) {
+        let (Sync::Live, Some(actor)) = (self.replica.sync(), &self.actor) else {
+            return;
+        };
+        let state = self.replica.state();
+        let shown = |command: &Command| {
+            let (id, items) = (&command.id, state.items.iter());
+            match &command.body {
+                CommandBody::Submit(_) => items
+                    .filter(|i| i.by.as_ref() == Some(actor))
+                    .any(|i| i.command.as_ref() == Some(id)),
+                CommandBody::Decide(_) => state
+                    .requests
+                    .iter()
+                    .filter_map(|r| r.decision.as_ref())
+                    .any(|d| d.by == *actor && d.command == *id),
+                CommandBody::Interrupt(_) => state
+                    .turns
+                    .iter()
+                    .flat_map(|t| &t.interrupts)
+                    .any(|i| i.by == *actor && i.command == *id),
+                CommandBody::Other(_) => false,
+            }
+        };
+        self.outbox.retain(|command| !shown(command));
+        self.doubtful.retain(|command| !shown(command));
+        if !self.doubtful.is_empty() {
+            out.notes.push(Note::Unknown(self.doubtful.len()));
+            self.doubtful.clear();
+        }
     }
 
     /// What to do about a frame that could not be handed over. `None` leaves it
@@ -240,10 +261,24 @@ impl Client {
     }
 
     fn settle(&mut self, result: CommandResult, out: &mut Reaction) {
-        let Some(at) = self.outbox.iter().position(|c| c.id == result.command) else {
+        let named = |c: &Command| c.id == result.command;
+        let command = if let Some(at) = self.outbox.iter().position(named) {
+            self.outbox.remove(at)
+        } else if let Some(at) = self.doubtful.iter().position(named) {
+            self.doubtful.remove(at)
+        } else {
             return;
         };
-        let command = self.outbox.remove(at);
+        // These say nothing about an earlier copy, which may have run.
+        if matches!(
+            result.outcome,
+            Outcome::Refused {
+                reason: Reason::Fenced | Reason::WrongIncarnation
+            }
+        ) {
+            self.doubtful.push(command);
+            return;
+        }
         let note = match result.outcome {
             Outcome::Accepted => return,
             Outcome::Rejected { reason } => match (&reason, &command.body) {
@@ -259,13 +294,8 @@ impl Client {
     }
 
     fn command(&mut self, body: CommandBody) -> Option<ClientFrame> {
-        let command = Command {
-            schema: SCHEMA,
-            session: self.session().clone(),
-            incarnation: self.cursor()?.incarnation.clone(),
-            id: (self.new_id)(),
-            body,
-        };
+        let actor = self.actor.as_ref()?;
+        let command = self.replica.command(actor, (self.new_id)(), body)?;
         self.outbox.push(command.clone());
         Some(ClientFrame::Command(command))
     }

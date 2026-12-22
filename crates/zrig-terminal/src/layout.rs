@@ -9,6 +9,7 @@
 use zrig_core::proto::*;
 use zrig_core::{ResyncReason, Sync, offered};
 
+use crate::client::Client;
 use crate::text::{self, Measure, clip, width, wrap};
 
 pub const GUTTER: &str = "│ ";
@@ -114,7 +115,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::NotAdmitted => "this device has no access",
         Reason::NotPermitted => "this device may not do that",
         Reason::IdReused => "the command ID was already used",
-        Reason::WrongIncarnation => "the session history changed",
+        Reason::WrongIncarnation | Reason::Fenced => "the session history changed",
         Reason::WrongSession => "wrong session",
         Reason::Malformed => "the host could not read it",
         Reason::Overloaded => "the host has too much queued",
@@ -229,7 +230,7 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
             CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
             CloseReason::HostStopping => "! CLOSED: the host is stopping.",
             CloseReason::ProtocolError => "! CLOSED: protocol error.",
-            CloseReason::Other(_) => "! CLOSED by the host.",
+            CloseReason::Other(_) => "! CLOSED by the host, and not reconnecting.",
         },
     };
     page.say(out, Style::Alert, words);
@@ -254,6 +255,21 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
                 if let Some(detail) = &run.detail {
                     page.quote(out, "  ", &text::lines(detail), true);
                 }
+            }
+        }
+        if run.status == RunStatus::Ready {
+            match &run.approver {
+                Some(Approver::User) => {}
+                Some(Approver::Provider) => page.say(
+                    out,
+                    Style::Alert,
+                    "! The provider may approve actions itself, without asking.",
+                ),
+                None | Some(Approver::Other(_)) => page.say(
+                    out,
+                    Style::Alert,
+                    "! It is not known who decides approvals in this run.",
+                ),
             }
         }
         if run.status != RunStatus::Ended {
@@ -470,8 +486,14 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
     }
 }
 
-/// The parts of a request a person needs to read before answering it.
-pub(crate) fn request_rows(page: Page, request: &Request, run: Option<&Run>) -> Vec<Row> {
+/// The parts of a request a person needs to read before answering it. `refused`
+/// is why core would take no answer to it.
+pub(crate) fn request_rows(
+    page: Page,
+    request: &Request,
+    run: Option<&Run>,
+    refused: Option<&Reason>,
+) -> Vec<Row> {
     let mut out = Vec::new();
     let kind = match request.ask {
         Ask::Approval { .. } => "approval",
@@ -490,7 +512,7 @@ pub(crate) fn request_rows(page: Page, request: &Request, run: Option<&Run>) -> 
         Ask::Approval {
             operation,
             reason,
-            expands_access,
+            access,
             options,
         } => {
             if let Some(reason) = reason {
@@ -498,12 +520,17 @@ pub(crate) fn request_rows(page: Page, request: &Request, run: Option<&Run>) -> 
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
             operation_rows(page, &mut out, operation, true);
-            if request.status == RequestStatus::Pending
-                && let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref()))
-            {
-                page.say(&mut out, Style::Alert, words);
+            if request.status == RequestStatus::Pending {
+                let outside = (*access == Some(Access::NeverSandboxed))
+                    .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
+                if let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref())).or(outside)
+                {
+                    page.say(&mut out, Style::Alert, words);
+                }
             }
-            grant_rows(page, &mut out, &request.ask, *expands_access, options.len());
+            // The basis given may be one that the run's sandbox no longer bears out.
+            let stale = refused == Some(&Reason::ExpandsAccess);
+            grant_rows(page, &mut out, &request.ask, access, stale, options.len());
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
@@ -537,12 +564,13 @@ fn grant_rows(
     page: Page,
     out: &mut Vec<Row>,
     ask: &Ask,
-    expands_access: Option<bool>,
+    access: &Option<Access>,
+    stale: bool,
     asked: usize,
 ) {
     let offered = offered(ask);
-    match expands_access {
-        Some(true) => page.say(
+    match access {
+        Some(Access::Expands) => page.say(
             out,
             Style::Alert,
             "! It would give the provider MORE ACCESS than it has now, so it cannot be \
@@ -554,7 +582,19 @@ fn grant_rows(
             "! The provider does not say whether this widens its access, so it cannot be \
              allowed. The host declines it.",
         ),
-        Some(false) => {
+        Some(Access::Other(_)) => page.say(
+            out,
+            Style::Alert,
+            "! The reason it gives for adding no access is not one this version knows, so it \
+             cannot be allowed. The host declines it.",
+        ),
+        Some(_) if stale => page.say(
+            out,
+            Style::Alert,
+            "! What showed that it adds no access does not hold for this run's sandbox, so it \
+             cannot be allowed.",
+        ),
+        Some(_) => {
             if offered.len() < asked {
                 page.say(
                     out,
@@ -889,19 +929,21 @@ pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
 /// The whole conversation, and where `focus` sits inside it.
 pub(crate) fn transcript(
     page: Page,
-    state: &State,
-    me: Option<&ActorId>,
+    client: &Client,
     details: bool,
     focus: Option<&RequestId>,
 ) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
     let mut rows = Vec::new();
     let mut at = None;
+    let (state, me) = (client.state(), client.actor());
     for entry in timeline(state) {
         match entry {
             Entry::Item(item) => rows.extend(item_rows(page, state, me, item, details)),
             Entry::Request(request) => {
                 let start = rows.len();
-                rows.extend(request_rows(page, request, state.run.as_ref()));
+                let refused = client.unanswerable(request);
+                let run = state.run.as_ref();
+                rows.extend(request_rows(page, request, run, refused.as_ref()));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }

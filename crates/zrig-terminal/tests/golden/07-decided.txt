@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 23 · ‹ses-1›
+zrig · live · turn running · cursor 33 · ‹ses-1›
 you:
 │ Clean the build directory.
 assistant:

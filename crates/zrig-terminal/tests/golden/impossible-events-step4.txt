@@ -1,4 +1,5 @@
 zrig · live · idle · cursor 56 · ‹ses_1›
+! It is not known who decides approvals in this run.
 ! unsupported event ×1 · actions off ‹session.created›
 ! unsupported event ×2 · actions off ‹run.starting›
 ! unsupported event ×2 · actions off ‹run.ready›
@@ -16,7 +17,6 @@ approval request rev 1 ‹req_3›
 command:
 │ make install
   withdrawn without an answer: the provider closed it
-
 
 
 

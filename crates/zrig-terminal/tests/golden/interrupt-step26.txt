@@ -1,5 +1,5 @@
 zrig · live · idle · cursor 33 · ‹ses_1›
-  withdrawn without an answer: the turn was interrupted
+! It is not known who decides approvals in this run.
 approval request rev 1 ‹req_3›
 command:
 │ make install

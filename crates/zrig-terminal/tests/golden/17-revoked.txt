@@ -1,4 +1,4 @@
-zrig · revoked · turn running · cursor 32 · ‹ses-1›
+zrig · revoked · turn running · cursor 42 · ‹ses-1›
 ! REVOKED: this client's access was removed. Nothing can be
   sent.
 ! Interrupt requested, not acknowledged; the turn has not

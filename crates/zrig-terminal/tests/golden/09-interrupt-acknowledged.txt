@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 25 · ‹ses-1›
+zrig · live · turn running · cursor 35 · ‹ses-1›
 ! Interrupt acknowledged; the turn has not ended.
 you:
 │ Clean the build directory.

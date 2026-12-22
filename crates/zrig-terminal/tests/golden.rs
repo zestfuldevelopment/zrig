@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use common::*;
 use serde_json::{Value, json};
+use zrig_terminal::zrig_core::Sync;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Client, Plain};
 
@@ -133,6 +134,18 @@ fn run(fixture: &Value, session: &str, viewer: &str) -> Vec<(usize, String)> {
                 app.disconnected();
                 connected = false;
             }
+            "unreadable" if body == session => app.unreadable(),
+            "resend" if body["session"] == session => {
+                assert_eq!(app.client().may_resend(), body["allowed"], "{at}");
+            }
+            // The transport reconnects, unless core calls the reason final.
+            "reconnect" if body["session"] == session => {
+                let allowed = match app.client().sync() {
+                    Sync::Closed { reason } => !reason.is_final(),
+                    other => panic!("{at}: not closed: {other:?}"),
+                };
+                assert_eq!(allowed, body["allowed"], "{at}");
+            }
             "expect" | "status" | "controls"
                 if body["session"] == session && body["viewer"] == viewer =>
             {
@@ -156,9 +169,11 @@ fn run(fixture: &Value, session: &str, viewer: &str) -> Vec<(usize, String)> {
                     drawings.push((index + 1, drawn(&mut app)));
                 }
             }
-            "attach" | "disconnect" | "expect" | "status" | "controls" => {}
-            // Which options core offers is checked in core.
-            "offered" => {}
+            "attach" | "disconnect" | "unreadable" | "resend" | "reconnect" | "expect"
+            | "status" | "controls" => {}
+            // Which options core offers, and how it builds a command, are checked
+            // in core. The client builds every command there.
+            "offered" | "command" => {}
             other => panic!("{at}: unknown step {other}"),
         }
     }
@@ -214,8 +229,8 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     // The new connection's attach is the third.
     let back = vec![
         welcome(),
-        on(3, attached(23, Next::Snapshot)),
-        on(3, snapshot(23, state.clone())),
+        on(3, attached(33, Next::Snapshot)),
+        on(3, snapshot(33, state.clone())),
     ];
     out.push(("07-decided", back, false));
 
@@ -231,13 +246,13 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     state.turns[0].interrupts = vec![interrupt(None)];
     out.push((
         "08-interrupt-requested",
-        vec![on(3, snapshot(24, state.clone()))],
+        vec![on(3, snapshot(34, state.clone()))],
         false,
     ));
     state.turns[0].interrupts = vec![interrupt(Some(DispatchStatus::Acknowledged))];
     out.push((
         "09-interrupt-acknowledged",
-        vec![on(3, snapshot(25, state.clone()))],
+        vec![on(3, snapshot(35, state.clone()))],
         false,
     ));
 
@@ -245,7 +260,7 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     let state_unresolved = decided(state.clone(), "once", "phone", DispatchStatus::Unresolved);
     out.push((
         "10-unresolved",
-        vec![on(3, snapshot(26, state_unresolved))],
+        vec![on(3, snapshot(36, state_unresolved))],
         false,
     ));
 
@@ -256,7 +271,7 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     state.items[2].outcome = Some(ItemOutcome::Unresolved);
     out.push((
         "11-provider-lost",
-        vec![on(3, snapshot(27, state.clone()))],
+        vec![on(3, snapshot(37, state.clone()))],
         false,
     ));
 
@@ -268,23 +283,23 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
         first: 4,
         last: 9,
     }];
-    out.push(("12-unsupported", vec![on(3, snapshot(28, state))], false));
+    out.push(("12-unsupported", vec![on(3, snapshot(38, state))], false));
 
     let mut state = ready();
     state.turns = vec![turn()];
     state.requests = vec![questions()];
-    out.push(("13-questions", vec![on(3, snapshot(29, state))], false));
+    out.push(("13-questions", vec![on(3, snapshot(39, state))], false));
 
     let mut state = ready();
     state.turns = vec![turn()];
     let mut ask = approval();
     ask.id = id("req-3");
     ask.digest = "digest-req-3-1".into();
-    if let Ask::Approval { expands_access, .. } = &mut ask.ask {
-        *expands_access = None;
+    if let Ask::Approval { access, .. } = &mut ask.ask {
+        *access = None;
     }
     state.requests = vec![ask];
-    out.push(("14-grant-withheld", vec![on(3, snapshot(30, state))], false));
+    out.push(("14-grant-withheld", vec![on(3, snapshot(40, state))], false));
 
     let mut state = waiting();
     let run = state.run.as_mut().unwrap();
@@ -302,8 +317,12 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
             diff: "-a\n+b".into(),
         }],
     };
-    state.requests = vec![request("req-4", 7, approval_of(moved))];
-    out.push(("15-no-sandbox", vec![on(3, snapshot(31, state))], false));
+    let mut ask = approval_of(moved);
+    if let Ask::Approval { access, .. } = &mut ask {
+        *access = Some(Access::NoSandbox);
+    }
+    state.requests = vec![request("req-4", 7, ask)];
+    out.push(("15-no-sandbox", vec![on(3, snapshot(41, state))], false));
 
     let mut state = decided(waiting(), "once", "phone", DispatchStatus::Closed);
     state.turns[0].interrupts = vec![
@@ -312,7 +331,7 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     ];
     out.push((
         "16-closed-and-tried-again",
-        vec![on(3, snapshot(32, state))],
+        vec![on(3, snapshot(42, state))],
         false,
     ));
 

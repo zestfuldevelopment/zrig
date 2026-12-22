@@ -90,15 +90,15 @@ impl Demo {
             incarnation: id("inc-1"),
             sequence,
         };
-        let mut event = Event::new(
+        // The demo writes each event as a commit of its own.
+        let event = Event::new(
             self.session.clone(),
             cursor,
             id(&format!("event-{sequence}")),
             0,
             &body.into(),
+            true,
         );
-        // The demo writes each event as a commit of its own.
-        event.ends_commit = true;
         apply(&mut self.state, &event);
         self.send_frame(HostFrame::Event(event.clone()));
         self.log.push(event);
@@ -124,7 +124,8 @@ impl Demo {
         self.emit(RunReady {
             run: 1,
             capabilities: BTreeMap::from([("interrupt".to_string(), Support::Supported)]),
-            sandbox: None,
+            sandbox: Some(Sandbox::Active),
+            approver: Some(Approver::User),
             provider: None,
         });
         let turn = self.begin_turn("Clean the build directory.", id("opening"));
@@ -135,7 +136,7 @@ impl Demo {
         let ask = Ask::Approval {
             operation: operation(),
             reason: None,
-            expands_access: Some(false),
+            access: Some(Access::ProbedCase),
             options: vec![
                 choice("once", "Approve once", Effect::Allow),
                 choice("no", "Decline", Effect::Deny),
