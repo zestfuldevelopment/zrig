@@ -28,9 +28,10 @@ public struct Run: Equatable, Sendable, Codable {
     public var capabilities: [String: Support]
     public var reason: RunEnd?
     public var exitCode: Int64?
+    public var detail: WireString?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, status, capabilities, reason
+        case id, label, status, capabilities, reason, detail
         case exitCode = "exit_code"
     }
 }

@@ -72,6 +72,9 @@ struct SessionScreen: View {
                 .accessibilityIdentifier("connection")
             if view.state.run?.status == .ended {
                 Text("The provider has stopped").font(.caption2)
+                if let detail = view.state.run?.detail {
+                    Text(verbatim: detail.text).font(.caption2)
+                }
             }
             if model.isSample {
                 Text("Sample data, not connected to a host")

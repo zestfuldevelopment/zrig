@@ -29,6 +29,9 @@ public struct Support: OpenValue {
 public struct WithdrawReason: OpenValue {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    /// The host refused it itself, as widening access or possibly so.
+    public static let expandsAccess = Self(rawValue: "expands_access")
+    public static let notAnswerable = Self(rawValue: "not_answerable")
 }
 
 public struct RunEnd: OpenValue {
@@ -62,6 +65,9 @@ public struct Reason: OpenValue {
     public static let withdrawn = Self(rawValue: "withdrawn")
     public static let staleRevision = Self(rawValue: "stale_revision")
     public static let notAnswerable = Self(rawValue: "not_answerable")
+    public static let expandsAccess = Self(rawValue: "expands_access")
+    public static let interrupted = Self(rawValue: "interrupted")
+    public static let unknownCommand = Self(rawValue: "unknown_command")
     public static let catchingUp = Self(rawValue: "catching_up")
     public static let gap = Self(rawValue: "gap")
     public static let resync = Self(rawValue: "resync")
@@ -189,9 +195,11 @@ public struct Approval: Hashable, Sendable {
     /// nothing on it can be chosen. Unknown counts as widening.
     public var isActionable: Bool { expandsAccess == false }
 
-    /// A grant that outlives the session is never offered.
+    /// The options a person may choose, as `offered` in zrig-core has them.
+    /// Nothing that widens access can be allowed, nor a grant that outlives the
+    /// session.
     public func offers(_ option: ApprovalOption) -> Bool {
-        isActionable && (option.effect == .deny || option.scope != .persistent)
+        option.effect == .deny || (isActionable && option.scope != .persistent)
     }
 }
 

@@ -27,17 +27,20 @@ private func attached(head: Int, next: String = "events", incarnation: String = 
 /// A live replica with one pending approval that the phone may answer.
 private func waitingForApproval(text: String = "Run this") throws -> Replica {
     var replica = Replica(session: SessionID("ses_1")!)
-    replica.receive(try attached(head: 4))
+    replica.receive(try attached(head: 6))
     replica.receive(try event(1, kind: "session.created", body: "{}"))
     replica.receive(
         try event(
             2, kind: "actor.admitted",
             body: #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#))
+    replica.receive(try event(3, kind: "run.starting", body: #"{"run":1,"label":"r"}"#))
     replica.receive(
-        try event(3, kind: "item.added", body: #"{"item":"itm_1","kind":"agent_message","text":"\#(text)"}"#))
+        try event(4, kind: "run.ready", body: #"{"run":1,"capabilities":{"interrupt":"supported"}}"#))
+    replica.receive(
+        try event(5, kind: "item.added", body: #"{"item":"itm_1","kind":"agent_message","text":"\#(text)"}"#))
     replica.receive(
         try event(
-            4, kind: "request.opened",
+            6, kind: "request.opened",
             body: #"""
                 {"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"rm -r build"},
@@ -68,7 +71,7 @@ func textIsNotAControl() throws {
 func unknownRequiredEvent() throws {
     var replica = try waitingForApproval()
     #expect(replica.checkpoint(for: phone).allows(.decide(request, revision: 1)))
-    replica.receive(try event(5, kind: "later.thing", body: "{}"))
+    replica.receive(try event(7, kind: "later.thing", body: "{}"))
     let view = replica.checkpoint(for: phone)
     #expect(view.state.unsupported.map(\.kind) == ["later.thing"])
     #expect(view.state.items.count == 1)
@@ -79,7 +82,7 @@ func unknownRequiredEvent() throws {
 @Test("RIG-EVT-003: an unknown skippable event is shown and disables nothing")
 func unknownSkippableEvent() throws {
     var replica = try waitingForApproval()
-    replica.receive(try event(5, kind: "later.thing", body: "{}", skippable: true))
+    replica.receive(try event(7, kind: "later.thing", body: "{}", skippable: true))
     let view = replica.checkpoint(for: phone)
     #expect(view.state.unsupported.map(\.count) == [1])
     #expect(view.allows(.decide(request, revision: 1)))
@@ -99,11 +102,11 @@ func unknownMembersSurvive() throws {
 @Test("RIG-EVT-001: a conflict stops the replica, and a later result does not revive it")
 func conflictStaysStopped() throws {
     var replica = try waitingForApproval()
-    let conflict = replica.receive(try event(4, kind: "later.thing", body: "{}", id: "other"))
+    let conflict = replica.receive(try event(6, kind: "later.thing", body: "{}", id: "other"))
     #expect(conflict == .stopped)
     replica.receive(
         try frame(
-            #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":4}}"#))
+            #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":6}}"#))
     #expect(replica.sync == .resync(.conflict))
     #expect(replica.controls(for: phone).actions.isEmpty)
     #expect(replica.attach.after == nil)
@@ -112,7 +115,7 @@ func conflictStaysStopped() throws {
 @Test("RIG-EVT-001: an event from another incarnation forces a fresh attach")
 func otherIncarnation() throws {
     var replica = try waitingForApproval()
-    replica.receive(try event(5, kind: "session.restarted", body: "{}", incarnation: "inc_2"))
+    replica.receive(try event(7, kind: "session.restarted", body: "{}", incarnation: "inc_2"))
     #expect(replica.sync == .resync(.incarnation))
     #expect(replica.attach.after == nil)
 }
@@ -123,11 +126,11 @@ func dropAndResume() throws {
     replica.disconnected()
     #expect(replica.state.requests.count == 1)
     #expect(replica.controls(for: phone).actions.isEmpty)
-    #expect(replica.attach.after?.cursor.sequence == 4)
-    #expect(replica.attach.after?.event == EventID("e4"))
-    replica.receive(try attached(head: 5))
-    #expect(replica.sync == .catchingUp(head: 5))
-    replica.receive(try event(5, kind: "session.restarted", body: "{}", skippable: true))
+    #expect(replica.attach.after?.cursor.sequence == 6)
+    #expect(replica.attach.after?.event == EventID("e6"))
+    replica.receive(try attached(head: 7))
+    #expect(replica.sync == .catchingUp(head: 7))
+    replica.receive(try event(7, kind: "session.restarted", body: "{}", skippable: true))
     #expect(replica.sync == .live)
 }
 
@@ -185,7 +188,7 @@ private func emptySnapshot(_ sequence: Int, incarnation: String = "inc_1", schem
 @Test("RIG-EVT-001: a conflict survives disconnect and re-attach until rebuilt and caught up")
 func conflictNeedsFreshRecovery() throws {
     var replica = try waitingForApproval()
-    replica.receive(try event(4, kind: "later.thing", body: "{}", id: "other"))
+    replica.receive(try event(6, kind: "later.thing", body: "{}", id: "other"))
     replica.disconnected()
     #expect(replica.attach.after == nil)
     replica.receive(try attached(head: 2))
@@ -203,7 +206,7 @@ func conflictNeedsFreshRecovery() throws {
 
 @Test(
     "A snapshot of the wrong schema, incarnation or an older head is refused",
-    arguments: [(5, "inc_1", 1), (5, "inc_2", 0), (3, "inc_1", 0)])
+    arguments: [(7, "inc_1", 1), (7, "inc_2", 0), (5, "inc_1", 0)])
 func badSnapshot(sequence: Int, incarnation: String, schema: Int) throws {
     var replica = try waitingForApproval()
     let delivery = replica.receive(try emptySnapshot(sequence, incarnation: incarnation, schema: schema))
@@ -226,45 +229,70 @@ func badAttachReply() throws {
 @Test("No decision once the turn is interrupted or ended, or the run has ended")
 func noDecisionAfterTheEnd() throws {
     let turn = [
-        try event(5, kind: "turn.started", body: #"{"turn":"t","run":1}"#),
+        try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#),
         try event(
-            6, kind: "request.opened",
+            8, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"ls"},"expands_access":false,
-                "options":[{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}
+                "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
                 """#),
     ]
     let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
-    for ending in [
-        try event(7, kind: "turn.ended", body: #"{"turn":"t","outcome":"completed"}"#),
-        try event(7, kind: "interrupt.requested", body: #"{"turn":"t","by":"act_phone","command":"c"}"#),
+    for (ending, reason) in [
+        (try event(9, kind: "turn.ended", body: #"{"turn":"t","outcome":"completed"}"#), Reason.turnEnded),
+        (try event(9, kind: "interrupt.requested", body: #"{"turn":"t","by":"act_phone","command":"c"}"#), .interrupted),
+        (try event(9, kind: "run.ended", body: #"{"run":1,"reason":"exited"}"#), .notReady),
     ] {
         var replica = try waitingForApproval()
         for frame in turn { replica.receive(frame) }
         #expect(replica.checkpoint(for: phone).allows(decide))
         replica.receive(ending)
-        #expect(!replica.checkpoint(for: phone).allows(decide))
+        let blocked = replica.controls(for: phone).blocked.first { $0.action == decide }
+        #expect(blocked?.reason == reason)
     }
-    var replica = try waitingForApproval()
-    replica.receive(try event(5, kind: "run.starting", body: #"{"run":1,"label":"r"}"#))
-    replica.receive(try event(6, kind: "run.ended", body: #"{"run":1,"reason":"exited"}"#))
-    #expect(!replica.checkpoint(for: phone).allows(.decide(request, revision: 1)))
 }
 
-@Test("A request that widens access, or may, offers no decision at all", arguments: [#""expands_access":true,"#, ""])
+@Test(
+    "A request that widens access, or may, is blocked as expands_access",
+    arguments: [#""expands_access":true,"#, ""])
 func wideningIsRefused(member: String) throws {
     var replica = try waitingForApproval()
     replica.receive(
         try event(
-            5, kind: "request.opened",
+            7, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"ls"},\#(member)
-                "options":[{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}
+                "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},
+                {"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}
                 """#))
-    #expect(replica.state.requests.count == 2)
-    #expect(!replica.checkpoint(for: phone).allows(.decide(RequestID("req_2")!, revision: 1)))
+    let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
+    #expect(replica.controls(for: phone).blocked.first { $0.action == decide }?.reason == .expandsAccess)
+    #expect(!replica.checkpoint(for: phone).allows(decide))
+}
+
+@Test("A request whose only grant outlives the session cannot be answered")
+func onlyPersistentGrant() throws {
+    var replica = try waitingForApproval()
+    replica.receive(
+        try event(
+            7, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},"expands_access":false,
+                "options":[{"id":"a","label":"Always","effect":"allow","scope":"persistent","ends_turn":false}]}}
+                """#))
+    let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
+    #expect(replica.controls(for: phone).blocked.first { $0.action == decide }?.reason == .notAnswerable)
+}
+
+@Test("RIG-AUTH-002: lost history clears the admitted actors")
+func historyLost() throws {
+    var replica = try waitingForApproval()
+    replica.receive(try event(7, kind: "history.lost", body: "{}"))
+    #expect(replica.state.actors.isEmpty)
+    #expect(replica.controls(for: phone).actions.isEmpty)
 }
 
 @Test("A grant that outlives the session is not offered")
@@ -306,7 +334,7 @@ func explicitNull() throws {
             #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":null}}"#)
     }
     var replica = try waitingForApproval()
-    replica.receive(try event(5, kind: "session.created", body: #"{"title":null}"#, skippable: true))
+    replica.receive(try event(7, kind: "session.created", body: #"{"title":null}"#, skippable: true))
     #expect(replica.state.unsupported.map(\.kind) == ["session.created"])
 }
 

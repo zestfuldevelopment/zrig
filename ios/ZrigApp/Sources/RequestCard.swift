@@ -95,7 +95,15 @@ struct RequestCard: View {
             }
             .font(.footnote)
         } else if request.status == .withdrawn {
-            Text("Withdrawn before anyone answered").font(.footnote)
+            Text(withdrawn).font(.footnote)
+        }
+    }
+
+    private var withdrawn: String {
+        switch request.reason {
+        case .expandsAccess?: "Refused by the host: it would have widened access, or might have"
+        case .notAnswerable?: "Refused by the host: it could not be answered here"
+        default: "Withdrawn before anyone answered"
         }
     }
 

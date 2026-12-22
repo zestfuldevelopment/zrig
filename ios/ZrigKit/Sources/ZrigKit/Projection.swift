@@ -32,6 +32,9 @@ extension SessionState {
             title = e.title
         case .unchanged:
             break
+        case .historyLost:
+            // A revocation may be among the lost events.
+            actors = []
         case .actorAdmitted(let e):
             if let index = actors.firstIndex(where: { $0.id == e.actor }) {
                 guard !actors[index].revoked else { return false }
@@ -55,6 +58,7 @@ extension SessionState {
             run?.status = .ended
             run?.reason = e.reason
             run?.exitCode = e.exit_code
+            run?.detail = e.detail
         case .turnStarted(let e):
             guard !turns.contains(where: { $0.id == e.turn }) else { return false }
             turns.append(Turn(id: e.turn, run: e.run))
@@ -232,10 +236,8 @@ extension SessionState {
         if let reason = blockActor(actor, .interrupt) { return reason }
         guard let turn = turns.last(where: { $0.id == id }) else { return .unknownTurn }
         if turn.outcome != nil { return .turnEnded }
-        if run?.status == .ended { return .notReady }
-        guard run?.id == turn.run, run?.capabilities["interrupt"] == .supported else {
-            return .unsupported
-        }
+        guard run?.status == .ready, run?.id == turn.run else { return .notReady }
+        guard run?.capabilities["interrupt"] == .supported else { return .unsupported }
         guard let interrupt = turn.interrupt else { return nil }
         // Only a failed interrupt can be asked for again.
         switch interrupt.dispatch?.status {
@@ -253,19 +255,20 @@ extension SessionState {
         case .pending: break
         }
         if request.revision != revision { return .staleRevision }
-        if run?.status == .ended { return .notReady }
         if let id = request.turn, let turn = turns.last(where: { $0.id == id }) {
             // A refused interrupt left the turn as it was.
-            let interrupted = turn.interrupt != nil && turn.interrupt?.dispatch?.status != .refused
-            if turn.outcome != nil || interrupted { return .turnEnded }
+            if turn.interrupt != nil && turn.interrupt?.dispatch?.status != .refused { return .interrupted }
+            if turn.outcome != nil { return .turnEnded }
         }
-        let answerable =
-            switch request.ask {
-            case .approval(let approval):
-                approval.options.contains(where: approval.offers)
-            case .question(let questions):
-                !questions.isEmpty && questions.allSatisfy { !$0.secret }
-            }
-        return answerable ? nil : .notAnswerable
+        guard run?.status == .ready else { return .notReady }
+        switch request.ask {
+        case .approval(let approval):
+            guard approval.isActionable else { return .expandsAccess }
+            let canAllow = approval.options.contains { $0.effect == .allow && approval.offers($0) }
+            return canAllow ? nil : .notAnswerable
+        case .question(let questions):
+            let answerable = !questions.isEmpty && questions.allSatisfy { !$0.secret }
+            return answerable ? nil : .notAnswerable
+        }
     }
 }

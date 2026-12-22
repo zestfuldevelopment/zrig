@@ -2,6 +2,7 @@
 enum EventBody {
     case sessionCreated(SessionCreated)
     case unchanged  // session.restarted and command.recorded
+    case historyLost
     case actorAdmitted(ActorAdmitted)
     case actorRevoked(ActorRevoked)
     case runStarting(RunStarting)
@@ -27,6 +28,7 @@ enum EventBody {
             switch event.kind {
             case "session.created": body(SessionCreated.self).map { .sessionCreated($0) }
             case "session.restarted": body(SessionRestarted.self).map { _ in .unchanged }
+            case "history.lost": body(HistoryLost.self).map { _ in .historyLost }
             case "command.recorded": body(CommandRecorded.self).map { _ in .unchanged }
             case "actor.admitted": body(ActorAdmitted.self).map { .actorAdmitted($0) }
             case "actor.revoked": body(ActorRevoked.self).map { .actorRevoked($0) }
@@ -59,6 +61,11 @@ struct SessionRestarted: Decodable {
     init(from decoder: any Decoder) throws { _ = try decoder.container(keyedBy: Keys.self) }
 }
 
+struct HistoryLost: Decodable {
+    private enum Keys: CodingKey {}
+    init(from decoder: any Decoder) throws { _ = try decoder.container(keyedBy: Keys.self) }
+}
+
 struct CommandRecorded: Decodable {
     var actor: ActorID
     var command: Command
@@ -87,6 +94,7 @@ struct RunEnded: Decodable {
     var run: UInt64
     var reason: RunEnd
     var exit_code: Int64?
+    var detail: WireString?
 }
 
 struct TurnStarted: Decodable {

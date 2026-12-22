@@ -10,7 +10,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the Rust draft (`ffac52b`, not yet reviewed), with the stricter rules below. One of its two golden fixtures is being corrected and fails until then |
+| Wire types, projection, replica | Ported from the Rust draft (`98f7a2c`, not yet reviewed), with the stricter rules below |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
 | Connection to a host | Written for loopback and tested against a stand-in host in the package tests. Not yet run against the real host, which does not answer after the handshake yet. No heartbeat: the contract has no ping frame |
@@ -22,24 +22,24 @@ equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
 order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
 event that may not be skipped disables all of them (RIG-EVT-003).
 
-Recovery and decoding follow stricter rules than the Rust draft `ffac52b`,
-which is being corrected:
+`docs/design/session-protocol.md` on the contract branch records the settled
+rules. Swift follows what the Rust draft has built, and also:
 
 - After a conflict or change of history nothing is actionable, and no old
   position is offered, until the replica is rebuilt from nothing and caught up.
 - An attach reply or snapshot of the wrong schema or history, or behind the
   position it claims to know, is refused.
-- No decision is offered once the turn is interrupted or ended or the run has
-  ended, and no interrupt once the run has ended.
-- A request that widens access, or may, offers no decision. The card shows it
-  and says why. On other requests, a grant that outlives the session is not
-  offered.
+- A decision is blocked as `interrupted`, `turn_ended` or `not_ready`, and as
+  `expands_access` when allowing it would widen access or might.
 - Host JSON is parsed strictly: no duplicate keys (after escapes are decoded),
   member names outside ASCII, fractions, out-of-range integers, or `null` where
   a field does not allow it. Protocol strings compare byte for byte.
 
-**Not met:** events of one commit should appear as one unit. Nothing on the wire
-marks where a commit ends, so a live view shows each event as it arrives.
+**Settled but not yet in Swift**, to follow when the shared fixtures carry them:
+commit boundaries (`ends_commit`), attach numbers, the snapshot event ID check,
+`gap` for dropped events, `ping`/`pong`, the `closed` dispatch status, separate
+interrupt attempts, and the run's sandbox state. Until commit boundaries are in,
+a view can show the middle of a commit.
 
 A command with no answer is sent again unchanged (RIG-CMD-001). If the host
 says the client's position has diverged, or the incarnation changed, it is not

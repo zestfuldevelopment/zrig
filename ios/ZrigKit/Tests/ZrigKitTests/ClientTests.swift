@@ -104,12 +104,14 @@ private struct Peer {
     }
 
     /// A session with one pending approval.
-    func history(head: Int = 3) throws {
+    func history(head: Int = 5) throws {
         try attached(head: head)
         try event(1, "session.created", "{}")
         try event(2, "actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
+        try event(3, "run.starting", #"{"run":1,"label":"r"}"#)
+        try event(4, "run.ready", #"{"run":1,"capabilities":{}}"#)
         try event(
-            3, "request.opened",
+            5, "request.opened",
             #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
     }
 
@@ -169,11 +171,11 @@ func reconnectReplaysMissing() async throws {
 
     var second = try await harness.connection()
     let again = try await second.welcome()
-    #expect(again["after"]?["cursor"]?["sequence"] == .integer(3))
-    #expect(again["after"]?["event"] == .string("e3"))
-    try second.attached(head: 4)
-    try second.event(4, "item.added", #"{"item":"i","kind":"agent_message","text":"missed"}"#)
-    let replayed = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 4 }
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(5))
+    #expect(again["after"]?["event"] == .string("e5"))
+    try second.attached(head: 6)
+    try second.event(6, "item.added", #"{"item":"i","kind":"agent_message","text":"missed"}"#)
+    let replayed = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 6 }
     #expect(replayed.view.state.items.count == 1)
     #expect(replayed.view.state.requests.count == 1)
 }
@@ -193,7 +195,7 @@ func resendsAfterReconnect() async throws {
 
     var second = try await harness.connection()
     _ = try await second.welcome()
-    try second.attached(head: 3)
+    try second.attached(head: 5)
     let resent = try await second.expect("command")
     #expect(resent == command)
     guard case .string(let id) = command["id"] else { throw CancellationError() }
@@ -207,7 +209,7 @@ func resendsAfterReconnect() async throws {
     // is the end of the stream.
     var third = try await harness.connection()
     _ = try await third.welcome()
-    try third.attached(head: 3)
+    try third.attached(head: 5)
     _ = try await harness.until { $0.view.sync == .live }
     third.drop()
     #expect(try await third.read() == nil)
@@ -226,7 +228,7 @@ func divergedIsUnknown() async throws {
 
     var second = try await harness.connection()
     _ = try await second.welcome()
-    try second.attached(head: 3, next: "diverged")
+    try second.attached(head: 5, next: "diverged")
     let update = try await harness.until { $0.problem != nil }
     #expect(update.problem == .outcomeUnknown)
     second.drop()
@@ -239,15 +241,15 @@ func gapReconnects() async throws {
     var first = try await harness.connection()
     _ = try await first.welcome()
     try first.history()
-    try first.event(5, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+    try first.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
 
     var second = try await harness.connection()
     let again = try await second.welcome()
-    #expect(again["after"]?["cursor"]?["sequence"] == .integer(3))
-    try second.attached(head: 5)
-    try second.event(4, "item.added", #"{"item":"h","kind":"notice","text":"earlier"}"#)
-    try second.event(5, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
-    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 5 }
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(5))
+    try second.attached(head: 7)
+    try second.event(6, "item.added", #"{"item":"h","kind":"notice","text":"earlier"}"#)
+    try second.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 7 }
     #expect(update.view.state.items.map(\.text) == ["earlier", "later"])
 }
 
@@ -260,7 +262,7 @@ func newIncarnation() async throws {
     _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
     await harness.client.send(allow)
     _ = try await first.expect("command")
-    try first.event(4, "session.restarted", "{}", incarnation: "inc_2")
+    try first.event(6, "session.restarted", "{}", incarnation: "inc_2")
 
     var second = try await harness.connection()
     let again = try await second.welcome()
