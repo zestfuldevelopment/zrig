@@ -58,6 +58,8 @@ func everyCheckpointMatches() throws {
         for event in fixture.events { log[try text(event["id"])] = event }
         #expect(log.count == fixture.events.count, "\(fixture.name): event IDs")
         var replicas: [SessionID: Replica] = [:]
+        // Whether the client may send its unanswered commands again.
+        var resend: [SessionID: Bool] = [:]
         var checks = 0
 
         func receive(_ value: JSONValue, _ at: String) throws {
@@ -72,7 +74,11 @@ func everyCheckpointMatches() throws {
                 case .other: throw FixtureError("\(at): unknown frame")
                 }
             if let session {
-                replicas[session, default: Replica(session: session)].receive(frame)
+                switch replicas[session, default: Replica(session: session)].receive(frame) {
+                case .attached(let confirmed): resend[session] = confirmed
+                case .stopped: resend[session] = false
+                default: break
+                }
             } else {
                 for key in replicas.keys { replicas[key]?.receive(frame) }
             }
@@ -114,6 +120,29 @@ func everyCheckpointMatches() throws {
                 let session = try value.decode(SessionID.self)
                 try #require(replicas[session] != nil, "\(at)")
                 replicas[session]?.disconnected()
+            case "unreadable":
+                let session = try value.decode(SessionID.self)
+                try #require(replicas[session] != nil, "\(at)")
+                replicas[session]?.unreadable()
+            case "command":
+                let viewer = try #require(value["viewer"], "\(at)").decode(ActorID.self)
+                let expected = try #require(value["command"], "\(at)")
+                let command = try expected.decode(Command.self)
+                let replica = try #require(replicas[command.session], "\(at)")
+                let made = try #require(replica.command(for: viewer, id: command.id, body: command.body), "\(at)")
+                #expect(try JSONValue(encoding: made) == expected, "\(at)")
+                checks += 1
+            case "resend":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                let allowed = try #require(resend[session], "\(at)")
+                #expect(value["allowed"] == .bool(allowed), "\(at)")
+                checks += 1
+            case "reconnect":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                let sync = try #require(replicas[session], "\(at)").checkpoint(for: ActorID("any")!).sync
+                guard case .closed(let reason) = sync else { throw FixtureError("\(at): still connected") }
+                #expect(value["allowed"] == .bool(!reason.isFinal), "\(at)")
+                checks += 1
             case "status":
                 #expect(try checkpoint(value, ["cursor", "sync", "actions"], at) == value, "\(at)")
                 checks += 1

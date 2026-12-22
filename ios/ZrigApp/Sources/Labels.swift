@@ -27,8 +27,24 @@ extension Checkpoint {
         return switch run.sandbox {
         case .active: nil
         case .inactive: "No sandbox: what you allow runs with your own access"
-        default: "The provider has not said whether it has a sandbox"
+        default: "It is not known whether the provider has a sandbox"
         }
+    }
+
+    /// Who else than a person here may approve. Nothing when every request comes
+    /// to the user, and never the user when nobody knows.
+    var approverNote: String? {
+        guard let run = state.run, run.status == .ready else { return nil }
+        return switch run.approver {
+        case Approver.user?: nil
+        case Approver.provider?: "The provider may approve some requests itself"
+        default: "It is not known who approves requests"
+        }
+    }
+
+    /// Closed for a reason that a person may try past.
+    var canRetry: Bool {
+        if case .closed(let reason) = sync { reason.isFinal && reason != .revoked } else { false }
     }
 
     /// Why the composer is off, when the host would say.
@@ -65,6 +81,7 @@ extension CommandProblem {
         case .rejected(let reason): "The host turned that down (\(reason.rawValue))"
         case .refused(let reason): "The host did not act on that (\(reason.rawValue))"
         case .outcomeUnknown: "Outcome unknown: the host may or may not have done what you last asked"
+        case .outOfDate: "The session changed as you did that. Nothing was sent."
         case .tooLarge: "That message is too large to send"
         }
     }

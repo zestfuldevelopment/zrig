@@ -31,6 +31,13 @@ final class SessionModel {
 
     func send(_ intent: SessionIntent) {
         guard let source else { return }
-        Task { await source.send(intent) }
+        // What was on screen when the person acted.
+        let seen = view
+        Task { await source.send(intent, on: seen) }
+    }
+
+    func retry() {
+        guard let source else { return }
+        Task { await source.retry() }
     }
 }

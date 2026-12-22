@@ -123,7 +123,7 @@ private struct Peer {
         try event(4, "run.ready", #"{"run":1,"capabilities":{}}"#)
         try event(
             5, "request.opened",
-            #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"ls"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
     }
 
     func drop() { pipe.toClient.finish() }
@@ -201,9 +201,9 @@ func resendsAfterReconnect() async throws {
     var first = try await harness.connection()
     _ = try await first.welcome()
     try first.history()
-    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
-    await harness.client.send(allow)
-    await harness.client.send(allow)
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
+    await harness.client.send(allow, on: live.view)
     let command = try await first.expect("command")
     #expect(command["body"]?["digest"] == .string("d"))
     first.drop()
@@ -236,8 +236,8 @@ func divergedIsUnknown() async throws {
     var first = try await harness.connection()
     _ = try await first.welcome()
     try first.history()
-    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
-    await harness.client.send(allow)
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
     _ = try await first.expect("command")
     first.drop()
 
@@ -274,8 +274,8 @@ func newIncarnation() async throws {
     var peer = try await harness.connection()
     _ = try await peer.welcome()
     try peer.history()
-    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
-    await harness.client.send(allow)
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
     _ = try await peer.expect("command")
     try peer.event(6, "session.restarted", "{}", incarnation: "inc_2")
 
@@ -468,4 +468,65 @@ func closedTransport() async throws {
         waiting.close()
         await pending.value
     }
+}
+
+@Test("RIG-EVT-005: after a fenced refusal the outcome is unknown, unless the state shows it", .timeLimit(.minutes(1)))
+func fencedIsUnknown() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
+    let command = try await peer.expect("command")
+    #expect(command["fence"] == .string("e2"))
+    guard case .string(let id) = command["id"] else { throw CancellationError() }
+    try peer.write(
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"refused","reason":"fenced"}}"#)
+    _ = try await harness.until { $0.problem == .outcomeUnknown }
+
+    // An earlier copy did run.
+    try peer.event(
+        6, "request.decided",
+        #"{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"\#(id)"}"#)
+    let settled = try await harness.until { $0.view.cursor?.sequence == 6 && $0.view.sync == .live }
+    #expect(settled.problem == nil)
+}
+
+@Test("RIG-EVT-005: what was seen before a new fence is not sent under it", .timeLimit(.minutes(1)))
+func staleViewSendsNothing() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let seen = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    try peer.event(6, "actor.fenced", #"{"actor":"act_phone"}"#)
+    _ = try await harness.until { $0.view.cursor?.sequence == 6 }
+    await harness.client.send(allow, on: seen.view)
+    let refused = try await harness.until { $0.problem != nil }
+    #expect(refused.problem == .outOfDate)
+    peer.drop()
+    #expect(try await peer.read() == nil)
+}
+
+@Test("RIG-AUTH-002: a reason it does not know stops the client until a person asks", .timeLimit(.minutes(1)))
+func finalReasonWaitsForAPerson() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live }
+    try first.write(#"{"kind":"closed","body":{"reason":"session_unavailable"}}"#)
+    let closed = try await harness.until { $0.view.sync == .closed(CloseReason(rawValue: "session_unavailable")) }
+    #expect(closed.view.controls.actions.isEmpty)
+
+    await harness.client.retry()
+    var second = try await harness.connection()
+    let again = try await second.welcome()
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(5))
+    // A ping before the answer does not end the attempt.
+    try second.write(#"{"kind":"ping","body":{"n":1}}"#)
+    _ = try await second.expect("pong")
+    try second.attached(head: 5)
+    _ = try await harness.until { $0.view.sync == .live }
 }

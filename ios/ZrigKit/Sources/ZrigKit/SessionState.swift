@@ -19,6 +19,9 @@ public struct SessionActor: Equatable, Sendable, Codable {
     public var label: WireString
     public var can: [CommandKind]
     public var revoked: Bool
+    /// The event that admitted the actor, or its latest `actor.fenced`. Each of
+    /// the actor's commands names it.
+    public var fence: EventID
 }
 
 public struct Run: Equatable, Sendable, Codable {
@@ -26,15 +29,16 @@ public struct Run: Equatable, Sendable, Codable {
     public var label: WireString
     public var status: RunStatus
     public var capabilities: [String: Support]
-    /// Nil when the provider has not said.
+    /// Nil when it is not known, like `approver`.
     public var sandbox: Sandbox?
+    public var approver: Approver?
     public var provider: RunProvider?
     public var reason: RunEnd?
     public var exitCode: Int64?
     public var detail: WireString?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, status, capabilities, sandbox, provider, reason, detail
+        case id, label, status, capabilities, sandbox, approver, provider, reason, detail
         case exitCode = "exit_code"
     }
 }

@@ -5,24 +5,30 @@ public struct Command: Hashable, Sendable, Codable {
     public var session: SessionID
     /// The incarnation shown when the person acted. A retry keeps it.
     public var incarnation: IncarnationID
+    /// The sender's fence in the state that the person acted on. A retry keeps it.
+    public var fence: EventID
     public var id: CommandID
     public var body: CommandBody
 
-    public init(session: SessionID, incarnation: IncarnationID, id: CommandID, body: CommandBody) {
+    public init(
+        session: SessionID, incarnation: IncarnationID, fence: EventID, id: CommandID, body: CommandBody
+    ) {
         schema = 0
         self.session = session
         self.incarnation = incarnation
+        self.fence = fence
         self.id = id
         self.body = body
     }
 
-    private enum Keys: String, CodingKey { case schema, session, incarnation, id, kind, body }
+    private enum Keys: String, CodingKey { case schema, session, incarnation, fence, id, kind, body }
 
     public init(from decoder: any Decoder) throws {
         let command = try decoder.container(keyedBy: Keys.self)
         schema = try command.decode(UInt32.self, forKey: .schema)
         session = try command.decode(SessionID.self, forKey: .session)
         incarnation = try command.decode(IncarnationID.self, forKey: .incarnation)
+        fence = try command.decode(EventID.self, forKey: .fence)
         id = try command.decode(CommandID.self, forKey: .id)
         switch try command.decode(String.self, forKey: .kind) {
         case "submit": body = .submit(try command.decode(Submit.self, forKey: .body))
@@ -39,6 +45,7 @@ public struct Command: Hashable, Sendable, Codable {
         try command.encode(schema, forKey: .schema)
         try command.encode(session, forKey: .session)
         try command.encode(incarnation, forKey: .incarnation)
+        try command.encode(fence, forKey: .fence)
         try command.encode(id, forKey: .id)
         switch body {
         case .submit(let submit):
@@ -90,7 +97,8 @@ public enum Outcome: Hashable, Sendable, Codable {
     case accepted
     /// Evaluated and turned down. Recorded.
     case rejected(Reason)
-    /// Not evaluated. Nothing happened.
+    /// Not evaluated, so it has no effect now. After `fenced` or
+    /// `wrong_incarnation`, an earlier copy may have had one.
     case refused(Reason)
 
     private enum Keys: String, CodingKey { case status, reason }

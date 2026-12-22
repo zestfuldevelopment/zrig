@@ -48,7 +48,7 @@ actor SampleSession: SessionSource {
         event("sample.unknown", "{}", skippable: true)
         event(
             "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"expands_access":false,"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}}"#)
@@ -68,7 +68,7 @@ actor SampleSession: SessionSource {
             #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"ends_commit":true,"body":\#(body)}}"#)
     }
 
-    func send(_ intent: SessionIntent) {
+    func send(_ intent: SessionIntent, on view: Checkpoint) {
         switch intent {
         case .submit:
             break  // A turn is active, so the sample never offers it.

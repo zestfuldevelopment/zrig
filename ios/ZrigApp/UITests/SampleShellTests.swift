@@ -12,6 +12,8 @@ final class SampleShellTests: XCTestCase {
         // The approval-like message adds no buttons beyond the typed request's two.
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'option-'"))
         XCTAssertEqual(options.count, 2)
+        // The sample run does not say who approves, and the app must not guess.
+        XCTAssertEqual(app.staticTexts["approver"].label, "It is not known who approves requests")
         attach(app, named: "sample-pending")
 
         allow.tap()
@@ -44,6 +46,8 @@ final class SampleShellTests: XCTestCase {
         XCTAssertFalse(app.buttons["option-r1-deny"].isEnabled)
         XCTAssertFalse(app.buttons["interrupt"].isEnabled)
         XCTAssertFalse(app.buttons["send"].isEnabled)
+        // Nothing helps after a revocation.
+        XCTAssertFalse(app.buttons["retry"].exists)
         attach(app, named: "sample-revoked")
     }
 

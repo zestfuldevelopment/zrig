@@ -14,6 +14,9 @@ public enum CommandProblem: Equatable, Sendable {
     case refused(Reason)
     /// The host may or may not have acted. It is not sent again.
     case outcomeUnknown
+    /// The log or the device's standing in it changed between what the person
+    /// saw and the send. Nothing was sent.
+    case outOfDate
     case tooLarge
 }
 
@@ -40,7 +43,11 @@ public struct SessionUpdate: Equatable, Sendable {
 public protocol SessionSource: Sendable {
     /// One consumer. Ending the iteration ends the connection.
     func updates() -> AsyncStream<SessionUpdate>
-    func send(_ intent: SessionIntent) async
+    /// `view` is what the person acted on. The command names what it shows.
+    func send(_ intent: SessionIntent, on view: Checkpoint) async
+    /// Connect again after the host closed for a reason that only a person can
+    /// decide to try past.
+    func retry() async
     /// False while the app is in the background: iOS will not keep a socket, so
     /// it is closed, and opened again on return.
     func setActive(_ active: Bool) async
@@ -48,4 +55,5 @@ public protocol SessionSource: Sendable {
 
 extension SessionSource {
     public func setActive(_ active: Bool) async {}
+    public func retry() async {}
 }

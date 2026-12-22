@@ -6,6 +6,7 @@ enum EventBody {
     case historyLost
     case actorAdmitted(ActorAdmitted)
     case actorRevoked(ActorRevoked)
+    case actorFenced(ActorFenced)
     case runStarting(RunStarting)
     case runReady(RunReady)
     case runEnded(RunEnded)
@@ -33,6 +34,7 @@ enum EventBody {
             case "command.recorded": body(CommandRecorded.self).map { .commandRecorded($0) }
             case "actor.admitted": body(ActorAdmitted.self).map { .actorAdmitted($0) }
             case "actor.revoked": body(ActorRevoked.self).map { .actorRevoked($0) }
+            case "actor.fenced": body(ActorFenced.self).map { .actorFenced($0) }
             case "run.starting": body(RunStarting.self).map { .runStarting($0) }
             case "run.ready": body(RunReady.self).map { .runReady($0) }
             case "run.ended": body(RunEnded.self).map { .runEnded($0) }
@@ -82,6 +84,8 @@ struct ActorAdmitted: Decodable {
 
 struct ActorRevoked: Decodable { var actor: ActorID }
 
+struct ActorFenced: Decodable { var actor: ActorID }
+
 struct RunStarting: Decodable {
     var run: UInt64
     var label: WireString
@@ -91,6 +95,7 @@ struct RunReady: Decodable {
     var run: UInt64
     var capabilities: [String: Support]
     var sandbox: Sandbox?
+    var approver: Approver?
     var provider: RunProvider?
 }
 

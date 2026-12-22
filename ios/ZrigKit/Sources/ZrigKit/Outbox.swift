@@ -24,16 +24,22 @@ public struct Outbox: Sendable {
         return pending.remove(at: index)
     }
 
-    /// After attaching again: what to send, and what to report as outcome
-    /// unknown. A diverged or new incarnation may have lost the record that stops
-    /// a second dispatch, so those are never sent again.
-    public mutating func attached(_ attached: Attached) -> (resend: [Command], unknown: [Command]) {
-        func lost(_ command: Command) -> Bool {
-            command.session == attached.session
-                && (attached.next == .diverged || command.incarnation != attached.incarnation)
-        }
-        let unknown = pending.filter(lost)
-        pending.removeAll(where: lost)
+    /// After an attach was answered: what to send again. Unless the host has the
+    /// position that the attach named, the record that stops a second dispatch
+    /// may be lost, so nothing is sent again and every outcome is unknown.
+    public mutating func attached(
+        _ attached: Attached, confirmed: Bool
+    ) -> (resend: [Command], unknown: [Command]) {
+        let unknown = abandon(attached.session) { !confirmed || $0.incarnation != attached.incarnation }
         return (pending.filter { $0.session == attached.session }, unknown)
+    }
+
+    /// Takes out what must never be sent again, and returns it.
+    public mutating func abandon(
+        _ session: SessionID, where lost: (Command) -> Bool = { _ in true }
+    ) -> [Command] {
+        let taken = pending.filter { $0.session == session && lost($0) }
+        pending.removeAll { $0.session == session && lost($0) }
+        return taken
     }
 }

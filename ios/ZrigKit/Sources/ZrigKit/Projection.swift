@@ -5,7 +5,7 @@ extension SessionState {
     /// Apply the next event. One that cannot be decoded or applied changes
     /// nothing except `unsupported`.
     public mutating func apply(_ event: Event) {
-        if let body = EventBody(event), apply(body, at: event.cursor.sequence) { return }
+        if let body = EventBody(event), apply(body, from: event) { return }
         recordUnsupported(event)
     }
 
@@ -25,7 +25,8 @@ extension SessionState {
     }
 
     /// Checks everything before it changes anything. False leaves no trace.
-    private mutating func apply(_ body: EventBody, at sequence: UInt64) -> Bool {
+    private mutating func apply(_ body: EventBody, from event: Event) -> Bool {
+        let sequence = event.cursor.sequence
         switch body {
         case .sessionCreated(let e):
             guard sequence == 1 else { return false }
@@ -48,11 +49,15 @@ extension SessionState {
                 actors[index].label = e.label
                 actors[index].can = e.can
             } else {
-                actors.append(SessionActor(id: e.actor, label: e.label, can: e.can, revoked: false))
+                actors.append(
+                    SessionActor(id: e.actor, label: e.label, can: e.can, revoked: false, fence: event.id))
             }
         case .actorRevoked(let e):
             guard let index = actors.firstIndex(where: { $0.id == e.actor }) else { return false }
             actors[index].revoked = true
+        case .actorFenced(let e):
+            guard let index = actors.firstIndex(where: { $0.id == e.actor }) else { return false }
+            actors[index].fence = event.id
         case .runStarting(let e):
             if let run { guard run.status == .ended, e.run > run.id else { return false } }
             run = Run(id: e.run, label: e.label, status: .starting, capabilities: [:])
@@ -61,6 +66,7 @@ extension SessionState {
             run?.status = .ready
             run?.capabilities = e.capabilities
             run?.sandbox = e.sandbox
+            run?.approver = e.approver
             run?.provider = e.provider
         case .runEnded(let e):
             guard isLive(run: e.run) else { return false }
@@ -207,7 +213,7 @@ extension SessionState {
 
     /// Who gave the command that led to a message, a decision or an interrupt.
     /// Nil when it led to nothing.
-    private func cause(of command: CommandID) -> ActorID? {
+    func cause(of command: CommandID) -> ActorID? {
         if let item = items.last(where: { $0.command == command }), let by = item.by { return by }
         if let decision = requests.reversed().lazy.compactMap(\.decision).first(where: { $0.command == command }) {
             return decision.by
@@ -368,13 +374,27 @@ extension Run {
         if let capability, capabilities[capability] == .unsupported { return .unsupported }
         switch ask {
         case .approval(let approval):
-            guard approval.isActionable else { return .expandsAccess }
+            guard approval.staysWithin(self) else { return .expandsAccess }
             let canAllow = approval.options.contains { $0.effect == .allow && approval.offers($0) }
             return canAllow ? nil : .notAnswerable
         case .question(let questions):
             let answerable = !questions.isEmpty
                 && questions.allSatisfy { !$0.secret && ($0.freeText || !$0.options.isEmpty) }
             return answerable ? nil : .notAnswerable
+        }
+    }
+}
+
+extension Approval {
+    /// Whether allowing this gives the provider no more access than `run` leaves
+    /// it. A basis that does not fit the run's sandbox proves nothing: the
+    /// sandbox may have changed since the request was opened.
+    public func staysWithin(_ run: Run?) -> Bool {
+        switch access {
+        case Access.noSandbox?: run?.sandbox == .inactive
+        case Access.noMarker?: run?.sandbox != .inactive
+        case Access.probedCase?: run?.sandbox == .active
+        default: access?.isWithin == true
         }
     }
 }

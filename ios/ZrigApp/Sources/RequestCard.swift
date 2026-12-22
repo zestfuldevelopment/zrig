@@ -25,16 +25,16 @@ struct RequestCard: View {
                     Text(verbatim: reason.text)
                 }
                 OperationView(operation: approval.operation)
-                if !approval.isActionable {
-                    Label(
-                        approval.expandsAccess == true
-                            ? "Refused: allowing this would give the provider more access"
-                            : "Refused: the host cannot say whether this would widen access",
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .font(.footnote.weight(.semibold))
-                    .accessibilityIdentifier("refused-\(request.id)")
+                if let refusal = refusal(approval) {
+                    Label(refusal, systemImage: "exclamationmark.triangle")
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityIdentifier("refused-\(request.id)")
                 } else if request.status == .pending {
+                    if approval.access == .neverSandboxed {
+                        Text("This runs outside the sandbox")
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityIdentifier("outside-\(request.id)")
+                    }
                     if let warning = view.sandboxWarning {
                         Text(warning)
                             .font(.footnote.weight(.semibold))
@@ -59,6 +59,20 @@ struct RequestCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(request.status == .pending ? .orange : .gray))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request-\(request.id)")
+    }
+
+    /// Why nothing here can be chosen.
+    private func refusal(_ approval: Approval) -> String? {
+        if approval.access == .expands {
+            return "Refused: allowing this would give the provider more access"
+        }
+        if approval.access?.isWithin != true {
+            return "Refused: the host cannot say whether this would widen access"
+        }
+        if request.status == .pending && !approval.staysWithin(view.state.run) {
+            return "Cannot be allowed: it was judged under another sandbox state"
+        }
+        return nil
     }
 
     private func header(_ title: String) -> some View {

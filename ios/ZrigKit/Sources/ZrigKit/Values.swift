@@ -97,6 +97,9 @@ public struct Reason: OpenValue {
     public static let expandsAccess = Self(rawValue: "expands_access")
     public static let interrupted = Self(rawValue: "interrupted")
     public static let unknownCommand = Self(rawValue: "unknown_command")
+    /// Made before the host found out that the log had lost events.
+    public static let fenced = Self(rawValue: "fenced")
+    public static let wrongIncarnation = Self(rawValue: "wrong_incarnation")
     public static let catchingUp = Self(rawValue: "catching_up")
     public static let gap = Self(rawValue: "gap")
     public static let resync = Self(rawValue: "resync")
@@ -114,9 +117,10 @@ public struct CloseReason: OpenValue {
     public static let hostStopping = Self(rawValue: "host_stopping")
     public static let disconnected = Self(rawValue: "disconnected")
 
-    /// Reconnecting cannot help.
+    /// The client stays away until a person asks it to connect again. That
+    /// includes a reason it does not know, which may be about its access.
     public var isFinal: Bool {
-        self == .revoked || self == .unauthorized || self == .unsupportedSchema
+        ![.protocolError, .tooSlow, .hostStopping, .disconnected].contains(self)
     }
 }
 
@@ -221,21 +225,47 @@ public struct Question: Hashable, Sendable, Codable, Identifiable {
     }
 }
 
+/// Whether allowing an operation gives the provider more access than the run
+/// leaves it. None of the other values says that the operation is harmless.
+public struct Access: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let expands = Self(rawValue: "expands")
+    /// The run has no sandbox, so there is no limit to expand.
+    public static let noSandbox = Self(rawValue: "no_sandbox")
+    public static let noMarker = Self(rawValue: "no_marker")
+    /// The tool never runs in the sandbox, so the sandbox does not limit it.
+    public static let neverSandboxed = Self(rawValue: "never_sandboxed")
+    public static let probedCase = Self(rawValue: "probed_case")
+
+    /// Whether this gives a reason why nothing is added. A value that this
+    /// version does not know gives none.
+    public var isWithin: Bool {
+        [.noSandbox, .noMarker, .neverSandboxed, .probedCase].contains(self)
+    }
+}
+
+/// Who decides what the provider would ask about.
+public struct Approver: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let user = Self(rawValue: "user")
+    /// A mode or an agent of the provider may approve in the user's place.
+    public static let provider = Self(rawValue: "provider")
+}
+
 public struct Approval: Hashable, Sendable {
     public var operation: ToolOperation
     public var reason: WireString?
-    public var expandsAccess: Bool?
+    /// Nil when the adapter does not know. Then nobody can allow it.
+    public var access: Access?
     public var options: [ApprovalOption]
 
-    /// A request that widens access, or may, is declined by the host itself, so
-    /// nothing on it can be chosen. Unknown counts as widening.
-    public var isActionable: Bool { expandsAccess == false }
-
-    /// The options a person may choose, as `offered` in zrig-core has them.
-    /// Nothing that widens access can be allowed, nor a grant that outlives the
-    /// session.
+    /// The options a person may choose while the request can be decided, as
+    /// `offered` in zrig-core has them. Nothing that widens access, or might,
+    /// can be allowed, nor a grant that outlives the session.
     public func offers(_ option: ApprovalOption) -> Bool {
-        option.effect == .deny || (isActionable && option.scope != .persistent)
+        option.effect == .deny || (access?.isWithin == true && option.scope != .persistent)
     }
 }
 
@@ -245,8 +275,7 @@ public enum Ask: Hashable, Sendable, Codable {
     case question([Question])
 
     private enum Keys: String, CodingKey {
-        case kind, operation, reason, options, questions
-        case expandsAccess = "expands_access"
+        case kind, operation, reason, access, options, questions
     }
 
     public init(from decoder: any Decoder) throws {
@@ -257,7 +286,7 @@ public enum Ask: Hashable, Sendable, Codable {
                 Approval(
                     operation: try body.decode(ToolOperation.self, forKey: .operation),
                     reason: try body.decodeIfPresent(WireString.self, forKey: .reason),
-                    expandsAccess: try body.decodeIfPresent(Bool.self, forKey: .expandsAccess),
+                    access: try body.decodeIfPresent(Access.self, forKey: .access),
                     options: try body.decode([ApprovalOption].self, forKey: .options)))
         case "question":
             self = .question(try body.decode([Question].self, forKey: .questions))
@@ -274,7 +303,7 @@ public enum Ask: Hashable, Sendable, Codable {
             try body.encode("approval", forKey: .kind)
             try body.encode(approval.operation, forKey: .operation)
             try body.encodeIfPresent(approval.reason, forKey: .reason)
-            try body.encodeIfPresent(approval.expandsAccess, forKey: .expandsAccess)
+            try body.encodeIfPresent(approval.access, forKey: .access)
             try body.encode(approval.options, forKey: .options)
         case .question(let questions):
             try body.encode("question", forKey: .kind)

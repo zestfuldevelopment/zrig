@@ -74,6 +74,14 @@ struct SessionScreen: View {
                     // For the UI test: that the app really did attach again.
                     .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
                 #endif
+            if view.canRetry {
+                Button("Try again", action: model.retry)
+                    .font(.footnote)
+                    .accessibilityIdentifier("retry")
+            }
+            if let note = view.approverNote {
+                Text(note).font(.caption2).accessibilityIdentifier("approver")
+            }
             if view.state.run?.status == .ended {
                 Text("The provider has stopped").font(.caption2)
                 if let detail = view.state.run?.detail {

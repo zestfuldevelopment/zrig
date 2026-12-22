@@ -4,7 +4,8 @@ import ZrigKit
 
 private func command(_ id: String, incarnation: String = "inc_1") -> Command {
     Command(
-        session: SessionID("ses_1")!, incarnation: IncarnationID(incarnation)!, id: CommandID(id)!,
+        session: SessionID("ses_1")!, incarnation: IncarnationID(incarnation)!, fence: EventID("e2")!,
+        id: CommandID(id)!,
         body: .submit(Submit(text: WireString(id))))
 }
 
@@ -23,7 +24,7 @@ func resendsSameCommand() throws {
     let again = outbox.add(command("cmd_1", incarnation: "inc_9"))
     #expect(added)
     #expect(!again)
-    let first = outbox.attached(try attached("events"))
+    let first = outbox.attached(try attached("events"), confirmed: true)
     #expect(first.resend == [command("cmd_1")])
     #expect(first.unknown.isEmpty)
 
@@ -38,12 +39,16 @@ func resendsSameCommand() throws {
     #expect(outbox.pending.isEmpty)
 }
 
-@Test("RIG-CMD-001: a diverged or new incarnation reports unknown and never resends")
+@Test("RIG-CMD-001: an unconfirmed attach or a new incarnation reports unknown and never resends")
 func neverResendsAcrossHistories() throws {
-    for attach in [try attached("diverged"), try attached("events", incarnation: "inc_2")] {
+    // Diverged, an attach that named no position, and another incarnation.
+    for (attach, confirmed) in [
+        (try attached("diverged"), false), (try attached("events"), false),
+        (try attached("events", incarnation: "inc_2"), true),
+    ] {
         var outbox = Outbox()
         outbox.add(command("cmd_1"))
-        let result = outbox.attached(attach)
+        let result = outbox.attached(attach, confirmed: confirmed)
         #expect(result.resend.isEmpty)
         #expect(result.unknown == [command("cmd_1")])
         #expect(outbox.pending.isEmpty)
@@ -53,12 +58,13 @@ func neverResendsAcrossHistories() throws {
 @Test("A command is written as the host reads it")
 func commandShape() throws {
     let decide = Command(
-        session: SessionID("ses_1")!, incarnation: IncarnationID("inc_1")!, id: CommandID("cmd_2")!,
+        session: SessionID("ses_1")!, incarnation: IncarnationID("inc_1")!, fence: EventID("e2")!,
+        id: CommandID("cmd_2")!,
         body: .decide(
             Decide(request: RequestID("req_1")!, revision: 1, digest: "d", answer: .option(OptionID("allow")!))))
     let expected = try json(
         #"""
-        {"kind":"command","body":{"schema":0,"session":"ses_1","incarnation":"inc_1","id":"cmd_2",
+        {"kind":"command","body":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_2",
         "kind":"decide","body":{"request":"req_1","revision":1,"digest":"d","answer":{"kind":"option","option":"allow"}}}}
         """#)
     #expect(try JSONValue(encoding: ClientFrame.command(decide)) == expected)

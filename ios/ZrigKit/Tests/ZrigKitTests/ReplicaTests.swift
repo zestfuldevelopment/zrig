@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import ZrigKit
+@testable import ZrigKit
 
 // These cover what the shared fixtures do not yet.
 
@@ -41,7 +41,7 @@ private func position(_ replica: Replica) -> Position? {
 }
 
 /// A live replica with one pending approval that the phone may answer.
-private func waitingForApproval(text: String = "Run this") throws -> Replica {
+private func waitingForApproval(text: String = "Run this", sandbox: String? = nil) throws -> Replica {
     var replica = Replica(session: SessionID("ses_1")!)
     _ = try attach(&replica, head: 6)
     replica.receive(try event(1, kind: "session.created", body: "{}"))
@@ -51,7 +51,9 @@ private func waitingForApproval(text: String = "Run this") throws -> Replica {
             body: #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#))
     replica.receive(try event(3, kind: "run.starting", body: #"{"run":1,"label":"r"}"#))
     replica.receive(
-        try event(4, kind: "run.ready", body: #"{"run":1,"capabilities":{"interrupt":"supported"}}"#))
+        try event(
+            4, kind: "run.ready",
+            body: #"{"run":1,"capabilities":{"interrupt":"supported"}\#(sandbox.map { #","sandbox":"\#($0)""# } ?? "")}"#))
     replica.receive(
         try event(5, kind: "item.added", body: #"{"item":"itm_1","kind":"agent_message","text":"\#(text)"}"#))
     replica.receive(
@@ -60,7 +62,7 @@ private func waitingForApproval(text: String = "Run this") throws -> Replica {
             body: #"""
                 {"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"rm -r build"},
-                "expands_access":false,
+                "access":"no_marker",
                 "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
                 """#))
     return replica
@@ -163,7 +165,7 @@ func divergedSnapshot() throws {
         try frame(
             #"""
             {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,
-            "cursor":{"incarnation":"inc_2","sequence":2},"event":"x2",
+            "cursor":{"incarnation":"inc_2","sequence":3},"event":"e3",
             "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
             """#))
     #expect(replica.sync == .live)
@@ -277,7 +279,7 @@ func endingsWithdraw() throws {
     let turn = try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#)
     let request = #"""
         {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
-        "operation":{"kind":"command","command":"ls"},"expands_access":false,
+        "operation":{"kind":"command","command":"ls"},"access":"no_marker",
         "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
         """#
     let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
@@ -305,7 +307,7 @@ func requestWithoutARun() throws {
             8, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
-                "operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[]}}
+                "operation":{"kind":"command","command":"ls"},"access":"no_marker","options":[]}}
                 """#))
     #expect(replica.state.requests.map(\.id) == [request])
     #expect(replica.state.unsupported.map(\.kind) == ["request.opened"])
@@ -322,7 +324,7 @@ func requestAfterInterrupt() throws {
             9, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
-                "operation":{"kind":"command","command":"ls"},"expands_access":false,
+                "operation":{"kind":"command","command":"ls"},"access":"no_marker",
                 "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
                 """#))
     let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
@@ -331,7 +333,7 @@ func requestAfterInterrupt() throws {
 
 @Test(
     "A request that widens access, or may, is blocked as expands_access",
-    arguments: [#""expands_access":true,"#, ""])
+    arguments: [#""access":"expands","#, #""access":"later_basis","#, #""access":"probed_case","#, ""])
 func wideningIsRefused(member: String) throws {
     var replica = try waitingForApproval()
     replica.receive(
@@ -356,7 +358,7 @@ func onlyPersistentGrant() throws {
             7, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
-                "operation":{"kind":"command","command":"ls"},"expands_access":false,
+                "operation":{"kind":"command","command":"ls"},"access":"no_marker",
                 "options":[{"id":"a","label":"Always","effect":"allow","scope":"persistent","ends_turn":false}]}}
                 """#))
     let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
@@ -375,7 +377,7 @@ func historyLost() throws {
 func grantRule() throws {
     let ask = try json(
         #"""
-        {"kind":"approval","operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[
+        {"kind":"approval","operation":{"kind":"command","command":"ls"},"access":"no_marker","options":[
         {"id":"a","label":"l","effect":"allow","scope":"session","ends_turn":false},
         {"id":"b","label":"l","effect":"allow","scope":"persistent","ends_turn":false},
         {"id":"c","label":"l","effect":"deny","scope":"persistent","ends_turn":false}]}
@@ -424,4 +426,65 @@ func stateTextComparesByBytes() throws {
     #expect(
         ToolOperation.command(command: "rm \u{e9}", directory: nil)
             != ToolOperation.command(command: "rm e\u{301}", directory: nil))
+}
+
+@Test(
+    "RIG-AUTH-003: a basis for access counts only under the sandbox it was judged by",
+    arguments: [
+        ("probed_case", "active", true), ("probed_case", nil, false), ("probed_case", "inactive", false),
+        ("no_marker", nil, true), ("no_marker", "inactive", false),
+        ("no_sandbox", "inactive", true), ("no_sandbox", nil, false), ("no_sandbox", "active", false),
+        ("never_sandboxed", "active", true), ("expands", "active", false),
+    ] as [(String, String?, Bool)])
+func accessFitsSandbox(access: String, sandbox: String?, counts: Bool) throws {
+    var replica = try waitingForApproval(sandbox: sandbox)
+    replica.receive(
+        try event(
+            7, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},"access":"\#(access)",
+                "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
+                """#))
+    guard case .approval(let approval) = replica.state.requests.last?.ask else { throw CancellationError() }
+    #expect(approval.staysWithin(replica.state.run) == counts)
+    #expect(replica.checkpoint(for: phone).allows(.decide(RequestID("req_2")!, revision: 1)) == counts)
+}
+
+@Test("RIG-EVT-005: a command names the fence of the state it was made from")
+func commandNamesTheFence() throws {
+    var replica = try waitingForApproval()
+    let body = CommandBody.submit(Submit(text: "go"))
+    let id = CommandID("cmd_1")!
+    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e2"))
+    replica.receive(try event(7, kind: "actor.fenced", body: #"{"actor":"act_phone"}"#))
+    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e7"))
+    // New rights leave the fence as it is.
+    replica.receive(
+        try event(8, kind: "actor.admitted", body: #"{"actor":"act_phone","label":"Phone","can":["submit"]}"#))
+    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e7"))
+    replica.disconnected()
+    #expect(replica.command(for: phone, id: id, body: body) == nil)
+}
+
+@Test("RIG-EVT-002: what is kept to compare later frames with has a limit")
+func keptForComparisonIsBounded() throws {
+    var replica = Replica(session: SessionID("ses_1")!)
+    _ = try attach(&replica, head: 1)
+    var sequence = 1
+    for _ in 0..<600 {
+        replica.receive(try event(sequence, kind: "session.restarted", body: "{}"))
+        replica.receive(
+            try frame(
+                #"""
+                {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,
+                "cursor":{"incarnation":"inc_1","sequence":\#(sequence + 1)},"event":"e\#(sequence + 1)",
+                "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
+                """#))
+        sequence += 2
+    }
+    #expect(replica.kept.recent == 256)
+    #expect(replica.kept.snapshots == 256)
+    #expect(replica.kept.held == 0)
+    #expect(replica.sync == .live)
 }

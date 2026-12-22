@@ -39,12 +39,16 @@ public enum ResyncReason: String, Sendable, Encodable {
     /// Something from another incarnation than the one attached to.
     case incarnation
     /// The host broke the contract in another way. Examples are a snapshot that
-    /// goes back, a commit without an end and a frame that cannot be read.
+    /// goes back, a commit without its end and a frame that cannot be read.
     case invalid
 }
 
 /// What happened to one frame.
 public enum Delivery: Equatable, Sendable {
+    /// The latest attach was answered. `confirmed` says that the host has the
+    /// position that the attach named. Only then may unanswered commands be sent
+    /// again.
+    case attached(confirmed: Bool)
     case applied(Int)
     case duplicate
     case held
@@ -87,7 +91,8 @@ public struct Checkpoint: Equatable, Sendable, Encodable {
 }
 
 public struct Replica: Sendable {
-    /// How many applied events are kept to compare with later duplicates.
+    /// How many applied events, and how many ends of snapshots, are kept to
+    /// compare with what arrives later.
     private static let recentLimit = 256
     /// How many events are held while an earlier one is missing.
     private static let heldLimit = 1024
@@ -116,8 +121,6 @@ public struct Replica: Sendable {
     /// Always between two commits.
     public private(set) var state = SessionState()
     public private(set) var cursor: Cursor?
-    /// The event at the cursor.
-    private var last: EventID?
     /// Whether the host may continue from the cursor. Once this is false, only a
     /// start from nothing can help, whatever arrives and however often the
     /// connection drops.
@@ -128,8 +131,13 @@ public struct Replica: Sendable {
     /// The highest sequence that should have arrived by now, because the host
     /// has sent it or a later one, or a result that comes after it.
     private var due: UInt64 = 0
-    /// The last applied events, by sequence.
+    /// Sequences where a commit ends, because the host said so. Those up to the
+    /// cursor no longer matter.
+    private var ends: Set<UInt64> = []
+    /// The last events up to the cursor, by sequence.
     private var recent: [UInt64: Event] = [:]
+    /// Where the last snapshots ended. Only the ID of the event there is known.
+    private var snapshots: [UInt64: EventID] = [:]
     /// Events after the cursor, by sequence. They wait for an earlier event or
     /// for the end of their commit.
     private var held: [UInt64: Event] = [:]
@@ -146,8 +154,8 @@ public struct Replica: Sendable {
         // Only a snapshot can help after an event that this version does not
         // know and may not skip.
         var after: Position?
-        if continues && !state.isFrozen, let cursor, let last {
-            after = Position(cursor: cursor, event: last)
+        if continues && !state.isFrozen, let cursor, let event = id(at: applied) {
+            after = Position(cursor: cursor, event: event)
         }
         latest += 1
         asked = after != nil
@@ -161,12 +169,17 @@ public struct Replica: Sendable {
         settle()
     }
 
-    /// The host sent a frame that cannot be read. It may have been an event, so
-    /// the state cannot be continued.
+    /// The host sent a frame that cannot be read. It may have been an event or
+    /// the answer to an attach, so the state cannot be continued.
     @discardableResult
     public mutating func unreadable() -> Delivery {
-        if case .closed = phase { return .ignored }
+        var final: CloseReason?
+        if case .closed(let reason) = phase {
+            if asked == nil { return .ignored }
+            if reason.isFinal { final = reason }
+        }
         let delivery = stop(.invalid)
+        if let final { close(final) }
         settle()
         return delivery
     }
@@ -184,13 +197,13 @@ public struct Replica: Sendable {
         case .event(let event) where event.session == session:
             delivery = receive(event)
         case .result(let result) where result.session == session:
-            // It comes after the events up to its sequence, so any that are not
-            // here were lost.
-            if case .events = phase, let sequence = result.sequence { expect(sequence) }
-            delivery = .ignored
+            if let sequence = result.sequence {
+                delivery = committed(sequence)
+            } else {
+                delivery = .ignored
+            }
         case .closed(let closed):
-            close(closed.reason)
-            delivery = .stopped
+            delivery = receive(closed.reason)
         default:
             delivery = .ignored
         }
@@ -209,6 +222,17 @@ public struct Replica: Sendable {
         case .closed: reason = .closed
         }
         return state.controls { _ in reason }
+    }
+
+    /// A new command that `actor` makes from what the replica shows. A retry
+    /// sends the same command again and does not come here. Nil unless the
+    /// replica is live and the actor has access.
+    public func command(for actor: ActorID, id: CommandID, body: CommandBody) -> Command? {
+        guard sync == .live, let cursor,
+            let actor = state.actors.first(where: { $0.id == actor && !$0.revoked })
+        else { return nil }
+        return Command(
+            session: session, incarnation: cursor.incarnation, fence: actor.fence, id: id, body: body)
     }
 
     public func checkpoint(for actor: ActorID) -> Checkpoint {
@@ -247,6 +271,43 @@ public struct Replica: Sendable {
         }
     }
 
+    /// A result says that a commit ends at `sequence`. It comes after the events
+    /// up to there, so any that are not here were lost.
+    private mutating func committed(_ sequence: UInt64) -> Delivery {
+        switch phase {
+        case .closed, .stopped: return .ignored
+        case .snapshot, .events: expect(sequence)
+        }
+        if let event = event(at: sequence), !event.endsCommit { return stop(.invalid) }
+        ends.insert(sequence)
+        return .ignored
+    }
+
+    private func event(at sequence: UInt64) -> Event? {
+        recent[sequence] ?? held[sequence]
+    }
+
+    private func id(at sequence: UInt64) -> EventID? {
+        event(at: sequence)?.id ?? snapshots[sequence]
+    }
+
+    /// Whether everything known allows this event ID at this sequence.
+    private func agrees(_ sequence: UInt64, _ id: EventID) -> Bool {
+        recent.allSatisfy { ($0.key == sequence) == ($0.value.id == id) }
+            && held.allSatisfy { ($0.key == sequence) == ($0.value.id == id) }
+            && snapshots.allSatisfy { ($0.key == sequence) == ($0.value == id) }
+    }
+
+    private mutating func receive(_ reason: CloseReason) -> Delivery {
+        // A final reason stays until an attach is answered or another one comes.
+        if case .closed(let known) = phase, known.isFinal, !reason.isFinal {
+            asked = nil
+            return .ignored
+        }
+        close(reason)
+        return .stopped
+    }
+
     private mutating func close(_ reason: CloseReason) {
         phase = .closed(reason)
         asked = nil
@@ -259,13 +320,12 @@ public struct Replica: Sendable {
         return .stopped
     }
 
-    private mutating func replace(_ cursor: Cursor, _ last: EventID?, _ state: SessionState) {
+    /// Go on from another state than the one that events led to.
+    private mutating func replace(_ cursor: Cursor, _ state: SessionState) {
+        ends = []
         self.state = state
         self.cursor = cursor
-        self.last = last
         continues = true
-        recent = [:]
-        held = [:]
         phase = .events
     }
 
@@ -273,23 +333,31 @@ public struct Replica: Sendable {
         guard attached.attach == latest, let named = asked else { return .ignored }
         asked = nil
         // `diverged` says that the host does not have the position.
-        continues = named && attached.next != .diverged
-        if continues, let cursor {
+        let confirmed = named && attached.next != .diverged
+        continues = confirmed
+        if confirmed, let cursor {
             if cursor.incarnation != attached.incarnation { return stop(.incarnation) }
-            if attached.head < cursor.sequence { return stop(.invalid) }
+            // It never goes back while the incarnation stays, so events were lost.
+            if attached.head < head { return stop(.invalid) }
         }
         head = attached.head
         // Whatever came before is sent again, an unfinished commit included.
         due = 0
         held = [:]
+        if !confirmed {
+            // Nothing from another history counts against this one.
+            recent = [:]
+            snapshots = [:]
+        }
         if attached.next != .events {
             phase = .snapshot(attached.incarnation)
         } else if continues {
             phase = .events
         } else {
-            replace(Cursor(incarnation: attached.incarnation, sequence: 0), nil, SessionState())
+            replace(Cursor(incarnation: attached.incarnation, sequence: 0), SessionState())
         }
-        return .ignored
+        ends.insert(attached.head)
+        return .attached(confirmed: confirmed)
     }
 
     private mutating func receive(_ snapshot: Snapshot) -> Delivery {
@@ -303,26 +371,39 @@ public struct Replica: Sendable {
         if snapshot.cursor.incarnation != incarnation { return stop(.incarnation) }
         let sequence = snapshot.cursor.sequence
         if snapshot.schema != 0 || sequence == 0 || sequence < head { return stop(.invalid) }
-        let known = sequence == applied ? last : held[sequence]?.id
-        if continues, let known, known != snapshot.event { return stop(.conflict) }
+        if !agrees(sequence, snapshot.event) { return stop(.conflict) }
+        if let event = event(at: sequence), !event.endsCommit { return stop(.invalid) }
+        // The host has named nothing after `sequence`, so the snapshot covers
+        // everything that was held.
+        recent.merge(held) { kept, _ in kept }
+        held = [:]
         head = sequence
-        replace(snapshot.cursor, snapshot.event, snapshot.state)
+        replace(snapshot.cursor, snapshot.state)
+        snapshots[sequence] = snapshot.event
+        forgetOld()
         return .applied(0)
     }
 
     private mutating func receive(_ event: Event) -> Delivery {
-        guard case .events = phase, let cursor else { return .ignored }
-        if event.cursor.incarnation != cursor.incarnation { return stop(.incarnation) }
-        let (applied, sequence) = (cursor.sequence, event.cursor.sequence)
-        // After a snapshot, the ID of its last event is all there is to compare.
-        if (sequence == applied) != (last == event.id) { return stop(.conflict) }
-        for known in [recent.values, held.values].joined() {
-            let samePlace = known.cursor.sequence == sequence
-            if samePlace && known == event { return .duplicate }
-            if samePlace || known.id == event.id { return stop(.conflict) }
+        let sequence = event.cursor.sequence
+        let incarnation: IncarnationID
+        switch phase {
+        case .snapshot(let named): incarnation = named
+        case .events where cursor != nil: incarnation = cursor!.incarnation
+        default: return .ignored
         }
-        if sequence <= applied { return .duplicate }  // Too old to compare.
+        if event.cursor.incarnation != incarnation { return stop(.incarnation) }
+        if case .snapshot = phase {
+            // It comes again after the snapshot, which must not be older.
+            expect(sequence)
+            return .ignored
+        }
+        if !agrees(sequence, event.id) { return stop(.conflict) }
+        if let known = self.event(at: sequence) { return known == event ? .duplicate : stop(.conflict) }
+        // A snapshot had it, or it is too old to compare.
+        if sequence <= applied { return .duplicate }
         expect(sequence)
+        if !event.endsCommit && ends.contains(sequence) { return stop(.invalid) }
         if held.count >= Self.heldLimit && sequence != missing { return .ignored }
         held[sequence] = event
         return applyCommits()
@@ -340,11 +421,7 @@ public struct Replica: Sendable {
                     if let event = held.removeValue(forKey: sequence) {
                         state.apply(event)
                         cursor = event.cursor
-                        last = event.id
                         recent[sequence] = event
-                        if sequence > UInt64(Self.recentLimit) {
-                            recent[sequence - UInt64(Self.recentLimit)] = nil
-                        }
                     }
                 }
                 count += open
@@ -354,6 +431,25 @@ public struct Replica: Sendable {
             }
             next += 1
         }
-        return count == 0 ? .held : .applied(count)
+        if count == 0 { return .held }
+        ends = ends.filter { $0 > applied }
+        forgetOld()
+        return .applied(count)
+    }
+
+    private mutating func forgetOld() {
+        func forget<Value>(_ kept: inout [UInt64: Value]) {
+            let extra = kept.count - Self.recentLimit
+            if extra > 0 {
+                for sequence in kept.keys.sorted().prefix(extra) { kept[sequence] = nil }
+            }
+        }
+        forget(&recent)
+        forget(&snapshots)
+    }
+
+    /// For the test that what is kept for comparison has a limit.
+    var kept: (recent: Int, snapshots: Int, ends: Int, held: Int) {
+        (recent.count, snapshots.count, ends.count, held.count)
     }
 }

@@ -10,7 +10,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the contract draft (`b70daaf`, in review) |
+| Wire types, projection, replica | Ported from the contract draft (`66c07c1`, in review) |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
 | Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session) |
@@ -27,16 +27,24 @@ In short, for a client:
 
 - Nothing of a commit shows before its last event.
 - Only the answer to the latest attach counts.
+- While a snapshot is due, positions the host names still count, and an older
+  snapshot is an error.
 - After a conflict, a change of history or a frame that cannot be read, nothing
   is actionable and no old position is offered until the host accepts a start
   from nothing.
+- Once a connection is closed, nothing more from it counts.
 - Host JSON is read strictly, and protocol strings compare byte for byte.
 
-A command with no answer is sent again unchanged (RIG-CMD-001). If the host
-says the client's position has diverged, or the incarnation changed, it is not
-sent again and its outcome is unknown. Unanswered commands go again once on
-each connection. A `revoked` or `unauthorized` close is
-final, and is believed only after the host's proof has verified.
+A command names the incarnation and the actor's fence that were on screen when
+the person acted. If either has changed by the time it would be sent, nothing is
+sent and the app says so.
+
+A command with no answer is sent again unchanged (RIG-CMD-001), once on each
+connection, and only when the host confirms the position the attach named
+(RIG-EVT-005). In every other case, and after a `fenced` or `wrong_incarnation`
+refusal, it is never sent again and the app says its outcome is unknown. The
+message goes away if the state shows a message, decision or interrupt by this
+device with the command's ID.
 
 ## Connection
 
@@ -44,11 +52,18 @@ One connection at a time: handshake, `hello`, `welcome`, `attach`. After a gap
 or a conflict the client attaches again on the same connection, up to three
 times. A drop or a frame that cannot be read ends the connection, and the client
 connects again with a growing delay. After unreadable frames the delay keeps
-growing even if the client went live in between. `unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
-prove it holds the key is sent no proof and cannot mark the device revoked.
+growing even if the client went live in between.
 
-The client answers `ping` and sends none of its own. It gives up on a silent connection after 45 seconds only once the
-host has pinged, because a host that does not ping is silent when nothing
+The client reconnects by itself only after `protocol_error`, `too_slow`,
+`host_stopping` or a dropped connection. Every other reason, one it does not
+know included, stops it until the person taps "Try again". After `revoked`
+there is no such button. A final reason is believed only after the host's proof
+has verified, except that an unknown device is told `unauthorized` before it. A
+peer that cannot prove it holds the key is sent no proof and cannot mark the
+device revoked.
+
+The client answers `ping` and sends none of its own. It gives up on a silent
+connection after 45 seconds only once the host has pinged, because a host that does not ping is silent when nothing
 happens.
 
 iOS does not keep a socket for a suspended app, so the client closes it when the
@@ -62,11 +77,15 @@ release build has no way to reach a host.
 
 - Text from the host is drawn verbatim. Controls come only from typed requests
   and the checkpoint's actions (RIG-REN-002).
-- An approval shows the exact operation, how long each option holds, and whether
-  allowing it widens the provider's access.
+- An approval shows the exact operation and how long each option holds. One that
+  would widen access, or whose basis is unknown or does not fit the run's
+  sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
+  never runs in the sandbox says that it runs outside it.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
-- A pending approval says when the run has no sandbox, or has not said.
+- A pending approval says when the run has no sandbox, or it is not known
+  whether it has one. The banner says when the provider may approve requests
+  itself, or when nobody knows who approves.
 - A question with a secret answer is shown but cannot be answered here.
 
 ## Build and test

@@ -46,7 +46,10 @@ public actor SessionClient: SessionSource {
     private var unreadable = 0
     private var unread = false
     private var active = true
-    private var activated: AsyncStream<Void>.Continuation?
+    private var woken: AsyncStream<Void>.Continuation?
+    private var retryAsked = false
+    /// Commands whose outcome is unknown, until the state shows them.
+    private var doubtful: [Command] = []
     private var open: (any Transport)?
     private var attaches = 0
     private var behind: UInt64 = 0
@@ -73,25 +76,41 @@ public actor SessionClient: SessionSource {
     }
 
     private func publish() {
+        // A message, a decision or an interrupt of ours with the command's ID
+        // shows that it was accepted after all.
+        if replica.sync == .live, !doubtful.isEmpty {
+            doubtful.removeAll { actor != nil && replica.state.cause(of: $0.id) == actor }
+            if doubtful.isEmpty && problem == .outcomeUnknown { problem = nil }
+        }
         let view =
             actor.map { replica.checkpoint(for: $0) }
             ?? Checkpoint(cursor: replica.cursor, sync: replica.sync, state: replica.state)
         continuation?.yield(SessionUpdate(view: view, problem: problem, attaches: attaches, behind: behind))
     }
 
-    /// A reason the host will not get past by asking again.
+    /// These are never sent again, and nobody knows whether they ran.
+    private func doubt(_ commands: [Command]) {
+        guard !commands.isEmpty else { return }
+        doubtful += commands
+        problem = .outcomeUnknown
+    }
+
+    /// Closed for a reason that only a person may try past.
     private var isOver: Bool {
         if case .closed(let reason) = replica.sync { reason.isFinal } else { false }
     }
 
+    private var isRevoked: Bool { replica.sync == .closed(.revoked) }
+
     private func run(_ continuation: AsyncStream<SessionUpdate>.Continuation) async {
         self.continuation = continuation
         publish()
-        while !Task.isCancelled && !isOver {
-            if !active {
-                await untilActive()
+        while !Task.isCancelled && !isRevoked {
+            if !active || (isOver && !retryAsked) {
+                await untilWoken()
                 continue
             }
+            retryAsked = false
             do {
                 let transport = try await connect()
                 open = transport
@@ -107,7 +126,10 @@ public actor SessionClient: SessionSource {
             }
             replica.disconnected()
             publish()
-            if isOver { break }
+            if isOver {
+                retries = 0
+                continue
+            }
             // Closed on purpose, so there is nothing to back off from.
             if !active {
                 retries = 0
@@ -124,16 +146,22 @@ public actor SessionClient: SessionSource {
     public func setActive(_ active: Bool) async {
         self.active = active
         if active {
-            activated?.finish()
+            woken?.finish()
         } else {
             open?.close()
         }
     }
 
-    private func untilActive() async {
+    public func retry() async {
+        guard isOver && !isRevoked else { return }
+        retryAsked = true
+        woken?.finish()
+    }
+
+    private func untilWoken() async {
         let (signal, continuation) = AsyncStream<Void>.makeStream()
-        activated = continuation
-        // Ends when `setActive` finishes it, or the task is cancelled.
+        woken = continuation
+        // Ends when `setActive` or `retry` finishes it, or the task is cancelled.
         for await _ in signal {}
     }
 
@@ -226,6 +254,8 @@ public actor SessionClient: SessionSource {
             } catch let error where !(error is CancellationError || error is NWError) {
                 // Bytes that are no frame, or a frame that is not the contract's.
                 replica.unreadable()
+                // It may have said that the log went back.
+                doubt(outbox.abandon(replica.session))
                 unread = true
                 unreadable += 1
                 publish()
@@ -244,7 +274,7 @@ public actor SessionClient: SessionSource {
                 }
             }
             let applied = replica.cursor?.sequence ?? 0
-            replica.receive(frame)
+            let delivery = replica.receive(frame)
             var resend: [Command] = []
             switch frame {
             case .attached(let attached) where attached.session == replica.session && attached.attach == asked:
@@ -252,22 +282,30 @@ public actor SessionClient: SessionSource {
                 watchdog.cancel()
                 attaches += 1
                 behind = attached.head > applied ? attached.head - applied : 0
-                let pending = outbox.attached(attached)
-                if !pending.unknown.isEmpty { problem = .outcomeUnknown }
+                guard case .attached(let confirmed) = delivery else { break }
+                let pending = outbox.attached(attached, confirmed: confirmed)
+                doubt(pending.unknown)
                 if !resent { resend = pending.resend }
                 resent = true
             case .result(let result):
-                if outbox.resolve(result) != nil {
+                if let command = outbox.resolve(result) {
                     switch result.outcome {
                     case .accepted: break
                     case .rejected(let reason): problem = .rejected(reason)
+                    // An earlier copy may have run before the log went back.
+                    case .refused(.fenced), .refused(.wrongIncarnation): doubt([command])
                     case .refused(let reason): problem = .refused(reason)
                     }
                 }
             default:
                 break
             }
+            // What the host no longer continues from, it may not have kept.
+            if case .resync = replica.sync { doubt(outbox.abandon(replica.session)) }
             publish()
+            // While an attach is unanswered the replica may still show why the
+            // last connection closed, so the frame is what says this one is over.
+            if case .closed = frame { return }
             switch replica.sync {
             case .live: retries = 0
             // Ask again on the same connection: from the last applied event
@@ -278,8 +316,7 @@ public actor SessionClient: SessionSource {
                 if asksAgain > 3 { return }
                 asked = try await attach(over: transport)
                 publish()
-            case .closed: return
-            case .catchingUp: break
+            case .closed, .catchingUp: break
             }
             for command in resend {
                 try await write(ClientFrame.command(command), to: transport)
@@ -297,9 +334,19 @@ public actor SessionClient: SessionSource {
         try await transport.send(encodeFrame(JSONEncoder().encode(frame), limit: FrameLimit.toHost))
     }
 
-    public func send(_ intent: SessionIntent) async {
-        guard let actor, let transport, let incarnation = replica.cursor?.incarnation else { return }
+    public func send(_ intent: SessionIntent, on seen: Checkpoint) async {
+        guard let actor, let transport else { return }
         let view = replica.checkpoint(for: actor)
+        func stamp(_ view: Checkpoint) -> [String?] {
+            [view.cursor?.incarnation.text, view.state.actors.first { $0.id == actor }?.fence.text]
+        }
+        // The command has to name what the person acted on, and the host turns
+        // that down once either has changed.
+        guard stamp(seen) == stamp(view) else {
+            problem = .outOfDate
+            publish()
+            return
+        }
         let body: CommandBody
         switch intent {
         case .submit(let text):
@@ -314,10 +361,10 @@ public actor SessionClient: SessionSource {
         }
         // The view still offers an action until its event arrives. Asking twice
         // while the first is unanswered sends one command.
-        guard !outbox.pending.contains(where: { $0.body.target == body.target }) else { return }
-        let command = Command(
-            session: replica.session, incarnation: incarnation,
-            id: CommandID("cmd_\(UUID().uuidString.lowercased())")!, body: body)
+        guard !outbox.pending.contains(where: { $0.body.target == body.target }),
+            let command = replica.command(
+                for: actor, id: CommandID("cmd_\(UUID().uuidString.lowercased())")!, body: body)
+        else { return }
         problem = nil
         if let encoded = try? JSONEncoder().encode(ClientFrame.command(command)), encoded.count > FrameLimit.toHost {
             problem = .tooLarge
