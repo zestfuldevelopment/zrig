@@ -1,0 +1,52 @@
+# Each line that is not a comment is one frame from the host. A reader refuses every one.
+
+# A member that has no value is left out. It is never null.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":null}}}
+# The same in a member that nobody knows.
+{"kind":"ping","body":{"n":1,"more":[{"a":null}]}}
+# Numbers are integers, and they are written as integers.
+{"kind":"ping","body":{"n":1.5}}
+{"kind":"ping","body":{"n":1.0}}
+{"kind":"ping","body":{"n":1e2}}
+{"kind":"ping","body":{"n":1,"more":0.5}}
+{"kind":"ping","body":{"n":1,"more":-0}}
+# 2^53, and -2^53.
+{"kind":"ping","body":{"n":9007199254740992}}
+{"kind":"ping","body":{"n":1,"more":-9007199254740992}}
+# Too large for 64 bits.
+{"kind":"ping","body":{"n":1,"more":100000000000000000000}}
+# A repeated name.
+{"kind":"ping","body":{"n":1,"n":1}}
+{"kind":"ping","kind":"ping","body":{"n":1}}
+# Names are compared after decoding escapes. This is "a" twice.
+{"kind":"ping","body":{"n":1,"more":{"a":1,"\u0061":1}}}
+# A name outside ASCII, as it is and as an escape.
+{"kind":"ping","body":{"n":1,"é":1}}
+{"kind":"ping","body":{"n":1,"\u00e9":1}}
+# Half of a surrogate pair.
+{"kind":"ping","body":{"n":1,"more":"\ud83d"}}
+# 65 levels of arrays and objects. The frame itself is the first.
+{"kind":"ping","body":{"n":1,"more":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}
+# Not an ID: empty, with a space, with a letter outside ASCII, and 65 characters long.
+{"kind":"welcome","body":{"schema":0,"actor":""}}
+{"kind":"welcome","body":{"schema":0,"actor":"act phone"}}
+{"kind":"welcome","body":{"schema":0,"actor":"act_é"}}
+{"kind":"welcome","body":{"schema":0,"actor":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+# An event without its cursor, and with a sequence below zero.
+{"kind":"event","body":{"schema":0,"session":"ses_1","id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo"}}}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":-1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo"}}}
+# Two values, and half of one.
+{"kind":"ping","body":{"n":1}} {}
+{"kind":"ping","body":{"n":1}
+# An array where an object belongs, with the members in their usual order.
+["ping",{"n":1}]
+{"kind":"ping","body":[1]}
+{"kind":"attached","body":["ses_1",1,"inc_1",4,"events"]}
+{"kind":"event","body":[0,"ses_1",{"incarnation":"inc_1","sequence":1},"e1",1,"session.created",false,true,{}]}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":["inc_1",1],"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}}}
+# The same further inside: the state, an actor, an approval, an operation and an option.
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":[[],[],[],[],[]]}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[["act_1","Phone",["submit"],false,"e2"]],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":["approval",{"kind":"command","command":"make"},[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]],"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":["command","make"],"options":[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":{"kind":"command","command":"make"},"options":[["yes","Yes","allow","once",false]]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}

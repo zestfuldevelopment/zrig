@@ -1,0 +1,39 @@
+{
+  "name": "file-moves",
+  "requirements": ["RIG-AUTH-003", "RIG-REN-001"],
+  "about": "Two requests to move one file. They differ only in where it goes, so a view has to show that, and their digests differ.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","label":"Terminal","can":["decide"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8b033cb1b709a846ef46283253482b0d6ba497b3152417b90361cda61107acb"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":5,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:86d8e06b0d2d53f2e8069f9a79fe45c0eef44b6d2bbeb16d242adab8c69ccfc6"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":6,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_terminal",
+      "cursor": {"incarnation":"inc_1","sequence":6},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["decide"],"revoked":false,"fence":"e2"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
+        "turns": [],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":5,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8b033cb1b709a846ef46283253482b0d6ba497b3152417b90361cda61107acb","status":"pending"},
+          {"id":"req_2","revision":1,"sequence":6,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:86d8e06b0d2d53f2e8069f9a79fe45c0eef44b6d2bbeb16d242adab8c69ccfc6","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"decide","request":"req_1","revision":1},{"kind":"decide","request":"req_2","revision":1}],
+      "blocked": [{"kind":"submit","reason":"not_permitted"}]
+    }}
+  ]
+}

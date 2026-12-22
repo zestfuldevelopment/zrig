@@ -1,0 +1,87 @@
+{
+  "name": "snapshot",
+  "requirements": ["RIG-REC-001", "RIG-REN-001"],
+  "about": "A client starts from a snapshot of a long session and goes on with the events after it. They refer to entries that only the snapshot told it about.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":41},"id":"e41","at":1,"kind":"item.delta","skippable":true,"ends_commit":true,"body":{"item":"itm_3","text":" and more"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":42},"id":"e42","at":2,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_2","target":{"request":"req_1"},"status":"closed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":43},"id":"e43","at":3,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_2","revision":2,"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_3"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":44},"id":"e44","at":3,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_3","command":"cmd_3","run":3,"target":{"request":"req_2"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":45},"id":"e45","at":3,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_3","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000003","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":46},"id":"e46","at":4,"kind":"item.ended","skippable":true,"ends_commit":true,"body":{"item":"itm_3","outcome":"failed","text":"All of it","exit_code":2}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":47},"id":"e47","at":5,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","outcome":"failed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":40,"next":"snapshot"}}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":40},"event":"e40","state":{"title":"Long session","actors":[{"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},{"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e31"},{"id":"act_old","label":"Old phone","can":["decide"],"revoked":true,"fence":"e3"}],"run":{"id":3,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[]}},"turns":[{"id":"trn_1","run":2,"outcome":"lost","detail":"The provider stopped.","interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"unresolved"}}]},{"id":"trn_2","run":3,"interrupts":[]}],"items":[{"id":"itm_1","sequence":9,"turn":"trn_1","kind":"reasoning","text":"Hm","outcome":"unresolved"},{"id":"itm_2","sequence":12,"kind":"notice","text":"Part of this session's history was lost.","outcome":"completed"},{"id":"itm_3","sequence":30,"turn":"trn_2","kind":"tool","text":"Some","operation":{"kind":"command","command":"make install"}}],"requests":[{"id":"req_1","revision":1,"sequence":33,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_terminal","command":"cmd_2","dispatch":{"id":"dsp_2","status":"sent"}}},{"id":"req_2","revision":2,"sequence":38,"turn":"trn_2","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}],"unsupported":[{"kind":"future.note","skippable":true,"count":2,"first":14,"last":20}]}}}},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":40},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Long session",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e31"},
+          {"id":"act_old","label":"Old phone","can":["decide"],"revoked":true,"fence":"e3"}
+        ],
+        "run": {"id":3,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[]}},
+        "turns": [
+          {"id":"trn_1","run":2,"outcome":"lost","detail":"The provider stopped.","interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"unresolved"}}]},
+          {"id":"trn_2","run":3,"interrupts":[]}
+        ],
+        "items": [
+          {"id":"itm_1","sequence":9,"turn":"trn_1","kind":"reasoning","text":"Hm","outcome":"unresolved"},
+          {"id":"itm_2","sequence":12,"kind":"notice","text":"Part of this session's history was lost.","outcome":"completed"},
+          {"id":"itm_3","sequence":30,"turn":"trn_2","kind":"tool","text":"Some","operation":{"kind":"command","command":"make install"}}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":33,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_terminal","command":"cmd_2","dispatch":{"id":"dsp_2","status":"sent"}}},
+          {"id":"req_2","revision":2,"sequence":38,"turn":"trn_2","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}
+        ],
+        "unsupported": [
+          {"kind":"future.note","skippable":true,"count":2,"first":14,"last":20}
+        ]
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_2"},{"kind":"decide","request":"req_2","revision":2}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"controls": {"session":"ses_1","viewer":"act_old","actions":[],"blocked":[{"kind":"submit","reason":"not_admitted"},{"kind":"interrupt","turn":"trn_2","reason":"not_admitted"},{"kind":"decide","request":"req_2","revision":2,"reason":"not_admitted"}]}},
+    {"deliver": ["e41","e42","e43","e44","e45","e46","e47"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":47},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Long session",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e31"},
+          {"id":"act_old","label":"Old phone","can":["decide"],"revoked":true,"fence":"e3"}
+        ],
+        "run": {"id":3,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[]}},
+        "turns": [
+          {"id":"trn_1","run":2,"outcome":"lost","detail":"The provider stopped.","interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"unresolved"}}]},
+          {"id":"trn_2","run":3,"outcome":"failed","interrupts":[]}
+        ],
+        "items": [
+          {"id":"itm_1","sequence":9,"turn":"trn_1","kind":"reasoning","text":"Hm","outcome":"unresolved"},
+          {"id":"itm_2","sequence":12,"kind":"notice","text":"Part of this session's history was lost.","outcome":"completed"},
+          {"id":"itm_3","sequence":30,"turn":"trn_2","kind":"tool","text":"All of it","operation":{"kind":"command","command":"make install"},"outcome":"failed","exit_code":2}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":33,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_terminal","command":"cmd_2","dispatch":{"id":"dsp_2","status":"closed"}}},
+          {"id":"req_2","revision":2,"sequence":38,"turn":"trn_2","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"decided","decision":{"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_3","dispatch":{"id":"dsp_3","status":"pending"}}}
+        ],
+        "unsupported": [
+          {"kind":"future.note","skippable":true,"count":2,"first":14,"last":20}
+        ]
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }}
+  ]
+}

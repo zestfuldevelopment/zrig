@@ -1,0 +1,232 @@
+{
+  "name": "interrupt",
+  "requirements": ["RIG-CMD-003", "RIG-CMD-006", "RIG-REN-001"],
+  "about": "Three interrupts of one turn. Each withdraws what the turn is asking and keeps its own outcome. The first is refused. The second is unresolved, and its receipt arrives after the third was requested. The third is refused. Nobody may approve work for a turn that is over, or for one with an interrupt that was not refused. A request without a turn stays open. The turn completes all the same. In the second session an interrupt was never handed over. It counts as on its way until the turn fails.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":5,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":6,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":7,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":8,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_3","revision":1,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":9,"kind":"interrupt.requested","skippable":false,"ends_commit":false,"body":{"turn":"trn_1","by":"act_terminal","command":"cmd_1"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"e11","at":9,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"turn":"trn_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"e12","at":9,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","command":"cmd_1","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000001","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"e13","at":10,"kind":"request.withdrawn","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"reason":"provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":14},"id":"e14","at":11,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_1","target":{"turn":"trn_1"},"status":"refused","detail":"Not now"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":15},"id":"e15","at":12,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_4","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":16},"id":"e16","at":13,"kind":"interrupt.requested","skippable":false,"ends_commit":false,"body":{"turn":"trn_1","by":"act_phone","command":"cmd_2"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":17},"id":"e17","at":13,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_2","command":"cmd_2","run":1,"target":{"turn":"trn_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":18},"id":"e18","at":13,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_2","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000002","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":19},"id":"e19","at":14,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_2","target":{"turn":"trn_1"},"status":"unresolved"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":20},"id":"e20","at":15,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_5","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":21},"id":"e21","at":16,"kind":"interrupt.requested","skippable":false,"ends_commit":false,"body":{"turn":"trn_1","by":"act_terminal","command":"cmd_3"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":22},"id":"e22","at":16,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_3","command":"cmd_3","run":1,"target":{"turn":"trn_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":23},"id":"e23","at":16,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","command":"cmd_3","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000003","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":24},"id":"e24","at":17,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_2","target":{"turn":"trn_1"},"status":"acknowledged"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":25},"id":"e25","at":18,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_3","target":{"turn":"trn_1"},"status":"refused","detail":"Already stopping"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":26},"id":"e26","at":19,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_6","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":27},"id":"e27","at":20,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":28},"id":"e28","at":21,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":29},"id":"e29","at":22,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_7","revision":1,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":30},"id":"e30","at":23,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":31},"id":"e31","at":24,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_8","revision":1,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":32},"id":"e32","at":25,"kind":"request.withdrawn","skippable":false,"ends_commit":true,"body":{"request":"req_8","revision":1,"reason":"turn_ended"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":33},"id":"e33","at":26,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":34},"id":"e34","at":27,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_9","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":1},"id":"b1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":2},"id":"b2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["decide","interrupt"]}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":3},"id":"b3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":4},"id":"b4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"}}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":5},"id":"b5","at":4,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":6},"id":"b6","at":5,"kind":"interrupt.requested","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","by":"act_phone","command":"cmd_1"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":7},"id":"b7","at":6,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":8},"id":"b8","at":7,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"failed","detail":"The connection was lost"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":9,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6","e7","e8","e9"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_1","revision":1},{"kind":"decide","request":"req_2","revision":1},{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"submit","reason":"busy"}]}},
+    {"deliver": ["e10","e11","e12"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":12},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"pending"}}]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_2","revision":1,"sequence":8,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_3","revision":1,"sequence":9,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"decide","request":"req_3","revision":1}],
+      "blocked": [{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"}]
+    }},
+    {"deliver": ["e13"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":13},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"pending"}}]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_2","revision":1,"sequence":8,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_3","revision":1,"sequence":9,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"decide","request":"req_3","revision":1}],
+      "blocked": [{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"}]
+    }},
+    {"deliver": ["e14","e15"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_4","revision":1}],"blocked":[{"kind":"submit","reason":"busy"}]}},
+    {"deliver": ["e16","e17","e18"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"}]}},
+    {"deliver": ["e19","e20"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"submit","reason":"busy"},{"kind":"decide","request":"req_5","revision":1,"reason":"interrupted"}]}},
+    {"deliver": ["e21","e22","e23","e24"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_terminal",
+      "cursor": {"incarnation":"inc_1","sequence":24},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"refused","detail":"Not now"}},{"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"acknowledged"}},{"by":"act_terminal","command":"cmd_3","dispatch":{"id":"dsp_3","status":"pending"}}]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_2","revision":1,"sequence":8,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_3","revision":1,"sequence":9,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"},
+          {"id":"req_4","revision":1,"sequence":15,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_5","revision":1,"sequence":20,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"decide","request":"req_3","revision":1}],
+      "blocked": [{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"}]
+    }},
+    {"deliver": ["e25","e26"]},
+    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"},{"kind":"decide","request":"req_6","revision":1,"reason":"interrupted"}]}},
+    {"deliver": ["e27"]},
+    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"submit"},{"kind":"decide","request":"req_3","revision":1}],"blocked":[]}},
+    {"deliver": ["e28","e29"]},
+    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"interrupt","turn":"trn_2"},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_7","revision":1}],"blocked":[{"kind":"submit","reason":"busy"}]}},
+    {"deliver": ["e30","e31"]},
+    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"submit"},{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"decide","request":"req_8","revision":1,"reason":"turn_ended"}]}},
+    {"deliver": ["e32","e33"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":33},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"outcome":"completed","interrupts":[{"by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"refused","detail":"Not now"}},{"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"acknowledged"}},{"by":"act_terminal","command":"cmd_3","dispatch":{"id":"dsp_3","status":"refused","detail":"Already stopping"}}]},
+          {"id":"trn_2","run":1,"outcome":"completed","interrupts":[]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_2","revision":1,"sequence":8,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_3","revision":1,"sequence":9,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"},
+          {"id":"req_4","revision":1,"sequence":15,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_5","revision":1,"sequence":20,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"interrupted"},
+          {"id":"req_6","revision":1,"sequence":26,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"turn_ended"},
+          {"id":"req_7","revision":1,"sequence":29,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"turn_ended"},
+          {"id":"req_8","revision":1,"sequence":31,"turn":"trn_2","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"turn_ended"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"},{"kind":"decide","request":"req_3","revision":1}],
+      "blocked": []
+    }},
+    {"deliver": ["e34"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"submit"},{"kind":"decide","request":"req_3","revision":1}],"blocked":[{"kind":"decide","request":"req_9","revision":1,"reason":"interrupted"}]}},
+    {"attach": {"session":"ses_2","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_2","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["b1","b2","b3","b4","b5","b6","b7"]},
+    {"expect": {
+      "session": "ses_2",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":7},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["decide","interrupt"],"revoked":false,"fence":"b2"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[{"by":"act_phone","command":"cmd_1"}]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"interrupt","turn":"trn_1","reason":"already_requested"},{"kind":"decide","request":"req_1","revision":1,"reason":"interrupted"}]
+    }},
+    {"deliver": ["b8"]},
+    {"expect": {
+      "session": "ses_2",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":8},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["decide","interrupt"],"revoked":false,"fence":"b2"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"outcome":"failed","detail":"The connection was lost","interrupts":[{"by":"act_phone","command":"cmd_1"}]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"withdrawn","reason":"turn_ended"}
+        ],
+        "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"not_permitted"}]
+    }}
+  ]
+}

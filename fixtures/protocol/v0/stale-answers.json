@@ -1,0 +1,50 @@
+{
+  "name": "stale-answers",
+  "requirements": ["RIG-EVT-002"],
+  "about": "Only an answer to the latest attach counts, and only once. An answer that arrives after the connection dropped does not count.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_tablet","label":"Tablet","can":[]}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"attach": {"session":"ses_1","attach":2}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":2,"next":"events"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","sync":{"status":"closed","reason":"disconnected"},"actions":[]}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":0},"sync":{"status":"catching_up","head":4},"actions":[]}},
+    {"deliver": ["e1","e2","e3","e4"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":4,"next":"snapshot"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+
+    {"attach": {"session":"ses_1","attach":3,"after":{"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"},{"id":"act_tablet","label":"Tablet","can":[],"revoked":false,"fence":"e5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":5,"next":"snapshot"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"catching_up","head":5},"actions":[]}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"},{"id":"act_tablet","label":"Tablet","can":[],"revoked":false,"fence":"e5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"catching_up","head":5},"actions":[]}},
+    {"deliver": ["e5"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"catching_up","head":5},"actions":[]}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":3,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"},{"id":"act_tablet","label":"Tablet","can":[],"revoked":false,"fence":"e5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
+    {"expect": {
+      "session":"ses_1","viewer":"act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":5},
+      "sync": {"status":"live"},
+      "state": {"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"},{"id":"act_tablet","label":"Tablet","can":[],"revoked":false,"fence":"e5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]},
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }},
+
+    {"disconnect": "ses_1"},
+    {"attach": {"session":"ses_1","attach":4,"after":{"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5"}}},
+    {"disconnect": "ses_1"},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":4,"incarnation":"inc_1","head":5,"next":"events"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}}
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "name": "whole-commits",
+  "requirements": ["RIG-EVT-002"],
+  "about": "A client shows a commit only once it has all of it. The second commit of this log is split by a lost connection, and the half that had arrived does not count afterwards.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_1","kind":"user_message","text":"Go","outcome":"completed","by":"act_phone","command":"cmd_1"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":4,"kind":"dispatch.intended","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"item":"itm_1"}}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"deliver": ["e1"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":0},"sync":{"status":"catching_up","head":4},"actions":[]}},
+    {"deliver": ["e2","e3","e4"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+
+    {"deliver": ["e5"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":4},
+      "sync": {"status":"catching_up","head":5},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
+        "turns": [], "items": [], "requests": [], "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"catching_up"}]
+    }},
+    {"disconnect": "ses_1"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}},
+
+    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":6,"next":"events"}}},
+    {"deliver": ["e6"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"gap","missing":5},"actions":[]}},
+    {"attach": {"session":"ses_1","attach":3,"after":{"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"catching_up","head":6},"actions":[]}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":6,"next":"events"}}},
+    {"deliver": ["e5","e6"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":6},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
+        "turns": [],
+        "items": [{"id":"itm_1","sequence":5,"kind":"user_message","text":"Go","outcome":"completed","by":"act_phone","command":"cmd_1","dispatch":{"id":"dsp_1","status":"pending"}}],
+        "requests": [], "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }}
+  ]
+}

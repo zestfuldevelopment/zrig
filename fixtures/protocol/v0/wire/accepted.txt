@@ -1,0 +1,24 @@
+# Each line that is not a comment is one frame from the host. A reader takes every one.
+# It writes an event again with the same values, unknown members included, and always writes `skippable` and `ends_commit`.
+
+# The largest and the smallest integer.
+{"kind":"ping","body":{"n":9007199254740991,"more":-9007199254740991}}
+# 64 levels.
+{"kind":"ping","body":{"n":1,"more":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}
+# An ID of 64 characters.
+{"kind":"welcome","body":{"schema":0,"actor":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+# White space, and a name with an escape.
+{ "k\u0069nd" : "ping" ,	"body" : { "n" : 1 } }
+# A kind of frame that nobody knows, and unknown members beside a known one. The client ignores them.
+{"kind":"future.frame","body":{"a":[1,{"b":true}]}}
+{"kind":"ping","body":{"n":1,"more":{"a":[]}},"extra":"x"}
+# An event with nothing optional.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","body":{}}}
+# Unknown members at every depth of an event, and a schema and kind that nobody knows.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1,"shard":{"n":2}},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo","color":{"deep":[1,[],{"er":false}]}},"trace":{"hops":["a","b"]}}}
+{"kind":"event","body":{"schema":7,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"future.kind","skippable":true,"ends_commit":true,"body":{"anything":["",0]}}}
+# Characters outside the basic plane, as they are and as an escaped pair.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"😀"}}}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"\ud83d\ude00"}}}
+# Arrays where arrays belong. This is the snapshot that refused.txt spoils.
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[{"id":"act_1","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":{"kind":"command","command":"make"},"options":[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}
