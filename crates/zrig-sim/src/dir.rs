@@ -74,6 +74,19 @@ impl Dir {
         exists
     }
 
+    /// Another directory with the same files, all of it durable. What `cp` and a
+    /// `sync` would make.
+    pub fn copy(&self) -> Dir {
+        let mut copy = Dir::default();
+        for (name, file) in &self.names {
+            let to = copy.create(name);
+            to.write(0, self.files[*file].read());
+            to.sync();
+        }
+        copy.sync_names();
+        copy
+    }
+
     pub fn sync_names(&mut self) {
         self.durable.clone_from(&self.names);
         self.unsynced.clear();
@@ -138,6 +151,16 @@ mod tests {
     fn a_replaced_file_is_old_or_new_and_new_once_the_names_are_synced() {
         assert_eq!(outcomes(true, false), [b"new", b"old"]);
         assert_eq!(outcomes(true, true), [b"new"]);
+    }
+
+    #[test]
+    fn a_copy_is_durable_and_does_not_change_with_the_original() {
+        let mut dir = Dir::default();
+        dir.create("log").write(0, b"old");
+        let mut copy = dir.copy();
+        dir.create("log").write(0, b"new");
+        copy.power_loss(&mut Rng::new(1));
+        assert_eq!(copy.file("log").map(Disk::read), Some(&b"old"[..]));
     }
 
     #[test]
