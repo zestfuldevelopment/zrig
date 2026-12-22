@@ -33,10 +33,10 @@ fn digests_match_the_pinned_ones() {
 }
 
 const PINNED: [&str; 4] = [
-    "15ce1b58ba882ff6",
-    "48bcd442fb6ee6fc",
-    "2882beed3ed8b7ef",
-    "dc1a68e56651afc6",
+    "2290229c0f59e17c",
+    "7d6169710e718bf2",
+    "06c40cdb7703c4c9",
+    "03c0ea818b52f638",
 ];
 
 #[test]
@@ -48,8 +48,9 @@ fn a_source_the_seed_does_not_control_is_noticed() {
     );
 }
 
-/// RIG-EVT-002, RIG-CMD-001, RIG-CMD-002, and revocation from RIG-AUTH-002,
-/// against the stand-in host.
+/// RIG-EVT-002/004, RIG-CMD-001/002/004/005/006, and revocation from
+/// RIG-AUTH-002, against the stand-in host. Every situation that the matrix
+/// names must come up.
 #[test]
 fn fixed_seeds_hold_every_invariant_and_hit_every_fault() {
     let report = sweep::sweep(FIXED_SEEDS, None, 5);
@@ -58,6 +59,7 @@ fn fixed_seeds_hold_every_invariant_and_hit_every_fault() {
     }
     assert!(report.failures.is_empty(), "see the seeds above");
     assert_eq!(report.never_hit(), []);
+    assert_eq!(report.never_came_up(), []);
 }
 
 /// Enough for the rarest plant to be caught several times over.

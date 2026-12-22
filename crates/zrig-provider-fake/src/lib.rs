@@ -33,12 +33,11 @@ pub enum Action {
     ToolEnd {
         ok: bool,
     },
-    /// Ask and wait. With `revise_after`, replace the request by revision 2 if
-    /// nobody has answered by then.
+    /// Ask and wait. With `unanswered`, do that if there is no answer in time.
     Ask {
         kind: AskKind,
         options: Vec<String>,
-        revise_after: Option<Micros>,
+        unanswered: Option<(Micros, Unanswered)>,
     },
     /// Emit the previous item again, unchanged.
     RepeatLast,
@@ -46,6 +45,14 @@ pub enum Action {
     Malformed(Vec<u8>),
     /// Exit without ending the turn.
     Exit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// Replace the request by its next revision.
+    Revise,
+    /// End the turn and say nothing about the request.
+    EndTurn,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -325,16 +332,24 @@ impl FakeProvider {
     fn advance(&mut self, now: Micros) {
         match self.phase {
             Phase::Waiting { request, revision } => {
-                self.phase = Phase::Waiting {
-                    request,
-                    revision: revision + 1,
-                };
                 self.due = None;
                 if let Some(Step {
-                    action: Action::Ask { kind, options, .. },
+                    action:
+                        Action::Ask {
+                            kind,
+                            options,
+                            unanswered,
+                        },
                     ..
                 }) = self.script.steps.get(self.pc).cloned()
                 {
+                    if matches!(unanswered, Some((_, Unanswered::EndTurn))) {
+                        return self.end_turn();
+                    }
+                    self.phase = Phase::Waiting {
+                        request,
+                        revision: revision + 1,
+                    };
                     self.emit(Output::Request {
                         request,
                         revision: revision + 1,
@@ -348,14 +363,17 @@ impl FakeProvider {
         }
     }
 
+    fn end_turn(&mut self) {
+        self.phase = Phase::Idle;
+        self.due = None;
+        // A turn that finishes first makes the interrupt moot.
+        self.ack_at = None;
+        self.push(Output::TurnEnded);
+    }
+
     fn play(&mut self, now: Micros) {
         let Some(step) = self.script.steps.get(self.pc).cloned() else {
-            self.phase = Phase::Idle;
-            self.due = None;
-            // A turn that finishes first makes the interrupt moot.
-            self.ack_at = None;
-            self.push(Output::TurnEnded);
-            return;
+            return self.end_turn();
         };
         match step.action {
             Action::Text(text) => {
@@ -375,14 +393,14 @@ impl FakeProvider {
             Action::Ask {
                 kind,
                 options,
-                revise_after,
+                unanswered,
             } => {
                 let request = self.item();
                 self.phase = Phase::Waiting {
                     request,
                     revision: 1,
                 };
-                self.due = revise_after.map(|d| now + d);
+                self.due = unanswered.map(|(after, _)| now + after);
                 self.emit(Output::Request {
                     request,
                     revision: 1,
@@ -420,7 +438,7 @@ mod tests {
         step(Action::Ask {
             kind: AskKind::Approval,
             options: vec!["allow".into(), "deny".into()],
-            revise_after,
+            unanswered: revise_after.map(|after| (after, Unanswered::Revise)),
         })
     }
 
@@ -544,5 +562,20 @@ mod tests {
             }
         ));
         assert_eq!(p.received().len(), 1);
+    }
+
+    #[test]
+    fn a_turn_can_end_while_its_request_waits() {
+        let steps = vec![step(Action::Ask {
+            kind: AskKind::Approval,
+            options: vec!["allow".into()],
+            unanswered: Some((500, Unanswered::EndTurn)),
+        })];
+        let mut p = start(steps, OnInterrupt::Ignore);
+        let outputs: Vec<_> = p.poll(10_000).into_iter().map(|e| e.output).collect();
+        assert!(matches!(
+            outputs[..],
+            [.., Output::Request { .. }, Output::TurnEnded]
+        ));
     }
 }
