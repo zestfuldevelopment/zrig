@@ -508,6 +508,62 @@ pub fn sandbox_exits(dir: &Path, _: &mut Trace) {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// Which modes and rules let an action run without the permission tool, and
+/// what the CLI says about the mode in force.
+pub fn permission_modes(dir: &Path, _: &mut Trace) {
+    let asked = Asked::default();
+    let allow_marked = Arc::new(AtomicBool::new(false));
+    let (_server, args) = permission_tool(asked.clone(), allow_marked.clone());
+    let session = |mode: &str, more: &[&str]| {
+        let mut args = args.clone();
+        let at = args.iter().position(|a| a == "manual").expect("a mode");
+        args[at] = mode.to_owned();
+        args.extend(more.iter().map(|a| (*a).to_owned()));
+        args
+    };
+    let modes = [
+        "manual",
+        "acceptEdits",
+        "auto",
+        "dontAsk",
+        "bypassPermissions",
+    ];
+    for mode in modes {
+        let mut cli = Cli::start(dir, &session(mode, &[]), false);
+        let file = dir.join(format!("{mode}.txt"));
+        let prompt = shell(&format!("touch {mode}.txt"));
+        step(&mut cli, &asked, mode, &prompt, &[&file]);
+        report_mode(&cli);
+    }
+
+    let allowed = r#"{"permissions":{"allow":["Bash(touch *)"]}}"#;
+    let mut cli = Cli::start(dir, &session("manual", &["--settings", allowed]), false);
+    let ruled = dir.join("ruled.txt");
+    step(
+        &mut cli,
+        &asked,
+        "an allow rule",
+        &shell("touch ruled.txt"),
+        &[&ruled],
+    );
+    step(&mut cli, &asked, "a read-only command", &shell("ls"), &[]);
+    drop(cli);
+
+    // Can the mode change during a run?
+    let mut cli = Cli::start(dir, &session("plan", &[]), false);
+    allow_marked.store(true, Ordering::SeqCst);
+    let after = dir.join("planned.txt");
+    let plan = "Call ExitPlanMode now with the plan \"touch planned.txt\". When it is \
+                approved, use the Bash tool to run exactly: touch planned.txt\nThen reply DONE.";
+    step(&mut cli, &asked, "leaving plan mode", plan, &[&after]);
+    report_mode(&cli);
+    allow_marked.store(false, Ordering::SeqCst);
+}
+
+fn report_mode(cli: &Cli) {
+    observed!("    modes reported: {:?}", cli.modes);
+}
+
 /// `claude -p` shows no trust prompt. Does a directory's hook run anyway?
 pub fn workspace_hooks(dir: &Path, trace: &mut Trace) {
     std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
@@ -557,6 +613,8 @@ struct Cli {
     stdin: Option<ChildStdin>,
     lines: Receiver<Value>,
     session_id: Option<String>,
+    /// Each permission mode an event named, with the event's subtype.
+    modes: Vec<String>,
 }
 
 impl Cli {
@@ -597,6 +655,7 @@ impl Cli {
             stdin,
             lines,
             session_id: None,
+            modes: Vec::new(),
         }
     }
 
@@ -623,6 +682,12 @@ impl Cli {
             .lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
+            if let Some(mode) = value["permissionMode"].as_str() {
+                let said = format!("{} {mode}", value["subtype"].as_str().unwrap_or("?"));
+                if self.modes.last() != Some(&said) {
+                    self.modes.push(said);
+                }
+            }
             let done = wanted(&value);
             seen.push(value);
             if done {
