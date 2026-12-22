@@ -3,7 +3,7 @@
 {"provider":{"id":1,"result":{"userAgent":"zrig/0.179.0"}}}
 {"host":{"method":"initialized"}}
 {"host":{"id":2,"method":"account/read","params":{}}}
-{"host":{"id":3,"method":"thread/start","params":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":"workspace-write"}}}
+{"host":{"id":3,"method":"thread/start","params":{"config":{"projects":{"/work":{"trust_level":"untrusted"}}},"cwd":"/work","sandbox":"workspace-write"}}}
 {"provider":{"id":3,"result":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":{"type":"workspaceWrite"},"thread":{"cwd":"/work","id":"thread-1","name":null,"status":{"type":"idle"}}}}}
 {"provider":{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}}
 {"op":"op-1","operation":{"submit":{"text":"synthetic prompt"}}}
@@ -43,6 +43,16 @@
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-4","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-5","status":"inProgress","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"],"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","itemId":"item-5","kind":"command","threadId":"thread-1","turnId":"turn-2"}}}
@@ -56,8 +66,6 @@
 {"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":0,"id":"item-5","status":"completed","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-2"}}}
 {"provider":{"method":"item/started","params":{"item":{"id":"item-6","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-2"}}}
-{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-6","threadId":"thread-1","turnId":"turn-2"}}}
-{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-6","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-6","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-6","threadId":"thread-1","turnId":"turn-2"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-6","threadId":"thread-1","turnId":"turn-2"}}}

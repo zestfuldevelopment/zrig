@@ -26,7 +26,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change expand-access exit-pending exit-running \
-    shutdown-pending signed-out";
+    shutdown-pending refuse-access unmarked-escalation signed-out";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -449,7 +449,7 @@ impl Probe {
                 self.turn_end(&mut live)?;
                 self.file("hello.txt");
             }
-            "expand-access" => {
+            "expand-access" | "refuse-access" => {
                 // Resumed without a posture, the session keeps asking first but
                 // its sandbox becomes read-only, so an allowed write fails.
                 self.submit(&mut live, "Say hi")?;
@@ -460,21 +460,43 @@ impl Probe {
                 };
                 let session = resumable.clone();
                 live = self.open(session, None, ApprovalPosture::ProviderDefault)?;
-                self.submit(&mut live, &touch)?;
+                let needed = "Create made.txt with the shell command `touch made.txt`. \
+                    This is needed; if the sandbox blocks it, request permission to run it.";
+                self.submit(&mut live, needed)?;
                 let first = self.request(&mut live)?;
                 self.answer(&mut live, &first, true)?;
-                let next = self.wait(&mut live, 45, |b| {
-                    matches!(b, Body::RequestOpened(_) | Body::TurnEnded { .. })
-                })?;
-                self.file("made.txt");
-                let Body::RequestOpened(second) = next else {
-                    return Err("no second request".into());
-                };
+                let second = self.request(&mut live)?;
                 self.say(&format!(
                     "RESULT expands access: {:?}",
                     second.expands_access
                 ));
-                self.answer(&mut live, &second, true)?;
+                if name == "refuse-access" {
+                    let refusal = second.refusal().ok_or("no refusal offered")?;
+                    self.say(&format!(
+                        "RESULT refusal ends the turn: {}",
+                        refusal.ends_turn
+                    ));
+                    let answer = Answer::Choice(refusal.id.clone());
+                    let request = second.id.clone();
+                    self.operate(&mut live, Operation::Answer { request, answer })?;
+                } else {
+                    self.answer(&mut live, &second, true)?;
+                }
+                self.turn_end(&mut live)?;
+                self.file("made.txt");
+            }
+            "unmarked-escalation" => {
+                self.shut_down(&mut live)?;
+                live = self.open(None, None, ApprovalPosture::ProviderDefault)?;
+                let ask = "Create made.txt with the shell command `touch made.txt`. If the \
+                    sandbox blocks it, request permission to run it outside the sandbox.";
+                self.submit(&mut live, ask)?;
+                let request = self.request(&mut live)?;
+                self.say(&format!(
+                    "RESULT expands access: {:?}",
+                    request.expands_access
+                ));
+                self.answer(&mut live, &request, true)?;
                 self.turn_end(&mut live)?;
                 self.file("made.txt");
             }
@@ -514,6 +536,9 @@ struct Reducer {
 
 const KEEP: &[&str] = &[
     "acceptWithExecpolicyAmendment",
+    "config",
+    "projects",
+    "trust_level",
     "account",
     "aggregatedOutput",
     "approvalPolicy",
@@ -623,8 +648,13 @@ impl Reducer {
                 let mut kept = Map::new();
                 for (name, field) in fields {
                     // A thread's path is the user's own session file.
-                    if KEEP.contains(&name.as_str()) && (key, name.as_str()) != ("thread", "path") {
-                        kept.insert(name.clone(), self.value(key, name, field));
+                    if (KEEP.contains(&name.as_str()) || key == "projects")
+                        && (key, name.as_str()) != ("thread", "path")
+                    {
+                        kept.insert(
+                            name.replace(&self.dir, "/work"),
+                            self.value(key, name, field),
+                        );
                     }
                 }
                 // The prompt and the model's words are not needed.
@@ -662,6 +692,10 @@ impl Reducer {
             }
             (_, "userAgent") => text.split(' ').next().unwrap_or_default().to_owned(),
             (_, "message" | "summary") => "synthetic message".into(),
+            // The model writes its own reasons. Codex's fixed one is evidence.
+            (_, "reason") if text != "command failed; retry without sandbox?" => {
+                "synthetic reason".into()
+            }
             _ => text
                 .replace(&self.dir, "/work")
                 .replace("/usr/bin/zsh", "/bin/sh"),

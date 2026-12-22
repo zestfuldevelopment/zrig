@@ -33,12 +33,50 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 4. **An allowed command may not run.** When an answer and an interrupt were sent together, the request closed, the command was reported as failed and the file was not created.
 5. **Request IDs repeat.** They start at 0 in each process. The adapter builds its own from the run, so an old decision cannot match a new request.
 6. **A pending request dies with the process.** After resume the turn is interrupted and the request is not asked again. After SIGKILL the stored history also omits the command, so it cannot replace zrig's own log.
-7. **Allowing a request can remove the sandbox.** After an allowed command failed in a read-only sandbox, Codex asked "command failed; retry without sandbox?" in 3 of 5 identical runs. Allowing it ran the command and created the file. The adapter marks this request `expands_access`, using an undocumented ID prefix. The [architecture](../architecture.md) says an approval never expands the sandbox, so the host needs a rule for it.
+7. **Allowing a request can remove the sandbox.** See [Requests that expand access](#requests-that-expand-access). The host refuses these by default.
 8. **Resume did not restore the sandbox.** A session started with a writable workspace resumed read-only. The adapter sends both settings each time.
-9. **An approval can create a permanent rule.** Codex offers "always allow" for a command prefix. The adapter gives it the scope `persistent`.
+9. **An approval can create a permanent rule.** Codex offers "always allow" for a command prefix. The adapter gives it the scope `persistent`. The host does not offer it by default, because it widens later access.
 10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
+
+## Requests that expand access
+
+The [architecture](../architecture.md) says an approval never expands the sandbox. Codex asks to do that in two ways, and allowing either one created a file in a read-only sandbox:
+
+- **Retry.** After an allowed command fails, Codex may ask "command failed; retry without sandbox?". The only marker is an `approvalId` that starts with `sandbox-retry:`, which is not documented.
+- **Escalation.** The model asks to run a command outside the sandbox. The request has no marker. Only the `reason`, which the model writes, says so.
+
+### Is there a setting that stops it?
+
+Yes, but it cannot be used with asking first. OpenAI documents `approval_policy = { granular = { sandbox_approval = false, ... } }`, which rejects "sandbox escalation approval prompts" ([configuration reference][config]). Observed:
+
+| Policy | Asks before a plain command | Asks to leave the sandbox |
+| --- | --- | --- |
+| `granular`, `sandbox_approval = false`, read-only | No (4 runs, 2 of them in a project marked untrusted) | No. The file was not created |
+| The same, writable workspace | No (2 runs). The command ran unasked | Not tested |
+| `on-request`, read-only | No (3 runs) | Yes, by escalation (3 of 3) |
+| Project marked untrusted, read-only | Yes (2 runs) | Yes, by retry (2 of 2) |
+| `untrusted`, read-only | Yes (3 runs) | Yes, by retry (3 of 3) |
+
+App Server also accepts `granular` only with the experimental opt-in. The adapter therefore keeps asking first, and relies on the check below. A host that does not need to approve each command could use `granular` instead.
+
+### How the adapter decides
+
+`expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
+
+- The Codex version and host are the ones probed.
+- Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened.
+- The request has only the fields seen in plain requests, and no reason.
+- A file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
+
+In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
+
+An allowed file change through a link that leaves the workspace failed, and nothing was written outside (2 runs).
+
+### Asking first
+
+OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder. None of the probes added an entry to the user's configuration file.
 
 ## Privacy
 
@@ -100,7 +138,9 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `interrupt-running` | Turn ended first. The file appeared about 6 s later |
 | `input-during-turn` | Input joined the running turn |
 | `file-change` | Diff shown with the request, file created after approval |
-| `expand-access` | Second request in 3 of 5 runs. Allowing it created the file |
+| `expand-access` | A retry request, reported as expanding access. Allowing it created the file. An earlier prompt raised it in 3 of 5 runs |
+| `refuse-access` | An escalation, reported as unknown. After a plain refusal the turn went on. No file (1 run) |
+| `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
 | `exit-running` | Killed while a command ran. The file never appeared |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
@@ -109,3 +149,5 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
 
 [app-server]: https://learn.chatgpt.com/docs/app-server
+[approvals]: https://learn.chatgpt.com/docs/agent-approvals-security
+[config]: https://learn.chatgpt.com/docs/config-file/config-reference
