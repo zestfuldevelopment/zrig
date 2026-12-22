@@ -4,7 +4,7 @@
 
 Covers RIG-SES-001, RIG-SES-002, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver, the client connection, the connection limit and the liveness checks are designed here and not built yet. Windows code has been compiled but not run.
+Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets, except for the liveness checks, which wait for the session protocol. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
 
 ## Shape
 
@@ -132,7 +132,7 @@ An unknown device gets a challenge like any other and is refused after it answer
 
 The exchange must finish within 5 seconds. At most 16 connections may be in it at once.
 
-A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write.
+A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write.
 
 ### Closing
 
