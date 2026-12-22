@@ -54,7 +54,7 @@ Show a client no event that a host crash could take back.
 
 ### RIG-EVT-005
 
-Give a log that lost committed history, or was restored, a new identity. Make clients resync, and refuse earlier commands and grants until they are reconciled.
+When the host finds that its log lost committed history, give the log a new identity, make clients resync, and refuse earlier commands and grants until they are reconciled. When a client presents history the host does not have, make that client resync and refuse its earlier commands.
 
 [ZH-M0 · Event log](verification-matrix.md#zh-m0)
 

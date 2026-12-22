@@ -53,13 +53,15 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-AUTH-002](requirements.md#rig-auth-002) (simulated) | Session host | Revoke one attached view of a fake session while events are streaming. Require no further events to it, a refused reconnect and no committed command from it, while the other view remains usable. | Pending |
 | Linked run: [RIG-SES-001](requirements.md#rig-ses-001), [RIG-REN-001](requirements.md#rig-ren-001) | Terminal and mobile views | Attach a terminal and an iPhone simulator to the same running fake session, not to separate fixture replays. Disconnect the phone during a tool call, reconnect it, answer a pending question from it while the terminal competes, interrupt, then revoke it. Repeat with the terminal detached. Require one provider start and matching state until revocation. | Pending |
 | [RIG-EVT-004](requirements.md#rig-evt-004) | Event log | Crash a simulated host between writing, syncing and publishing. Require every event a client received to be in the recovered log. | Pending |
-| [RIG-EVT-005](requirements.md#rig-evt-005) | Event log | Restore an older copy of a fake log. Require a new identity, a client resync and no effect from an earlier command or grant. | Pending |
+| [RIG-EVT-005](requirements.md#rig-evt-005) | Event log | Remove committed records from a fake log and restart. Require a new identity, a client resync and no effect from an earlier command or grant. Then restore an older copy of the whole directory and connect a client that saw later events. Require that client to resync, and none of its earlier commands to take effect. | Pending |
 | [RIG-EVT-006](requirements.md#rig-evt-006) | Local host | Stop one client reading while events stream. Require its queue to stay within the limit, the other view to progress and the slow one to resync. | Pending |
 | [RIG-CMD-004](requirements.md#rig-cmd-004) | Command dispatcher | Crash a simulated host before sending and after sending but before confirmation. Require an unresolved state and no automatic second dispatch. | Pending |
 | [RIG-CMD-005](requirements.md#rig-cmd-005) | Command dispatcher | Lose the response, restart the host and retry. Require the original result and one provider dispatch. | Pending |
 | [RIG-CMD-006](requirements.md#rig-cmd-006) | Decision store | End the turn, commit an interrupt and exit the fake provider, each while a request is pending and racing a decision. Require one final state and no decision after withdrawal. | Pending |
 | [RIG-AUTH-004](requirements.md#rig-auth-004) | Local transport | Connect as an unauthenticated local process and, where reachable, as a web page. Require no session data and no committed command. | Pending |
 | [RIG-PRIV-004](requirements.md#rig-priv-004) | Event log | Create a session on each native host. Require that another user cannot read or change its files. | Pending |
+
+**Known limit of RIG-EVT-005.** If an older copy of the whole session directory is restored, nothing inside it shows that. The host cannot detect it until a client presents history that the host does not have, so until then grants restored with the copy are not refused.
 
 ## ZH-M1
 
