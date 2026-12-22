@@ -1,4 +1,4 @@
-use crate::{Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, Subject, TurnId};
+use crate::{Ask, Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, TurnId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -64,7 +64,8 @@ impl Checker {
             }
             Body::ItemEnded { item, .. } => close(&mut self.items, item),
             Body::RequestOpened(request) => {
-                match (request.expands_access, self.sandbox) {
+                let access = request.approval().map(|approval| approval.expands_access);
+                match (access.flatten(), self.sandbox) {
                     (Some(false), None | Some(Sandbox::Unknown))
                     | (Some(true), Some(Sandbox::Inactive)) => {
                         return fail(format!(
@@ -78,13 +79,14 @@ impl Checker {
                 if self.requests.get(&request.id) != Some(&true) {
                     open(&mut self.requests, &request.id)?;
                 }
-                let fields = match &request.subject {
-                    Subject::Question { fields } => fields.as_slice(),
-                    _ => &[],
+                let ids: Vec<_> = match &request.ask {
+                    Ask::Approval(approval) => {
+                        approval.choices.iter().map(|choice| &choice.id.0).collect()
+                    }
+                    Ask::Question { fields } => fields.iter().map(|field| &field.id).collect(),
                 };
-                let ids = request.choices.iter().map(|choice| &choice.id.0);
                 let used = self.answers.entry(request.id.clone()).or_default();
-                for id in ids.chain(fields.iter().map(|field| &field.id)) {
+                for id in ids {
                     if !used.insert(id.clone()) {
                         return fail(format!("answer ID used twice: {} {id}", request.id));
                     }
@@ -247,19 +249,21 @@ mod tests {
                 id: "r".into(),
                 turn: None,
                 item: None,
-                subject: Subject::Command {
-                    command: "make".into(),
-                    cwd: None,
-                },
                 reason: None,
-                expands_access: None,
-                choices: vec![crate::Choice {
-                    id: choice.into(),
-                    label: "Allow once".into(),
-                    allows: true,
-                    scope: crate::Scope::Once,
-                    ends_turn: false,
-                }],
+                ask: Ask::Approval(crate::Approval {
+                    subject: crate::Subject::Command {
+                        command: "make".into(),
+                        cwd: None,
+                    },
+                    expands_access: None,
+                    choices: vec![crate::Choice {
+                        id: choice.into(),
+                        label: "Allow once".into(),
+                        allows: true,
+                        scope: crate::Scope::Once,
+                        ends_turn: false,
+                    }],
+                }),
             })
         };
         let close = || Body::RequestClosed {
@@ -292,13 +296,15 @@ mod tests {
                 id: "r".into(),
                 turn: None,
                 item: None,
-                subject: Subject::Command {
-                    command: "make".into(),
-                    cwd: None,
-                },
                 reason: None,
-                expands_access,
-                choices: Vec::new(),
+                ask: Ask::Approval(crate::Approval {
+                    subject: crate::Subject::Command {
+                        command: "make".into(),
+                        cwd: None,
+                    },
+                    expands_access,
+                    choices: Vec::new(),
+                }),
             });
             check(ready.into_iter().chain([request]).collect()).is_ok()
         };
@@ -311,6 +317,38 @@ mod tests {
             assert_eq!(events(sandbox, Some(false)), no, "{sandbox:?}");
             assert_eq!(events(sandbox, Some(true)), yes, "{sandbox:?}");
             assert!(events(sandbox, None), "{sandbox:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_may_be_open_whatever_the_sandbox_state() {
+        for sandbox in [Sandbox::Unknown, Sandbox::Active, Sandbox::Inactive] {
+            let ready = Body::SessionReady {
+                session: None,
+                resumed: false,
+                provider_version: None,
+                sandbox,
+            };
+            let question = crate::Request {
+                id: "q".into(),
+                turn: None,
+                item: None,
+                reason: None,
+                ask: Ask::Question {
+                    fields: vec![crate::Field {
+                        id: "colour".into(),
+                        prompt: "Which colour?".into(),
+                        options: vec!["Red".into(), "Blue".into()],
+                        allows_other: false,
+                        multiple: false,
+                        secret: false,
+                    }],
+                },
+            };
+            // There is no access to judge, so a host has no reason to refuse.
+            assert_eq!(question.approval(), None);
+            let events = vec![ready, Body::RequestOpened(question)];
+            assert!(check(events).is_ok(), "{sandbox:?}");
         }
     }
 

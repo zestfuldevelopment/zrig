@@ -29,8 +29,11 @@
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
 //! - Events describe this run only. History that a provider replays on resume is
 //!   not emitted, because the host already has it in its own log.
-//! - A request says `expands_access: Some(false)` only when the run reported its
-//!   sandbox as active or inactive, and never `Some(true)` when it is inactive.
+//! - An approval says `expands_access: Some(false)` only when the run reported its
+//!   sandbox as active or inactive, and never `Some(true)` when it is inactive. A
+//!   question grants nothing, so it has no such field.
+//! - The reported sandbox holds for the whole run. If the provider's limits or
+//!   approval rules change, the adapter ends the run.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
 //! - [`Operation::Withdraw`] ends a request without a decision. The adapter knows

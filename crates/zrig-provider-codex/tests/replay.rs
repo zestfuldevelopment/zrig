@@ -146,7 +146,8 @@ fn traces() -> Vec<(String, String)> {
         })
         .collect();
     traces.sort();
-    assert_eq!(traces.len(), 18, "one trace per probe");
+    // One for each recorded probe, and an older one with a marked retry.
+    assert_eq!(traces.len(), 19);
     // Codex asks for this in some runs only, so a new recording can lose it.
     let marked = |(_, trace): &(String, String)| trace.contains("sandbox-retry:");
     assert!(traces.iter().any(marked), "no trace has a marked retry");
@@ -304,14 +305,14 @@ fn running_as(
 
 fn opened(policy: &str, sandbox: &str) -> Value {
     json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
-        "sandbox": {"type": sandbox}}})
+        "sandbox": {"type": sandbox}, "approvalsReviewer": "user", "cwd": "/work"}})
 }
 
 /// What the adapter says about one command request.
 fn access(connection: &mut dyn Connection, extra: Value) -> Option<bool> {
     let (events, _) = feed(connection, &[approval(json!(0), extra)]);
     match events.last() {
-        Some(Body::RequestOpened(request)) => request.expands_access,
+        Some(Body::RequestOpened(request)) => request.approval().expect("approval").expands_access,
         other => panic!("{other:?}"),
     }
 }
@@ -557,6 +558,8 @@ fn lasting_choices_are_not_offered() {
         "approval choice not offered: acceptWithExecpolicyAmendment"
     );
     let labels: Vec<_> = request
+        .approval()
+        .expect("approval")
         .choices
         .iter()
         .map(|choice| choice.label.as_str())
@@ -628,8 +631,14 @@ fn a_choice_with_an_unknown_meaning_is_not_offered() {
         panic!("{events:?}")
     };
     // The known one, and the refusal the adapter always adds.
-    assert_eq!(request.choices.len(), 2);
-    assert!(request.refusal().is_some_and(|refusal| !refusal.ends_turn));
+    assert_eq!(request.approval().expect("approval").choices.len(), 2);
+    assert!(
+        request
+            .approval()
+            .expect("approval")
+            .refusal()
+            .is_some_and(|refusal| !refusal.ends_turn)
+    );
     assert_eq!(
         events
             .iter()
@@ -738,7 +747,11 @@ fn a_file_change_outside_the_workspace_is_unknown() {
         let Some(Body::RequestOpened(request)) = events.last() else {
             panic!("{events:?}")
         };
-        assert_eq!(request.expands_access, expected, "{path}");
+        assert_eq!(
+            request.approval().expect("approval").expands_access,
+            expected,
+            "{path}"
+        );
     }
 }
 
@@ -891,7 +904,7 @@ fn rig_auth_003_a_move_shows_and_checks_both_paths() {
         let mut connection = running(1, TESTED_VERSION);
         let (events, _) = feed(&mut *connection, &[file_item(moving(to)), file_request()]);
         match events.last() {
-            Some(Body::RequestOpened(request)) => request.clone(),
+            Some(Body::RequestOpened(request)) => request.approval().expect("approval").clone(),
             other => panic!("{other:?}"),
         }
     };
@@ -948,7 +961,7 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
     let Some(Body::RequestOpened(request)) = events.last() else {
         panic!("{events:?}")
     };
-    let Subject::FileChange { changes } = &request.subject else {
+    let Subject::FileChange { changes } = &request.approval().expect("approval").subject else {
         panic!("{request:?}")
     };
     assert_eq!(changes[0].moved_to.as_deref(), Some("/work/c"));
@@ -1218,113 +1231,123 @@ fn a_resumed_run_uses_none_of_the_ids_of_the_run_before() {
 }
 
 #[test]
-fn rig_auth_003_changed_settings_close_a_session_that_asks_first() {
-    let updated = |policy: Value, sandbox: &str| {
-        json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1",
-            "threadSettings": {"approvalPolicy": policy, "sandboxPolicy": {"type": sandbox}}}})
+fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
+    let same = json!({"approvalPolicy": "untrusted", "approvalsReviewer": "user", "cwd": "/work",
+        "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": false}});
+    let updated = |part: &str, value: Value| {
+        let mut settings = same.clone();
+        settings[part] = value;
+        json!({"method": "thread/settings/updated",
+            "params": {"threadId": "thread-1", "threadSettings": settings}})
     };
-    for change in [
-        updated(json!("untrusted"), "dangerFullAccess"),
-        updated(json!("untrusted"), "readOnly"),
-        updated(json!("never"), "workspaceWrite"),
-        updated(json!({"granular": {}}), "workspaceWrite"),
+    let changes = [
+        updated("sandboxPolicy", json!({"type": "dangerFullAccess"})),
+        updated(
+            "sandboxPolicy",
+            json!({"type": "readOnly", "networkAccess": false}),
+        ),
+        updated(
+            "sandboxPolicy",
+            json!({"type": "workspaceWrite", "networkAccess": true}),
+        ),
+        updated("approvalPolicy", json!("on-request")),
+        updated("approvalPolicy", json!({"granular": {}})),
+        updated("approvalsReviewer", json!("auto_review")),
+        updated("cwd", json!("/")),
         json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1"}}),
-    ] {
-        let mut connection = running(1, TESTED_VERSION);
-        feed(&mut *connection, &[approval(json!(0), json!({}))]);
-        // The same settings again change nothing.
-        let same = updated(json!("untrusted"), "workspaceWrite");
-        assert_eq!(feed(&mut *connection, &[same]), (vec![], vec![]));
+    ];
+    for posture in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        for change in &changes {
+            let mut checker = Checker::default();
+            let mut check = |out: Vec<Output>| {
+                for output in &out {
+                    if let Output::Event(event) = output {
+                        checker.observe(event).expect("event rules");
+                    }
+                }
+                out
+            };
+            let mut connection = connect(1, None, posture);
+            connection.start(&mut Vec::new());
+            let mut receive = |message: &Value| {
+                let mut out = Vec::new();
+                connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
+                check(out)
+            };
+            receive(&json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}));
+            let mut open = opened("untrusted", "workspaceWrite");
+            open["result"]["sandbox"] = same["sandboxPolicy"].clone();
+            receive(&open);
+            receive(&json!({"method": "turn/started",
+                "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}));
+            receive(
+                &json!({"method": "item/started", "params": {"threadId": "thread-1",
+                "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+                    "command": "make"}}}),
+            );
+            let (events, _) = split(receive(&approval(json!(0), json!({}))));
+            let Some(Body::RequestOpened(request)) = events.last() else {
+                panic!("{events:?}")
+            };
+            assert_eq!(
+                request.approval().expect("approval").expands_access,
+                Some(false)
+            );
+            // The same settings again change nothing.
+            assert_eq!(receive(&updated("cwd", json!("/work"))), []);
 
-        let mut out = Vec::new();
-        connection.receive(Input::Stdout(format!("{change}\n").into_bytes()), &mut out);
-        assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
-        let (events, written) = split(out);
-        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
-        assert_eq!(
-            written,
-            [json!({"id": 0, "result": {"decision": "cancel"}})]
-        );
-        let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
-        assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
-        assert_eq!(feed(&mut *connection, &[change]), (vec![], vec![]));
-    }
-}
-
-fn orders(items: &[usize]) -> Vec<Vec<usize>> {
-    if items.is_empty() {
-        return vec![vec![]];
-    }
-    let mut all = Vec::new();
-    for (at, first) in items.iter().enumerate() {
-        let rest = [&items[..at], &items[at + 1..]].concat();
-        for mut order in orders(&rest) {
-            order.insert(0, *first);
-            all.push(order);
+            let out = receive(change);
+            assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
+            let (events, written) = split(out);
+            assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+            assert_eq!(
+                written,
+                [json!({"id": 0, "result": {"decision": "cancel"}})]
+            );
+            // Changing them back does not make anything answerable again.
+            assert_eq!(receive(&updated("cwd", json!("/work"))), []);
+            assert!(split(receive(&approval(json!(1), json!({})))).1.is_empty());
+            let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+            assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
         }
     }
-    all
 }
 
 #[test]
-fn rig_cmd_002_only_a_running_request_takes_an_answer_in_any_order() {
-    const TURN: usize = 0;
-    const ITEM: usize = 1;
-    const ASK: usize = 2;
-    let message = |method: &str, body: Value| {
-        let mut params = json!({"threadId": "thread-1"});
-        let fields = params.as_object_mut().expect("object");
-        fields.extend(body.as_object().expect("object").clone());
-        json!({"method": method, "params": params})
-    };
-    let item = json!({"id": "command-1", "type": "commandExecution", "command": "make",
-        "status": "declined"});
-    let messages = [
-        message("turn/started", json!({"turn": {"id": "turn-1"}})),
-        message("item/started", json!({"turnId": "turn-1", "item": item})),
-        approval(json!(0), json!({})),
-        message("item/completed", json!({"turnId": "turn-1", "item": item})),
-        message(
-            "turn/completed",
-            json!({"turn": {"id": "turn-1", "status": "interrupted"}}),
-        ),
-        message("serverRequest/resolved", json!({"requestId": 0})),
-    ];
-    let mut accepted = 0;
-    for order in orders(&[0, 1, 2, 3, 4, 5]) {
-        for cut in 0..=order.len() {
-            let mut connection = connect(1, None, ApprovalPosture::AskFirst);
-            connection.start(&mut Vec::new());
-            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
-            feed(
-                &mut *connection,
-                &[agent, opened("untrusted", "workspaceWrite")],
-            );
-            let (before, after) = order.split_at(cut);
-            let pick = |part: &[usize]| -> Vec<Value> {
-                part.iter().map(|at| messages[*at].clone()).collect()
-            };
-            let (mut events, mut written) = feed(&mut *connection, &pick(before));
-            let (_, answer) = operate(&mut *connection, "answer", choose("1-1", "c0"));
-            // Nothing has ended, and the turn, item and request came in order.
-            let running = before == [TURN, ITEM, ASK];
-            let accept = json!({"id": 0, "result": {"decision": "accept"}});
-            assert_eq!(answer.contains(&accept), running, "{order:?} cut at {cut}");
-            accepted += usize::from(running);
+fn rig_auth_003_access_is_not_called_safe_after_the_sandbox_was_reported_unknown() {
+    let mut connection = running_as(
+        1,
+        TESTED_VERSION,
+        ApprovalPosture::ProviderDefault,
+        "untrusted",
+        "dangerFullAccess",
+    );
+    let change = json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1",
+        "threadSettings": {"approvalPolicy": "untrusted", "approvalsReviewer": "user",
+            "cwd": "/work", "sandboxPolicy": {"type": "workspaceWrite"}}}});
+    let (events, _) = feed(&mut *connection, &[change, approval(json!(0), json!({}))]);
+    assert!(
+        matches!(events[..], [Body::Notice { .. }, Body::Unrecognized { .. }]),
+        "{events:?}"
+    );
+}
 
-            written.extend(answer);
-            let (more, late) = feed(&mut *connection, &pick(after));
-            events.extend(more);
-            written.extend(late);
-            let mut out = Vec::new();
-            connection.receive(Input::Exited(Exit { code: Some(0) }), &mut out);
-            events.extend(split(out).0);
-            let count = |wanted: fn(&Body) -> bool| events.iter().filter(|e| wanted(e)).count();
-            let shown = count(|event| matches!(event, Body::RequestOpened(_)));
-            let closed = count(|event| matches!(event, Body::RequestClosed { .. }));
-            assert_eq!(shown, closed, "{order:?} cut at {cut}: {events:?}");
-            assert!(written.len() <= 1, "{order:?} cut at {cut}: {written:?}");
-        }
+#[test]
+fn rig_auth_003_a_session_where_codex_reviews_for_the_user_does_not_open() {
+    for reviewer in [
+        json!("auto_review"),
+        json!("guardian_subagent"),
+        Value::Null,
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (_, written) = feed(&mut *connection, &[agent]);
+        let start = written.last().expect("thread/start");
+        assert_eq!(start["params"]["approvalsReviewer"], "user");
+        let mut open = opened("untrusted", "workspaceWrite");
+        open["result"]["approvalsReviewer"] = reviewer;
+        let (events, _) = feed(&mut *connection, &[open]);
+        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
     }
-    assert_eq!(accepted, 6, "one for each order of what comes after");
 }

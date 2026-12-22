@@ -2,10 +2,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection,
-    Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId,
-    OpenSession, Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
-    RunId, Sandbox, Scope, SignIn, Subject, TurnEnd, TurnId,
+    Answer, Approval, ApprovalPosture, Ask, Body, CallbackReply, CapabilityRecord, Choice,
+    ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level,
+    LineFramer, OpId, OpenSession, Operation, Output, ProviderSessionId, Rejection, Request,
+    RequestClose, RequestId, RunId, Sandbox, Scope, SignIn, Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. Resume asks for no history, so messages stay small.
@@ -78,6 +78,8 @@ pub(crate) struct CodexConnection {
     /// The approval policy and sandbox Codex says are in force.
     policy: Option<String>,
     sandbox: Option<String>,
+    /// Everything Codex reported that decides what is asked and what is allowed.
+    settings: [Value; 4],
     /// The version and host are the ones that were probed.
     probed: bool,
     turns: Vec<TurnId>,
@@ -239,6 +241,7 @@ impl CodexConnection {
             thread: None,
             policy: None,
             sandbox: None,
+            settings: Default::default(),
             probed: false,
             turns: Vec::new(),
             started: BTreeSet::new(),
@@ -379,7 +382,15 @@ impl CodexConnection {
                         return self.close(sink);
                     }
                     // The user's own configuration can override the request.
-                    if !self.agreed(result, "/sandbox/type") {
+                    self.settings = settings(result, "sandbox");
+                    self.policy = text(result, "/approvalPolicy").map(str::to_owned);
+                    self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
+                    let agreed = [
+                        &self.settings[0],
+                        &self.settings[1]["type"],
+                        &self.settings[2],
+                    ] == ["untrusted", "workspaceWrite", "user"];
+                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: "Codex did not agree to ask before running commands, so \
@@ -445,16 +456,6 @@ impl CodexConnection {
         self.request(sink, "turn/start", params, Sent::Submit(op));
     }
 
-    /// Takes over the settings Codex reports. False if the host wants to be asked
-    /// first and these would not do that.
-    fn agreed(&mut self, settings: &Value, sandbox: &str) -> bool {
-        self.policy = text(settings, "/approvalPolicy").map(str::to_owned);
-        self.sandbox = text(settings, sandbox).map(str::to_owned);
-        self.open.approvals != ApprovalPosture::AskFirst
-            || (self.policy.as_deref(), self.sandbox.as_deref())
-                == (Some("untrusted"), Some("workspaceWrite"))
-    }
-
     fn close(&mut self, sink: &mut Sink) {
         if std::mem::replace(&mut self.closing, true) {
             return;
@@ -487,6 +488,8 @@ impl CodexConnection {
             let cwd = self.open.cwd.to_string_lossy();
             params["config"] = json!({"projects": {cwd: {"trust_level": "untrusted"}}});
             params["sandbox"] = json!("workspace-write");
+            // Codex documents that some accounts have a subagent approve by default.
+            params["approvalsReviewer"] = json!("user");
         }
         match self.open.resume.clone() {
             Some(session) => {
@@ -578,10 +581,12 @@ impl CodexConnection {
             id,
             turn,
             item,
-            subject,
             reason: text(params, "/reason").map(str::to_owned),
-            expands_access,
-            choices,
+            ask: Ask::Approval(Approval {
+                subject,
+                expands_access,
+                choices,
+            }),
         }));
     }
 
@@ -634,7 +639,7 @@ impl CodexConnection {
                         .flatten()
                         .all(|path| self.is_plain_workspace_path(path))
             }
-            Subject::OtherTool { .. } | Subject::Question { .. } => false,
+            Subject::OtherTool { .. } => false,
         };
         let asks_first = self.policy.as_deref() == Some("untrusted");
         (self.probed && asks_first && plain && inside).then_some(false)
@@ -742,7 +747,10 @@ impl CodexConnection {
                 self.patch_updated(sink, item, params);
             }
             ("thread/settings/updated", ..) => {
-                if !self.agreed(&params["threadSettings"], "/sandboxPolicy/type") && !self.closing {
+                // The host has been told what holds for this run, and may have shown
+                // requests on that basis.
+                let now = settings(&params["threadSettings"], "sandboxPolicy");
+                if now != self.settings && !self.closing {
                     sink.emit(Body::Notice {
                         level: Level::Warning,
                         message: "Codex changed its approval or sandbox settings, so the session \
@@ -969,6 +977,11 @@ fn item_kind(item: &Value) -> ItemKind {
             input: String::new(),
         },
     }
+}
+
+/// `null` for a part that is missing.
+fn settings(from: &Value, sandbox: &str) -> [Value; 4] {
+    ["approvalPolicy", sandbox, "approvalsReviewer", "cwd"].map(|name| from[name].clone())
 }
 
 /// A change that cannot be shown in full is kept as plain text. The adapter then
