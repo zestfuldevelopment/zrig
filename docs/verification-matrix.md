@@ -2,9 +2,22 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**36 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**41 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
+
+## Native targets
+
+Run ZH-M0 simulated sessions on every host. Record provider, version, terminal or pipe transport and client build separately. Exercise live adapters at ZH-M1 and ZH-M2 where available. An unavailable provider cannot supply a live pass. Use the iPhone simulator for protocol development and record physical device evidence for ZH-M3 pairing, push and recovery. Mobile clients render a desktop session.
+
+| Host | CPU | Native execution evidence |
+| --- | --- | --- |
+| Linux | ARM64 | Pending |
+| Linux | x86-64 | Pending |
+| macOS | ARM64 | Pending |
+| Windows | x86-64 | Pending |
+
+Record results separately for each applicable requirement, release revision, OS version, CPU and configuration. Link the native run, fixture, expected and observed outcomes, date and reviewer. Cross-compilation and emulation are useful build checks. Only native runs count toward host support. A missing runner is Blocked, an untested cell is Pending and an unavailable capability is Unsupported. A successful refusal can pass its own test while the requested capability remains Unsupported. Add a row and repeat the same checks before claiming another target.
 
 ## ZH-M0
 
@@ -21,6 +34,7 @@ When recording a result, link the exact implementation revision, component or sy
 | [RIG-REN-002](requirements.md#rig-ren-002) | Output renderer | Display an approval-like text fixture and verify no approval command is available. | Pending |
 | [RIG-PRV-001](requirements.md#rig-prv-001) | Adapter probes | Run a probe for each operation against Claude Code and Codex. Record unsupported or unknown states explicitly. | Pending |
 | [RIG-PRIV-001](requirements.md#rig-priv-001) | Local host | Start locally with a fake provider and check no relay connection or push occurs. | Pending |
+| [RIG-PLAT-001](requirements.md#rig-plat-001) | Session protocol | Build the host and replay one fake provider log per target through a native terminal and redirected streams. Compare semantic state and decision IDs with the mobile fixture after resize and reconnect. | Pending |
 
 ## ZH-M1
 
@@ -31,6 +45,7 @@ When recording a result, link the exact implementation revision, component or sy
 | [RIG-PRV-002](requirements.md#rig-prv-002) | Codex adapter | Compare a recorded App Server trace to normalized events for success and failure. | Pending |
 | [RIG-COST-001](requirements.md#rig-cost-001) | Usage recorder | Replay missing, estimated and zero usage and compare the rendered labels. | Pending |
 | [RIG-LIFE-001](requirements.md#rig-life-001) | Process supervisor | Detach the terminal, exit the provider and check the final reason and worker inventory. | Pending |
+| [RIG-PLAT-002](requirements.md#rig-plat-002) | Process launcher | Use a recording provider with empty, quoted, Unicode and spaced arguments, a trailing backslash and a spaced working directory. Compare received values and confirm unrelated environment markers are absent. | Pending |
 
 ## ZH-M2
 
@@ -38,6 +53,8 @@ When recording a result, link the exact implementation revision, component or sy
 | --- | --- | --- | --- |
 | [RIG-PRV-003](requirements.md#rig-prv-003) | Claude adapter | Split JSON events across reads and verify each complete event appears once. | Pending |
 | [RIG-PRV-004](requirements.md#rig-prv-004) | Capability registry | Disable resume and direct inference in a fixture and verify the UI and API both refuse them. | Pending |
+| [RIG-PLAT-003](requirements.md#rig-plat-003) | Provider registry | For each host run discovery with a missing binary and an unsupported transport. Check actionable errors and a working second adapter. Repeat a live turn for each advertised provider combination. | Pending |
+| [RIG-PLAT-004](requirements.md#rig-plat-004) | Process supervisor | Interrupt a fake provider with a child on Unix and Windows using each supported transport. Check both exit, handles close, a sibling survives and exactly one terminal event is replayed. | Pending |
 
 ## ZH-M3
 
@@ -49,6 +66,7 @@ When recording a result, link the exact implementation revision, component or sy
 | [RIG-AUTH-002](requirements.md#rig-auth-002) | Device registry | Revoke a connected client and verify new events and inputs are refused while the other view remains usable. | Pending |
 | [RIG-AUTH-003](requirements.md#rig-auth-003) | Command authorization | Change the operation or session after rendering and confirm stale approval is rejected. | Pending |
 | [RIG-PRIV-002](requirements.md#rig-priv-002) | Notification service | Inspect push payloads for fixture markers and check details require authorization. | Pending |
+| [RIG-PLAT-005](requirements.md#rig-plat-005) | Mobile and terminal views | Pair the iOS client with each host, disconnect during a tool call and race a terminal response on reconnect. Require the same diff, one accepted decision and identical final state. Repeat for any additional mobile platform before claiming it. | Pending |
 
 ## ZH-M4
 

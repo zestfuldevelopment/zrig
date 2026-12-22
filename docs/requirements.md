@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 36 requirements**
+**Proposed obligations · 41 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -245,3 +245,37 @@ Send generic wake-up notices without task content or credentials.
 Exclude credentials and disclose included content before session export.
 
 [ZH-M5 · Export service](verification-matrix.md#zh-m5)
+
+## Cross-platform requirements
+
+See the [native targets and evidence rules](verification-matrix.md#native-targets).
+
+### RIG-PLAT-001
+
+Keep session state, event order and outstanding decisions portable across native hosts and independent of terminal capabilities.
+
+[ZH-M0 · Session protocol](verification-matrix.md#zh-m0)
+
+### RIG-PLAT-002
+
+Preserve executable identity, argument boundaries, working directory and explicit environment when launching a provider on each host.
+
+[ZH-M1 · Process launcher](verification-matrix.md#zh-m1)
+
+### RIG-PLAT-003
+
+Report availability per host, adapter version and transport. Preserve other providers when one installation or transport is unavailable.
+
+[ZH-M2 · Provider registry](verification-matrix.md#zh-m2)
+
+### RIG-PLAT-004
+
+Cancel the managed provider process tree and close native terminal or pipe resources without affecting unrelated sessions.
+
+[ZH-M2 · Process supervisor](verification-matrix.md#zh-m2)
+
+### RIG-PLAT-005
+
+Preserve session and decision identity between every supported desktop host and each claimed mobile client. Keep the mobile client independent of desktop path and shell conventions.
+
+[ZH-M3 · Mobile and terminal views](verification-matrix.md#zh-m3)
