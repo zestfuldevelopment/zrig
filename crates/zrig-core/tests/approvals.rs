@@ -183,9 +183,10 @@ fn a_request_that_may_expand_access_is_declined_by_the_host() {
         assert_eq!(view.requests[0].reason, Some(withdrawn));
         assert_eq!(
             released.effects,
-            [zrig_core::Effect::Withdraw {
+            [zrig_core::Effect::Decline {
                 run: 1,
-                request: "r1".to_owned()
+                request: "r1".to_owned(),
+                option: OptionId::new("deny").unwrap(),
             }]
         );
 
@@ -198,6 +199,53 @@ fn a_request_that_may_expand_access_is_declined_by_the_host() {
             }
         );
         assert_eq!(answers_sent(&released), 0);
+    }
+}
+
+/// While the turn goes on, the host refuses with a denial that holds once.
+/// Otherwise it withdraws. It never saves a rule that nobody chose.
+#[test]
+fn a_refusal_is_a_denial_unless_the_turn_is_over() {
+    let deny = option("deny", Effect::Deny, Scope::Once);
+    let stop = ApprovalOption {
+        ends_turn: true,
+        ..option("deny_and_stop", Effect::Deny, Scope::Once)
+    };
+    let always = option("deny_always", Effect::Deny, Scope::Persistent);
+    let allow = option("allow_once", Effect::Allow, Scope::Once);
+
+    for (options, turn_over, expected) in [
+        (
+            vec![allow.clone(), stop.clone(), deny.clone()],
+            false,
+            Some("deny"),
+        ),
+        (vec![allow.clone(), stop], false, Some("deny_and_stop")),
+        (vec![allow.clone(), always], false, None),
+        (vec![allow.clone()], false, None),
+        (vec![allow, deny], true, None),
+    ] {
+        let mut host = Host::new();
+        if turn_over {
+            host.provider(Signal::TurnEnded {
+                turn: "t1".to_owned(),
+                outcome: TurnOutcome::Completed,
+                detail: None,
+            });
+        }
+        let (run, request) = (1, "r1".to_owned());
+        let expected = match expected {
+            Some(option) => zrig_core::Effect::Decline {
+                run,
+                request,
+                option: OptionId::new(option).unwrap(),
+            },
+            None => zrig_core::Effect::Withdraw { run, request },
+        };
+        assert_eq!(host.open(ask(None, options)).effects, [expected]);
+        let request = &host.session.state().requests[0];
+        assert_eq!(request.status, RequestStatus::Withdrawn);
+        assert_eq!(request.decision, None);
     }
 }
 
