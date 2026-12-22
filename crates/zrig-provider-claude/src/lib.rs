@@ -261,6 +261,7 @@ impl Provider for ClaudeCode {
                 resolve: self.resolve,
                 config_dirs: self.config_dirs.clone(),
                 user_dir: self.user_dir.clone(),
+                cwd: open.cwd.clone(),
             },
         ))
     }
