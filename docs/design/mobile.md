@@ -22,11 +22,23 @@ equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
 order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
 event that may not be skipped disables all of them (RIG-EVT-003).
 
-It differs from the Rust draft in three places, each reported to its owner:
+Recovery and decoding follow stricter rules than the Rust draft `ffac52b`,
+which is being corrected:
 
-- A `result` frame does not return a replica in resync to live.
-- While a snapshot is due, a longer lost history does not raise the head.
-- A repeated event is compared as JSON values, not as bytes.
+- After a conflict or change of history nothing is actionable, and no old
+  position is offered, until the replica is rebuilt from nothing and caught up.
+- An attach reply or snapshot of the wrong schema or history, or behind the
+  position it claims to know, is refused.
+- No decision is offered once the turn is interrupted or ended or the run has
+  ended, and no interrupt once the run has ended.
+- An approval's "allow" is offered only when the host says it does not widen
+  access and it does not outlive the session.
+- Host JSON is parsed strictly: no duplicate keys, fractions, out-of-range
+  integers, or `null` where a field does not allow it. Host text used as an
+  identifier compares byte for byte.
+
+**Not met:** events of one commit should appear as one unit. Nothing on the wire
+marks where a commit ends, so a live view shows each event as it arrives.
 
 A command with no answer is sent again unchanged (RIG-CMD-001). If the host
 says the client's position has diverged, or the incarnation changed, it is not

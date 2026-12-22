@@ -232,6 +232,7 @@ extension SessionState {
         if let reason = blockActor(actor, .interrupt) { return reason }
         guard let turn = turns.last(where: { $0.id == id }) else { return .unknownTurn }
         if turn.outcome != nil { return .turnEnded }
+        if run?.status == .ended { return .notReady }
         guard run?.id == turn.run, run?.capabilities["interrupt"] == .supported else {
             return .unsupported
         }
@@ -252,9 +253,16 @@ extension SessionState {
         case .pending: break
         }
         if request.revision != revision { return .staleRevision }
+        if run?.status == .ended { return .notReady }
+        if let id = request.turn, let turn = turns.last(where: { $0.id == id }) {
+            // A refused interrupt left the turn as it was.
+            let interrupted = turn.interrupt != nil && turn.interrupt?.dispatch?.status != .refused
+            if turn.outcome != nil || interrupted { return .turnEnded }
+        }
         let answerable =
             switch request.ask {
-            case .approval(let approval): !approval.options.isEmpty
+            case .approval(let approval):
+                approval.options.contains { $0.isOffered(expandsAccess: approval.expandsAccess) }
             case .question(let questions):
                 !questions.isEmpty && questions.allSatisfy { !$0.secret }
             }

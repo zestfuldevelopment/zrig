@@ -25,12 +25,17 @@ struct RequestCard: View {
                     Text(verbatim: reason)
                 }
                 OperationView(operation: approval.operation)
-                if approval.expandsAccess == true {
-                    Label("Allowing gives the provider more access than it has now", systemImage: "exclamationmark.triangle")
-                        .font(.footnote.weight(.semibold))
+                if approval.expandsAccess != false {
+                    Label(
+                        approval.expandsAccess == true
+                            ? "Allowing would give the provider more access, so it is off"
+                            : "The host cannot say whether allowing widens access, so it is off",
+                        systemImage: "exclamationmark.triangle"
+                    )
+                    .font(.footnote.weight(.semibold))
                 }
                 if request.status == .pending {
-                    options(approval.options)
+                    options(approval.options, expandsAccess: approval.expandsAccess)
                 }
             case .question(let questions):
                 header("Question")
@@ -56,7 +61,7 @@ struct RequestCard: View {
     }
 
     @ViewBuilder
-    private func options(_ options: [ApprovalOption]) -> some View {
+    private func options(_ options: [ApprovalOption], expandsAccess: Bool?) -> some View {
         if options.isEmpty {
             Text("This cannot be answered from here").font(.footnote)
         }
@@ -71,7 +76,7 @@ struct RequestCard: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
-            .disabled(!enabled)
+            .disabled(!enabled || !option.isOffered(expandsAccess: expandsAccess))
             .accessibilityIdentifier("option-\(request.id)-\(option.id)")
         }
     }
@@ -104,7 +109,7 @@ struct RequestCard: View {
             }
             return id.text
         case .answers(let answers):
-            return answers.flatMap(\.values).joined(separator: ", ")
+            return answers.flatMap(\.values).map(\.text).joined(separator: ", ")
         }
     }
 }
@@ -115,14 +120,14 @@ struct QuestionForm: View {
     let enabled: Bool
     let answer: ([QuestionAnswer]) -> Void
 
-    @State private var chosen: [String: [String]] = [:]
-    @State private var typed: [String: String] = [:]
+    @State private var chosen: [WireString: [WireString]] = [:]
+    @State private var typed: [WireString: String] = [:]
 
-    private func values(_ question: Question) -> [String] {
+    private func values(_ question: Question) -> [WireString] {
         let text = typed[question.id] ?? ""
         let picked = chosen[question.id] ?? []
         if text.isEmpty { return picked }
-        return question.multiple ? picked + [text] : [text]
+        return question.multiple ? picked + [WireString(text)] : [WireString(text)]
     }
 
     var body: some View {
@@ -139,7 +144,7 @@ struct QuestionForm: View {
                     } label: {
                         HStack {
                             Image(systemName: (chosen[question.id] ?? []).contains(option) ? "checkmark.circle.fill" : "circle")
-                            Text(verbatim: option)
+                            Text(verbatim: option.text)
                         }
                     }
                     .disabled(!enabled)
@@ -165,7 +170,7 @@ struct QuestionForm: View {
         }
     }
 
-    private func toggle(_ option: String, in question: Question) {
+    private func toggle(_ option: WireString, in question: Question) {
         var picked = chosen[question.id] ?? []
         if let index = picked.firstIndex(of: option) {
             picked.remove(at: index)

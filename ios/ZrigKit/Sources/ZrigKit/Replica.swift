@@ -97,6 +97,12 @@ public struct Replica: Sendable {
     private var awaitingSnapshot = false
     private var recent: [Event] = []
     private var held: [UInt64: Event] = [:]
+    /// The history the last attach reply named. A snapshot must be of it.
+    private var incarnation: IncarnationID?
+    /// Set by a conflict or a change of history. Until the replica has been
+    /// rebuilt from nothing and caught up, it offers no old position and nothing
+    /// is actionable.
+    private var recovering = false
 
     public init(session: SessionID) {
         self.session = session
@@ -104,7 +110,7 @@ public struct Replica: Sendable {
 
     /// The frame that starts or recovers delivery.
     public var attach: Attach {
-        if case .resync = sync { return Attach(session: session) }
+        if recovering { return Attach(session: session) }
         guard let cursor, let last else { return Attach(session: session) }
         return Attach(session: session, after: Position(cursor: cursor, event: last))
     }
@@ -166,6 +172,7 @@ public struct Replica: Sendable {
     }
 
     private mutating func stop(_ reason: ResyncReason) -> Delivery {
+        recovering = true
         held = [:]
         sync = .resync(reason)
         return .stopped
@@ -178,6 +185,8 @@ public struct Replica: Sendable {
             sync = .catchingUp(head: head)
             return
         }
+        // Caught up on a rebuilt history.
+        if recovering && held.isEmpty && applied >= head { recovering = false }
         head = max(head, applied)
         if !held.isEmpty {
             sync = .gap(missing: applied &+ 1)
@@ -190,15 +199,18 @@ public struct Replica: Sendable {
 
     private mutating func receive(_ attached: Attached) -> Delivery {
         let continues = attach.after != nil
+        // A position the host says it knows cannot be in another history, or
+        // ahead of its head. `diverged` says it does not know ours.
+        if continues && attached.next != .diverged {
+            if cursor?.incarnation != attached.incarnation { return stop(.incarnation) }
+            if attached.head < applied { return stop(.conflict) }
+        }
         held = [:]
         head = attached.head
+        incarnation = attached.incarnation
         awaitingSnapshot = attached.next != .events
-        if !awaitingSnapshot {
-            if !continues {
-                reset(to: Cursor(incarnation: attached.incarnation, sequence: 0))
-            } else if cursor?.incarnation != attached.incarnation {
-                return stop(.incarnation)
-            }
+        if !awaitingSnapshot && !continues {
+            reset(to: Cursor(incarnation: attached.incarnation, sequence: 0))
         }
         settle()
         return .ignored
@@ -213,8 +225,12 @@ public struct Replica: Sendable {
 
     private mutating func receive(_ snapshot: Snapshot) -> Delivery {
         if isClosed { return .ignored }
-        // Unasked, from another history: the old head means nothing.
-        if !awaitingSnapshot && snapshot.cursor.incarnation != cursor?.incarnation { head = 0 }
+        // After a conflict, only a snapshot that answers a new attach counts.
+        if isResync { return .ignored }
+        guard snapshot.schema == 0 else { return stop(.conflict) }
+        guard snapshot.cursor.incarnation == incarnation else { return stop(.incarnation) }
+        // Not older than the head just announced, or than what is applied.
+        guard snapshot.cursor.sequence >= (awaitingSnapshot ? head : applied) else { return stop(.conflict) }
         reset(to: snapshot.cursor)
         state = snapshot.state
         last = snapshot.event
