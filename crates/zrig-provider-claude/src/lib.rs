@@ -63,9 +63,51 @@ const PASS_ENV: &[&str] = &[
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    // Supported cloud providers, by the variables their pages name. Commands
+    // the model runs see them, as they do under `claude` in a terminal.
     "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_BEDROCK_REGION_PREFIX",
+    "ANTHROPIC_BEDROCK_SERVICE_TIER",
+    "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+    "ANTHROPIC_AWS_API_KEY",
+    "ANTHROPIC_AWS_BASE_URL",
+    "ANTHROPIC_AWS_WORKSPACE_ID",
     "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+    "ANTHROPIC_VERTEX_BASE_URL",
+    "ANTHROPIC_VERTEX_PROJECT_ID",
+    "CLOUD_ML_REGION",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_PROJECT",
+    "GCLOUD_PROJECT",
     "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE",
+    // Cloud providers often need their own model names.
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
 ];
 
 #[derive(Clone, Debug)]
@@ -77,6 +119,10 @@ pub struct ClaudeCode {
     pub model: Option<String>,
     /// Where it runs, as [`current_host`] writes it.
     pub host: String,
+    /// Ask Claude Code for its settings, to tell whether its Bash sandbox is
+    /// on. The vendor does not document this request. Without it the sandbox is
+    /// unknown, so hosts refuse approvals by default.
+    pub reads_settings: bool,
 }
 
 impl Default for ClaudeCode {
@@ -85,6 +131,7 @@ impl Default for ClaudeCode {
             program: "claude".into(),
             model: None,
             host: current_host(),
+            reads_settings: false,
         }
     }
 }
@@ -103,7 +150,7 @@ impl ClaudeCode {
 
 impl Provider for ClaudeCode {
     fn capabilities(&self) -> CapabilityRecord {
-        capabilities::record()
+        capabilities::record(self.reads_settings)
     }
 
     fn needs_callback(&self) -> bool {
@@ -168,16 +215,16 @@ impl Provider for ClaudeCode {
         Some(self.spec(args, std::env::temp_dir()))
     }
 
-    // The reply also holds an email address and organisation. Take only the
-    // state. The command exits 1 when signed out.
-    fn sign_in_state(&self, _exit: Exit, stdout: &[u8]) -> SignIn {
-        let Ok(status) = serde_json::from_slice::<serde_json::Value>(stdout) else {
-            return SignIn::Unknown;
-        };
-        match status["loggedIn"].as_bool() {
-            Some(true) => SignIn::SignedIn,
-            Some(false) => SignIn::SignedOut,
-            None => SignIn::Unknown,
+    // The documented answer is the exit code. The reply holds an email address
+    // and organisation, so nothing is read from it. Requiring the JSON keeps a
+    // crash, which also exits 1, from reading as signed out.
+    fn sign_in_state(&self, exit: Exit, stdout: &[u8]) -> SignIn {
+        let replied = serde_json::from_slice::<serde_json::Value>(stdout)
+            .is_ok_and(|reply| reply.is_object());
+        match exit.code {
+            Some(0) if replied => SignIn::SignedIn,
+            Some(1) if replied => SignIn::SignedOut,
+            _ => SignIn::Unknown,
         }
     }
 
@@ -185,8 +232,9 @@ impl Provider for ClaudeCode {
         Box::new(connection::ClaudeConnection::new(
             run,
             open.clone(),
-            capabilities::record(),
+            capabilities::record(self.reads_settings),
             self.host.clone(),
+            self.reads_settings,
         ))
     }
 }

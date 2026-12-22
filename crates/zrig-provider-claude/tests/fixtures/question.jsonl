@@ -15,24 +15,32 @@
 {"provider":{"subtype":"status","type":"system"}}
 {"provider":{"isReplay":true,"message":{"content":[{"text":"Use the AskUserQuestion tool once to ask me to pick a colour, options Red and Blue. Then reply with only the colour I picked.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"provider":{"event":{"message":{"id":"msg_synthetic_02"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"content_block":{"type":"tool_use"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"questions":[{"header":"Colour","multiSelect":false,"options":[{"description":"Pick red","label":"Red"},{"description":"Pick blue","label":"Blue"}],"question":"Which colour do you pick?"}]},"name":"AskUserQuestion","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"content_block":{"type":"thinking"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"thinking":"","type":"thinking_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"subtype":"thinking_tokens","type":"system"}}
+{"provider":{"event":{"delta":{"type":"signature_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"thinking":"","type":"thinking"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
 {"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"content_block":{"type":"tool_use"},"index":1,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":1,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"questions":[{"header":"Colour","multiSelect":false,"options":[{"description":"Pick red","label":"Red"},{"description":"Pick blue","label":"Blue"}],"question":"Which colour do you pick?"}]},"name":"AskUserQuestion","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"index":1,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"callback":{"body":{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_03","progressToken":2},"arguments":{"input":{"questions":[{"header":"Colour","multiSelect":false,"options":[{"description":"Pick red","label":"Red"},{"description":"Pick blue","label":"Blue"}],"question":"Which colour do you pick?"}]},"tool_name":"AskUserQuestion","tool_use_id":"toolu_synthetic_03"},"name":"approve"}},"id":5}}
 {"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-2","type":"control_request"}}
 {"provider":{"response":{"request_id":"zrig-1-2","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
