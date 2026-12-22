@@ -595,7 +595,7 @@ fn rig_auth_003_an_active_sandbox_comes_with_a_note_about_the_users_rules() {
         let (events, _) = feed(&mut *connection, &[agent, opened("untrusted", sandbox)]);
         let note = |body: &Body| {
             matches!(body, Body::Notice { level: Level::Info, message }
-                if message.contains("your own Codex rules"))
+                if message.contains("Your own Codex rules and hooks"))
         };
         assert_eq!(events.iter().any(note), noted, "{version} {sandbox}");
     }

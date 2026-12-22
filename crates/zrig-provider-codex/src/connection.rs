@@ -411,9 +411,9 @@ impl CodexConnection {
                     if self.sandbox_state() == Sandbox::Active {
                         sink.emit(Body::Notice {
                             level: Level::Info,
-                            message: "Commands that your own Codex rules allow run outside the \
-                                      sandbox, and Codex does not ask first. Codex does not say \
-                                      whether you have such rules."
+                            message: "Your own Codex rules and hooks can let commands run outside \
+                                      the sandbox without asking. zrig does not check whether you \
+                                      have any that do."
                                 .into(),
                         });
                     }
