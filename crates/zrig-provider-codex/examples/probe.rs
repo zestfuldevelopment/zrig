@@ -47,7 +47,13 @@ fn main() -> Result<()> {
         trace: Vec::new(),
         started: Instant::now(),
     };
-    probe.scenario(scenario)?;
+    // Codex can save settings by itself, and a probe must not cause that.
+    let config = user_config();
+    let ran = probe.scenario(scenario);
+    if user_config() != config {
+        return Err("the user's Codex configuration changed during this probe".into());
+    }
+    ran?;
     if let Some(path) = trace.first() {
         let mut reducer = Reducer {
             dir: probe.dir.display().to_string(),
@@ -66,6 +72,14 @@ fn main() -> Result<()> {
         fs::write(path, lines.join("\n") + "\n")?;
     }
     Ok(())
+}
+
+/// Only compared, never shown.
+fn user_config() -> Option<Vec<u8>> {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".codex")))?;
+    fs::read(home.join("config.toml")).ok()
 }
 
 /// What the adapter says about each request in a trace.
