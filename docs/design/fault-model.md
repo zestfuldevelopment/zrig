@@ -61,6 +61,7 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 
 - **A record that can be read is not necessarily durable.** After a process kill the last records may exist only in the page cache.
 - **A sync after a failed sync proves nothing.** The failed one can leave pages marked clean, so the next one succeeds without writing them. A restarted host therefore writes the bytes it read again before it syncs and relies on them. This follows published research on fsync failures, from memory. It has not been reproduced here on a real filesystem.
+- Syncing a file does not make its name durable. After a power loss any subset of unsynced creations, renames and removals may survive. A rename is atomic. The stand-in keeps one file, so only the disk model's own tests use this until `zrig-store` is driven here.
 - A truncation is treated as durable at once.
 - A dropped, duplicated or reordered message cannot happen inside one healthy stream socket. The simulator still injects them because RIG-EVT-002 requires clients to handle them.
 
