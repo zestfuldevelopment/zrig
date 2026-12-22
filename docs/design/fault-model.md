@@ -75,7 +75,9 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 - the events follow the rules of `zrig_provider::Checker`, and every operation settles
 - a command that was asked about runs only if that exact command was allowed
 - the process gets each operation at most once, and never one that was rejected
-- the process gets no answer once the turn or item of the request has ended
+- the process gets no answer to a request once the adapter has reported the end of its turn or item
+- every receipt for an answer or an interrupt names the turn it was sent for
+- a turn goes on once the process was told how its request ends
 - the adapter writes nothing after it closes the input
 
 These faults can be scripted, and each has its own test:
@@ -85,7 +87,9 @@ These faults can be scripted, and each has its own test:
 - **Receipts:** none at all, or one with nothing but the ID.
 - **Sessions:** no ID, a resume that is refused, one that returns another session, and a shutdown before the session is ready.
 - **Output:** commands that finish after an interrupt, repeated lines and token totals, malformed lines, and request numbers that start at 0 again in the next run.
-- **A capability** lost during the run.
+- **A capability** lost during the run, also while a request that needs it is open. The adapter then withdraws the request, and shows no more of that kind.
+
+An answer can cross the end of its turn or item on the way. The adapter then sends it, because it has not read of the end yet, and this process still acts on it. A test shows this for both. Only the provider itself can prevent it.
 
 Not covered: callbacks, secret fields, and questions with several fields or options.
 
