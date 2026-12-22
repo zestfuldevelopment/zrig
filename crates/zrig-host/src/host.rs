@@ -744,22 +744,25 @@ impl<L: Logic, D: Disk> Host<L, D> {
             ClientFrame::Ping(ping) => conn.pings.push_back(ping),
             // Its arrival was all that mattered.
             ClientFrame::Pong(_) => {}
-            // The history it was meant for is gone, and with it the answer to
-            // whether it was carried out.
+            // The wrong incarnation means that the history it was meant for is
+            // gone, and with it the answer to whether it was carried out.
             ClientFrame::Command(command)
-                if command.session == self.ledger.session
-                    && command.incarnation != self.incarnation =>
+                if command.session != self.ledger.session
+                    || command.incarnation != self.incarnation =>
             {
+                let reason = if command.session == self.ledger.session {
+                    Reason::WrongIncarnation
+                } else {
+                    Reason::WrongSession
+                };
                 conn.results.push_back(CommandResult {
                     session: command.session,
                     command: command.id,
-                    outcome: Outcome::Refused {
-                        reason: Reason::WrongIncarnation,
-                    },
+                    outcome: Outcome::Refused { reason },
                     sequence: None,
                 });
             }
-            ClientFrame::Command(command) if command.session == self.ledger.session => {
+            ClientFrame::Command(command) => {
                 let actor = conn.actor.clone();
                 let (session, id_of_command) = (command.session.clone(), command.id.clone());
                 let digest = digest(&self.ledger.digest_key, &command);

@@ -353,6 +353,29 @@ fn a_client_that_ignores_its_answers_is_not_read_from() {
     assert_eq!(closed(&world, "phone"), Some(CloseReason::TooSlow));
 }
 
+/// It is answered under the name of the session that it was meant for, and the
+/// connection goes on.
+#[test]
+fn a_command_for_another_session_is_refused() {
+    let mut world = world(&MemDisk::default(), 1);
+    two_views(&mut world);
+    let mut command = world.command("phone", "c1", submit("go"));
+    let right = ClientFrame::Command(command.clone());
+    command.session = SessionId::new("another").unwrap();
+    let session = command.session.clone();
+    world.send("phone", &ClientFrame::Command(command)).unwrap();
+    world.pump().unwrap();
+    let reason = Reason::WrongSession;
+    let results = world.clients["phone"].results();
+    assert_eq!(results[0].outcome, Outcome::Refused { reason });
+    assert_eq!((&results[0].session, results[0].sequence), (&session, None));
+    assert_eq!(world.effects.len(), 1, "only the start of the provider");
+    world.send("phone", &right).unwrap();
+    world.pump().unwrap();
+    let results = world.clients["phone"].results();
+    assert_eq!(results[1].outcome, Outcome::Accepted);
+}
+
 /// RIG-EVT-006: answers to pings share the limit of the other answers.
 #[test]
 fn a_ping_is_answered_and_counts_as_an_answer() {
