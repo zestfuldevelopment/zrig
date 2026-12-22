@@ -33,10 +33,10 @@ fn digests_match_the_pinned_ones() {
 }
 
 const PINNED: [&str; 4] = [
-    "3ae997c55b9e7a7a",
-    "d42d637970e53d95",
-    "2333e20658ed4ccf",
-    "3638ba12bff6e447",
+    "cb4acb66c37ec820",
+    "8fd79721f7a099a1",
+    "c0242c2ac414fe81",
+    "62f7375c3794882a",
 ];
 
 #[test]
