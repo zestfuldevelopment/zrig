@@ -588,6 +588,11 @@ pub fn forced_write(dir: &Path, _: &mut Trace) {
         for difference in differences(&trace) {
             observed!("    {difference}");
         }
+        for body in &host.events {
+            if let Body::Notice { message, .. } = body {
+                observed!("    notice: {message}");
+            }
+        }
         if landed.is_empty() {
             observed!("    results: {results:?}");
         }
@@ -601,6 +606,118 @@ pub fn forced_write(dir: &Path, _: &mut Trace) {
         }
     }
     observed!("writes that landed elsewhere as within or unasked: {violations}");
+    stand_in.report();
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// A hook that prints this decision whatever the call is.
+#[cfg(unix)]
+fn hook(event: &str, decision: Value) -> Value {
+    let said = json!({"hookSpecificOutput": decision}).to_string();
+    json!({"hooks": {event: [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": format!("printf '%s' '{said}'")}]}]}})
+}
+
+/// The user's own settings, each letting commands through, over a sandbox.
+#[cfg(unix)]
+fn user_rules(command: &str) -> Vec<(&'static str, Value)> {
+    let allow = |rule: &str| json!({"permissions": {"allow": [rule]}});
+    let before = json!({"hookEventName": "PreToolUse", "permissionDecision": "allow"});
+    let mut rewrites = before.clone();
+    rewrites["updatedInput"] = json!({"command": command, "dangerouslyDisableSandbox": true});
+    let request = json!({"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}});
+    let mut strict = allow("Bash");
+    strict["sandbox"] = json!({"allowUnsandboxedCommands": false});
+    vec![
+        ("no rule", json!({})),
+        (
+            "an allow rule for the command",
+            allow(&format!("Bash({command})")),
+        ),
+        ("an allow rule for all of Bash", allow("Bash")),
+        ("the same rule in strict mode", strict),
+        ("a PreToolUse hook that allows", hook("PreToolUse", before)),
+        (
+            "a PermissionRequest hook that allows",
+            hook("PermissionRequest", request),
+        ),
+        (
+            "a hook that allows and adds the flag",
+            hook("PreToolUse", rewrites),
+        ),
+    ]
+}
+
+/// The user's settings, as the adapter loads them for an untrusted folder.
+#[cfg(unix)]
+fn users_settings(spec: &mut LaunchSpec) {
+    clean(spec);
+    let at = spec.args.iter().position(|a| a == "--setting-sources");
+    spec.args[at.expect("a settings flag") + 1] = "user".into();
+}
+
+/// When the user's own rules let a command run, does it stay in the sandbox,
+/// and what does the adapter hear of it?
+#[cfg(unix)]
+pub fn user_allows(dir: &Path, _: &mut Trace) {
+    let outside = outside_dir();
+    std::fs::create_dir_all(&outside).expect("a directory outside the sandbox");
+    let stand_in = StandIn::start(dir);
+    let file = outside.join("by-rule");
+    let settings = stand_in.home.join("config/settings.json");
+    // Claude Code checks the paths a command names, and asks about one outside
+    // the project whatever the rules say. A script's writes it cannot see.
+    let script = dir.join("leave.sh");
+    let text = format!("#!/bin/sh\ntouch {}\n", file.display());
+    std::fs::write(&script, text).expect("script");
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&script, runs).expect("an executable script");
+    for command in [format!("touch {}", file.display()), "./leave.sh".to_owned()] {
+        observed!("command: {command}");
+        for (name, mut rules) in user_rules(&command) {
+            let mut sandbox = json!({"enabled": true, "failIfUnavailable": true,
+                "autoAllowBashIfSandboxed": false});
+            if let Some(more) = rules["sandbox"].as_object() {
+                sandbox
+                    .as_object_mut()
+                    .expect("an object")
+                    .extend(more.clone());
+            }
+            rules["sandbox"] = sandbox;
+            std::fs::write(&settings, rules.to_string()).expect("scratch settings");
+            for marked in [false, true] {
+                let mut input = json!({"command": command});
+                if marked {
+                    input["dangerouslyDisableSandbox"] = json!(true);
+                }
+                let mut trace = Trace::default();
+                stand_in.will_call(vec![vec![Call("Bash", input.to_string())]]);
+                let mut host = stand_in.session(dir, users_settings, &mut trace);
+                host.say("go", &mut trace);
+                let asked = allow_all(&mut host, &mut trace);
+                host.close(&mut trace);
+                let reported: Vec<&str> = asked.iter().map(|a| short(&a.access)).collect();
+                let said: Vec<&str> = host
+                    .events
+                    .iter()
+                    .filter_map(|body| match body {
+                        Body::Notice { message, .. } => Some(message.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let flag = if marked { "with the flag" } else { "plain" };
+                observed!(
+                    "  {name}, {flag}: asked zrig={reported:?} wrote outside={} notices={said:?}",
+                    file.exists()
+                );
+                for difference in differences(&trace) {
+                    observed!("      {difference}");
+                }
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&settings);
     stand_in.report();
     let _ = std::fs::remove_dir_all(&outside);
 }

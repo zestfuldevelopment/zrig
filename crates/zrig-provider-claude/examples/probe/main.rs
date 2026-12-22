@@ -66,6 +66,8 @@ const PROBES: &[(&str, Probe)] = &[
     ("forced-shell", stand_in::forced_shell),
     #[cfg(unix)]
     ("forced-write", stand_in::forced_write),
+    #[cfg(unix)]
+    ("user-allows", stand_in::user_allows),
     ("background-task", stand_in::background_task),
 ];
 
