@@ -29,12 +29,13 @@ invariants! {
     Converges,
     /// RIG-CMD-002: one decision per request revision.
     OneDecision,
-    /// RIG-CMD-002: a decision names an open request, its current revision and
+    /// RIG-CMD-002/006: a decision names an open request, its current revision and
     /// an offered option.
     ValidDecision,
-    /// RIG-CMD-001: the provider receives each command at most once.
+    /// RIG-CMD-001/004: the provider receives each command at most once, and one
+    /// is called delivered only if a running host was told so.
     OneDispatch,
-    /// RIG-CMD-001: each command has one durable result. The shared log shows it
+    /// RIG-CMD-001/005: each command has one durable result. The shared log shows it
     /// to every device, but a direct answer gives it only to the sender.
     OneResult,
     /// The shared log never holds what a rejected command said, or a secret
@@ -46,20 +47,21 @@ invariants! {
     /// Every other recorded change has a cause: an accepted command, provider
     /// output or a restart.
     Justified,
-    /// RIG-CMD-001/002: a command accepted by a host that survives is
+    /// RIG-CMD-001/002/004: a command accepted by a host that survives is
     /// dispatched, and ends as delivered, or as unresolved if its run is over.
     Settled,
     /// A provider starts once for each recorded run, after it is recorded.
     OneStart,
-    /// Nothing is sent to a client or the provider before it is durable.
+    /// RIG-EVT-004, RIG-CMD-004: nothing is sent to a client or the provider
+    /// before it is durable.
     DurableFirst,
-    /// Durable events are never changed or removed.
+    /// RIG-EVT-001/004: durable events are never changed or removed.
     HistoryKept,
     /// RIG-AUTH-002: nothing is sent to a device after its revocation commits.
     SilentAfterRevocation,
     /// RIG-AUTH-002: a revoked device commits nothing.
     NoCommandAfterRevocation,
-    /// A request does not outlive its turn, or an interrupt of that turn.
+    /// RIG-CMD-006: a request does not outlive its turn, or an interrupt of that turn.
     RequestsEnd,
     /// Output is recorded once, as the provider produced it, against its run
     /// and turn.
@@ -68,6 +70,43 @@ invariants! {
     OutputKept,
     /// Once faults stop, every command gets a result.
     Progress,
+}
+
+macro_rules! cases {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        /// Situations that a requirement names. A rule that holds says little
+        /// if one of them never came up.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Case { $($(#[$doc])* $name),* }
+
+        impl Case {
+            pub const ALL: &'static [Case] = &[$(Case::$name),*];
+        }
+    };
+}
+
+cases! {
+    // RIG-EVT-004: the power was cut with a write not synced, with a synced
+    // event sent to nobody, and with the newest event at a client.
+    PowerCutBeforeSync,
+    PowerCutBeforePublish,
+    PowerCutAfterDelivery,
+    /// RIG-CMD-004: it stopped with an intent recorded and not sent.
+    CrashBeforeSend,
+    /// RIG-CMD-004: it stopped with an intent sent and not confirmed.
+    CrashAfterSend,
+    /// RIG-CMD-005: the sender of a dispatched command got no answer before a
+    /// restart, sent it again and got the first result.
+    RetryAfterRestart,
+    // RIG-CMD-006: the request was withdrawn first, and a decision came later.
+    // An exit is one that the provider made while the host was running.
+    TurnEndThenDecision,
+    InterruptThenDecision,
+    ExitThenDecision,
+    // RIG-CMD-006: the decision was first.
+    DecisionThenTurnEnd,
+    DecisionThenInterrupt,
+    DecisionThenExit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +125,10 @@ struct Recorded {
     run: Option<u64>,
     /// Recorded as delivered or unresolved.
     settled: bool,
+    /// How many restarts came before it.
+    restarts: usize,
+    /// Its crash window has been counted.
+    crashed: bool,
 }
 
 #[derive(Debug)]
@@ -94,6 +137,8 @@ struct Request {
     options: u64,
     open: bool,
     decided: bool,
+    /// What a late decision on it would show.
+    withdrawn_by: Option<Case>,
 }
 
 /// What a client holds at the end.
@@ -123,6 +168,8 @@ pub struct Checker {
     /// Changes in this commit whose cause depends on how the commit ends.
     unproven: Vec<Fact>,
     restarts: usize,
+    /// The commit has a restart.
+    restarted: bool,
     said: BTreeSet<u64>,
     /// Every form of a command that a device sent, by digest.
     submitted: BTreeMap<(Device, u64), BTreeMap<u64, Op>>,
@@ -136,11 +183,22 @@ pub struct Checker {
     started: BTreeSet<u64>,
     dispatched: BTreeSet<u64>,
     received: BTreeSet<u64>,
+    /// The provider's confirmation reached a running host.
+    confirmed: BTreeSet<u64>,
     /// Output handed to the current host process.
     handed: Produced,
     /// Commands accepted by the current host process.
     accepted: BTreeSet<u64>,
     exits: usize,
+    /// The newest event sent, and the newest that a client has applied.
+    published: usize,
+    delivered: usize,
+    /// The newest event that the last power cut of each kind was counted for.
+    cut_unpublished: usize,
+    cut_delivered: usize,
+    /// How many restarts were recorded when a command was last sent.
+    asked: BTreeMap<(Device, u64), usize>,
+    cases: BTreeMap<Case, u64>,
     violation: Option<Violation>,
 }
 
@@ -208,6 +266,27 @@ impl Checker {
         &self.durable
     }
 
+    /// How often each case came up.
+    pub fn cases(&self) -> &BTreeMap<Case, u64> {
+        &self.cases
+    }
+
+    fn came_up(&mut self, case: Case) {
+        *self.cases.entry(case).or_default() += 1;
+    }
+
+    /// Count `case` if a request of the active turn has been decided.
+    fn after_decision(&mut self, turn: u64, case: Case) {
+        if self.requests.values().any(|r| r.turn == turn && r.decided) {
+            self.came_up(case);
+        }
+    }
+
+    /// The provider of `run` ended by itself, and no restart is recorded here.
+    fn provider_left(&self, run: u64) -> bool {
+        !self.restarted && self.produced.exits.contains(&run)
+    }
+
     /// How many devices are durably revoked.
     pub fn revocations(&self) -> usize {
         self.revoked.len()
@@ -265,16 +344,36 @@ impl Checker {
             let caused = match fact {
                 Fact::TurnEnded { turn } => {
                     let run = self.commands.get(&turn).and_then(|c| c.run);
+                    if self.run != run {
+                        if run.is_some_and(|run| self.provider_left(run)) {
+                            self.after_decision(turn, Case::DecisionThenExit);
+                        }
+                    } else if !self.interrupted {
+                        self.after_decision(turn, Case::DecisionThenTurnEnd);
+                    }
                     run.is_some_and(|run| {
                         self.run != Some(run) || self.produced.ends.contains(&(run, turn))
                     })
                 }
                 Fact::Withdrawn { request, revision } => {
                     let later = (request, revision + 1)..=(request, u64::MAX);
-                    let r = &self.requests[&(request, revision)];
-                    self.interrupted
-                        || self.turn != Some(r.turn)
-                        || self.requests.range(later).next().is_some()
+                    let replaced = self.requests.range(later).next().is_some();
+                    let turn = self.requests[&(request, revision)].turn;
+                    let run = self.commands.get(&turn).and_then(|c| c.run);
+                    let by = if replaced {
+                        None
+                    } else if self.run != run {
+                        let left = run.is_some_and(|run| self.provider_left(run));
+                        left.then_some(Case::ExitThenDecision)
+                    } else if self.interrupted {
+                        Some(Case::InterruptThenDecision)
+                    } else {
+                        Some(Case::TurnEndThenDecision)
+                    };
+                    if let Some(r) = self.requests.get_mut(&(request, revision)) {
+                        r.withdrawn_by = by;
+                    }
+                    self.interrupted || self.turn != Some(turn) || replaced
                 }
                 Fact::Unresolved { cmd } => self.run != self.commands[&cmd].run,
                 _ => false,
@@ -283,6 +382,7 @@ impl Checker {
                 self.fail(Invariant::Justified, format!("{fact:?} has no cause"));
             }
         }
+        self.restarted = false;
     }
 
     /// `fact` is the effect of command `cmd`.
@@ -361,8 +461,9 @@ impl Checker {
                 self.turn = None;
                 self.unproven.push(fact);
             }
-            Fact::InterruptRequested { cmd, .. } => {
+            Fact::InterruptRequested { cmd, turn } => {
                 self.interrupted = true;
+                self.after_decision(turn, Case::DecisionThenInterrupt);
                 self.effect(cmd, fact);
             }
             Fact::InterruptAcked { turn } => {
@@ -412,6 +513,7 @@ impl Checker {
                     options,
                     open: true,
                     decided: false,
+                    withdrawn_by: None,
                 };
                 let older = self.requests.range((request, 0)..(request, u64::MAX));
                 if older.clone().any(|(k, r)| k.1 >= revision || r.open) {
@@ -443,8 +545,10 @@ impl Checker {
                 self.effect(cmd, fact);
             }
             Fact::Delivered { cmd } => {
-                if !self.received.contains(&cmd) {
-                    let detail = format!("command {cmd} recorded as delivered, but it was not");
+                // That the provider has it is not enough. The host must know.
+                if !self.confirmed.contains(&cmd) {
+                    let detail =
+                        format!("command {cmd} recorded as delivered, but no host was told so");
                     self.fail(Invariant::OneDispatch, detail);
                 }
                 self.settle(cmd);
@@ -461,6 +565,7 @@ impl Checker {
             }
             Fact::Restarted {} => {
                 self.restarts += 1;
+                self.restarted = true;
                 if self.restarts > self.exits {
                     let detail = "a restart is recorded, but there was none".into();
                     self.fail(Invariant::Justified, detail);
@@ -502,6 +607,15 @@ impl Checker {
             _ => Outcome::Accepted,
         };
         let accepted = outcome == Outcome::Accepted.code();
+        if let Op::Decide {
+            request, revision, ..
+        } = op
+            && !accepted
+            && let Some(r) = self.requests.get(&(request, revision))
+            && let Some(case) = r.withdrawn_by
+        {
+            self.came_up(case);
+        }
         if outcome != expected.code() {
             let got = Outcome::from_code(outcome);
             let detail = format!("command {cmd} {op:?} got {got:?}, expected {expected:?}");
@@ -553,6 +667,8 @@ impl Checker {
                 outcome,
                 run: None,
                 settled: false,
+                restarts: self.restarts,
+                crashed: false,
             },
         );
     }
@@ -624,6 +740,20 @@ impl Checker {
         }
         let ops = self.submitted.entry((device, cmd)).or_default();
         ops.insert(op.digest(), op);
+        self.asked.insert((device, cmd), self.restarts);
+    }
+
+    /// A device read the first answer to its command. The rules have already
+    /// judged the answer when it was sent.
+    pub fn on_answer(&mut self, device: Device, cmd: u64, outcome: Outcome) {
+        let Some(first) = self.commands.get(&cmd) else {
+            return;
+        };
+        let again = self.asked.get(&(device, cmd)) > Some(&first.restarts);
+        let original = first.device == device && first.outcome == outcome.code();
+        if again && original && self.dispatched.contains(&cmd) {
+            self.came_up(Case::RetryAfterRestart);
+        }
     }
 
     /// The host wrote `message` to a client's transport.
@@ -635,7 +765,9 @@ impl Checker {
         match message {
             ToClient::Reset => {}
             ToClient::Event { seq, id, fact } => {
-                let at = usize::try_from(*seq).unwrap_or(0).wrapping_sub(1);
+                let seq_end = usize::try_from(*seq).unwrap_or(0);
+                self.published = self.published.max(seq_end);
+                let at = seq_end.wrapping_sub(1);
                 if self.durable.get(at) != Some(&(*id, *fact)) {
                     let detail = format!("event {seq} sent, but it is not durable");
                     self.fail(Invariant::DurableFirst, detail);
@@ -735,6 +867,9 @@ impl Checker {
 
     /// A live host was given this output.
     pub fn on_hand(&mut self, run: u64, emitted: &Emitted) {
+        if let Output::Received { call } = emitted.output {
+            self.confirmed.insert(call);
+        }
         if self.run == Some(run) {
             self.handed.add(run, emitted);
         }
@@ -744,10 +879,43 @@ impl Checker {
     pub fn on_host_exit(&mut self) {
         self.handed = Produced::default();
         self.exits += 1;
+        let mut windows = Vec::new();
+        for (cmd, command) in &mut self.commands {
+            let open = command.run.is_some() && !command.settled && !command.crashed;
+            if open && !self.confirmed.contains(cmd) {
+                command.crashed = true;
+                windows.push(if self.dispatched.contains(cmd) {
+                    Case::CrashAfterSend
+                } else {
+                    Case::CrashBeforeSend
+                });
+            }
+        }
+        for case in windows {
+            self.came_up(case);
+        }
+    }
+
+    /// The power is about to go. `unsynced` says whether the disk may lose
+    /// something. Each event counts for one cut of each kind at most.
+    pub fn on_power_cut(&mut self, unsynced: bool) {
+        let newest = self.durable.len();
+        if unsynced {
+            self.came_up(Case::PowerCutBeforeSync);
+        }
+        if newest > self.published.max(self.cut_unpublished) {
+            self.cut_unpublished = newest;
+            self.came_up(Case::PowerCutBeforePublish);
+        }
+        if self.delivered == newest && newest > self.cut_delivered {
+            self.cut_delivered = newest;
+            self.came_up(Case::PowerCutAfterDelivery);
+        }
     }
 
     /// A client applied `entry` as its event number `at + 1`.
     pub fn on_apply(&mut self, device: Device, at: usize, entry: &Entry) {
+        self.delivered = self.delivered.max(at + 1);
         if self.durable.get(at) != Some(entry) {
             let detail = format!("device {device} applied {entry:?} as event {}", at + 1);
             self.fail(Invariant::Converges, detail);
