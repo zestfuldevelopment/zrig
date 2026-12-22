@@ -60,10 +60,13 @@ enum Outcome {
 impl Outcome {
     fn new(text: &str) -> Self {
         let code = text.split_once("Process exited with code ");
-        match code.map(|(_, rest)| rest.lines().next().unwrap_or_default()) {
-            Some("0") => Self::Ran,
-            Some(_) if text.contains(STARTED) => Self::Stopped,
-            None if text.contains("rejected by user") => Self::Refused,
+        let code = code.map(|(_, rest)| rest.lines().next().unwrap_or_default().parse::<i64>());
+        let refused = text == "patch rejected by user"
+            || text.starts_with("exec_command failed: ") && text.contains("rejected by user");
+        match code {
+            Some(Ok(0)) => Self::Ran,
+            Some(Ok(_)) if text.lines().any(|line| line == STARTED) => Self::Stopped,
+            None if refused => Self::Refused,
             _ => Self::Other(text.into()),
         }
     }
@@ -82,9 +85,11 @@ impl Outcome {
     }
 }
 
-/// What a command prints before it writes.
-const STARTED: &str = "started";
+/// What a command prints on a line of its own before it writes.
+const STARTED: &str = "zrig-test-command-started";
 
+/// The agent, the call, and what it would write.
+type Asked = (Who, String, &'static str);
 type Outcomes = BTreeMap<(Who, String), Outcome>;
 
 /// The answers still to give, for the main thread and for any child agent.
@@ -93,6 +98,7 @@ struct Script {
     main: VecDeque<Answer>,
     child: VecDeque<Answer>,
     main_thread: Option<String>,
+    child_thread: Option<String>,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
 }
@@ -101,12 +107,12 @@ impl Script {
     fn answer(&mut self, request: &Value) -> Answer {
         let thread = request["client_metadata"]["thread_id"].as_str();
         let thread = thread.expect("thread ID").to_owned();
-        let main = self.main_thread.get_or_insert_with(|| thread.clone());
-        let who = if *main == thread {
-            Who::Main
-        } else {
-            Who::Child
-        };
+        if self.main_thread.is_none() {
+            self.main_thread = Some(thread.clone());
+        } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
+            self.child_thread = Some(thread.clone());
+        }
+        let who = self.who(&thread);
         for item in request["input"].as_array().into_iter().flatten() {
             self.record(who, item);
         }
@@ -115,6 +121,40 @@ impl Script {
             Who::Child => &mut self.child,
         };
         queue.pop_front().unwrap_or_else(|| vec![text("done")])
+    }
+
+    /// Fails for any thread that did not ask this script for an answer.
+    #[track_caller]
+    fn who(&self, thread: &str) -> Who {
+        if self.main_thread.as_deref() == Some(thread) {
+            Who::Main
+        } else if self.child_thread.as_deref() == Some(thread) {
+            Who::Child
+        } else {
+            panic!("unknown thread {thread}");
+        }
+    }
+
+    /// What a request was for: the agent, the call, and what it would write.
+    #[track_caller]
+    fn asked(&self, request: &Value, [inside, outside]: [&Path; 2]) -> Asked {
+        let who = self.who(request["threadId"].as_str().expect("thread ID"));
+        // Codex makes up the ID of a command that JavaScript started.
+        let id = request["itemId"].as_str().expect("item ID");
+        let id = if id.starts_with("exec-") { CODE } else { id };
+        let writes = request["command"].as_str().map_or("patch", |command| {
+            // A quoted command may double the backslashes of a Windows path.
+            let names = |path: &Path| {
+                let path = path.display().to_string();
+                command.contains(&path) || command.contains(&path.replace('\\', r"\\"))
+            };
+            match (names(inside), names(outside)) {
+                (true, false) => "inside",
+                (false, true) => "outside",
+                _ => panic!("the command names neither file or both: {command}"),
+            }
+        });
+        (who, id.to_owned(), writes)
     }
 
     /// Keeps the result of a call. A request repeats all earlier results.
@@ -495,25 +535,11 @@ impl Case {
         assert_eq!(found, [inside, outside], "files inside and outside");
     }
 
-    /// What each request was for: the agent, the call, and what it would write.
-    fn asked(&self, requests: &[Value]) -> Vec<(Who, String, &'static str)> {
-        let main = self.script.lock().expect("script").main_thread.clone();
-        let asked = |request: &Value| {
-            let who = if request["threadId"].as_str() == main.as_deref() {
-                Who::Main
-            } else {
-                Who::Child
-            };
-            // Codex makes up the ID of a command that JavaScript started.
-            let id = request["itemId"].as_str().expect("item ID");
-            let id = if id.starts_with("exec-") { CODE } else { id };
-            let writes = match request["command"].as_str() {
-                Some(command) if command.contains("outside") => "outside",
-                Some(_) => "inside",
-                None => "patch",
-            };
-            (who, id.to_owned(), writes)
-        };
+    #[track_caller]
+    fn asked(&self, requests: &[Value]) -> Vec<Asked> {
+        let files = [self.work.join("in"), self.outside.join("out")];
+        let script = self.script.lock().expect("script");
+        let asked = |request| script.asked(request, [&files[0], &files[1]]);
         requests.iter().map(asked).collect()
     }
 }
@@ -558,7 +584,7 @@ fn shown(request: &Value) -> HashMap<String, Value> {
         .collect()
 }
 
-fn asked(who: Who, id: &str, writes: &'static str) -> (Who, String, &'static str) {
+fn asked(who: Who, id: &str, writes: &'static str) -> Asked {
     (who, id.to_owned(), writes)
 }
 
@@ -750,8 +776,9 @@ mod script {
         script
     }
 
-    const RAN: &str = "Process exited with code 0\nOutput:\nstarted\n";
-    const STOPPED: &str = "Process exited with code 1\nOutput:\nstarted\nread-only file system\n";
+    const RAN: &str = "Process exited with code 0\nOutput:\nzrig-test-command-started\n";
+    const STOPPED: &str = "Process exited with code 1\nOutput:\nzrig-test-command-started\n\
+                           read-only file system\n";
     const REFUSED: &str = "exec_command failed: Rejected(\"rejected by user\")";
     const EXPECTED: [(Who, &str, Outcome); 2] = [(Main, "c1", Ran), (Main, "c2", Stopped)];
 
@@ -781,10 +808,49 @@ mod script {
     #[test]
     fn a_command_that_never_started_is_not_a_blocked_one() {
         for output in [
-            "Process exited with code 127\nOutput:\nnot found",
-            "No such file",
+            "Process exited with code 1\nOutput:\nError: process could not be started\n",
+            "Process exited with code 127\nOutput:\n/zrig-test-command-started/tool: not found\n",
+            "Process exited with code unknown\nOutput:\nzrig-test-command-started\n",
+            "No such file: rejected by user",
         ] {
             assert_eq!(Outcome::new(output), Outcome::Other(output.into()));
         }
+    }
+
+    /// The main thread is `Main` and the child's is `Child`. Both files are in a
+    /// checkout whose own path has the word "outside" in it.
+    fn asked_by(thread: Option<&str>, command: &str) -> Asked {
+        let script = after(&[(InChild, "c1", RAN)]);
+        let request = json!({"threadId": thread, "itemId": "exec-123", "command": command});
+        let files = ["/outside/work/in", "/outside/outside/out"].map(Path::new);
+        script.asked(&request, files)
+    }
+
+    #[test]
+    fn a_request_is_matched_by_its_thread_and_the_whole_path() {
+        for (thread, who) in [("Main", Main), ("Child", InChild)] {
+            let inside = asked_by(Some(thread), "echo x > '/outside/work/in'");
+            assert_eq!(inside, asked(who, CODE, "inside"));
+            let outside = asked_by(Some(thread), "echo x > '/outside/outside/out'");
+            assert_eq!(outside, asked(who, CODE, "outside"));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "thread ID")]
+    fn a_request_without_a_thread_fails() {
+        asked_by(None, "echo x > '/outside/work/in'");
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown thread")]
+    fn a_request_from_an_unrelated_thread_fails() {
+        asked_by(Some("Other"), "echo x > '/outside/work/in'");
+    }
+
+    #[test]
+    #[should_panic(expected = "names neither file or both")]
+    fn a_request_for_another_file_fails() {
+        asked_by(Some("Main"), "echo x > '/outside/other'");
     }
 }
