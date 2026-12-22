@@ -59,7 +59,7 @@ pub fn hook_permission_request(dir: &Path, _: &mut Trace) {
         "hookEventName": "PermissionRequest", "decision": {"behavior": "allow"},
     }});
     let (_server, args) = hook(dir, "PermissionRequest", Arc::new(Mutex::new(answer)));
-    let mut cli = Cli::start(dir, &args);
+    let mut cli = Cli::start(dir, &args, false);
     cli.user(&run_tool("touch hooked.txt"));
     cli.until(|e| e["type"] == "result");
     observed!("hooked.txt exists: {}", dir.join("hooked.txt").exists());
@@ -69,7 +69,7 @@ pub fn hook_defer(dir: &Path, _: &mut Trace) {
     let decide = |d: &str| json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": d}});
     let answer = Arc::new(Mutex::new(decide("defer")));
     let (_server, mut args) = hook(dir, "PreToolUse", answer.clone());
-    let mut first = Cli::start(dir, &args);
+    let mut first = Cli::start(dir, &args, true);
     first.user(&run_tool("touch deferred.txt"));
     let Some(end) = first.until(|e| e["type"] == "result").pop() else {
         return observed!("no result");
@@ -85,7 +85,7 @@ pub fn hook_defer(dir: &Path, _: &mut Trace) {
         "--resume".into(),
         end["session_id"].as_str().unwrap_or("").into(),
     ]);
-    let mut second = Cli::start(dir, &args);
+    let mut second = Cli::start(dir, &args, true);
     thread::sleep(Duration::from_secs(8));
     observed!(
         "8s after resume with input open, deferred.txt exists: {}",
@@ -109,7 +109,7 @@ pub fn control_protocol(dir: &Path, _: &mut Trace) {
     ]
     .map(String::from)
     .to_vec();
-    let mut cli = Cli::start(dir, &args);
+    let mut cli = Cli::start(dir, &args, false);
     cli.user(&run_tool("touch control.txt"));
     let Some(ask) = cli.until(|e| e["type"] == "control_request").pop() else {
         return observed!("no control_request");
@@ -144,6 +144,7 @@ pub fn workspace_hooks(dir: &Path, trace: &mut Trace) {
         let status = Command::new("claude")
             .args(["-p", "Reply OK", "--model", MODEL, "--strict-mcp-config"])
             .args(["--setting-sources", sources])
+            .arg("--no-session-persistence")
             .current_dir(dir)
             .env_clear()
             .envs(env())
@@ -182,7 +183,8 @@ struct Cli {
 }
 
 impl Cli {
-    fn start(dir: &Path, extra: &[String]) -> Self {
+    /// `persists` saves the session, for a probe that resumes it.
+    fn start(dir: &Path, extra: &[String], persists: bool) -> Self {
         let mut child = Command::new("claude")
             .args([
                 "-p",
@@ -193,6 +195,7 @@ impl Cli {
             ])
             .args(["--verbose", "--model", MODEL, "--setting-sources", ""])
             .arg("--strict-mcp-config")
+            .args((!persists).then_some("--no-session-persistence"))
             .args(extra)
             .current_dir(dir)
             .env_clear()

@@ -11,6 +11,11 @@ publish.workspace = true
 serde_json = "1"
 zrig-provider = { path = "../zrig-provider" }
 
+[[example]]
+name = "probe"
+# Its check of the user's configuration has a test.
+test = true
+
 [dev-dependencies]
 getrandom = "0.4"
 

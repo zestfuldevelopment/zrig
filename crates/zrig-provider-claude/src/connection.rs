@@ -185,7 +185,7 @@ impl Connection for ClaudeConnection {
     // requests. This asks about the sandbox before `SessionReady` is due.
     fn start(&mut self, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
-        if self.reads_settings {
+        if self.reads_settings && !self.closing {
             self.first_query = Some(self.query_settings(&mut sink));
         }
     }
@@ -1159,9 +1159,9 @@ fn choice(id: &str, label: &str, allows: bool) -> Choice {
 fn item_kind(tool: &str, input: &Value) -> ItemKind {
     const SHOWN: [&str; 3] = ["command", "description", "timeout"];
     let plain = tool == "Bash"
-        && input
-            .as_object()
-            .is_some_and(|map| map.keys().all(|key| SHOWN.contains(&key.as_str())));
+        && only_keys(input, &SHOWN)
+        && input.get("description").is_none_or(Value::is_string)
+        && input.get("timeout").is_none_or(Value::is_u64);
     match input["command"].as_str().filter(|_| plain) {
         Some(command) => ItemKind::Command {
             command: command.to_owned(),
@@ -1174,16 +1174,34 @@ fn item_kind(tool: &str, input: &Value) -> ItemKind {
     }
 }
 
+fn only_keys(value: &Value, known: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.keys().all(|key| known.contains(&key.as_str())))
+}
+
 type Questions = (Vec<Field>, Vec<(String, bool)>);
 
-/// `None` unless every question can be shown.
+/// `None` unless every question can be shown as one. Otherwise the whole input
+/// is shown, as for any other tool.
 fn questions(input: &Value) -> Option<Questions> {
+    if !only_keys(input, &["questions"]) {
+        return None;
+    }
     let mut fields = Vec::new();
     let mut asked = Vec::new();
     for (index, question) in input["questions"].as_array()?.iter().enumerate() {
         let prompt = question["question"].as_str()?.to_owned();
         let multiple = question["multiSelect"] == json!(true);
         let listed = question["options"].as_array()?;
+        // `header` is only a short label for the question.
+        let known = only_keys(question, &["question", "header", "options", "multiSelect"])
+            && listed
+                .iter()
+                .all(|option| only_keys(option, &["label", "description", "preview"]));
+        if !known {
+            return None;
+        }
         let options = listed
             .iter()
             .map(|option| option["label"].as_str().map(str::to_owned))
