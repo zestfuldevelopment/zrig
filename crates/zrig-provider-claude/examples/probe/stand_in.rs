@@ -495,6 +495,7 @@ pub fn forced_shell(dir: &Path, _: &mut Trace) {
 }
 
 /// Every file under `dir` holding `marker`, without following links.
+#[cfg(unix)]
 fn holding(dir: &Path, marker: &str, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else {
