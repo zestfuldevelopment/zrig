@@ -204,7 +204,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             ensure(match dispatch.status {
                 DispatchStatus::Pending => e.status != DispatchStatus::Pending,
                 // An uncertain dispatch can still be reconciled.
-                DispatchStatus::Unresolved => matches!(
+                DispatchStatus::Sent | DispatchStatus::Unresolved => matches!(
                     e.status,
                     DispatchStatus::Acknowledged | DispatchStatus::Refused
                 ),
