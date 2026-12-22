@@ -341,7 +341,8 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
     pub ask: Ask,
-    /// Identifies the exact operation or questions. A decision repeats it.
+    /// Identifies exactly what is asked, the options included. A decision
+    /// repeats it.
     pub digest: String,
 }
 
