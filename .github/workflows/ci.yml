@@ -1,0 +1,69 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Standard GitHub-hosted runners only. Larger runners are billed.
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, arch: ARM64, host: aarch64-unknown-linux-gnu }
+          - { name: linux-x86_64, runner: ubuntu-24.04, arch: X64, host: x86_64-unknown-linux-gnu }
+          - { name: macos-arm64, runner: macos-26, arch: ARM64, host: aarch64-apple-darwin }
+          - { name: windows-x86_64, runner: windows-2025, arch: X64, host: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Report and check the native host
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          EXPECTED_HOST: ${{ matrix.host }}
+        run: |
+          echo "runner: $RUNNER_OS $RUNNER_ARCH"
+          uname -a
+          case "$RUNNER_OS" in
+            Linux) lscpu ;;
+            macOS)
+              sw_vers
+              sysctl -n machdep.cpu.brand_string
+              translated=$(sysctl -in sysctl.proc_translated)
+              echo "rosetta translated: ${translated:-0}"
+              test "${translated:-0}" = 0
+              ;;
+            Windows) echo "cpu: $PROCESSOR_ARCHITECTURE $PROCESSOR_IDENTIFIER" ;;
+          esac
+          rustc -vV
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$EXPECTED_HOST"
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked

@@ -1,0 +1,2 @@
+# Shared fixtures must have the same bytes on every host, Windows included.
+* text=auto eol=lf
