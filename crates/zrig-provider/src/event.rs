@@ -342,8 +342,8 @@ pub enum Sandbox {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Approver {
-    /// All of it comes to the host, and nothing else answers it. This does not
-    /// promise that the provider asks about every action.
+    /// All of it comes to the host. The provider does not ask about every action,
+    /// and rules or hooks that the user configured may settle some.
     User,
     /// A mode or an agent of the provider may approve in the user's place.
     Provider,
@@ -370,6 +370,11 @@ pub enum Basis {
     /// The provider documents a marker for requests that leave the sandbox, the
     /// adapter has probed it, and this request has none.
     NoMarker,
+    /// The provider documents that this tool never runs in the sandbox, and the
+    /// adapter has probed it, so the sandbox does not limit it either way. A view
+    /// says that the operation runs outside the sandbox. Never used for an
+    /// operation that could change the provider's own settings or limits.
+    NeverSandboxed,
     /// The run reported [`Sandbox::Active`], and requests of exactly this kind
     /// stayed inside when they were probed on this version and host. After an
     /// update that is unknown again.
