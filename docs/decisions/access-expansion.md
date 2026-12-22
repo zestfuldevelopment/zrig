@@ -6,7 +6,7 @@ An approval never expands the sandbox policy ([architecture](../architecture.md)
 
 This rule covers approvals only. A question grants nothing.
 
-What happens to approvals after a provider update is **undecided**.
+Where an adapter's answer depends on having checked a version and host, a provider update makes access unknown, and so refused, until it is checked again. Whether that rule should stay, and how a new version gets checked, is **undecided**.
 
 ## Reason
 
