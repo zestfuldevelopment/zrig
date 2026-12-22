@@ -4,7 +4,7 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** Built on the `zrig-proto` types and `zrig-core` projection, which are still in review (ZRIG-12, PR 13). There is no session host to attach to yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` does not attach to a session host yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
 
 ## State and actions
 
@@ -101,14 +101,12 @@ pub trait Session {
 }
 ```
 
-The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
+The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. The client library (ZRIG-13) is to implement this, and `zrig-cli` to wire it in once it is on `main`.
 
 ## Limitations
 
-- Faults found in review of the replica (PR 13) are still to be fixed under ZRIG-12.
 - After a final close the view offers no way to try again; the command has to be started again.
 - A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
-- The client library under ZRIG-13 does not yet report a frame it cannot read.
 - The full-screen input loop has no automated test; it is checked by hand.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
