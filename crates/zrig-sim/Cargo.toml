@@ -1,0 +1,15 @@
+[package]
+name = "zrig-sim"
+description = "Deterministic fault-injection simulator for zrig sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zrig-provider-fake = { path = "../zrig-provider-fake" }
+
+[lints]
+workspace = true
