@@ -67,7 +67,7 @@ pub struct Turn {
     pub interrupt: Option<InterruptState>,
 }
 
-/// Requested while `dispatch` is pending, then acknowledged, refused or
+/// Requested while `dispatch` is pending or sent, then acknowledged, refused or
 /// unresolved. None of these says that tools have stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptState {
@@ -88,10 +88,12 @@ pub struct Dispatch {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DispatchStatus {
-    /// Committed. The provider has not confirmed it.
+    /// Committed. Nothing more is known yet.
     Pending,
-    /// The provider took it. For a decision this means only that the provider
-    /// closed the request after the answer was sent.
+    /// Handed to a provider that does not confirm receipt.
+    Sent,
+    /// The provider confirmed it. For a decision this means only that the
+    /// provider closed the request after the answer was sent.
     Acknowledged,
     /// The provider said no. It had no effect.
     Refused,
