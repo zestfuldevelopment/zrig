@@ -1,117 +1,462 @@
 # Session protocol v0
 
-**Draft, incomplete and not reviewed.** [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
+**Proposed, in review** · [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
 
-The types are in `crates/zrig-proto`, the rules in `crates/zrig-core` and the shared fixtures in `fixtures/protocol/v0`.
+One host process runs a provider session. A terminal and a phone show it and act on it. This page defines what they send each other, what each event means, and what is left after a crash.
 
-For now this page records what has been settled, so that everything built on the protocol uses the same names. The full contract will replace it, with the reasons, the crash table and which guarantees come from the core and which from the host.
+| Where | What |
+| --- | --- |
+| `crates/zrig-proto` | The types, and a reader that enforces the wire format |
+| `crates/zrig-core` | The projection, the available actions and the client's replica |
+| `fixtures/protocol/v0` | Examples for Rust and Swift, with the expected result of each step |
 
-## Built
+**Not built yet:** the state machine that evaluates commands on the host. It comes in a second pull request, with the tests for retries, competing decisions and races. Until then nothing here is evidence for RIG-CMD-001 or RIG-CMD-002. Every entry in the verification matrix stays Pending.
 
-- Events, commands, frames, canonical state, available actions and the client replica.
-- An approval is offered only when `expands_access` is false. Otherwise the host refuses it, and views list the decision as blocked with the reason `expands_access`.
-- A grant that outlives the session is never offered. `offered()` in `zrig-core` lists the options that are.
-- A refusal by the host reaches the provider as a denial that holds once, if the request has one. Otherwise, and whenever the turn was interrupted or is over, the host withdraws the request and the adapter cancels it in the provider's own way. The log gives the host's reason and never names a person.
-- A request's digest is `sha256:` and the SHA-256, in hex, of its `ask` as canonical JSON (RFC 8785). A decision repeats it.
+Version 0 can still change in incompatible ways until ZH-M0 is accepted.
 
-The host state machine in `zrig-core` is a draft. Only its approval rules have tests. Do not build on it yet.
+## Who does what
 
-## Settled, not built
+- **The host** is the only writer. One process holds an exclusive lock on the session's log. It runs the provider, evaluates commands and commits events.
+- **The core** is deterministic and does no I/O. Time, new IDs and random values are inputs, so a simulator can test any order of events. A timeout is the host's business and reaches the core as an input.
+- **A client** keeps a copy of the session, called its replica. It never makes up an event. It sends commands and shows what the host committed.
+- **An adapter** translates for one provider. No provider's name, field or behaviour is part of the protocol, except as text for a person to read.
 
-### Commits
+An **actor** is whoever sends commands: the local user or a paired device. A **run** is one start of the provider. A **turn** is one piece of work by the provider within a run.
 
-- One input to the host makes at most one commit. Its events are stored as one record, so all of them survive a crash or none do.
-- The envelope member `ends_commit` is true on the last event of a commit and false on the others. Left out means false, so an event without the mark never becomes visible by itself. The mark is stored with the event, and a reader sees it on a kind that it does not know.
-- A client holds events until the mark arrives, then applies the whole commit at once. Until then it is `catching_up` and offers no actions. It drops an unfinished commit when the connection ends.
-- A commit has at most 256 events. A client that is still waiting for the mark after 256 goes to `resync`.
-- No position points into the middle of a commit. That covers the cursor of a snapshot, `after` in `attach`, `head` in `attached` and `sequence` in a result. A host that is given such a position answers `diverged`.
+## Events
 
-### Attaching
+```json
+{
+  "schema": 0,
+  "session": "ses_1",
+  "cursor": {"incarnation": "inc_1", "sequence": 8},
+  "id": "evt_8",
+  "at": 1797976800000,
+  "kind": "turn.ended",
+  "skippable": false,
+  "ends_commit": true,
+  "body": {"turn": "trn_1", "outcome": "completed"}
+}
+```
 
-- `attach` carries a number, also called `attach`, that the client picks and that is unique within its connection. `attached` and every `snapshot` repeat it. A client ignores either one unless it has the number of its latest attach.
-- A snapshot is checked before it replaces anything: the attach number, the schema, the incarnation that `attached` named, and an event ID unless its sequence is 0. It may not go back behind the client's position unless the host said `diverged`. A snapshot that fails puts the replica into `resync`.
-- `resync` lasts until a recovery succeeds. Results, later events and a disconnect do not clear it, and the next `attach` has no `after`.
-- After `diverged` the old position and head no longer count, so a shorter history can become live.
-- When events were dropped, or a result proves that some are missing, the status is `gap` and not `catching_up`.
-- After `diverged` or a new incarnation, a client never sends an unanswered command again. It shows the outcome as unknown.
+| Member | Meaning |
+| --- | --- |
+| `schema` | The version of this contract |
+| `session`, `id` | The session, and an ID that is unique within it |
+| `cursor` | The place in the log. `sequence` starts at 1 and goes up by 1. `incarnation` names one unbroken history. |
+| `at` | The host's clock, in milliseconds since 1970. For display only. It never decides order. |
+| `kind`, `body` | What happened |
+| `skippable` | Whether a reader that does not know the kind may go on offering actions |
+| `ends_commit` | Whether this is the last event of its commit |
 
-### Wire format
+The host always writes both flags. A flag that is left out counts as false, which is the safe reading of each.
 
-- Two events are equal when their decoded values are equal. Whitespace, member order and escapes do not matter.
-- A member that is left out equals its default written out. The defaults are `skippable` false and `ends_commit` false.
-- `null` is an error for every member this version knows.
-- Integers are from -(2^53 - 1) to 2^53 - 1. There are no floats.
-- Member names are ASCII at every depth, and a repeated name is an error. Names are compared after decoding escapes, so `"a"` and `"\u0061"` are the same name. Data whose names are not fixed goes in a list of name and value pairs.
-- Every string is compared by its exact UTF-8 bytes, without Unicode normalization.
-- Unknown members are kept at every depth, inside `cursor` too.
-- A frame that breaks a rule is refused as a whole.
+**A commit** is everything the host records for one input. It is stored as one record, so all its events survive a crash or none do. A client holds the events until it has the last one, then applies them together. Nobody sees half of a commit.
 
-### Dispatches and interrupts
+Every position that a frame names is the end of a commit: the cursor of a snapshot, `after` in `attach`, `head` in `attached`, and `sequence` in a result.
+
+**When committed events are lost,** for example to a damaged disk, the host starts a new incarnation with `history.lost`. The sequence goes on from the last event that survived. Without a new incarnation, a sequence that is used twice would silently mix two histories in a client.
+
+### Kinds
+
+| Kind | Skippable | What it says |
+| --- | --- | --- |
+| `session.created` | no | The first event of every log |
+| `session.restarted` | yes | The host opened the log again |
+| `history.lost` | no | Committed events after the previous one were lost |
+| `actor.admitted` | no | The actor may see the session and send the commands in `can`. Sent again, it replaces both label and rights. |
+| `actor.revoked` | no | The actor lost its access. This is final for the actor ID. |
+| `run.starting` | no | The host is about to start the provider. Runs count up from 1. |
+| `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, and which provider versions were tested on which systems. Each one replaces all that the one before said. |
+| `run.ended` | no | The run is over: `not_started`, `exited` or `lost` |
+| `turn.started`, `turn.ended` | no | A turn ends as `completed`, `interrupted`, `failed` or `lost` |
+| `item.added`, `item.delta`, `item.ended` | yes | An entry in the timeline, text to append to it, and its end. An item can outlive its turn, because a tool can. |
+| `request.opened` | no | The provider asks something. With the next revision, it replaces what it asked before. |
+| `request.decided` | no | The one decision on a request |
+| `request.withdrawn` | no | The request ended without a decision |
+| `interrupt.requested` | no | An actor asked to stop a turn |
+| `dispatch.intended` | no | The host will hand something to the provider once this event is durable |
+| `dispatch.updated` | no | What became of it |
+| `command.recorded` | no | The receipt of a command |
+
+An event is skippable only when it cannot change what anyone can do.
+
+**A run is ready as soon as the host can hand it a message.** Some providers say nothing until they get one, so waiting for them would wait forever. The host writes another `run.ready` when the provider has reported its version. Until then it calls no capability `supported`.
+
+What a provider says after its run has ended is dropped, because the next run may use the same IDs.
+
+### Events a reader cannot use
+
+These are kinds that it does not know, bodies that it cannot read, and events that contradict the log. A second decision on one request is a contradiction, and so is a dispatch for a command that did not cause it.
+
+Such an event is kept as it is and changes nothing. The state counts it in `unsupported`, and views say so. If it may not be skipped, the reader offers **no action at all** until a snapshot replaces its state. It cannot know which actions the event affects.
+
+A host that finds such an event in its own log refuses every command with `unsupported_event` and writes nothing. A snapshot in schema N promises that a reader of N can work out from it what is available.
+
+## What an event closes
+
+| Event | What it also does, without further events |
+| --- | --- |
+| `interrupt.requested` | Withdraws the turn's pending requests as `interrupted` |
+| `turn.ended` | Withdraws the turn's pending requests as `turn_ended`. Its items stay open. |
+| `run.ended` | Withdraws every pending request as `run_ended`. Active turns end as `lost` and open items as `unresolved`. A dispatch becomes `unresolved` if it was `pending`, or if it was `sent` and its turn had not ended. A message that no turn has taken yet counts as not ended. |
+| `history.lost` | Clears the list of actors |
+
+This is part of what the events mean. A host that had to write a withdrawal for each request could forget one, and a view would go on offering it.
+
+- A request without a turn is not touched by interrupts or turns. It stays pending until it is decided or withdrawn, or the run ends.
+- A request can only be opened while a run is live. A pending request therefore always belongs to the current run.
+- A provider may still ask something for a turn that was interrupted or is over. The host withdraws it in the commit that opens it. Should it forget, the decision is blocked anyway.
+- The end of an item withdraws nothing, because item events are skippable. When a provider drops a request together with its item, the host writes `request.withdrawn`.
+- Closing something again in the same way changes nothing. Ending a turn with two different outcomes is a contradiction.
+
+## State and actions
+
+The state is what every view shows after the same events: the title, the actors, the latest run, the turns, the items, the requests and the events it could not use. Lists are in the order in which their entries were committed. Items and requests have the sequence of the event that added them, so a view can merge them into one timeline.
+
+Every action that could apply is either available or blocked with a reason: `submit`, then `interrupt` for each active turn, then `decide` for each pending request.
+
+## Commands
+
+```json
+{
+  "schema": 0,
+  "session": "ses_1",
+  "incarnation": "inc_1",
+  "id": "cmd_2",
+  "kind": "decide",
+  "body": {
+    "request": "req_1",
+    "revision": 1,
+    "digest": "sha256:…",
+    "answer": {"kind": "option", "option": "allow_once"}
+  }
+}
+```
+
+| Kind | What it does | Its commit, when accepted |
+| --- | --- | --- |
+| `submit` | Sends a message | `item.added`, `dispatch.intended`, `command.recorded` |
+| `decide` | Answers one revision of a request | `request.decided`, `dispatch.intended`, `command.recorded` |
+| `interrupt` | Asks to stop the named turn, so a late one cannot stop the next turn | `interrupt.requested`, `dispatch.intended`, `command.recorded` |
+
+A command does not say who sent it. The host knows that from the authenticated connection. It does name the incarnation that the client was showing when the person acted.
+
+### Answers
+
+| Answer | Evaluated | Recorded | What a retry gets |
+| --- | --- | --- | --- |
+| `accepted` | Yes | The effect, the intent to dispatch and the receipt | The same answer |
+| `rejected` | Yes | Only the receipt | The same answer |
+| `refused` | No | Nothing | A new evaluation |
+
+`accepted` means committed. Whether the provider took it is reported by later events.
+
+The host sends the result after every event up to its `sequence`. The loser of a race therefore already shows who won when its own answer arrives.
+
+### Retries
+
+To retry, a client sends the same command again with the same ID. The host compares the actor and a digest of the command with the receipt, then returns the recorded answer. The same ID with other content, or from another actor, is refused as `id_reused`. That answer reveals nothing about the first command.
+
+A receipt has the actor, the command ID, the digest and the outcome. Receipts last as long as the session, also when the log is compacted, so none is ever too old to stop a second dispatch.
+
+The digest is `hmac-sha256:` and 64 hex digits. The key is random, made for the session and never sent. Without a key, anyone who sees the log could guess a short text by trying.
+
+Readers check a receipt against the log. An accepted command must have had an effect by the same actor, and a rejected one must not have had any.
+
+### Order of the checks
+
+The first reason that applies is the one reported. Views compare these reasons, so the order is part of the contract.
+
+| Step | Reasons, in order | Answer |
+| --- | --- | --- |
+| Any command | `not_admitted`, `malformed`, `unknown_command`, `wrong_session`, `wrong_incarnation`, then the recorded answer or `id_reused`, then `not_permitted`, `unsupported_event` | `refused` |
+| `submit` | `not_ready`, `busy` | `rejected` |
+| `interrupt` | `unknown_turn`, `turn_ended`, `not_ready`, `unsupported`, `already_requested` | `rejected` |
+| `decide` | `unknown_request`, `already_decided` or `withdrawn`, `stale_revision`, `interrupted`, `turn_ended`, `not_ready`, `unsupported`, `expands_access`, `not_answerable`, `operation_changed`, `invalid_answer` | `rejected` |
+
+- The host refuses with `overloaded` when it has too much queued. This can come before any other check.
+- A recorded answer goes only to an actor that still has access. A revoked actor gets no answer, only `closed`.
+- `operation_changed` and `invalid_answer` depend on the command itself, so a view never lists them.
+
+In the same state, the host accepts exactly the actions that a view shows as available, unless the command itself is wrong. In Rust both use the same functions. Swift has its own, and the fixtures keep them equal.
+
+## Requests
+
+A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision.
+
+`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+
+### Approvals
+
+An approval shows an operation, whether allowing it gives the provider more access, and the options the provider offers.
+
+1. **Only an approval with `expands_access: false` can be allowed.** One with `true` cannot, and neither can one that leaves it out, which means unknown. The host declines these by itself. It answers the provider with a denial that holds once, if the request offers one. Otherwise the adapter cancels the request in the way its provider expects. In both cases the log has `request.withdrawn` with the reason, and names no person.
+2. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `expands_access`. A file change that also moves the file shows both paths.
+3. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
+4. **Without a sandbox there is no limit to expand.** When the run says that its sandbox is `inactive`, an approval may say `expands_access: false`. Views then say that the action runs without a sandbox.
+
+`offered()` in `zrig-core` lists the options that remain, for the host and for views.
+
+After a refusal, a provider may ask for the same thing again. That is a new request, which the earlier decision does not answer.
+
+### Questions
+
+A question lets the user choose or type something and grants the provider nothing, so it stays answerable whatever the sandbox state. If any answer could grant a permission, the adapter reports an approval instead.
+
+- An answer covers every question once. Each value is one of the options, byte for byte, or any text that is not blank when `free_text` is set. Several values need `multiple`.
+- A secret question cannot be answered in v0, because answers are stored in the log. Neither can one with no options and no free text. The host withdraws both as `not_answerable`.
+- Someone who does not want to answer interrupts the turn. That withdraws the question. On a run that cannot be interrupted, the question stays until it is answered or the run ends.
+
+### Capabilities
+
+A run calls each capability `supported`, `unsupported` or `unknown`. One that it does not list is unknown.
+
+| Action | Blocked as `unsupported` when |
+| --- | --- |
+| Decide on a command | `command_approval` is `unsupported` |
+| Decide on a file change | `file_change_approval` is `unsupported` |
+| Answer a question | `question` is `unsupported` |
+| Decide on another tool call | Never |
+| Interrupt | `interrupt` is anything but `supported` |
+
+**The two rules differ because the evidence does.** An open request shows that the provider can ask, and `expands_access` keeps the answer safe. On a version that nobody has tested, the adapter reports unknown access, so an approval is refused there for that reason. Nothing shows that an untested provider stops when it is told to, and a person who believes that it did may walk away.
+
+A capability that is lost during a run becomes `unsupported`. The host never writes that as `unknown` or leaves it out, because neither would block a decision.
+
+## Dispatches and interrupts
+
+A dispatch hands the effect of one command to the provider. The intent is committed first. Each command has at most one dispatch, and the host never sends it twice.
 
 | Status | Meaning | Can become |
 | --- | --- | --- |
 | `pending` | Committed. Nothing more is known. | Any other |
-| `sent` | Handed over. No receipt yet, and there may never be one. | `closed`, `acknowledged`, `refused`, `unresolved` |
+| `sent` | Handed over. There is no receipt, and there may never be one. | `closed`, `acknowledged`, `refused`, `unresolved` |
 | `closed` | The provider closed the request after the answer was sent. This does not show that it used the answer. | `acknowledged`, `refused` |
-| `acknowledged` | The provider confirmed it. | |
-| `refused` | The provider said no. It had no effect. | |
-| `unresolved` | It may or may not have arrived. The host never sends it again. | `closed`, `acknowledged`, `refused` |
+| `acknowledged` | The provider confirmed it. | Nothing. It is final. |
+| `refused` | The provider said no. It had no effect. | Nothing. It is final. |
+| `unresolved` | It may or may not have arrived. | `closed`, `acknowledged`, `refused` |
 
-- Losing the provider after sending makes a dispatch `unresolved`. It never blocks the view.
-- Every interrupt attempt is kept, with its own dispatch. An update names its dispatch, so a late one cannot touch a newer attempt.
+**Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
 
-### Available actions
+**An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
 
-- An action needs both a capability that the run declares and, for a decision, an option that the request offers. Losing a capability removes the action.
-- A decision is blocked as `interrupted` when an interrupt of its turn was committed and not refused, as `turn_ended` when the turn is over and as `not_ready` when the run is over. An interrupt is blocked as `not_ready` when the run is over. This holds even if no withdrawal has arrived.
-- A grant that the protocol cannot describe exactly, such as a duration the provider chose, is not offered.
-- A process, a provider session ID and a positive receipt are all optional.
-- Refusing input while a turn is active is a policy of v0, not a limit of the protocol.
+Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused or is unresolved.
 
-### What the log may hold
+## Races
 
-- `command.recorded` holds the actor, the command ID, a digest of the command and the outcome. The content of an accepted command appears only in the event it causes. The content of a rejected command is never logged.
-- An answer to a secret question is never logged or sent to another client. The log says only that an answer was given. The host hands it over from memory, so after a crash the dispatch is `unresolved` and the provider has to ask again.
-- A record that contradicts the decision it belongs to blocks every action.
+Whatever commits first counts.
 
-### Connection
+| First | Then | Result |
+| --- | --- | --- |
+| A decision | Another decision on the same request | `already_decided`, also when both chose the same |
+| An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
+| A new revision | A decision on the old one | `stale_revision` |
+| An interrupt | A decision for that turn | `withdrawn` |
+| A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
+| An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
+| The end of a turn | An interrupt of it | `turn_ended` |
+| The loss of a capability | A decision or an interrupt that needs it | `unsupported` |
+| A revocation | A command from that device, even if the host had already received it | No effect and no answer |
+| A command | A revocation of its device | The command keeps its result and its dispatch. The device is not told. |
 
-- `hello` has no credential. The transport authenticates the device before the first frame.
-- `ping` and `pong` go both ways, with the body `{"n": integer}`.
-- A revoked actor ID cannot be admitted again. `history.lost` starts a new incarnation and clears the list of actors, so the host can admit an ID again after it. Lost history therefore needs no revocations.
+## Connection
 
-## Open
+| From | Frames |
+| --- | --- |
+| Client | `hello`, `attach`, `detach`, `command`, `ping`, `pong` |
+| Host | `welcome`, `attached`, `snapshot`, `event`, `result`, `ping`, `pong`, `closed` |
 
-- **Closing what a run leaves open.** The host now writes one event for each open request, item and turn. A run with many open items could exceed 256 events. The alternative is that `run.ended`, `turn.ended` and `interrupt.requested` close them by definition, which keeps every commit small.
-- **The digest of a command.** A plain hash of a short text can be guessed. It needs a salt, or a place that is not sent to clients.
-- **Starting from nothing.** Whether a host may answer an `attach` without `after` with events from sequence 1, or always sends a snapshot.
-- **Unreadable frames.** What a client does after it refuses one.
-- **What a run reports.** `run.ready` needs the state of the provider's sandbox, as `active`, `inactive` or `unknown`, so that views can say when an action runs without one. For a provider version that nobody has tested, views also need the installed version and the tested one. `run.ready` is already sent again when capabilities change.
-- **Repeated requests.** After a refusal a provider may ask for the same thing again. That is a new request with a new ID, and the earlier decision does not answer it. Views need a way to show this without looking stuck.
+```text
+client  hello     {"schemas":[0],"client":"terminal 0.1"}
+host    welcome   {"schema":0,"actor":"act_1"}
+client  attach    {"session":"ses_1","attach":1}
+host    attached  {"session":"ses_1","attach":1,"incarnation":"inc_1","head":12,"next":"events"}
+host    event     1 to 12
+client  command   cmd_1
+host    event     13 to 15
+host    result    {"session":"ses_1","command":"cmd_1","status":"accepted","sequence":15}
+```
 
-## Checks still to write
+The transport marks where a frame ends and authenticates the device before the first frame. `hello` therefore has no credential. The host closes the connection on a frame kind that it does not know, and a client ignores one. Either side may send `ping` with a number, and the other answers with a `pong` that repeats it.
 
-The two fixtures so far show how a client draws events that the host has already decided. They are not evidence for RIG-CMD-001 or RIG-CMD-002, which need the host state machine.
+### Attaching
 
-Shared fixtures, run by Rust and Swift:
+A client numbers its attaches on a connection. `attached` and every snapshot repeat the number, so an answer to an earlier attach cannot pass for the answer to this one. `after` names the last event the client applied by its cursor and its ID.
 
-- Refused approvals: `expands_access` true, left out, and a request whose only grant outlives the session.
-- A late `attached` for an earlier attach.
-- A conflict followed by a result, and a conflict followed by a disconnect.
-- `diverged` onto a shorter history, and a new incarnation.
-- A delta delivered twice while it is held and once more after it was applied.
-- Two interleaved sessions.
-- Unknown events, skippable and not, and unknown members at every depth.
-- An interrupt, a question, a snapshot, a viewer who may do less, and `closed` with the reason `revoked`.
-- A command record that contradicts its decision.
-- Raw text: one event written in two ways, strings that differ only in Unicode form, a repeated name hidden by an escape, a name outside ASCII, `null`, and an integer out of range.
+| `next` | When | What follows |
+| --- | --- | --- |
+| `events` | The host has that event and everything after it. Without `after`: it has every event from sequence 1 on, all in this incarnation. | The events |
+| `snapshot` | The host knows the position but has dropped later events. Without `after`: in every other case. | A snapshot, then the events after it |
+| `diverged` | The host does not have that event | The same |
 
-The ordered replay that these are compared with has to be kept per incarnation, and has to fail when two events claim one sequence.
+The host never continues from the middle of a commit. It answers such a position with `diverged` or `snapshot`. It may send a newer snapshot at any time, for example to a client that fell behind.
 
-Host state machine, in Rust:
+### The replica
 
-- A lost reply and a retry: one dispatch and the same result. A reused ID with another payload, and with another actor.
-- Opposite decisions in both orders, an invalid answer followed by a valid one, a new revision, and exactly one dispatch.
-- An interrupt racing an approval and a revocation racing a command, in every order.
-- A capability lost while a request is pending, and a provider without approvals or resume.
-- A replayed log gives the same state as the live session.
+- It applies commits in order and holds what comes early. An event that it already has changes nothing. After the deliveries 1, 3, 3, 2 its cursor is at 1, 1, 1 and 3, and it offers nothing while 2 is missing.
+- One sequence with two events, or one event at two sequences, is a conflict. The replica compares values, not bytes, with at least the last 256 events that it applied and with all that it holds. It takes an older event for a duplicate.
+- A result for a later sequence than it has shows that events were lost on the way.
+- It checks a snapshot before it uses it: the attach number, the schema and the incarnation. The position must not be before any that the host has named since `attached`. If the host has confirmed the replica's position, and the replica has the event at the snapshot's position, the IDs must match.
+- After a conflict, a failed check or a frame that it cannot read, it stops. No result, event, snapshot or lost connection brings it back, only the answer to a new attach that names no position.
+
+| Status | Meaning | What the client does |
+| --- | --- | --- |
+| `live` | It has all that it knows of | Offers the available actions |
+| `catching_up` | More is on the way | Waits |
+| `gap` | Events were lost on the way | Attaches again from its position |
+| `resync` | The state cannot be continued | Attaches again without a position |
+| `closed` | The connection is gone | Connects again, unless the reason is final |
+
+In every status but `live`, all actions are blocked with the status as the reason. `gap` and `resync` turn into `catching_up` once the client has asked, so it asks once. After a frame that it cannot read, the client also drops the connection, and it waits longer after each failure. Otherwise one bad frame could keep it in a loop.
+
+`revoked` and `unauthorized` are final. `unsupported_schema` is final until one side is upgraded.
+
+### Unanswered commands
+
+After a lost connection, a client sends its unanswered commands again once `attached` has arrived. It must not do so when the host said `diverged` or named a new incarnation. The receipt that would stop a second dispatch may be among the lost events. The client then shows the outcome as unknown.
+
+## Crashes
+
+**Nothing leaves the host before the commit behind it is synced:** no event, no answer and no provider operation. Streamed text may share a sync. A failed sync ends the process.
+
+| The host stops | In the log | Clients have seen | After the restart |
+| --- | --- | --- | --- |
+| Before it writes the commit | Nothing | Nothing | The client sends the command again, and it counts as new |
+| While it writes or syncs | The whole commit or none of it | Nothing | A whole commit is synced again and then counts. A torn one is dropped. The incarnation stays, because nobody saw it. |
+| After the sync, before publishing | The effect, the receipt and the intent | Nothing | Clients get the events. A retry gets the recorded answer. The dispatch is `unresolved`. |
+| After publishing, before the provider has it | The same | The events, perhaps the answer | The same |
+| After the provider has it, before its reply is committed | The same | The same | The same. The provider may have acted, so it is not sent again. |
+| After the reply is committed | The outcome too | Perhaps not the outcome yet | Clients get the outcome |
+
+The host cannot tell the third, fourth and fifth row apart, so it treats them alike. Its first commit after a restart has `session.restarted`. If a run was live, the same commit has `run.ended` with the reason `lost`, which closes what the run left open.
+
+| What else can be lost | What happens |
+| --- | --- |
+| A client's connection | It attaches again from its position and sends unanswered commands again |
+| The provider, or the link to it | `run.ended`. What was sent without a receipt is `unresolved`, unless its turn had already ended. |
+| Synced events, by damage | A new incarnation. Commands from the old one are refused as `wrong_incarnation`, clients get `diverged`, and nobody keeps access, because a revocation may be among the lost events. |
+| Everything since an older copy, when the log is replaced by it | **Not solved.** Nothing in the log shows it, and access that was revoked since comes back. A client that names an event the log does not have gets `diverged`. |
+
+## Access
+
+The host admits actors. `can` lists the commands that an actor may send. One with an empty list sees everything and can do nothing.
+
+After `history.lost` the host may admit the local user at once, because the operating system vouches for them. It admits a paired device only when a person confirms it or pairs it again.
+
+### Revocation
+
+1. The host first makes the change durable and stops sending, in one step. A host with several sessions keeps access in one place for all of them. It then commits `actor.revoked` to each session that had admitted the actor, and after a crash it finishes the ones it had not reached.
+2. The limit is the host's write to the transport. What was handed over before that may still arrive. Everything queued is dropped. The device gets `closed` with the reason `revoked`, and not even the event that revoked it.
+3. A turn that the device started goes on. Another client can interrupt it.
+4. It is final for the actor ID and for the client's replica. A device that is paired again gets a new ID and starts a new replica.
+
+### Who can see what
+
+| What | Every actor with access | In the log |
+| --- | --- | --- |
+| Messages, answers, requests, output | Yes | Yes |
+| Of every recorded command: its ID, actor, digest and outcome | Yes | Yes |
+| What a rejected or refused command said | No | No |
+| The direct answer to a command | Only the connection that sent it | No |
+| An answer to a secret question | No. It cannot be given in v0. | No |
+| The key for command digests, and device keys | No. They never leave the host. | Only in the host's private part |
+
+A log holds private code. The files are readable by their owner only, and a default start opens nothing beyond this computer (RIG-PRIV-001).
+
+## Wire format
+
+A frame is one JSON object in UTF-8. These rules hold for all of it, also for members that the reader does not know. A frame that breaks one is refused as a whole, so that every reader agrees on what it says and can write it again.
+
+- There is no `null`. A member without a value is left out.
+- Numbers are integers from -(2^53 - 1) to 2^53 - 1, written without a fraction, an exponent or `-0`.
+- Member names are ASCII and are not repeated within an object. Names are compared after decoding escapes, so `"a"` and `"\u0061"` are the same name. Data whose names are not fixed goes in a list of name and value pairs, or in a string.
+- Strings have no unpaired surrogates. They are compared by their exact UTF-8 bytes, without Unicode normalization.
+- Arrays and objects are nested at most 64 deep, counted from the frame.
+- An ID has 1 to 64 characters from `A-Z a-z 0-9 _ -`. It is compared byte for byte and never parsed.
+- Two events are equal when their decoded values are. Whitespace, member order and escapes do not matter. A flag that is left out equals `false` written out.
+- A reader keeps the members of an event that it does not know, at every depth and inside `cursor` too, and writes them back. In other frames it ignores them.
+
+## Versions
+
+`hello` lists every schema that the client can read. The host picks the highest one that both know, or closes with `unsupported_schema`.
+
+| Change | What it needs |
+| --- | --- |
+| A new event kind | Nothing more. Its `skippable` flag tells old readers what to do. |
+| A new member that a reader may ignore | Nothing more |
+| A new kind of command, item or host frame, a new reason, a new capability | Nothing more. Old readers keep the text and show it, or ignore the frame. The host refuses a command that it does not know as `unknown_command`. |
+| Another meaning for something that exists | A new kind or a new schema |
+| A new kind of client frame | A new schema, because an old host closes the connection on it |
+| A new kind of `ask` or `answer`, or a new value for an outcome, effect, scope or status | A new schema, because an old reader could not read a snapshot that has it |
+
+## Limits
+
+| What | Limit | When it is reached |
+| --- | --- | --- |
+| Events in one commit | 256 | A client stops waiting and starts again from nothing. A host that has made a longer commit sends it only as part of a snapshot. |
+| Applied events that a client compares with | At least the last 256 | An older one counts as a duplicate |
+| Early events that a client holds | Its own choice. 1,024 in `zrig-core`. | The rest is dropped and asked for again |
+
+The host limits its queues, frame sizes and connections. A client that reads too slowly is closed with `too_slow` or gets a snapshot. It never delays the session or another client.
+
+## Who keeps each promise
+
+The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures exist. The other tests come with the state machine, the host and the adapters.
+
+| Promise | Kept by | Tests |
+| --- | --- | --- |
+| Order, duplicates, gaps and conflicts (RIG-EVT-002) | Replica | Fixtures `reorder-and-duplicate`, `lost-events`, `whole-commits`, `conflict`, `stale-answers`, `bad-answers`, `diverged` |
+| Each session has its own cursor (RIG-EVT-001) | Replica | `two-sessions` |
+| Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
+| The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
+| What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
+| No approval that may add access, and no control from text (RIG-REN-002) | Projection | `refused-approvals`, `file-moves`, `capabilities` |
+| One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | State machine | Second pull request |
+| Interrupts and revocations that race with commands | State machine | Second pull request, in every order |
+| Effect, receipt and intent are one durable record. Nothing leaves before the sync. | Host and store | Host tests with crashes |
+| Receipts survive compaction | Host and store | Host tests |
+| Access is checked for every frame, before a recorded answer too. Queued frames are dropped. | Host | Host tests |
+| A snapshot and the events after it join without a gap | Host | Host tests |
+| Queues and frames are limited | Host | Host tests |
+| One provider operation for each dispatch, counted at the provider | Host and adapter | Integration tests with the fake provider |
+| Nothing leaves this computer by default (RIG-PRIV-001) | Host | Host tests |
+| No choice is reported that nobody made | Adapter | Adapter tests |
+
+## Not in version 0
+
+- **Secret answers.** A later version has to hand the answer over from memory and log only that there was one. After a crash the dispatch is `unresolved` and the provider has to ask again.
+- **Declining a question without stopping the turn.**
+- **Messages during a turn.** They are rejected as `busy`. This is a policy of v0 and not a limit of the protocol. Some providers would add the message to the turn.
+- **Sending an operation again by itself** after a crash.
+- **A list of sessions.** A client is given the session ID when it starts.
+- **Usage, sign-in, attachments, child sessions and the provider's own session ID.** They come with the milestones that need them.
+
+A process, a provider session ID and a receipt from the provider are all optional. A provider with neither approvals nor resume fits.
+
+Readers keep and ignore members they do not know. That leaves room for an attestation on a decision, and for an expiry, a destination or an outside policy revision on a request. In v0 none of these grants anything.
+
+## Starting positions
+
+The design began with 18 positions to challenge. This is what became of each.
+
+| # | Position | In v0 |
+| --- | --- | --- |
+| P1 | One host process writes, under an exclusive lock. Clients never originate events. | **Adopted.** |
+| P2 | The core is a deterministic state machine without I/O. | **Adopted.** Crash and race tests depend on it. |
+| P3 | Persist before publishing. Streamed text may share a sync. | **Adopted and extended** to answers and provider operations. Otherwise an answer could report something that a crash takes back, and an operation could run without a trace in the log. |
+| P4 | A cursor is an incarnation and a sequence. Losing history changes the incarnation. | **Adopted with additions.** `attach` also names the event ID, because a log restored from a copy keeps its incarnation. Commands name the incarnation, and access ends with it, because a snapshot does not bring back a lost receipt or revocation. A torn end that was never synced keeps the incarnation. |
+| P5 | One event ID with two contents, or one sequence with two IDs, is an integrity error. | **Adopted,** within the last 256 events. Keeping all of them would grow without limit. |
+| P6 | An unknown event that may not be skipped disables the controls that it could have affected. | **Changed.** It disables all of them. A reader that does not know the event cannot know which ones it affects. |
+| P7 | Commit the intent, dispatch, record the outcome. No automatic retry unless the adapter calls the operation idempotent. | **Adopted without the exception.** Being called idempotent is not enough. It takes a key that the provider still honours after a reconnect, shown by a test. No adapter has shown one. |
+| P8 | A reused command ID with another payload is rejected. Every command has one durable result, repeated on every retry. | **Changed.** Only evaluated commands are recorded. A reused ID is refused, because recording it would replace the first result. A recorded answer goes only to an actor that still has access. |
+| P9 | Every command carries an actor, checked at commit. Local clients are actors too. | **Changed.** The actor comes from the connection. A command that named its own actor could name another. |
+| P10 | A decision names the request, the revision and an offered option. The first valid one commits, and losers get the current state. | **Adopted with additions:** the digest of what was shown, and answers to several typed questions. Losers learn the state from the events that come before their result. |
+| P11 | A pending request always ends. Define the race between interrupt and approval. | **Adopted.** The first commit counts. Three events close requests by definition. An adapter never reports a choice that nobody made. |
+| P12 | A decision and its receipt by the provider are separate facts. | **Adopted.** What the operation then did is a third. A closed request is a weaker fact than a receipt and has its own status. |
+| P13 | An interrupt is requested, acknowledged or unresolved. The turn may still complete. | **Adopted, plus `refused`.** Each attempt has its own state. |
+| P14 | A revocation is ordered with the commands. After it commits, the device gets no event and none of its commands commit. | **Adopted and made exact.** Access is kept for the whole host and then recorded in each session. The limit is the write to the transport, because bytes handed over cannot be recalled. |
+| P15 | No listener beyond this computer and no push at M0. Loopback still needs a credential. | **Adopted.** Host work. The credential belongs to the transport, so no frame has one. |
+| P16 | Only the owner can read the logs. | **Adopted.** Host work. |
+| P17 | Every queue is limited. A slow client is disconnected and starts again. | **Adopted.** This page limits a commit, and the host limits its queues. |
+| P18 | Rust and Swift each have a projection. Shared fixtures define when they are equal. | **Adopted.** Each expectation names a viewer, and raw text files cover the wire format. |
