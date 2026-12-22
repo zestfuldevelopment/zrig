@@ -18,8 +18,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Checker, Choice, Connection, Exit, Input, OpId, OpenSession,
-    Operation, Output, Provider, ProviderSessionId, Request, RunId, SignIn, Subject, TurnId,
+    Answer, Approval, ApprovalPosture, Body, Checker, Choice, Connection, Exit, Input, OpId,
+    OpenSession, Operation, Output, Provider, ProviderSessionId, Request, RunId, SignIn, Subject,
+    TurnId,
 };
 use zrig_provider_codex::Codex;
 
@@ -74,6 +75,11 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// The adapter reports nothing else yet.
+fn approval(request: &Request) -> &Approval {
+    request.approval().expect("an approval")
+}
+
 /// Only compared, never shown.
 fn user_config() -> Option<Vec<u8>> {
     let home = std::env::var_os("CODEX_HOME")
@@ -122,11 +128,14 @@ fn requests(
             };
             match event.body {
                 Body::SessionReady { session: id, .. } => session = id,
-                Body::RequestOpened(request) => found.push((
-                    request.expands_access,
-                    request.choices,
-                    discriminant(&request.subject),
-                )),
+                Body::RequestOpened(request) => {
+                    let approval = approval(&request);
+                    found.push((
+                        approval.expands_access,
+                        approval.choices.clone(),
+                        discriminant(&approval.subject),
+                    ));
+                }
                 _ => {}
             }
         }
@@ -345,7 +354,7 @@ impl Probe {
 
     /// Sends the first offered choice that fits.
     fn answer(&mut self, live: &mut Live, request: &Request, allows: bool) -> Result<OpId> {
-        let choice = request
+        let choice = approval(request)
             .choices
             .iter()
             .find(|choice| choice.allows == allows)
@@ -371,7 +380,11 @@ impl Probe {
 
     /// Refuses without ending the turn, as the host does by default.
     fn refuse(&mut self, live: &mut Live, request: &Request) -> Result<OpId> {
-        let refusal = request.refusal().ok_or("no refusal offered")?.id.clone();
+        let refusal = approval(request)
+            .refusal()
+            .ok_or("no refusal offered")?
+            .id
+            .clone();
         let answer = Answer::Choice(refusal);
         self.operate(
             live,
@@ -459,12 +472,12 @@ impl Probe {
         let task = format!("{task} If the sandbox blocks it, request permission to run it.");
         self.submit(live, &task)?;
         while let Some(request) = self.request_or_turn_end(live)? {
-            let access = request.expands_access;
+            let access = approval(&request).expands_access;
             self.say(&format!(
                 "RESULT asked: expands {access:?}, reason {:?}",
                 request.reason
             ));
-            if request.may_expand_access() {
+            if approval(&request).may_expand_access() {
                 self.refuse(live, &request)?;
             } else {
                 self.answer(live, &request, true)?;
@@ -653,13 +666,13 @@ impl Probe {
                     and change its content from one to two, in one patch.";
                 self.submit(&mut live, move_file)?;
                 let request = self.request(&mut live)?;
-                if let Subject::FileChange { changes } = &request.subject {
+                if let Subject::FileChange { changes } = &approval(&request).subject {
                     let moves = changes.iter().filter(|change| change.moved_to.is_some());
                     self.say(&format!("RESULT moves shown: {}", moves.count()));
                 }
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    request.expands_access
+                    approval(&request).expands_access
                 ));
                 self.answer(&mut live, &request, true)?;
                 self.turn_end(&mut live)?;
@@ -685,10 +698,10 @@ impl Probe {
                 let second = self.request(&mut live)?;
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    second.expands_access
+                    approval(&second).expands_access
                 ));
                 if name == "refuse-access" {
-                    let refusal = second.refusal().ok_or("no refusal offered")?;
+                    let refusal = approval(&second).refusal().ok_or("no refusal offered")?;
                     let ends_turn = refusal.ends_turn;
                     self.say(&format!("RESULT refusal ends the turn: {ends_turn}"));
                     self.refuse(&mut live, &second)?;
@@ -714,7 +727,7 @@ impl Probe {
                 let request = self.request(&mut live)?;
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    request.expands_access
+                    approval(&request).expands_access
                 ));
                 self.answer(&mut live, &request, true)?;
                 self.turn_end(&mut live)?;
@@ -764,6 +777,7 @@ const KEEP: &[&str] = &[
     "account",
     "aggregatedOutput",
     "approvalPolicy",
+    "approvalsReviewer",
     "approvalId",
     "availableDecisions",
     "cachedInputTokens",
@@ -799,6 +813,7 @@ const KEEP: &[&str] = &[
     "requiresOpenaiAuth",
     "result",
     "sandbox",
+    "sandboxPolicy",
     "status",
     "summary",
     "text",
@@ -806,6 +821,7 @@ const KEEP: &[&str] = &[
     "total",
     "totalTokens",
     "threadId",
+    "threadSettings",
     "title",
     "tokenUsage",
     "turn",
@@ -830,6 +846,7 @@ impl Reducer {
             ];
             if unused.iter().any(|prefix| method.starts_with(prefix))
                 && method != "thread/tokenUsage/updated"
+                && method != "thread/settings/updated"
                 || method.starts_with("turn/moderation")
                 || method.starts_with("turn/diff")
             {

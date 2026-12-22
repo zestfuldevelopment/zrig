@@ -341,16 +341,18 @@ impl Connection for FakeConnection {
                         id,
                         turn: self.turn.clone(),
                         item: None,
-                        subject: Subject::Command { command, cwd: None },
                         reason: None,
-                        expands_access: None,
-                        choices: vec![Choice {
-                            id: ChoiceId(format!("v{version}-allow")),
-                            label: "Allow once".into(),
-                            allows: true,
-                            scope: Scope::Once,
-                            ends_turn: false,
-                        }],
+                        ask: Ask::Approval(Approval {
+                            subject: Subject::Command { command, cwd: None },
+                            expands_access: None,
+                            choices: vec![Choice {
+                                id: ChoiceId(format!("v{version}-allow")),
+                                label: "Allow once".into(),
+                                allows: true,
+                                scope: Scope::Once,
+                                ends_turn: false,
+                            }],
+                        }),
                     };
                     self.emit(out, Body::RequestOpened(request));
                 }
@@ -468,7 +470,13 @@ fn a_changed_request_keeps_its_id() {
     let mut versions = BTreeMap::new();
     for event in &events {
         if let Body::RequestOpened(request) = event {
-            let choices: Vec<_> = request.choices.iter().map(|c| c.id.0.as_str()).collect();
+            let choices: Vec<_> = request
+                .approval()
+                .expect("approval")
+                .choices
+                .iter()
+                .map(|c| c.id.0.as_str())
+                .collect();
             versions
                 .entry(&request.id)
                 .or_insert_with(Vec::new)

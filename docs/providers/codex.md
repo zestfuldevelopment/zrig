@@ -71,9 +71,9 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host. Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
-**A change during a run.** Codex can report new settings with `thread/settings/updated`. If they no longer match asking first in a writable workspace, the adapter cancels open requests and closes the session. Only synthetic messages test this. In earlier raw probes the message named the policy and sandbox that had been asked for.
+**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
-**Known limits,** accepted for M0: the interface reports the sandbox state only when the session opens, so in a session that does not ask first no event says that it changed. Codex may also change it without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
+**Known limit,** accepted for M0: Codex may change the sandbox without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
 
 `expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
 
@@ -108,6 +108,8 @@ On another version or host every request is unknown, so none can be allowed. The
 ### Asking first
 
 OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
+
+**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. `auto_review` was not probed.
 
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
@@ -174,7 +176,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `input-during-turn` | Input joined the running turn |
 | `file-change` | Diff shown with the request, file created after approval |
 | `file-move` | Both paths shown with the request, file moved after approval (1 run) |
-| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. The mix varies: the last five runs gave two retries |
+| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. The mix varies: two of five runs gave a retry, and none of the next 15 did, with or without `approvalsReviewer`. So `expand-access-marked` keeps one of the earlier recordings. `approvalsReviewer: user` was added to it by hand, in the request and in the reply |
 | `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |

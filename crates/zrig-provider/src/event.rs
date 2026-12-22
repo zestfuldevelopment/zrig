@@ -280,17 +280,43 @@ pub struct Request {
     pub id: RequestId,
     pub turn: Option<TurnId>,
     pub item: Option<ItemId>,
-    pub subject: Subject,
     pub reason: Option<String>,
+    pub ask: Ask,
+}
+
+impl Request {
+    pub fn approval(&self) -> Option<&Approval> {
+        match &self.ask {
+            Ask::Approval(approval) => Some(approval),
+            Ask::Question { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    /// Answer with [`Answer::Choice`].
+    Approval(Approval),
+    /// The user chooses or types something, which grants the provider nothing. So
+    /// it stays answerable whatever the sandbox state, and a user who does not
+    /// want to answer withdraws it. If any answer could grant a permission, the
+    /// adapter reports an approval instead.
+    Question { fields: Vec<Field> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub subject: Subject,
     /// Whether allowing this gives the provider more access than the session's
     /// sandbox. `Some(false)` when the run reported [`Sandbox::Inactive`],
     /// because there is no limit to expand. A view then says that the operation
-    /// runs without a sandbox. `None` means unknown. An adapter says `Some(false)` only for a
-    /// case it knows stays inside, never because a warning sign is missing. See
-    /// [`Request::may_expand_access`].
+    /// runs without a sandbox. `None` means unknown. An adapter says `Some(false)`
+    /// only for a case it knows stays inside, never because a warning sign is
+    /// missing. See [`Approval::may_expand_access`].
     pub expands_access: Option<bool>,
-    /// Everything that may be answered with [`Answer::Choice`]. When this is
-    /// empty and there are no fields, the request cannot be answered here.
+    /// Everything that may be answered. When this is empty, the request cannot be
+    /// answered here.
     pub choices: Vec<Choice>,
 }
 
@@ -306,7 +332,7 @@ pub enum Sandbox {
     Unknown,
 }
 
-impl Request {
+impl Approval {
     /// Unknown counts as expansion. A host refuses these by default and tells the
     /// user why.
     pub fn may_expand_access(&self) -> bool {
@@ -336,9 +362,6 @@ pub enum Subject {
     OtherTool {
         name: String,
         input: String,
-    },
-    Question {
-        fields: Vec<Field>,
     },
 }
 
@@ -423,15 +446,11 @@ mod tests {
 
     #[test]
     fn unknown_access_counts_as_expansion() {
-        let mut request = Request {
-            id: "r".into(),
-            turn: None,
-            item: None,
+        let mut request = Approval {
             subject: Subject::OtherTool {
                 name: "t".into(),
                 input: String::new(),
             },
-            reason: None,
             expands_access: None,
             choices: vec![
                 choice("always", true, Scope::Persistent, false),

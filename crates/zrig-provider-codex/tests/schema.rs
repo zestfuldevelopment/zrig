@@ -19,7 +19,7 @@ const USED: &[(&str, &str, &[&str])] = &[
     (
         "ClientRequest",
         "thread/start",
-        &["cwd", "config", "sandbox"],
+        &["cwd", "config", "sandbox", "approvalsReviewer"],
     ),
     (
         "ClientRequest",
@@ -111,11 +111,23 @@ const REPLIES: &[(&str, &[&str])] = &[
     ("v2/GetAccountResponse", &["requiresOpenaiAuth"]),
     (
         "v2/ThreadStartResponse",
-        &["thread", "approvalPolicy", "sandbox"],
+        &[
+            "thread",
+            "approvalPolicy",
+            "approvalsReviewer",
+            "cwd",
+            "sandbox",
+        ],
     ),
     (
         "v2/ThreadResumeResponse",
-        &["thread", "approvalPolicy", "sandbox"],
+        &[
+            "thread",
+            "approvalPolicy",
+            "approvalsReviewer",
+            "cwd",
+            "sandbox",
+        ],
     ),
     ("v2/TurnStartResponse", &["turn"]),
 ];
@@ -220,7 +232,12 @@ fn rig_prv_001_installed_schema_has_everything_the_adapter_uses() {
 
     let settings = read(&dir, "v2/ThreadSettingsUpdatedNotification");
     let required = settings["definitions"]["ThreadSettings"]["required"].as_array();
-    for name in ["approvalPolicy", "sandboxPolicy"] {
+    for name in [
+        "approvalPolicy",
+        "approvalsReviewer",
+        "cwd",
+        "sandboxPolicy",
+    ] {
         assert!(
             required
                 .expect("required fields")
