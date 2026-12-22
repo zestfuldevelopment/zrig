@@ -4,11 +4,11 @@
 {"host":{"message":{"content":[{"text":"Run exactly this with the Bash tool: sleep 10; touch after.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
 {"reply":{"body":{"error":{"code":-32601,"message":"method not found"},"id":"server-discover-probe-1","jsonrpc":"2.0"},"id":1}}
+{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":0,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"protocolVersion":"2025-11-25"}},"id":2}}
 {"reply":{"body":{"id":0,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"zrig","version":"0.0.0"}}},"id":2}}
 {"callback":{"body":{"jsonrpc":"2.0","method":"notifications/initialized"},"id":3}}
 {"reply":{"body":"","id":3}}
-{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":1,"jsonrpc":"2.0","method":"tools/list","params":{"_meta":{"com.anthropic/tool-search":{}}}},"id":4}}
 {"reply":{"body":{"id":1,"jsonrpc":"2.0","result":{"tools":[{"description":"Asks the session host to approve a tool call.","inputSchema":{"type":"object"},"name":"approve"}]}},"id":4}}
 {"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
@@ -16,7 +16,6 @@
 {"provider":{"isReplay":true,"message":{"content":[{"text":"Run exactly this with the Bash tool: sleep 10; touch after.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"provider":{"event":{"message":{"id":"msg_synthetic_02"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"content_block":{"type":"tool_use"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}

@@ -7,8 +7,8 @@
 {"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:0","kind":"reasoning"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_04:0","end":"completed","exit_code":null,"text":null}
 {"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:1","kind":"message"}
-{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"ONE"}
-{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"\n\nTWO"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"ONE\n\nT"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"WO"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_04:1","end":"completed","exit_code":null,"text":"ONE\n\nTWO"}
 {"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
 {"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}

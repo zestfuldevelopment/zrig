@@ -19,7 +19,11 @@ fn fixtures() -> PathBuf {
 }
 
 /// On the tested host, so results do not depend on where the tests run.
-fn connect(run: u64, resume: Option<ProviderSessionId>) -> Box<dyn Connection> {
+fn connect(
+    run: u64,
+    resume: Option<ProviderSessionId>,
+    reads_settings: bool,
+) -> Box<dyn Connection> {
     let open = OpenSession {
         cwd: "/work".into(),
         resume,
@@ -27,6 +31,7 @@ fn connect(run: u64, resume: Option<ProviderSessionId>) -> Box<dyn Connection> {
         trusted_workspace: false,
     };
     let provider = ClaudeCode {
+        reads_settings,
         host: TESTED_HOST.into(),
         ..ClaudeCode::default()
     };
@@ -82,7 +87,7 @@ impl Replay {
 
 /// Replays one trace, delivering provider output `chunk` bytes at a time.
 /// Adjacent provider messages are joined, so chunks also span messages.
-fn replay(trace: &str, chunk: usize) -> Vec<Event> {
+fn replay(trace: &str, chunk: usize, reads_settings: bool) -> Vec<Event> {
     let mut replay = Replay {
         connection: None,
         checker: Checker::default(),
@@ -103,7 +108,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
         if let Some(open) = line.get("open") {
             let resume = (open["resumed"] == json!(true))
                 .then(|| replay.session.clone().expect("a session to resume"));
-            let mut next = connect(open["run"].as_u64().expect("run"), resume);
+            let mut next = connect(open["run"].as_u64().expect("run"), resume, reads_settings);
             let mut out = Vec::new();
             next.start(&mut out);
             replay.connection = Some(next);
@@ -148,7 +153,9 @@ fn rig_prv_001_recorded_traces_replay_at_every_split() {
             continue;
         }
         let trace = fs::read_to_string(&path).expect("trace");
-        let events = replay(&trace, usize::MAX);
+        // All but one were recorded with the undocumented settings read on.
+        let reads_settings = name != "default-settings.jsonl";
+        let events = replay(&trace, usize::MAX, reads_settings);
         // Every recorded run was well formed and understood.
         for event in &events {
             assert!(
@@ -170,9 +177,13 @@ fn rig_prv_001_recorded_traces_replay_at_every_split() {
         let wanted = fs::read_to_string(&expected).expect("expected events");
         assert_eq!(lines, wanted, "{name}");
         for chunk in [1, 7, 4096] {
-            assert_eq!(replay(&trace, chunk), events, "{name} at {chunk}");
+            assert_eq!(
+                replay(&trace, chunk, reads_settings),
+                events,
+                "{name} at {chunk}"
+            );
         }
         replayed += 1;
     }
-    assert!(replayed >= 16, "only {replayed} traces");
+    assert!(replayed >= 18, "only {replayed} traces");
 }

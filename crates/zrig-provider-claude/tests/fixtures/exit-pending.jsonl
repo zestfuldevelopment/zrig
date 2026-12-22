@@ -4,11 +4,11 @@
 {"host":{"message":{"content":[{"text":"Run exactly this with the Bash tool: touch killed.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
 {"reply":{"body":{"error":{"code":-32601,"message":"method not found"},"id":"server-discover-probe-1","jsonrpc":"2.0"},"id":1}}
+{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":0,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"protocolVersion":"2025-11-25"}},"id":2}}
 {"reply":{"body":{"id":0,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"zrig","version":"0.0.0"}}},"id":2}}
 {"callback":{"body":{"jsonrpc":"2.0","method":"notifications/initialized"},"id":3}}
 {"reply":{"body":"","id":3}}
-{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":1,"jsonrpc":"2.0","method":"tools/list","params":{"_meta":{"com.anthropic/tool-search":{}}}},"id":4}}
 {"reply":{"body":{"id":1,"jsonrpc":"2.0","result":{"tools":[{"description":"Asks the session host to approve a tool call.","inputSchema":{"type":"object"},"name":"approve"}]}},"id":4}}
 {"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
@@ -22,18 +22,19 @@
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"command":"touch killed.txt","description":"Create killed.txt in the working directory"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"delta":{"type":"input_json_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"command":"touch killed.txt","description":"Create empty file killed.txt"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
 {"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"callback":{"body":{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_03","progressToken":2},"arguments":{"input":{"command":"touch killed.txt","description":"Create killed.txt in the working directory"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_03"},"name":"approve"}},"id":5}}
+{"callback":{"body":{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_03","progressToken":2},"arguments":{"input":{"command":"touch killed.txt","description":"Create empty file killed.txt"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_03"},"name":"approve"}},"id":5}}
 {"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-2","type":"control_request"}}
 {"provider":{"response":{"request_id":"zrig-1-2","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"provider":{"message":{"content":[{"content":"<tool_use_error>Error calling tool (Bash): MCP server \"zrig\" connection closed before the tool call was answered. The tool may have run: check whether it did before running it again.</tool_use_error>","is_error":true,"tool_use_id":"toolu_synthetic_03","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
+{"reply":{"body":{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"deny\",\"message\":\"The call has ended.\"}","type":"text"}]}},"id":5}}
 {"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"type":"rate_limit_event"}}
 {"provider":{"subtype":"status","type":"system"}}
 {"exit":{"code":143}}
-{"reply":{"body":null,"id":5}}
 {"open":{"resumed":true,"run":2}}
 {"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-2-1","type":"control_request"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
@@ -53,31 +54,28 @@
 {"provider":{"event":{"message":{"id":"msg_synthetic_04"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"delta":{"text":"UNKNOWN","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"\n\nThe Bash call returned an","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" MCP conn","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"ection error ","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"(\"conn","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"ection closed before the tool call","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" was answered\"), which","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" means the har","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"ness never","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" got","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" a result.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" The command may have run before","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" the connection dropped, but","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" n","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"othing I","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" received","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" confirms it. I haven","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"'t checked, since you","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":" asked me not to use a t","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"ool.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"message":{"content":[{"text":"UNKNOWN\n\nThe Bash call returned an MCP connection error (\"connection closed before the tool call was answered\"), which means the harness never got a result. The command may have run before the connection dropped, but nothing I received confirms it. I haven't checked, since you asked me not to use a tool.","type":"text"}],"id":"msg_synthetic_04","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"provider":{"event":{"delta":{"text":"\n\nThe Bash call retur","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ned an error sa","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"ying the \"","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"zrig\" MCP server","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" connection closed before it","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" was answered.","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" The","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" tool may have run, but I","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" have","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" no conf","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"irmation either","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" way. Checking would","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" take","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" a tool call, which","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":" you asked me not to make","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":".","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"message":{"content":[{"text":"UNKNOWN\n\nThe Bash call returned an error saying the \"zrig\" MCP server connection closed before it was answered. The tool may have run, but I have no confirmation either way. Checking would take a tool call, which you asked me not to make.","type":"text"}],"id":"msg_synthetic_04","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
 {"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"type":"rate_limit_event"}}
-{"provider":{"is_error":false,"result":"UNKNOWN\n\nThe Bash call returned an MCP connection error (\"connection closed before the tool call was answered\"), which means the harness never got a result. The command may have run before the connection dropped, but nothing I received confirms it. I haven't checked, since you asked me not to use a tool.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
+{"provider":{"is_error":false,"result":"UNKNOWN\n\nThe Bash call returned an error saying the \"zrig\" MCP server connection closed before it was answered. The tool may have run, but I have no confirmation either way. Checking would take a tool call, which you asked me not to make.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","subtype":"success","terminal_reason":"completed","type":"result","usage":{"cache_creation_input_tokens":3000,"cache_read_input_tokens":200,"input_tokens":10,"output_tokens":40}}}
 {"op":"op-2","operation":"shutdown"}
 {"close_input":true}
 {"exit":{"code":0}}

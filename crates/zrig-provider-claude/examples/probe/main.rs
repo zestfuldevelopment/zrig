@@ -38,6 +38,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("file-write", file_write),
     ("subagent", subagent),
     ("sandbox-setting", sandbox_setting),
+    ("default-settings", default_settings),
     ("interrupt", interrupt),
     ("interrupt-pending", interrupt_pending),
     ("interrupt-tool", interrupt_tool),
@@ -354,6 +355,39 @@ fn subagent(dir: &Path, trace: &mut Trace) {
 
 /// What the adapter says about containment, before and after the setting is
 /// turned on in a running session.
+/// The adapter as it ships: nothing undocumented is asked about the sandbox. The
+/// probe refuses what a host would refuse by default.
+fn default_settings(dir: &Path, trace: &mut Trace) {
+    let options = Options {
+        default_settings: true,
+        ..Options::default()
+    };
+    let mut host = Host::start(dir, 1, options, trace);
+    host.say(&run_tool("touch unread.txt"), trace);
+    let Some(request) = host.request(trace) else {
+        return observed!("no permission request");
+    };
+    observed!(
+        "expands_access {:?}, refused by default: {}",
+        request.expands_access,
+        request.may_expand_access()
+    );
+    host.choose(&request, "deny", trace);
+    host.turn_ended(trace);
+    for body in &host.events {
+        if let Body::SessionReady { sandbox, .. } = body {
+            observed!("sandbox {sandbox:?}");
+        }
+    }
+    let asked = trace
+        .0
+        .iter()
+        .any(|l| l["host"]["request"]["subtype"] == "get_settings");
+    observed!("settings asked for: {asked}");
+    observed!("unread.txt exists: {}", exists(dir, "unread.txt"));
+    report(&mut host, trace);
+}
+
 fn sandbox_setting(dir: &Path, trace: &mut Trace) {
     let options = Options {
         edit: |spec| {
