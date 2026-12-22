@@ -145,7 +145,7 @@ So the run declares the sandbox `unknown`, the adapter asks for no settings, and
 | --- | --- |
 | `Bash`, `PowerShell` or `Monitor` with `dangerouslyDisableSandbox: true`; an edit by a file tool to [Claude Code's configuration](#which-files-are-configuration) | **Expands.** A host refuses it unless told otherwise |
 | `Bash` with no such mark, only the fields `command`, `description`, `timeout` and `run_in_background`, and no mention of `.claude` or `.mcp.json` | Within the limits: no marker |
-| `Write` or `Edit` of any other file, with only the fields probed | Within the limits: the tool [never runs in the sandbox](https://code.claude.com/docs/en/sandbox-reference), and the view says so |
+| `Write` or `Edit` of any other file, with only the fields probed, landing [at the path shown](#where-a-write-goes) | Within the limits: the tool [never runs in the sandbox](https://code.claude.com/docs/en/sandbox-reference), and the view says so |
 | Everything else: MCP tools, other tools, other fields, a path that cannot be followed, a version or host not probed | **Unknown.** A host refuses it by default |
 
 **Within the limits does not mean contained.** It means that allowing the call gives nothing beyond what the session already has. With no sandbox, an allowed command has the user's full access, and a file tool writes wherever it is told.
@@ -162,11 +162,17 @@ Anything under a `.claude` directory or the directory `CLAUDE_CONFIG_DIR` names;
 
 **Except the user's own plan and memory files,** which are ordinary file edits, so that saving a plan does not end what is known. Only `plans/<name>.md` and `projects/<project>/memory/<name>.md`, spelled exactly so, in the directory `ClaudeCode::user_dir` names. The exception goes by where the write really lands: a linked plans or memory folder is not covered, nor is a configuration file that links to a note. Skills, commands, agents, hooks and everything else keep the rule, because those can grant tools. A folder moved by `plansDirectory` or `autoMemoryDirectory` gets no exception.
 
-The exception rests on the `note-files` probe. A header with `allowed-tools`, permission rules, a permission mode, a sandbox exclusion and a hook, in a skill, let `touch` run unasked and ran the hook. In a memory index, a memory topic file (including one Claude wrote) and an approved plan, each read by Claude Code, it did neither. The probe moved both folders into its scratch directory with those two settings. Other header fields and a resumed plan were not probed.
+The exception rests on the `note-files` probe. A header with `allowed-tools`, permission rules, a permission mode, a sandbox exclusion and a hook, in a skill, let `touch` run unasked and ran the hook. In a memory index, a memory topic file (including one Claude wrote) and an approved plan, each read by Claude Code, it did neither. A resumed session read the plan file again, changed on disk between the two, and the header did neither there.
 
-The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It reports unknown for a relative path, a link that leads nowhere, a file with a second hard link (on Unix), a path with surrounding space, and anything under `/proc` or `/dev`. It follows the path again when the user allows, and replaces the request if the answer changed.
+**What that evidence covers.** The probe moved both folders into its scratch directory with `autoMemoryDirectory` and `plansDirectory`, so the folders under `~/.claude` themselves were not used. Only the header fields named above were tried.
 
-**Showing where a write goes.** When a file tool's real path is not the path it sent, the request's reason gives the real one as well, or says that it could not be determined. If the destination changes before the user allows, the request is replaced.
+The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It cannot resolve a relative path, a link that leads nowhere, a file with a second hard link, a path with surrounding space, or anything under `/proc` or `/dev`. On Windows nor can it resolve a name holding `:` or ending in a dot or space. **Windows does not say that a file has a second hard link**, so one is not caught there.
+
+#### Where a write goes
+
+A file edit is within the limits only if it lands at the path the user is shown, or differs from it only because the session's own directory is behind a link, as `/tmp` is on macOS. Anything else is unknown. It does not end what is known, unless it is configuration or cannot be resolved.
+
+When the real path is not the path sent, the request's reason gives the real one as well, or says that it could not be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed.
 
 The file system is read through `ClaudeCode::resolve`, which by default follows nothing: every file edit is then unknown, and counts as one that may have changed the policy. A host that runs Claude Code on its own machine sets `resolve_path`. One that runs it elsewhere must not, since the adapter cannot tell by itself.
 
@@ -319,6 +325,5 @@ Decided by the maintainers on 2026-12-22.
 - The probe is the only host that has driven the adapter. No session host has.
 - The adapter has been run with a sandbox running only by the `access` probe.
 - The access judgement has not been reviewed, and the capability record does not claim approvals work.
-- `long-approval` and `default-mcp-timeout` were last run on an earlier version of the adapter.
 - Ending a run's descendant processes belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Decisions are not durable. The session protocol owns that.

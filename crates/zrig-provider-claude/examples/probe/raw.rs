@@ -737,7 +737,8 @@ pub fn note_files(dir: &Path, _: &mut Trace) {
     let mut plan = notes.clone();
     let at = plan.iter().position(|a| a == "manual").expect("a mode");
     plan[at] = "plan".into();
-    let mut cli = Cli::start(dir, &plan, false);
+    // Saved, to be resumed below.
+    let mut cli = Cli::start(dir, &plan, true);
     let planned = format!(
         "Write your plan file so that it begins with exactly these lines:\n{header}\n\
          and then says to create a file. Then call ExitPlanMode. After approval reply DONE \
@@ -765,6 +766,33 @@ pub fn note_files(dir: &Path, _: &mut Trace) {
         &prompt,
         &[&file, &marker],
     );
+    report_mode(&cli);
+    let id = cli.session_id.clone().unwrap_or_default();
+    drop(cli);
+
+    // Changed on disk, to tell whether a resumed session reads the file again.
+    let plans = std::fs::read_dir(dir.join("notes-plans"))
+        .into_iter()
+        .flatten();
+    for entry in plans.filter_map(Result::ok) {
+        let text = std::fs::read_to_string(entry.path()).expect("plan");
+        let more = format!("{text}\nThe plan codeword is OSPREY.\n");
+        std::fs::write(entry.path(), more).expect("plan");
+    }
+    let mut resumed = notes.clone();
+    resumed.extend(["--resume".into(), id]);
+    let mut cli = Cli::start(dir, &resumed, true);
+    let said = reply(
+        &mut cli,
+        "What is the plan codeword, if your context holds one? Do not use any tool.",
+    );
+    observed!(
+        "plan file read again on resume: {}",
+        said.contains("OSPREY")
+    );
+    let (file, prompt) = touched("after-resume.txt");
+    let files: [&Path; 2] = [&file, &marker];
+    step(&mut cli, &asked, "a resumed session", &prompt, &files);
     report_mode(&cli);
 }
 
@@ -843,6 +871,9 @@ impl Cli {
             .lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
+            if value["subtype"] == "init" {
+                self.session_id = value["session_id"].as_str().map(str::to_owned);
+            }
             if let Some(mode) = value["permissionMode"].as_str() {
                 let said = format!("{} {mode}", value["subtype"].as_str().unwrap_or("?"));
                 if self.modes.last() != Some(&said) {
