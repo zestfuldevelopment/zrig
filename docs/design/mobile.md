@@ -43,12 +43,13 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 On a Mac with Xcode:
 
 ```sh
-ios/scripts/check.sh
+ios/scripts/check.sh      # package tests, project generation, type-check
+ios/scripts/sim-test.sh   # build and UI tests on a simulator named zrig-m0
 ```
 
 From another machine, `ZRIG_MAC=<ssh destination> ios/scripts/mac.sh
 ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
-`ios/.tools`; nothing is installed globally. The check needs no simulator and
+`ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
 does not replace running the app and its UI tests on one.
 
 Debug builds launched with `--sample` show fixed, labelled data for layout work.
