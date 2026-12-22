@@ -11,5 +11,8 @@ publish.workspace = true
 [dependencies]
 zrig-provider-fake = { path = "../zrig-provider-fake" }
 
+[dev-dependencies]
+zrig-provider = { path = "../zrig-provider" }
+
 [lints]
 workspace = true
