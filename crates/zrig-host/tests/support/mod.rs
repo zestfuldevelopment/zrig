@@ -1,5 +1,8 @@
 //! A driver, clients and stand-in session logic for host tests.
 
+// Each test binary uses a part of this.
+#![allow(dead_code)]
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

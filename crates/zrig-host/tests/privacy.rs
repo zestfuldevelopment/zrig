@@ -5,6 +5,7 @@
 //! host with a provider.
 
 use zrig_host::listen::{Local, Loopback};
+use zrig_proto::SessionId;
 
 /// Every internet socket of this process, one line each.
 #[cfg(target_os = "linux")]
@@ -84,7 +85,7 @@ async fn the_default_endpoint_opens_no_internet_socket() {
     let root = tempfile::tempdir().unwrap();
     // The runtime itself may hold sockets, for example to wake its poller.
     let before = internet_sockets();
-    let _local = Local::bind(root.path()).unwrap();
+    let _local = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
     assert_eq!(internet_sockets(), before);
 
     // The same observation does see a listener, and it is on 127.0.0.1 only.
