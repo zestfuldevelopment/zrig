@@ -87,7 +87,7 @@ pub(crate) fn record() -> CapabilityRecord {
             Supported,
             Documented,
             Observed,
-            "the turn's result",
+            "the first turn of a resumed run leaves out its subagents' tokens",
         ),
     ];
     CapabilityRecord {
