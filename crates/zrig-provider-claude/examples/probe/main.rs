@@ -23,8 +23,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, Body, ItemEnd, ItemKind, LaunchSpec, Operation, Provider, ProviderSessionId, Request,
-    Subject,
+    Answer, Ask, Body, ItemEnd, ItemKind, LaunchSpec, Operation, Provider, ProviderSessionId,
+    Request,
 };
 use zrig_provider_claude::ClaudeCode;
 
@@ -227,8 +227,10 @@ fn decide(dir: &Path, trace: &mut Trace, file: &str, choice: &str) {
     };
     observed!(
         "request: {:?} choices {:?}",
-        request.subject,
-        request.choices.iter().map(|c| &c.label).collect::<Vec<_>>()
+        request.ask,
+        request
+            .approval()
+            .map(|a| a.choices.iter().map(|c| &c.label).collect::<Vec<_>>())
     );
     host.choose(&request, choice, trace);
     host.choose(&request, "allow", trace);
@@ -296,8 +298,8 @@ fn question(dir: &Path, trace: &mut Trace) {
     let Some(request) = host.request(trace) else {
         return observed!("no question");
     };
-    observed!("request: {:?}", request.subject);
-    let Subject::Question { fields } = &request.subject else {
+    observed!("request: {:?}", request.ask);
+    let Ask::Question { fields } = &request.ask else {
         return observed!("not a question");
     };
     let picked = fields[0].options.last().cloned().unwrap_or_default();
@@ -317,7 +319,7 @@ fn file_write(dir: &Path, trace: &mut Trace) {
     let Some(request) = host.request(trace) else {
         return observed!("no permission request");
     };
-    observed!("request: {:?}", request.subject);
+    observed!("request: {:?}", request.ask);
     host.choose(&request, "allow", trace);
     observed!("turn: {}", host.turn_ended(trace));
     observed!("note.txt exists: {}", exists(dir, "note.txt"));
@@ -345,7 +347,7 @@ fn subagent(dir: &Path, trace: &mut Trace) {
         for request in waiting {
             observed!(
                 "request: {:?}, matched to an item: {}",
-                request.subject,
+                request.ask,
                 request.item.is_some()
             );
             host.choose(&request, "allow", trace);
@@ -382,9 +384,9 @@ fn default_settings(dir: &Path, trace: &mut Trace) {
         return observed!("no permission request");
     };
     observed!(
-        "expands_access {:?}, refused by default: {}",
-        request.expands_access,
-        request.may_expand_access()
+        "expands_access {:?}, refused by default: {:?}",
+        request.approval().map(|a| a.expands_access),
+        request.approval().map(|a| a.may_expand_access())
     );
     host.choose(&request, "deny", trace);
     host.turn_ended(trace);
@@ -418,7 +420,7 @@ fn sandbox_setting(dir: &Path, trace: &mut Trace) {
         };
         observed!(
             "expands_access {:?}, reason {:?}",
-            request.expands_access,
+            request.approval().map(|a| a.expands_access),
             request.reason
         );
         host.choose(&request, "deny", trace);

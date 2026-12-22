@@ -8,7 +8,8 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 
 - A Rust host can receive and answer permission requests through a documented CLI flag, [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference). No TypeScript SDK or extra runtime is needed.
 - The flag and the reply format are documented. The arguments the tool receives are not.
-- **No documented request or event tells the adapter whether the Bash sandbox is on.** By default it is reported as unknown, so [hosts refuse approvals and questions](#sandbox).
+- **No documented request or event tells the adapter whether the Bash sandbox is on.** By default it is reported as unknown, so [hosts refuse approvals](#sandbox). Questions stay answerable.
+- With project settings loaded, [an approved file write can widen the sandbox](#what-leaves-a-running-sandbox) for later commands.
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
 - Commands the model runs **can read the callback token**. They cannot answer a request, but could cancel a real one.
@@ -141,7 +142,7 @@ Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off 
 - Commands matching [`sandbox.excludedCommands`](https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands) run outside it with no mark on the request, so an ordinary request still cannot be called contained unless exclusions count as part of the user's policy.
 - It covers shell commands only, not file tools, and native Windows has no sandbox.
 
-**The default** is therefore to ask nothing. The run is declared `unknown`, expansion is unknown, and a host refuses by default. That includes the model's questions, which grant no access but cannot be marked so while the sandbox is unknown.
+**The default** is therefore to ask nothing. The run is declared `unknown`, expansion is unknown, and a host refuses approvals by default. The model's questions grant no access and are not approvals, so they stay answerable. A choice or text is the only way to answer one; a host withdraws it to decline.
 
 **The opt-in,** `ClaudeCode::reads_settings`, off by default, sends the **undocumented** `get_settings` control request at start and again for each permission call, because a change to a settings file was picked up within 0.2 s. With it on, the first reading is the run's declared sandbox:
 
@@ -157,7 +158,7 @@ Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off 
 | `active` or `unknown`, on, and the call sets `dangerouslyDisableSandbox` | Yes |
 | Anything else, including a change during the run | Unknown |
 
-A change during the run is also reported as a warning. Not run through the adapter: a sandbox actually running, so the "Yes" row is tested with hand-built input. Not observed: managed settings. [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) did [not reach the permission tool](#what-leaves-a-running-sandbox); the adapter would refuse one.
+A change during the run is reported as a warning, withdraws every open approval and leaves expansion unknown for the rest of the run. Not run through the adapter: a sandbox actually running, so the "Yes" row is tested with hand-built input. Not observed: managed settings. [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) did [not reach the permission tool](#what-leaves-a-running-sandbox); the adapter would refuse one.
 
 **Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to 24 hours. It has no clock: a host that expires a request withdraws it.
 
@@ -181,6 +182,7 @@ A change during the run is also reported as a warning. Not run through the adapt
 | Case | Marker on the request | Got out |
 | --- | --- | --- |
 | Command writing outside the project, also in the background, or after an allowed exit | None | No: read-only file system |
+| Command writing the project's `.claude` settings | None | No: permission denied |
 | Command with `dangerouslyDisableSandbox` | The flag | Only when allowed |
 | Excluded command, excluded by `--settings` | None | Yes |
 | Other command on the same line as an excluded one, before or after it | None | No |

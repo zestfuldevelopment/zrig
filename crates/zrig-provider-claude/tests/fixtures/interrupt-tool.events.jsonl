@@ -2,7 +2,7 @@
 {"run":1,"type":"turn_started","turn":"1-t1"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
 {"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"sleep 10; touch after.txt","cwd":null}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","subject":{"command":{"command":"sleep 10; touch after.txt","cwd":null}},"reason":"Sleep 10 seconds then create after.txt","expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Sleep 10 seconds then create after.txt","ask":{"approval":{"subject":{"command":{"command":"sleep 10; touch after.txt","cwd":null}},"expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"op_acknowledged","op":"op-3","turn":null}
