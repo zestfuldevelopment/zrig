@@ -1,23 +1,14 @@
 use zrig_provider::Capability as C;
 use zrig_provider::Evidence::Observed;
 use zrig_provider::Stability::{Documented, NotApplicable, Undocumented};
-use zrig_provider::Support::{Supported, Unsupported};
+use zrig_provider::Support::{Supported, Unknown, Unsupported};
 use zrig_provider::{CapabilityRecord, Entry, Probed};
 
 /// The only Claude Code version and host these entries describe.
 pub const TESTED_VERSION: &str = "2.1.356";
 pub const TESTED_HOST: &str = "linux-aarch64";
 
-pub(crate) fn record(reads_settings: bool) -> CapabilityRecord {
-    let command_approval = if reads_settings {
-        "--permission-prompt-tool, arguments undocumented; the sandbox is read with the \
-         undocumented get_settings request; commands the model runs can read the callback \
-         token, so they could cancel a request but not answer one"
-    } else {
-        "--permission-prompt-tool, arguments undocumented; the sandbox is not read, so \
-         access is unknown and hosts refuse by default; commands the model runs can read \
-         the callback token, so they could cancel a request but not answer one"
-    };
+pub(crate) fn record() -> CapabilityRecord {
     let entries = [
         (
             C::StreamText,
@@ -54,19 +45,23 @@ pub(crate) fn record(reads_settings: bool) -> CapabilityRecord {
             Observed,
             "the exit code of claude auth status",
         ),
+        // Not marked as working until the access judgement has been reviewed.
         (
             C::CommandApproval,
-            Supported,
+            Unknown,
             Undocumented,
             Observed,
-            command_approval,
+            "--permission-prompt-tool, arguments undocumented; whether a request leaves the \
+             sandbox awaits review; only calls that reach zrig are the user's to decide, as \
+             the user's allow rules and read-only commands run unasked; commands the model \
+             runs can read the callback token, so they could cancel a request but not answer one",
         ),
         (
             C::FileChangeApproval,
-            Supported,
+            Unknown,
             Undocumented,
             Observed,
-            "arrives as a tool with its raw input, not as a diff",
+            "arrives as a tool with its raw input, not as a diff; awaits the same review",
         ),
         (
             C::Question,

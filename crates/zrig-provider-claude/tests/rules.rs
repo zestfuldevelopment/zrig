@@ -2,10 +2,10 @@
 
 use serde_json::{Value, json};
 use zrig_provider::{
-    Answer, Approval, ApprovalPosture, Ask, Body, Callback, CallbackReply, Capability, Checker,
-    ChoiceId, Connection, Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output,
-    Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox,
-    SignIn, Subject, Support, TurnId,
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
+    Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, OpId, OpenSession, Operation,
+    Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
+    RunId, SignIn, Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE};
 
@@ -21,7 +21,6 @@ fn open(trusted: bool) -> OpenSession {
 fn provider() -> ClaudeCode {
     ClaudeCode {
         host: TESTED_HOST.into(),
-        reads_settings: true,
         ..ClaudeCode::default()
     }
 }
@@ -37,20 +36,15 @@ struct Run {
 }
 
 impl Run {
-    /// A session that has had its first input, on a CLI of this version, with
-    /// no sandbox set.
+    /// A session that has had its first input, on a CLI of this version.
     fn start(version: &str) -> Self {
-        Self::with_settings(version, Some(json!({})))
+        Self::started(provider(), ApprovalPosture::AskFirst, version, "default")
     }
 
-    /// `opening` is the reply to the settings request made at start, if any.
-    fn with_settings(version: &str, opening: Option<Value>) -> Self {
-        let mut run = Self::opened(provider(), None);
-        if let Some(settings) = opening {
-            run.sandbox(settings);
-        }
+    fn started(provider: ClaudeCode, posture: ApprovalPosture, version: &str, mode: &str) -> Self {
+        let mut run = Self::opened(provider, posture, None);
         run.submit("go");
-        run.init("s", version);
+        run.reports("init", "s", version, mode);
         run.says(
             &json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
             "message": {"content": [{"type": "text", "text": "go"}]}}),
@@ -58,8 +52,9 @@ impl Run {
         run
     }
 
-    fn opened(provider: ClaudeCode, resume: Option<&str>) -> Self {
+    fn opened(provider: ClaudeCode, posture: ApprovalPosture, resume: Option<&str>) -> Self {
         let mut open = open(false);
+        open.approvals = posture;
         open.resume = resume.map(|id| ProviderSessionId(id.into()));
         let mut run = Self {
             connection: provider.connect(RunId(1), &open),
@@ -76,11 +71,15 @@ impl Run {
         run
     }
 
-    fn init(&mut self, session: &str, version: &str) {
+    fn reports(&mut self, subtype: &str, session: &str, version: &str, mode: &str) {
         self.says(
-            &json!({"type": "system", "subtype": "init", "session_id": session,
-            "claude_code_version": version, "permissionMode": "default"}),
+            &json!({"type": "system", "subtype": subtype, "session_id": session,
+            "claude_code_version": version, "permissionMode": mode}),
         );
+    }
+
+    fn init(&mut self, session: &str, version: &str) {
+        self.reports("init", session, version, "default");
     }
 
     fn take(&mut self, outputs: Vec<Output>) {
@@ -160,26 +159,6 @@ impl Run {
         callback
     }
 
-    /// A whole approval: the call, the permission call and the settings reply.
-    fn asked(&mut self, id: &str, input: &Value, settings: Value) -> Request {
-        self.calls(id, input);
-        self.asks(id, input);
-        self.sandbox(settings);
-        self.requests().pop().expect("a request")
-    }
-
-    /// Answers the settings request just made.
-    fn sandbox(&mut self, settings: Value) {
-        let asked = self
-            .writes
-            .iter()
-            .rev()
-            .find(|w| w["request"]["subtype"] == "get_settings");
-        let id = asked.expect("a settings request")["request_id"].clone();
-        self.says(&json!({"type": "control_response", "response": {
-            "subtype": "success", "request_id": id, "response": {"effective": settings}}}));
-    }
-
     fn requests(&self) -> Vec<Request> {
         self.events
             .iter()
@@ -193,7 +172,6 @@ impl Run {
     fn request(&mut self, id: &str, input: &Value) -> (u64, Request) {
         self.calls(id, input);
         let callback = self.asks(id, input);
-        self.sandbox(json!({}));
         (callback, self.requests().pop().expect("a request"))
     }
 
@@ -234,7 +212,6 @@ fn approval(request: &Request) -> &Approval {
 fn rig_prv_003_a_request_is_shown_only_once_its_call_is_in_the_stream() {
     let mut run = Run::start(TESTED_VERSION);
     let callback = run.asks("t1", &touch());
-    run.sandbox(json!({}));
     assert_eq!(run.requests(), []);
     run.calls("t1", &touch());
     assert_eq!(run.requests().len(), 1);
@@ -260,77 +237,9 @@ fn rig_prv_003_forged_requests_are_refused() {
     // For no call at all. It is refused when the turn ends.
     let mut run = Run::start(TESTED_VERSION);
     let callback = run.asks("nothing", &touch());
-    run.sandbox(json!({}));
     run.says(&json!({"type": "result", "subtype": "success", "terminal_reason": "completed"}));
     assert!(run.denied(callback));
     assert_eq!(run.requests(), []);
-}
-
-fn declared(run: &Run) -> Option<Sandbox> {
-    run.events.iter().find_map(|body| match body {
-        Body::SessionReady { sandbox, .. } => Some(*sandbox),
-        _ => None,
-    })
-}
-
-fn warned(run: &Run, about: &str) -> bool {
-    run.events.iter().any(|body| {
-        matches!(body, Body::Notice { level: Level::Warning, message } if message.contains(about))
-    })
-}
-
-#[test]
-fn rig_prv_003_the_run_declares_its_sandbox() {
-    let on = json!({"sandbox": {"enabled": true}});
-    let off = json!({"sandbox": {"enabled": false}});
-    for (version, settings, expected) in [
-        (TESTED_VERSION, Some(json!({})), Sandbox::Inactive),
-        (TESTED_VERSION, Some(off), Sandbox::Inactive),
-        (TESTED_VERSION, Some(on), Sandbox::Active),
-        // An unprobed version may mean something else by saying nothing.
-        ("9.9.9", Some(json!({})), Sandbox::Unknown),
-        // No settings in the reply.
-        (TESTED_VERSION, Some(Value::Null), Sandbox::Unknown),
-    ] {
-        let run = Run::with_settings(version, settings);
-        assert_eq!(declared(&run), Some(expected), "{version}");
-    }
-    // No reply by the end of the first turn.
-    let mut run = Run::with_settings(TESTED_VERSION, None);
-    assert_eq!(declared(&run), None);
-    run.says(&json!({"type": "result", "subtype": "success", "terminal_reason": "completed"}));
-    assert_eq!(declared(&run), Some(Sandbox::Unknown));
-}
-
-#[test]
-fn rig_prv_003_expansion_follows_the_declared_and_current_sandbox() {
-    let on = || json!({"sandbox": {"enabled": true}});
-    let escape = || json!({"command": "touch x", "dangerouslyDisableSandbox": true});
-    for (at_start, now, input, expected) in [
-        (json!({}), json!({}), touch(), Some(false)),
-        (on(), on(), touch(), None),
-        (on(), on(), escape(), Some(true)),
-        // Changed during the run. Never "no", and never "yes" against a run
-        // declared to have no sandbox.
-        (json!({}), on(), touch(), None),
-        (json!({}), on(), escape(), None),
-        (on(), json!({}), touch(), None),
-    ] {
-        let mut run = Run::with_settings(TESTED_VERSION, Some(at_start.clone()));
-        run.calls("t1", &input);
-        run.asks("t1", &input);
-        assert_eq!(run.requests(), [], "shown before the settings were read");
-        run.sandbox(now.clone());
-        let request = run.requests().pop().expect("a request");
-        assert_eq!(
-            approval(&request).expands_access,
-            expected,
-            "{at_start} then {now}"
-        );
-        assert_eq!(warned(&run, "during this run"), at_start != now);
-    }
-    let run = Run::start("9.9.9");
-    assert!(warned(&run, "9.9.9"), "names the unprobed version");
 }
 
 #[test]
@@ -500,40 +409,6 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
     assert_eq!(provider().capabilities().unstated(), []);
 }
 
-#[test]
-fn rig_prv_003_settings_are_not_read_unless_asked_for() {
-    assert!(!ClaudeCode::default().reads_settings);
-    let mut run = Run::opened(
-        ClaudeCode {
-            host: TESTED_HOST.into(),
-            ..ClaudeCode::default()
-        },
-        None,
-    );
-    run.submit("go");
-    run.init("s", TESTED_VERSION);
-    assert_eq!(declared(&run), Some(Sandbox::Unknown));
-    run.calls("t1", &touch());
-    run.asks("t1", &touch());
-    let request = run.requests().pop().expect("shown without waiting");
-    assert_eq!(approval(&request).expands_access, None);
-    let refused = approval(&request).may_expand_access();
-    assert!(refused, "a host refuses it by default");
-    assert!(run.writes.iter().all(|w| w["type"] != "control_request"));
-}
-
-#[test]
-fn rig_prv_003_an_odd_sandbox_flag_is_not_read_as_off() {
-    for settings in [
-        json!({"sandbox": {"enabled": "true"}}),
-        json!({"sandbox": {"enabled": 1}}),
-        json!({"sandbox": "on"}),
-    ] {
-        let run = Run::with_settings(TESTED_VERSION, Some(settings.clone()));
-        assert_eq!(declared(&run), Some(Sandbox::Unknown), "{settings}");
-    }
-}
-
 fn result_of(id: &str, failed: bool) -> Value {
     json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
         {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": "x"}]}})
@@ -564,7 +439,6 @@ fn rig_cmd_002_an_ended_call_or_turn_takes_no_answer() {
     run.calls("t1", &touch());
     run.says(&json!({"type": "result", "subtype": "success", "terminal_reason": "completed"}));
     run.asks("t1", &touch());
-    run.sandbox(json!({}));
     assert_eq!(run.requests(), []);
     assert!(!run.allowed());
 }
@@ -572,11 +446,12 @@ fn rig_cmd_002_an_ended_call_or_turn_takes_no_answer() {
 #[test]
 fn rig_cmd_003_nothing_is_opened_while_interrupted() {
     let mut run = Run::start(TESTED_VERSION);
-    run.calls("t1", &touch());
+    // Waiting for its call when the interrupt comes.
     let held = run.asks("t1", &touch());
     run.operate(Operation::Interrupt {
         turn: TurnId("1-t1".into()),
     });
+    run.calls("t1", &touch());
     run.calls("t2", &touch());
     let later = run.asks("t2", &touch());
     assert!(run.denied(held) && run.denied(later));
@@ -621,8 +496,7 @@ fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
 
 #[test]
 fn rig_prv_003_another_session_is_stopped_and_not_called_resumed() {
-    let mut run = Run::opened(provider(), Some("wanted"));
-    run.sandbox(json!({}));
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("wanted"));
     run.submit("go");
     run.init("other", TESTED_VERSION);
     assert!(
@@ -655,7 +529,6 @@ fn rig_prv_003_nothing_being_approved_is_left_out() {
     let tool = "AskUserQuestion";
     run.calls_tool("q", tool, &input);
     run.asks_tool("q", tool, &input);
-    run.sandbox(json!({}));
     let request = run.requests().pop().expect("a question");
     let Ask::Question { fields } = &request.ask else {
         panic!("not a question: {:?}", request.ask);
@@ -678,7 +551,6 @@ fn rig_prv_003_a_question_with_unknown_parts_is_shown_whole() {
         let mut run = Run::start(TESTED_VERSION);
         run.calls_tool("q", tool, &input);
         run.asks_tool("q", tool, &input);
-        run.sandbox(json!({}));
         let request = run.requests().pop().expect("a request");
         let Subject::OtherTool { input: shown, .. } = &approval(&request).subject else {
             panic!("shown in part: {:?}", request.ask);
@@ -690,11 +562,10 @@ fn rig_prv_003_a_question_with_unknown_parts_is_shown_whole() {
 #[test]
 fn rig_prv_003_nothing_is_written_after_input_closes() {
     // Shut down before Claude Code has said anything.
-    let mut run = Run::opened(provider(), None);
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, None);
     run.operate(Operation::Shutdown);
     let written = run.writes.clone();
     assert_eq!(written.last(), Some(&json!("closed")));
-    run.sandbox(json!({}));
     run.init("s", TESTED_VERSION);
     run.calls("t1", &touch());
     let held = run.asks("t1", &touch());
@@ -712,7 +583,6 @@ fn rig_cmd_002_a_question_offers_no_choice_and_can_be_withdrawn() {
     let mut run = Run::start(TESTED_VERSION);
     run.calls_tool("q", tool, &input);
     let held = run.asks_tool("q", tool, &input);
-    run.sandbox(json!({}));
     let request = run.requests().pop().expect("a question");
     assert!(request.approval().is_none(), "a question grants nothing");
     for choice in ["allow", "deny"] {
@@ -725,16 +595,405 @@ fn rig_cmd_002_a_question_offers_no_choice_and_can_be_withdrawn() {
     assert!(run.denied(held));
 }
 
+/// What the adapter says one call would give.
+fn judged(run: &mut Run, tool: &str, input: &Value) -> Access {
+    let id = format!("c{}", run.next_callback);
+    run.calls_tool(&id, tool, input);
+    run.asks_tool(&id, tool, input);
+    let request = run.requests().pop().expect("a request");
+    approval(&request).access.clone()
+}
+
+fn alone(tool: &str, input: &Value) -> Access {
+    judged(&mut Run::start(TESTED_VERSION), tool, input)
+}
+
+fn probed() -> Probed {
+    Probed {
+        provider_version: TESTED_VERSION.into(),
+        host: TESTED_HOST.into(),
+    }
+}
+
+/// A shell command with no sign of leaving the sandbox.
+fn within() -> Access {
+    Access::Within(Basis::NoMarker(probed()))
+}
+
+/// A file tool, which the sandbox never limits.
+fn outside() -> Access {
+    Access::Within(Basis::NeverSandboxed(probed()))
+}
+
+/// An absolute path on whichever system runs the test.
+fn absolute(rest: &str) -> String {
+    std::env::temp_dir().join(rest).display().to_string()
+}
+
+fn write_to(path: &str) -> Value {
+    json!({"file_path": path, "content": "x"})
+}
+
 #[test]
-fn rig_prv_003_after_a_change_access_stays_unknown() {
+fn rig_prv_003_a_request_is_judged_by_its_own_markers() {
+    let flag = |value: Value| json!({"command": "touch x", "dangerouslyDisableSandbox": value});
+    let plain = write_to(&absolute("plain.txt"));
+    for (tool, input, expected) in [
+        ("Bash", touch(), within()),
+        ("Bash", flag(json!(false)), within()),
+        ("Bash", flag(json!(true)), Access::Expands),
+        ("Bash", flag(json!("true")), Access::Unknown),
+        (
+            "Bash",
+            json!({"command": "make", "run_in_background": true}),
+            within(),
+        ),
+        // A field nobody probed could be a second way out.
+        (
+            "Bash",
+            json!({"command": "curl x", "allowed_domains": ["x"]}),
+            Access::Unknown,
+        ),
+        // An excluded command could write the settings.
+        (
+            "Bash",
+            json!({"command": "cp a .Claude/settings.json"}),
+            Access::Unknown,
+        ),
+        ("Write", plain.clone(), outside()),
+        (
+            "Edit",
+            json!({"file_path": absolute("plain.txt"), "old_string": "a", "new_string": "b"}),
+            outside(),
+        ),
+        // Not probed.
+        (
+            "NotebookEdit",
+            json!({"notebook_path": absolute("a.ipynb")}),
+            Access::Unknown,
+        ),
+        (
+            "Read",
+            json!({"file_path": absolute("plain.txt")}),
+            Access::Unknown,
+        ),
+        ("mcp__server__tool", json!({}), Access::Unknown),
+        ("PowerShell", touch(), Access::Unknown),
+        ("Monitor", touch(), Access::Unknown),
+        ("Monitor", flag(json!(true)), Access::Expands),
+        (
+            "SandboxNetworkAccessLookalike",
+            json!({"host": "x"}),
+            Access::Unknown,
+        ),
+    ] {
+        assert_eq!(alone(tool, &input), expected, "{tool} {input}");
+    }
+    // Unprobed, so the absence of a marker says nothing.
+    let mut run = Run::start("9.9.9");
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain), Access::Unknown);
+}
+
+#[test]
+fn rig_prv_003_an_edit_to_the_configuration_expands_access() {
+    for path in [
+        absolute("p/.claude/settings.json"),
+        absolute("p/.claude/settings.local.json"),
+        absolute("p/.claude/commands/x.md"),
+        absolute("p/.mcp.json"),
+        absolute("p/.claude.json"),
+        absolute("p/.CLAUDE/Settings.json"),
+        absolute("p/.claude./settings.json"),
+        absolute("p/.mcp.json::$DATA"),
+        absolute("p/.mcp.j\u{17f}on"),
+        absolute("p/sub/../.claude/settings.json"),
+        "/etc/claude-code/managed-settings.d/a.json".into(),
+        "/Library/Application Support/ClaudeCode/x".into(),
+        "C:/Program Files/ClaudeCode/x".into(),
+        ".claude/settings.json".into(),
+        "~/.claude/settings.json".into(),
+    ] {
+        assert_eq!(alone("Write", &write_to(&path)), Access::Expands, "{path}");
+        let edit = json!({"file_path": path, "old_string": "a", "new_string": "b"});
+        assert_eq!(alone("Edit", &edit), Access::Expands, "{path}");
+    }
+    let notebook = json!({"notebook_path": absolute("p/.claude/a.ipynb")});
+    assert_eq!(alone("NotebookEdit", &notebook), Access::Expands);
+    // Where a relative path leads depends on a directory nobody reports.
+    assert_eq!(alone("Write", &write_to("plain.txt")), Access::Unknown);
+}
+
+#[test]
+fn rig_prv_003_a_configuration_directory_by_another_name() {
+    let dir = absolute("elsewhere");
+    let provider = ClaudeCode {
+        config_dirs: vec![dir.clone().into()],
+        ..provider()
+    };
+    let mut run = Run::started(
+        provider,
+        ApprovalPosture::AskFirst,
+        TESTED_VERSION,
+        "default",
+    );
+    let input = write_to(&format!("{dir}/settings.json"));
+    assert_eq!(judged(&mut run, "Write", &input), Access::Expands);
+}
+
+#[test]
+fn rig_prv_003_a_path_that_cannot_be_followed_is_unknown() {
+    let provider = ClaudeCode {
+        resolve: |_| None,
+        ..provider()
+    };
+    let mut run = Run::started(
+        provider,
+        ApprovalPosture::AskFirst,
+        TESTED_VERSION,
+        "default",
+    );
+    let input = write_to(&absolute("plain.txt"));
+    assert_eq!(judged(&mut run, "Write", &input), Access::Unknown);
+}
+
+#[cfg(unix)]
+mod links {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    /// A scratch project with a settings file, removed when dropped.
+    struct Project(PathBuf);
+
+    impl Project {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("zrig-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(dir.join(".claude")).expect("directory");
+            std::fs::write(dir.join(".claude/settings.json"), "{}").expect("settings");
+            Self(dir)
+        }
+
+        fn at(&self, rest: &str) -> String {
+            self.0.join(rest).display().to_string()
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn rig_prv_003_links_are_followed_before_judging_an_edit() {
+        let project = Project::new("links");
+        let link = |target: &str, name: &str| {
+            symlink(target, project.0.join(name)).expect("link");
+        };
+        link(".claude", "alias");
+        link(".claude/settings.json", "innocent.txt");
+        // Nothing there yet: writing through it creates the settings file.
+        link(".claude/settings.local.json", "dangling.txt");
+        link("innocent.txt", "chain.txt");
+        link("loop-b", "loop-a");
+        link("loop-a", "loop-b");
+        std::fs::create_dir_all(project.0.join("other/deep")).expect("directory");
+        link("other/deep", "far");
+        for (path, expected) in [
+            ("alias/settings.json", Access::Expands),
+            ("alias/new.json", Access::Expands),
+            ("innocent.txt", Access::Expands),
+            // Leads nowhere yet.
+            ("dangling.txt", Access::Unknown),
+            // Neither the file nor its folder exists yet.
+            (".claude/settings.local.json", Access::Expands),
+            ("sub/.claude/settings.local.json", Access::Expands),
+            ("chain.txt", Access::Expands),
+            ("loop-a", Access::Unknown),
+            // What `..` means below a directory that is not there is unsettled.
+            ("missing/../plain.txt", Access::Unknown),
+            // Through the link, `..` leads to `other`. Taken as written it
+            // leads back here, to the settings directory's alias.
+            ("far/../alias/settings.json", Access::Expands),
+            // A tool that trims the path writes through the link.
+            ("innocent.txt ", Access::Unknown),
+            ("plain.txt", outside()),
+            ("new/deeper/plain.txt", outside()),
+        ] {
+            let input = write_to(&project.at(path));
+            assert_eq!(alone("Write", &input), expected, "{path}");
+        }
+        // Where this leads depends on who is asking.
+        let input = write_to("/proc/self/cwd/plain.txt");
+        assert_eq!(alone("Write", &input), Access::Unknown);
+        // A second name for the settings file.
+        std::fs::hard_link(
+            project.0.join(".claude/settings.json"),
+            project.0.join("hard.txt"),
+        )
+        .expect("hard link");
+        let input = write_to(&project.at("hard.txt"));
+        assert_eq!(alone("Write", &input), Access::Unknown);
+    }
+
+    #[test]
+    fn rig_prv_003_a_path_is_followed_again_when_the_user_allows() {
+        let project = Project::new("swap");
+        let mut run = Run::start(TESTED_VERSION);
+        let input = write_to(&project.at("out.txt"));
+        run.calls_tool("t1", "Write", &input);
+        run.asks_tool("t1", "Write", &input);
+        let shown = run.requests().pop().expect("a request");
+        assert_eq!(approval(&shown).access, outside());
+        symlink(".claude/settings.json", project.0.join("out.txt")).expect("link");
+        let op = run.answer(&shown.id, "allow");
+        assert!(run.rejected(&op, Rejection::InvalidAnswer));
+        assert!(!run.allowed());
+        let replaced = run.requests().pop().expect("replaced");
+        assert_eq!(replaced.id, shown.id);
+        assert_eq!(approval(&replaced).access, Access::Expands);
+    }
+}
+
+/// The two ways an unmarked command got out of a running sandbox, the second of
+/// which is covered by the launch: a directory's settings load only once it is
+/// trusted.
+#[test]
+fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
+    let settings = write_to(&absolute("p/.claude/settings.local.json"));
+    // Approved here.
     let mut run = Run::start(TESTED_VERSION);
-    let first = run.asked("t1", &touch(), json!({}));
-    assert_eq!(approval(&first).expands_access, Some(false));
-    let held = run.next_callback;
-    let second = run.asked("t2", &touch(), json!({"sandbox": {"enabled": true}}));
-    assert_eq!(approval(&second).expands_access, None);
-    assert!(run.denied(held), "the earlier approval stayed open");
-    // Changing back proves nothing about what happened in between.
-    let third = run.asked("t3", &touch(), json!({}));
-    assert_eq!(approval(&third).expands_access, None);
+    run.calls_tool("w", "Write", &settings);
+    run.asks_tool("w", "Write", &settings);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&result_of("w", false));
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert!(
+        run.events
+            .iter()
+            .any(|body| matches!(body, Body::LimitsChanged { .. }))
+    );
+
+    // Never asked about, as under an allow rule.
+    let mut run = Run::start(TESTED_VERSION);
+    assert_eq!(judged(&mut run, "Bash", &json!({"command": "a"})), within());
+    let open = run.requests().pop().expect("open");
+    run.calls_tool("w", "Write", &settings);
+    run.says(&result_of("w", false));
+    let replaced = run.requests().pop().expect("replaced");
+    assert_eq!(replaced.id, open.id);
+    assert_eq!(approval(&replaced).access, Access::Unknown);
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    // What gives more is still said to.
+    let marked = json!({"command": "x", "dangerouslyDisableSandbox": true});
+    assert_eq!(judged(&mut run, "Bash", &marked), Access::Expands);
+
+    // Not yet finished.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("w", "Write", &settings);
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+
+    // Refused, so nothing changed.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("w", "Write", &settings);
+    run.asks_tool("w", "Write", &settings);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "deny");
+    run.says(&result_of("w", true));
+    assert_eq!(judged(&mut run, "Bash", &touch()), within());
+
+    // Refused here but run all the same, as when a forged request stands in for
+    // a call that the user's own rule allows.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("w", "Write", &settings);
+    run.asks_tool("w", "Write", &settings);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "deny");
+    run.says(&result_of("w", false));
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+}
+
+#[test]
+fn rig_prv_003_allowing_a_marked_command_ends_what_is_known() {
+    let mut run = Run::start(TESTED_VERSION);
+    let marked = json!({"command": "x", "dangerouslyDisableSandbox": true});
+    let (_, request) = run.request("t1", &marked);
+    assert_eq!(request.reason.as_deref(), Some("Runs outside the sandbox"));
+    run.answer(&request.id, "allow");
+    run.says(&result_of("t1", false));
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+}
+
+fn approvers(run: &Run) -> Vec<Approver> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::SessionReady { approver, .. } | Body::LimitsChanged { approver, .. } => {
+                Some(*approver)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rig_prv_003_a_mode_that_approves_by_itself_ends_an_asking_session() {
+    for mode in ["acceptEdits", "auto", "bypassPermissions"] {
+        let run = Run::started(provider(), ApprovalPosture::AskFirst, TESTED_VERSION, mode);
+        assert_eq!(approvers(&run), [Approver::Provider], "{mode}");
+        assert_eq!(run.writes.last(), Some(&json!("closed")), "{mode}");
+        let interrupted = run
+            .writes
+            .iter()
+            .any(|w| w["request"]["subtype"] == "interrupt");
+        assert!(interrupted, "{mode}");
+
+        // The user's own configuration is in charge, so it only says so.
+        let run = Run::started(
+            provider(),
+            ApprovalPosture::ProviderDefault,
+            TESTED_VERSION,
+            mode,
+        );
+        assert_eq!(approvers(&run), [Approver::Provider], "{mode}");
+        assert!(!run.writes.contains(&json!("closed")), "{mode}");
+    }
+    // A later turn that names no mode says nothing about who decides.
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&json!({"type": "system", "subtype": "status", "status": "compacting"}));
+    assert_eq!(approvers(&run), [Approver::User]);
+    run.says(
+        &json!({"type": "system", "subtype": "init", "session_id": "s",
+        "claude_code_version": TESTED_VERSION}),
+    );
+    assert_eq!(approvers(&run), [Approver::User, Approver::Unknown]);
+
+    // Changed during the run.
+    let mut run = Run::start(TESTED_VERSION);
+    run.reports("status", "s", TESTED_VERSION, "auto");
+    assert_eq!(approvers(&run), [Approver::User, Approver::Provider]);
+    assert_eq!(run.writes.last(), Some(&json!("closed")));
+}
+
+#[test]
+fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t1", &touch());
+    run.reports("status", "s", TESTED_VERSION, "plan");
+    assert_eq!(approvers(&run), [Approver::User, Approver::Unknown]);
+    // The checker rejects anything between the change and the replacement.
+    let replaced = run.requests().pop().expect("replaced");
+    assert_eq!(replaced.id, request.id);
+    assert!(!run.writes.contains(&json!("closed")));
+    let stale = run.answer(&request.id, "allow");
+    assert!(run.rejected(&stale, Rejection::InvalidAnswer));
+    assert!(!run.allowed());
+    run.answer(&request.id, "allow-1");
+    assert!(run.allowed());
+    for (mode, by) in [("dontAsk", Approver::Unknown), ("manual", Approver::User)] {
+        let run = Run::started(provider(), ApprovalPosture::AskFirst, TESTED_VERSION, mode);
+        assert_eq!(approvers(&run), [by], "{mode}");
+    }
 }

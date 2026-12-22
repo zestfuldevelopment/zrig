@@ -1,8 +1,6 @@
 {"open":{"resumed":false,"run":1}}
-{"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-1","type":"control_request"}}
 {"op":"op-1","operation":{"submit":{"text":"Reply OK"}}}
 {"host":{"message":{"content":[{"text":"Reply OK","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
-{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
 {"reply":{"body":{"error":{"code":-32601,"message":"method not found"},"id":"server-discover-probe-1","jsonrpc":"2.0"},"id":1}}
 {"callback":{"body":{"id":0,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"protocolVersion":"2025-11-25"}},"id":2}}

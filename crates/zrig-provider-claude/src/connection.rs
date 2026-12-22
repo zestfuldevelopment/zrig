@@ -1,11 +1,13 @@
+use crate::access::{Judge, Reach};
 use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use zrig_provider::{
-    Answer, Approval, ApprovalPosture, Ask as RequestKind, Body, CallbackReply, CapabilityRecord,
-    Choice, ChoiceId, Connection, Event, Exit, Field, Frame, Input, ItemEnd, ItemId, ItemKind,
-    Level, LineFramer, OpId, OpenSession, Operation, Output, ProviderSessionId, Rejection, Request,
-    RequestClose, RequestId, RunId, Sandbox, Scope, Subject, TurnEnd, TurnId,
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
+    CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
+    Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession, Operation, Output,
+    Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope,
+    Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. A tool result can hold a whole file.
@@ -19,7 +21,6 @@ const DENY: &str = "deny";
 const IGNORED: &[&str] = &[
     "command_lifecycle",
     "rate_limit_event",
-    "system/status",
     "system/task_notification",
     "system/task_progress",
     "system/task_started",
@@ -27,35 +28,41 @@ const IGNORED: &[&str] = &[
     "system/thinking_tokens",
 ];
 
-/// What a settings reply said about Claude Code's Bash sandbox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Setting {
-    On,
-    /// No layer turns it on, and it is off unless one does.
-    NotOn,
-    Unreadable,
-}
-
 /// A permission call not yet shown. It waits for the tool call it names to
-/// appear in the stream, and for a fresh reading of the sandbox setting.
+/// appear in the stream.
 struct Waiting {
     callback: u64,
     rpc_id: Value,
     ask: Ask,
-    /// The settings request made for this call, if settings are read.
-    query: Option<String>,
-    setting: Option<Setting>,
 }
 
 /// A request that has been shown and not answered or withdrawn.
 struct Pending {
     id: RequestId,
+    /// As it was shown, to replace it with.
+    request: Request,
+    /// How many times it has been replaced.
+    replaced: u32,
     callback: u64,
     rpc_id: Value,
     tool_use_id: String,
     input: Value,
     /// The text and `multiSelect` of each question, when the tool asks some.
     questions: Vec<(String, bool)>,
+}
+
+impl Pending {
+    /// Shows the request again. Its answers get new IDs, so that one made to
+    /// what was shown before cannot apply.
+    fn replace(&mut self, sink: &mut Sink, access: Option<Access>) {
+        let RequestKind::Approval(approval) = &mut self.request.ask else {
+            return;
+        };
+        self.replaced += 1;
+        approval.choices = choices(self.replaced);
+        approval.access = access.unwrap_or_else(|| approval.access.clone());
+        sink.emit(Body::RequestOpened(self.request.clone()));
+    }
 }
 
 #[derive(Default)]
@@ -71,8 +78,7 @@ pub(crate) struct ClaudeConnection {
     open: OpenSession,
     capabilities: CapabilityRecord,
     host: String,
-    /// Whether to ask for the settings, which the vendor does not document.
-    reads_settings: bool,
+    judge: Judge,
     /// The interrupt sent to stop a session that was not the one asked for.
     abandoned: Option<String>,
     framer: LineFramer,
@@ -91,16 +97,11 @@ pub(crate) struct ClaudeConnection {
     pending: Vec<Pending>,
     /// Tool calls of this turn that have had a permission call.
     asked: BTreeSet<String>,
-    /// The settings request made at start, and what it said.
-    first_query: Option<String>,
-    opening: Option<Setting>,
-    /// The session ID and version, until `SessionReady` can be sent.
-    unannounced: Option<(String, Option<String>)>,
-    /// What `SessionReady` said, and the last reading since.
-    declared: Sandbox,
-    current: Sandbox,
-    /// The setting differed from the declared one at some point.
-    changed: bool,
+    /// Who decides, once the session is ready.
+    approver: Option<Approver>,
+    /// The sandbox policy may no longer be what it was when the run started, so
+    /// no later request is known to stay within it.
+    widened: bool,
     /// Tool calls refused by a decision made here.
     denied: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
@@ -183,14 +184,8 @@ impl Connection for ClaudeConnection {
         &self.capabilities
     }
 
-    // Claude Code says nothing until it gets input, but answers control
-    // requests. This asks about the sandbox before `SessionReady` is due.
-    fn start(&mut self, out: &mut Vec<Output>) {
-        let mut sink = Sink { run: self.run, out };
-        if self.reads_settings && !self.closing {
-            self.first_query = Some(self.query_settings(&mut sink));
-        }
-    }
+    // Claude Code says nothing until it gets input.
+    fn start(&mut self, _: &mut Vec<Output>) {}
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
@@ -259,7 +254,7 @@ impl ClaudeConnection {
         open: OpenSession,
         capabilities: CapabilityRecord,
         host: String,
-        reads_settings: bool,
+        judge: Judge,
     ) -> Self {
         Self {
             run,
@@ -268,7 +263,7 @@ impl ClaudeConnection {
             open,
             capabilities,
             host,
-            reads_settings,
+            judge,
             abandoned: None,
             framer: LineFramer::new(LINE_LIMIT),
             session: None,
@@ -283,12 +278,8 @@ impl ClaudeConnection {
             waiting: Vec::new(),
             pending: Vec::new(),
             asked: BTreeSet::new(),
-            first_query: None,
-            opening: None,
-            unannounced: None,
-            declared: Sandbox::Unknown,
-            current: Sandbox::Unknown,
-            changed: false,
+            approver: None,
+            widened: false,
             denied: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
@@ -341,6 +332,9 @@ impl ClaudeConnection {
         };
         match (kind, message["subtype"].as_str()) {
             ("system", Some("init")) => self.init(sink, message),
+            // Most status events are about something else.
+            ("system", Some("status")) if message["permissionMode"].is_null() => {}
+            ("system", Some("status")) => self.mode(sink, message),
             ("system", Some("api_retry")) => sink.emit(Body::Notice {
                 level: Level::Retrying,
                 message: "retrying after a provider error".into(),
@@ -373,29 +367,120 @@ impl ClaudeConnection {
             self.capabilities = self
                 .capabilities
                 .narrowed(version.unwrap_or("unknown"), &self.host);
-            self.unannounced = Some((session.to_owned(), version.map(str::to_owned)));
-            self.announce(sink, false);
+            self.ready(sink, session, version, approver(message));
         }
         if self.is_other_session(session) && !self.closing {
+            return self.abandon(sink, "Claude Code did not resume the session asked for");
+        }
+        self.mode(sink, message);
+    }
+
+    fn ready(&mut self, sink: &mut Sink, session: &str, version: Option<&str>, by: Approver) {
+        self.approver = Some(by);
+        sink.emit(Body::SessionReady {
+            session: Some(ProviderSessionId(session.to_owned())),
+            resumed: self.open.resume.is_some() && !self.is_other_session(session),
+            provider_version: version.map(str::to_owned),
+            // No documented request or event says whether it is on.
+            sandbox: Sandbox::Unknown,
+            approver: by,
+        });
+        if !self.capabilities.is_probed() {
             sink.emit(Body::Notice {
                 level: Level::Warning,
-                message: "Claude Code did not resume the session asked for".into(),
+                message: format!(
+                    "Claude Code {} on {} has not been probed; tested with {}",
+                    self.capabilities.provider_version,
+                    self.capabilities.host,
+                    self.capabilities.probed_on()
+                ),
             });
-            // Input sent before this was known may be running in it.
-            self.abandoned = Some(self.control(sink, "interrupt"));
-            self.interrupting = true;
-            return self.close(sink);
         }
-        let mode = message["permissionMode"].as_str();
-        if self.open.approvals == ApprovalPosture::AskFirst
-            && !matches!(mode, Some("default" | "manual"))
+    }
+
+    /// The permission mode an event names.
+    fn mode(&mut self, sink: &mut Sink, message: &Value) {
+        if self.approver.is_none() {
+            return;
+        }
+        let by = approver(message);
+        if self.approver.replace(by) != Some(by) {
+            self.limits_changed(sink);
+        }
+        if by == Approver::Provider
+            && self.open.approvals == ApprovalPosture::AskFirst
             && !self.closing
         {
-            sink.emit(Body::Notice {
-                level: Level::Warning,
-                message: "Claude Code did not report that it will ask first".into(),
-            });
-            self.close(sink);
+            self.abandon(sink, "Claude Code may approve actions without asking");
+        }
+    }
+
+    /// Stops whatever is running and closes the session.
+    fn abandon(&mut self, sink: &mut Sink, why: &str) {
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: why.into(),
+        });
+        // Input already sent may be running.
+        self.abandoned = Some(self.control(sink, "interrupt"));
+        self.interrupting = true;
+        self.close(sink);
+    }
+
+    /// Says that earlier judgements may not hold, and replaces every open
+    /// approval before anything else.
+    fn limits_changed(&mut self, sink: &mut Sink) {
+        let Some(approver) = self.approver else {
+            return;
+        };
+        sink.emit(Body::LimitsChanged {
+            sandbox: Sandbox::Unknown,
+            approver,
+        });
+        for pending in &mut self.pending {
+            let stale = self.widened
+                && matches!(&pending.request.ask,
+                    RequestKind::Approval(a) if matches!(a.access, Access::Within(_)));
+            pending.replace(sink, stale.then_some(Access::Unknown));
+        }
+    }
+
+    /// The policy may have changed: nothing is known to stay within it now.
+    fn widen(&mut self, sink: &mut Sink) {
+        if !std::mem::replace(&mut self.widened, true) {
+            self.limits_changed(sink);
+        }
+    }
+
+    /// Whether a call that is running or has run could have changed the policy.
+    fn could_have_widened(&self, item: &ItemId) -> bool {
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        call.is_some_and(|(tool, input)| self.judge.reach(tool, input).may_change_the_policy())
+    }
+
+    /// What allowing `tool` gives, taking the rest of the run into account.
+    fn access(&self, tool: &str, input: &Value, item: &ItemId) -> Access {
+        let elsewhere = || {
+            let mut others = self
+                .items
+                .keys()
+                .filter(|other| *other != item && !self.denied.contains(&other.0));
+            others.any(|other| self.could_have_widened(other))
+        };
+        let basis: fn(Probed) -> Basis = match self.judge.reach(tool, input) {
+            Reach::More => return Access::Expands,
+            Reach::Unmarked => Basis::NoMarker,
+            Reach::Outside => Basis::NeverSandboxed,
+            Reach::Unclear | Reach::Unjudged => return Access::Unknown,
+        };
+        // Only on a version and host where this was probed.
+        if self.capabilities.is_probed() && !self.widened && !elsewhere() {
+            Access::Within(basis(Probed {
+                provider_version: self.capabilities.provider_version.clone(),
+                host: self.capabilities.host.clone(),
+            }))
+        } else {
+            Access::Unknown
         }
     }
 
@@ -597,7 +682,12 @@ impl ClaudeConnection {
         let failed = block["is_error"] == json!(true);
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
-        let end = if self.denied.remove(tool_use) && failed {
+        let declined = self.denied.remove(tool_use) && failed;
+        // Asked or not, and even if it failed part way.
+        if !declined && self.could_have_widened(&item) {
+            self.widen(sink);
+        }
+        let end = if declined {
             ItemEnd::Declined
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
@@ -612,7 +702,6 @@ impl ClaudeConnection {
 
     fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
         let turn = self.ensure_turn(sink);
-        self.announce(sink, true);
         for waiting in std::mem::take(&mut self.waiting) {
             sink.reply(
                 waiting.callback,
@@ -630,6 +719,11 @@ impl ClaudeConnection {
                 request: pending.id,
                 close: RequestClose::WithoutAnswer,
             });
+        }
+        // A call with no result may still have run.
+        let open: Vec<ItemId> = self.items.keys().cloned().collect();
+        if open.iter().any(|item| self.could_have_widened(item)) {
+            self.widen(sink);
         }
         for item in std::mem::take(&mut self.items).into_keys() {
             sink.item_ended(item, ItemEnd::Unresolved, None);
@@ -681,9 +775,6 @@ impl ClaudeConnection {
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
         let id = response["request_id"].as_str();
-        if let Some(id) = id.filter(|id| self.is_settings_query(id)) {
-            return self.settings(sink, id, response);
-        }
         if id.is_some() && id == self.abandoned.as_deref() {
             return;
         }
@@ -766,6 +857,10 @@ impl ClaudeConnection {
             );
             return sink.unrecognized("sandbox network prompt refused");
         }
+        if self.approver.is_none() {
+            sink.reply(callback, mcp::deny(&rpc_id, "The session is not ready."));
+            return sink.unrecognized("permission request before the session began");
+        }
         // One call is asked about once. A second may be forged.
         if !self.asked.insert(ask.tool_use_id.clone()) {
             sink.reply(
@@ -774,19 +869,15 @@ impl ClaudeConnection {
             );
             return sink.unrecognized("second permission request for one call");
         }
-        let query = self.reads_settings.then(|| self.query_settings(sink));
-        let setting = query.is_none().then_some(Setting::Unreadable);
         self.waiting.push(Waiting {
             callback,
             rpc_id,
             ask,
-            query,
-            setting,
         });
         self.show_waiting(sink);
     }
 
-    /// Shows every waiting call that the stream and the settings now allow.
+    /// Shows every waiting call that the stream now allows.
     fn show_waiting(&mut self, sink: &mut Sink) {
         let mut at = 0;
         while at < self.waiting.len() {
@@ -795,12 +886,12 @@ impl ClaudeConnection {
             let call = self.items.get(&item).and_then(|item| item.call.as_ref());
             let matches =
                 call.map(|(tool, input)| *tool == waiting.ask.tool && *input == waiting.ask.input);
-            match (matches, waiting.setting) {
-                (Some(true), Some(setting)) => {
+            match matches {
+                Some(true) => {
                     let waiting = self.waiting.remove(at);
-                    self.open_request(sink, waiting, setting);
+                    self.open_request(sink, waiting);
                 }
-                (Some(false), _) => {
+                Some(false) => {
                     let waiting = self.waiting.remove(at);
                     sink.reply(
                         waiting.callback,
@@ -808,20 +899,16 @@ impl ClaudeConnection {
                     );
                     sink.unrecognized("permission request that differs from its call");
                 }
-                _ => at += 1,
+                None => at += 1,
             }
         }
     }
 
-    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting, setting: Setting) {
-        self.announce(sink, true);
-        let sandbox = self.sandbox(setting);
-        self.note_change(sink, sandbox);
+    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
         let Waiting {
             callback,
             rpc_id,
             ask,
-            ..
         } = waiting;
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
         let questions = (ask.tool == "AskUserQuestion")
@@ -836,7 +923,18 @@ impl ClaudeConnection {
                     ItemKind::Command { command, cwd } => {
                         let limit = ask.input["timeout"].as_u64();
                         let limit = limit.map(|ms| format!("Time limit: {ms} ms"));
-                        let said = text("description").into_iter().chain(limit);
+                        // Neither shows in the command itself.
+                        let flag = |key: &str, says: &str| {
+                            (ask.input[key] == json!(true)).then(|| says.to_owned())
+                        };
+                        let said = text("description")
+                            .into_iter()
+                            .chain(limit)
+                            .chain(flag("run_in_background", "Runs in the background"))
+                            .chain(flag(
+                                "dangerouslyDisableSandbox",
+                                "Runs outside the sandbox",
+                            ));
                         let said: Vec<String> = said.collect();
                         reason = (!said.is_empty()).then(|| said.join("\n"));
                         Subject::Command { command, cwd }
@@ -846,22 +944,11 @@ impl ClaudeConnection {
                         input: ask.input.to_string(),
                     },
                 };
-                let leaves = ask.input["dangerouslyDisableSandbox"] == json!(true);
-                // `Some(false)` only while the run is still what it was declared
-                // to be.
-                let expands_access = match (self.declared, sandbox) {
-                    _ if self.changed => None,
-                    (Sandbox::Inactive, Sandbox::Inactive) => Some(false),
-                    (Sandbox::Active | Sandbox::Unknown, Sandbox::Active) if leaves => Some(true),
-                    _ => None,
-                };
+                let item = ItemId(ask.tool_use_id.clone());
                 let approval = Approval {
                     subject,
-                    expands_access,
-                    choices: vec![
-                        choice(ALLOW, "Allow once", true),
-                        choice(DENY, "Deny", false),
-                    ],
+                    access: self.access(&ask.tool, &ask.input, &item),
+                    choices: choices(0),
                 };
                 (RequestKind::Approval(approval), Vec::new())
             }
@@ -869,15 +956,18 @@ impl ClaudeConnection {
         self.next_request += 1;
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         let item = ItemId(ask.tool_use_id.clone());
-        sink.emit(Body::RequestOpened(Request {
+        let request = Request {
             id: id.clone(),
             turn: self.turn.clone(),
             item: Some(item),
             reason,
             ask: request,
-        }));
+        };
+        sink.emit(Body::RequestOpened(request.clone()));
         self.pending.push(Pending {
             id,
+            request,
+            replaced: 0,
             callback,
             rpc_id,
             tool_use_id: ask.tool_use_id,
@@ -897,20 +987,36 @@ impl ClaudeConnection {
             );
         };
         let pending = &self.pending[at];
-        let body = match answer {
-            Answer::Choice(choice) if choice.0 == DENY && pending.questions.is_empty() => {
+        // Whether the answer is one of the choices as last shown, and allows.
+        let chosen = match (answer, &pending.request.ask) {
+            (Answer::Choice(choice), RequestKind::Approval(approval)) => {
+                let offered = approval.choices.iter().find(|c| c.id == *choice);
+                offered.map(|c| c.allows)
+            }
+            _ => None,
+        };
+        let allows = chosen == Some(true);
+        if let Some(now) = allows.then(|| self.judged_again(at)).flatten() {
+            self.pending[at].replace(sink, Some(now));
+            return sink.reject(
+                op,
+                Rejection::InvalidAnswer,
+                "what the request would do has changed; it was replaced",
+            );
+        }
+        let pending = &self.pending[at];
+        let body = match (answer, chosen) {
+            (_, Some(false)) => {
                 self.denied.insert(pending.tool_use_id.clone());
                 Some(mcp::deny(&pending.rpc_id, "The user denied this request."))
             }
-            Answer::Choice(choice) if choice.0 == ALLOW && pending.questions.is_empty() => {
-                Some(mcp::allow(&pending.rpc_id, &pending.input))
-            }
-            Answer::Choice(_) => None,
-            Answer::Fields(fields) => answered(&pending.questions, fields).map(|answers| {
+            (_, Some(true)) => Some(mcp::allow(&pending.rpc_id, &pending.input)),
+            (Answer::Fields(fields), None) => answered(&pending.questions, fields).map(|answers| {
                 let mut input = pending.input.clone();
                 input["answers"] = answers;
                 mcp::allow(&pending.rpc_id, &input)
             }),
+            (Answer::Choice(_), None) => None,
         };
         let Some(body) = body else {
             return sink.reject(
@@ -926,6 +1032,30 @@ impl ClaudeConnection {
             close: RequestClose::AfterAnswer,
         });
         sink.emit(Body::OpSent { op });
+        // It can take effect while other requests are being decided.
+        let expands = matches!(&pending.request.ask,
+            RequestKind::Approval(approval) if approval.access == Access::Expands);
+        if allows && expands {
+            self.widen(sink);
+        }
+    }
+
+    /// A path can lead somewhere else by the time the user answers. `Some` is
+    /// the new judgement of an approval that no longer stays within.
+    fn judged_again(&self, at: usize) -> Option<Access> {
+        let pending = &self.pending[at];
+        let RequestKind::Approval(approval) = &pending.request.ask else {
+            return None;
+        };
+        if !matches!(approval.access, Access::Within(_)) {
+            return None;
+        }
+        let item = ItemId(pending.tool_use_id.clone());
+        let call = self.items.get(&item).and_then(|item| item.call.as_ref());
+        let now = call.map_or(Access::Unknown, |(tool, input)| {
+            self.access(tool, input, &item)
+        });
+        (!matches!(now, Access::Within(_))).then_some(now)
     }
 
     fn withdraw(&mut self, sink: &mut Sink, op: OpId, request: &RequestId) {
@@ -960,119 +1090,6 @@ impl ClaudeConnection {
         sink.write(&json!({"type": "control_request", "request_id": id,
             "request": {"subtype": subtype}}));
         id
-    }
-
-    // Undocumented. Settings reload while a session runs, so ask each time.
-    fn query_settings(&mut self, sink: &mut Sink) -> String {
-        self.control(sink, "get_settings")
-    }
-
-    fn is_settings_query(&self, id: &str) -> bool {
-        self.first_query.as_deref() == Some(id)
-            || self.waiting.iter().any(|w| w.query.as_deref() == Some(id))
-    }
-
-    /// "Not on" counts as no sandbox only where that was checked.
-    fn sandbox(&self, setting: Setting) -> Sandbox {
-        match setting {
-            Setting::On => Sandbox::Active,
-            Setting::NotOn if self.capabilities.is_probed() => Sandbox::Inactive,
-            Setting::NotOn | Setting::Unreadable => Sandbox::Unknown,
-        }
-    }
-
-    /// Sends `SessionReady` once the sandbox has been read, or now if it cannot
-    /// wait any longer.
-    fn announce(&mut self, sink: &mut Sink, now: bool) {
-        if self.reads_settings && self.opening.is_none() && !now {
-            return;
-        }
-        let Some((session, version)) = self.unannounced.take() else {
-            return;
-        };
-        self.declared = self
-            .opening
-            .map_or(Sandbox::Unknown, |setting| self.sandbox(setting));
-        self.current = self.declared;
-        let resumed = self.open.resume.is_some() && !self.is_other_session(&session);
-        sink.emit(Body::SessionReady {
-            session: Some(ProviderSessionId(session)),
-            resumed,
-            provider_version: version,
-            sandbox: self.declared,
-        });
-        if !self.capabilities.is_probed() {
-            sink.emit(Body::Notice {
-                level: Level::Warning,
-                message: format!(
-                    "Claude Code {} on {} has not been probed; tested with {}",
-                    self.capabilities.provider_version,
-                    self.capabilities.host,
-                    self.capabilities.probed_on()
-                ),
-            });
-        }
-    }
-
-    /// `SessionReady` holds for the whole run, but settings reload during one.
-    fn note_change(&mut self, sink: &mut Sink, sandbox: Sandbox) {
-        if std::mem::replace(&mut self.current, sandbox) == sandbox {
-            return;
-        }
-        // From here access stays unknown, even if the setting changes back, and
-        // approvals already shown are withdrawn.
-        self.changed = true;
-        let (open, questions) = std::mem::take(&mut self.pending)
-            .into_iter()
-            .partition::<Vec<_>, _>(|pending| pending.questions.is_empty());
-        self.pending = questions;
-        for pending in open {
-            self.denied.insert(pending.tool_use_id);
-            let message = "The sandbox setting changed. The request was withdrawn.";
-            sink.reply(pending.callback, mcp::deny(&pending.rpc_id, message));
-            sink.emit(Body::RequestClosed {
-                request: pending.id,
-                close: RequestClose::WithoutAnswer,
-            });
-        }
-        let message = match sandbox {
-            Sandbox::Active => "Claude Code's sandbox was turned on during this run",
-            Sandbox::Inactive => "Claude Code's sandbox was turned off during this run",
-            Sandbox::Unknown => "Claude Code's sandbox setting can no longer be read",
-        };
-        sink.emit(Body::Notice {
-            level: Level::Warning,
-            message: message.into(),
-        });
-    }
-
-    // The reply holds the user's settings. Read one flag and keep nothing else.
-    fn settings(&mut self, sink: &mut Sink, id: &str, response: &Value) {
-        let effective = &response["response"]["effective"];
-        let sandbox = &effective["sandbox"];
-        // Only an absent or false flag says it is off. Anything odd says nothing.
-        let setting = if response["subtype"] != json!("success")
-            || !effective.is_object()
-            || !(sandbox.is_null() || sandbox.is_object())
-        {
-            Setting::Unreadable
-        } else {
-            match &sandbox["enabled"] {
-                Value::Null | Value::Bool(false) => Setting::NotOn,
-                Value::Bool(true) => Setting::On,
-                _ => Setting::Unreadable,
-            }
-        };
-        if self.first_query.as_deref() == Some(id) {
-            self.first_query = None;
-            self.opening = Some(setting);
-            self.announce(sink, false);
-        }
-        let mut waiting = self.waiting.iter_mut();
-        if let Some(waiting) = waiting.find(|w| w.query.as_deref() == Some(id)) {
-            waiting.setting = Some(setting);
-        }
-        self.show_waiting(sink);
     }
 
     /// Refuses every call not yet shown.
@@ -1137,7 +1154,6 @@ impl ClaudeConnection {
             .into_iter()
             .map(|(op, _)| op)
             .chain(std::mem::take(&mut self.interrupts).into_values());
-        self.announce(sink, true);
         for op in unresolved {
             sink.emit(Body::OpUnresolved { op });
         }
@@ -1169,6 +1185,27 @@ impl ClaudeConnection {
     }
 }
 
+/// Who decides what Claude Code would ask about, by the mode an event names.
+fn approver(message: &Value) -> Approver {
+    match message["permissionMode"].as_str() {
+        Some("default" | "manual") => Approver::User,
+        Some("acceptEdits" | "auto" | "bypassPermissions") => Approver::Provider,
+        // `plan` and `dontAsk` approve nothing, and neither asks as usual.
+        _ => Approver::Unknown,
+    }
+}
+
+fn choices(replaced: u32) -> Vec<Choice> {
+    let id = |name: &str| match replaced {
+        0 => name.to_owned(),
+        n => format!("{name}-{n}"),
+    };
+    vec![
+        choice(&id(ALLOW), "Allow once", true),
+        choice(&id(DENY), "Deny", false),
+    ]
+}
+
 fn choice(id: &str, label: &str, allows: bool) -> Choice {
     Choice {
         id: ChoiceId(id.into()),
@@ -1182,11 +1219,20 @@ fn choice(id: &str, label: &str, allows: bool) -> Choice {
 /// A shell command is shown as one only when nothing else about it would be
 /// hidden.
 fn item_kind(tool: &str, input: &Value) -> ItemKind {
-    const SHOWN: [&str; 3] = ["command", "description", "timeout"];
+    const SHOWN: [&str; 5] = [
+        "command",
+        "description",
+        "timeout",
+        "run_in_background",
+        "dangerouslyDisableSandbox",
+    ];
     let plain = tool == "Bash"
         && only_keys(input, &SHOWN)
         && input.get("description").is_none_or(Value::is_string)
-        && input.get("timeout").is_none_or(Value::is_u64);
+        && input.get("timeout").is_none_or(Value::is_u64)
+        && ["run_in_background", "dangerouslyDisableSandbox"]
+            .iter()
+            .all(|key| input.get(key).is_none_or(Value::is_boolean));
     match input["command"].as_str().filter(|_| plain) {
         Some(command) => ItemKind::Command {
             command: command.to_owned(),

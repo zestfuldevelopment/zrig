@@ -1,8 +1,6 @@
 {"open":{"resumed":false,"run":1}}
-{"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-1","type":"control_request"}}
 {"op":"op-1","operation":{"submit":{"text":"Run exactly this with the Bash tool: touch eof.txt . Then reply with exactly DONE."}}}
 {"host":{"message":{"content":[{"text":"Run exactly this with the Bash tool: touch eof.txt . Then reply with exactly DONE.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
-{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
 {"reply":{"body":{"error":{"code":-32601,"message":"method not found"},"id":"server-discover-probe-1","jsonrpc":"2.0"},"id":1}}
 {"callback":{"body":{"id":0,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}},"clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"protocolVersion":"2025-11-25"}},"id":2}}
@@ -26,11 +24,9 @@
 {"provider":{"message":{"content":[{"id":"toolu_synthetic_03","input":{"command":"touch eof.txt","description":"Create empty file eof.txt"},"name":"Bash","type":"tool_use"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
 {"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"callback":{"body":{"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"_meta":{"claudecode/toolUseId":"toolu_synthetic_03","progressToken":2},"arguments":{"input":{"command":"touch eof.txt","description":"Create empty file eof.txt"},"tool_name":"Bash","tool_use_id":"toolu_synthetic_03"},"name":"approve"}},"id":5}}
-{"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-2","type":"control_request"}}
 {"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"type":"rate_limit_event"}}
-{"provider":{"response":{"request_id":"zrig-1-2","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"op":"op-2","operation":{"answer":{"answer":{"choice":"allow"},"request":"1-1"}}}
 {"reply":{"body":{"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"touch eof.txt\",\"description\":\"Create empty file eof.txt\"}}","type":"text"}]}},"id":5}}
 {"provider":{"message":{"content":[{"content":"(Bash completed with no output)","is_error":false,"tool_use_id":"toolu_synthetic_03","type":"tool_result"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}

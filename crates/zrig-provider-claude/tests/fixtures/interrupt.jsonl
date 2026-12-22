@@ -1,5 +1,4 @@
 {"open":{"resumed":false,"run":1}}
-{"host":{"request":{"subtype":"get_settings"},"request_id":"zrig-1-1","type":"control_request"}}
 {"op":"op-1","operation":{"submit":{"text":"Count from 1 to 400, one number per line. No other text."}}}
 {"host":{"message":{"content":[{"text":"Count from 1 to 400, one number per line. No other text.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"callback":{"body":{"id":"server-discover-probe-1","jsonrpc":"2.0","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":{"elicitation":{"form":{},"url":{}},"extensions":{"io.modelcontextprotocol/tasks":{}},"roots":{"listChanged":true}},"io.modelcontextprotocol/clientInfo":{"description":"Anthropic's agentic coding tool","name":"claude-code","title":"Claude Code","version":"2.1.356","websiteUrl":"https://claude.com/claude-code"},"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}},"id":1}}
@@ -8,7 +7,6 @@
 {"reply":{"body":{"id":0,"jsonrpc":"2.0","result":{"capabilities":{"tools":{}},"protocolVersion":"2025-11-25","serverInfo":{"name":"zrig","version":"0.0.0"}}},"id":2}}
 {"callback":{"body":{"jsonrpc":"2.0","method":"notifications/initialized"},"id":3}}
 {"reply":{"body":"","id":3}}
-{"provider":{"response":{"request_id":"zrig-1-1","response":{"effective":{}},"subtype":"success"},"type":"control_response"}}
 {"callback":{"body":{"id":1,"jsonrpc":"2.0","method":"tools/list","params":{"_meta":{"com.anthropic/tool-search":{}}}},"id":4}}
 {"reply":{"body":{"id":1,"jsonrpc":"2.0","result":{"tools":[{"description":"Asks the session host to approve a tool call.","inputSchema":{"type":"object"},"name":"approve"}]}},"id":4}}
 {"provider":{"claude_code_version":"2.1.356","permissionMode":"default","session_id":"00000000-0000-4000-8000-000000000001","subtype":"init","type":"system"}}
@@ -16,12 +14,11 @@
 {"provider":{"isReplay":true,"message":{"content":[{"text":"Count from 1 to 400, one number per line. No other text.","type":"text"}],"role":"user"},"parent_tool_use_id":null,"type":"user"}}
 {"provider":{"event":{"message":{"id":"msg_synthetic_02"},"type":"message_start"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"content_block":{"type":"text"},"index":0,"type":"content_block_start"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"event":{"delta":{"text":"1\n2\n3\n4","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
+{"provider":{"event":{"delta":{"text":"1","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"op":"op-2","operation":{"interrupt":{"turn":"1-t1"}}}
-{"host":{"request":{"subtype":"interrupt"},"request_id":"zrig-1-2","type":"control_request"}}
-{"provider":{"event":{"delta":{"text":"\n5\n6\n7\n8","type":"text_delta"},"index":0,"type":"content_block_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
-{"provider":{"response":{"request_id":"zrig-1-2","subtype":"success"},"type":"control_response"}}
-{"provider":{"aborted":true,"message":{"content":[{"text":"1\n2\n3\n4\n5\n6\n7\n8","type":"text"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
+{"host":{"request":{"subtype":"interrupt"},"request_id":"zrig-1-1","type":"control_request"}}
+{"provider":{"response":{"request_id":"zrig-1-1","subtype":"success"},"type":"control_response"}}
+{"provider":{"aborted":true,"message":{"content":[{"text":"1","type":"text"}],"id":"msg_synthetic_02","role":"assistant"},"parent_tool_use_id":null,"type":"assistant"}}
 {"provider":{"event":{"index":0,"type":"content_block_stop"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_delta"},"parent_tool_use_id":null,"type":"stream_event"}}
 {"provider":{"event":{"type":"message_stop"},"parent_tool_use_id":null,"type":"stream_event"}}

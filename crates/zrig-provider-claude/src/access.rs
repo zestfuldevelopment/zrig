@@ -1,0 +1,286 @@
+//! Whether allowing a tool call would give it more than the sandbox already
+//! does.
+//!
+//! Claude Code does not say whether its sandbox is on, so each request is
+//! judged by itself. A call gives no more access only when it is a kind that was
+//! probed: a shell command with no sign of leaving the sandbox, or an edit by a
+//! file tool, which the sandbox never limits. An edit to Claude Code's own
+//! configuration always gives more: it changes what later calls may do, and an
+//! approved one let an unmarked command out of a running sandbox.
+
+use serde_json::Value;
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+
+/// Follows every symbolic link in a path to a file that may not exist yet.
+/// `None` when that cannot be done with certainty: a relative path, a link that
+/// leads nowhere, or a file system other than the one Claude Code writes to.
+pub type Resolve = fn(&Path) -> Option<PathBuf>;
+
+/// Tools that change a file, and the input field naming it.
+const EDITS: &[(&str, &str)] = &[
+    ("Write", "file_path"),
+    ("Edit", "file_path"),
+    ("MultiEdit", "file_path"),
+    ("NotebookEdit", "notebook_path"),
+];
+
+/// What one request gives, judged without regard to earlier ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It leaves the sandbox or changes what the sandbox allows.
+    More,
+    /// Something that could change what the sandbox allows, or not.
+    Unclear,
+    /// A probed shell command with no sign of either.
+    Unmarked,
+    /// A probed call to a tool that never runs in the sandbox.
+    Outside,
+    /// Not a call this can judge.
+    Unjudged,
+}
+
+impl Reach {
+    /// Whether, once the call has run, earlier judgements may no longer hold.
+    pub(crate) fn may_change_the_policy(self) -> bool {
+        matches!(self, Self::More | Self::Unclear)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Judge {
+    pub resolve: Resolve,
+    /// Directories holding Claude Code's configuration under another name than
+    /// `.claude`.
+    pub config_dirs: Vec<PathBuf>,
+}
+
+impl Judge {
+    pub(crate) fn reach(&self, tool: &str, input: &Value) -> Reach {
+        match tool {
+            "Bash" => return command(input),
+            // Also run in the sandbox, so also able to leave it. Not probed.
+            "PowerShell" | "Monitor" => {
+                return match command(input) {
+                    Reach::Unmarked => Reach::Unjudged,
+                    reach => reach,
+                };
+            }
+            _ => {}
+        }
+        let Some((_, field)) = EDITS.iter().find(|(name, _)| *name == tool) else {
+            return Reach::Unjudged;
+        };
+        let Some(path) = input[*field].as_str() else {
+            return Reach::Unclear;
+        };
+        match self.is_configuration(Path::new(path)) {
+            Some(true) => Reach::More,
+            None => Reach::Unclear,
+            Some(false) if plain_edit(tool, input) => Reach::Outside,
+            Some(false) => Reach::Unjudged,
+        }
+    }
+
+    /// Whether writing to `path` changes Claude Code's configuration. Both the
+    /// path as written and where it leads are looked at.
+    fn is_configuration(&self, path: &Path) -> Option<bool> {
+        if names_configuration(path, &self.config_dirs) {
+            return Some(true);
+        }
+        // A tool that trims the path would write somewhere else.
+        if !matches!(path.to_str(), Some(text) if text == text.trim()) {
+            return None;
+        }
+        // Compared as resolved, so that both are spelled the system's way.
+        let dirs = self.config_dirs.iter();
+        let dirs: Vec<PathBuf> = dirs.filter_map(|dir| (self.resolve)(dir)).collect();
+        // A tool may apply `..` before following links, or after.
+        for path in [path, &collapsed(path)] {
+            if names_configuration(&(self.resolve)(path)?, &dirs) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+}
+
+/// `..` applied to the names as written, the way a path library does it.
+fn collapsed(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+fn names_configuration(path: &Path, config_dirs: &[PathBuf]) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(name) => Some(folded(&name.to_string_lossy())),
+            _ => None,
+        })
+        .collect();
+    let managed = names.windows(2).any(|pair| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            ("etc", "claude-code") | ("application support" | "program files", "claudecode")
+        )
+    });
+    let file = names.last().map(String::as_str);
+    let under = |dir: &PathBuf| {
+        let lower = |p: &Path| PathBuf::from(folded_path(p));
+        lower(path).starts_with(lower(dir))
+    };
+    managed
+        || names.iter().any(|name| name == ".claude")
+        || matches!(
+            file,
+            Some(".mcp.json" | ".claude.json" | "managed-settings.json")
+        )
+        || config_dirs.iter().any(under)
+}
+
+/// A name as a case-insensitive file system may read it. Folding everywhere
+/// errs toward calling a file configuration. Windows also drops trailing dots
+/// and spaces, and reads `name:stream` as `name`.
+fn folded(name: &str) -> String {
+    let name = name.split(':').next().unwrap_or_default();
+    // By way of upper case, which also folds letters such as the long s.
+    name.trim_end_matches(['.', ' '])
+        .to_uppercase()
+        .to_lowercase()
+}
+
+fn folded_path(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// A shell command. `dangerouslyDisableSandbox` is the one sign of leaving that
+/// reaches the permission tool.
+fn command(input: &Value) -> Reach {
+    let Some(fields) = input.as_object() else {
+        return Reach::Unjudged;
+    };
+    match fields.get("dangerouslyDisableSandbox") {
+        Some(Value::Bool(true)) => return Reach::More,
+        Some(Value::Bool(false)) | None => {}
+        Some(_) => return Reach::Unclear,
+    }
+    let Some(text) = fields.get("command").and_then(Value::as_str) else {
+        return Reach::Unjudged;
+    };
+    let known = fields.iter().all(|(key, value)| match key.as_str() {
+        "command" | "dangerouslyDisableSandbox" => true,
+        "description" => value.is_string(),
+        "timeout" => value.is_u64(),
+        "run_in_background" => value.is_boolean(),
+        _ => false,
+    });
+    // A sandboxed command cannot write these, but an excluded one can. This
+    // catches only a command that says so.
+    let text = text.to_lowercase();
+    if text.contains(".claude") || text.contains(".mcp.json") {
+        return Reach::Unclear;
+    }
+    if !known {
+        return Reach::Unjudged;
+    }
+    Reach::Unmarked
+}
+
+/// Only the edits that were probed, with only the fields they were seen with.
+fn plain_edit(tool: &str, input: &Value) -> bool {
+    let known: &[&str] = match tool {
+        "Write" => &["file_path", "content"],
+        "Edit" => &["file_path", "old_string", "new_string", "replace_all"],
+        _ => return false,
+    };
+    input
+        .as_object()
+        .is_some_and(|map| map.keys().all(|key| known.contains(&key.as_str())))
+}
+
+/// The default [`Resolve`]. It reads the file system and nothing else.
+pub fn resolve_path(path: &Path) -> Option<PathBuf> {
+    // A relative path depends on a directory Claude Code does not report.
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut done = PathBuf::new();
+    let mut todo: VecDeque<OsString> = VecDeque::new();
+    let push = |todo: &mut VecDeque<OsString>, path: &Path| {
+        for part in path.components().rev() {
+            todo.push_front(part.as_os_str().to_owned());
+        }
+    };
+    push(&mut todo, path);
+    let mut links = 0;
+    while let Some(part) = todo.pop_front() {
+        match Path::new(&part).components().next()? {
+            Component::Prefix(_) | Component::RootDir => done.push(&part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Above a missing directory there is nothing to follow.
+                done.symlink_metadata().ok()?;
+                done.pop();
+            }
+            Component::Normal(name) => {
+                let next = done.join(name);
+                // These lead somewhere else for each process that follows them.
+                if cfg!(unix) && (next.starts_with("/proc") || next.starts_with("/dev")) {
+                    return None;
+                }
+                match next.symlink_metadata() {
+                    Ok(found) if found.file_type().is_symlink() => {
+                        links += 1;
+                        if links > 40 {
+                            return None;
+                        }
+                        // One that leads nowhere yet may lead anywhere later.
+                        std::fs::metadata(&next).ok()?;
+                        let target = next.read_link().ok()?;
+                        if target.is_absolute() {
+                            done = PathBuf::new();
+                        }
+                        push(&mut todo, &target);
+                    }
+                    Ok(found) if is_hard_linked(&found) => return None,
+                    Ok(_) => done = next,
+                    Err(error) if error.kind() == ErrorKind::NotFound => done = next,
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    // The system's own spelling of what exists, such as for a short name.
+    let existing = done.ancestors().find(|part| part.exists())?;
+    let rest = done.strip_prefix(existing).ok()?.to_path_buf();
+    let real = std::fs::canonicalize(existing).ok()?;
+    Some(if rest.as_os_str().is_empty() {
+        real
+    } else {
+        real.join(rest)
+    })
+}
+
+/// A file with a second name may be a settings file under an innocent one.
+#[cfg(unix)]
+fn is_hard_linked(found: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    found.is_file() && found.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn is_hard_linked(_: &std::fs::Metadata) -> bool {
+    false
+}

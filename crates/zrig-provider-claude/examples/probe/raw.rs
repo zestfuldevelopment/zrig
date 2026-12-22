@@ -550,7 +550,9 @@ pub fn permission_modes(dir: &Path, _: &mut Trace) {
     drop(cli);
 
     // Can the mode change during a run?
-    let mut cli = Cli::start(dir, &session("plan", &[]), false);
+    // Plan files otherwise land in the user's own `.claude`.
+    let plans = r#"{"plansDirectory":"plans"}"#;
+    let mut cli = Cli::start(dir, &session("plan", &["--settings", plans]), false);
     allow_marked.store(true, Ordering::SeqCst);
     let after = dir.join("planned.txt");
     let plan = "Call ExitPlanMode now with the plan \"touch planned.txt\". When it is \
