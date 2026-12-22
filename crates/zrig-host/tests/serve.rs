@@ -366,6 +366,27 @@ async fn the_host_ends_a_connection_that_it_has_closed() {
     stop.await.unwrap().unwrap();
 }
 
+/// Input that the host never reads must not cost the client the reason. Repeated,
+/// because it depends on timing and on the platform.
+#[tokio::test]
+async fn a_slow_client_still_learns_why_it_was_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let running = start(&root.path().join("s")).await;
+    let port = running.server.port().unwrap();
+    for round in 0..20 {
+        let mut phone = Wire::phone(port).await;
+        phone.send(&vec![hello(); 50]).await;
+        sleep(Duration::from_millis(20)).await;
+        let mut last = None;
+        while let Some(frame) = phone.receive::<HostFrame>().await {
+            last = Some(frame);
+        }
+        let reason = CloseReason::ProtocolError;
+        assert_eq!(last, Some(HostFrame::Closed(Closed { reason })), "{round}");
+    }
+    running.server.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_client_that_has_left_does_not_delay_the_stop() {
     let root = tempfile::tempdir().unwrap();
@@ -479,6 +500,9 @@ async fn a_lost_connection_is_reported_and_made_again() {
 
     // A close is delivered once, as such, and is followed by another attempt.
     let mut wire = Wire::accept(&listener).await;
+    // Hanging up on unread input can destroy the last frame, at least on
+    // Windows. The host avoids that too.
+    assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
     let closed = HostFrame::Closed(Closed {
         reason: CloseReason::TooSlow,
     });
