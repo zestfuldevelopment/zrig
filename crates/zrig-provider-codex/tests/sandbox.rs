@@ -15,7 +15,7 @@
 //! use.
 
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -27,11 +27,65 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zrig_provider_codex::TESTED_VERSION;
 
+use Outcome::{Ran, Refused, Stopped};
+use Who::{Child as InChild, Main};
+
 /// Longer than any single step took in testing. A stuck step fails the test.
 const STEP: Duration = Duration::from_secs(60);
 
 /// What the model says in answer to one request: some output items.
 type Answer = Vec<Value>;
+
+/// Which agent made a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Who {
+    Main,
+    Child,
+}
+
+/// What Codex told the model about one command or patch.
+#[derive(Clone, Debug, PartialEq)]
+enum Outcome {
+    /// It ran and succeeded.
+    Ran,
+    /// It started, and then failed. [`Case::write`] prints a line first, so this is
+    /// not a command that could not be started.
+    Stopped,
+    /// It never ran, because the request was refused.
+    Refused,
+    /// Anything else, which no test expects.
+    Other(String),
+}
+
+impl Outcome {
+    fn new(text: &str) -> Self {
+        let code = text.split_once("Process exited with code ");
+        match code.map(|(_, rest)| rest.lines().next().unwrap_or_default()) {
+            Some("0") => Self::Ran,
+            Some(_) if text.contains(STARTED) => Self::Stopped,
+            None if text.contains("rejected by user") => Self::Refused,
+            _ => Self::Other(text.into()),
+        }
+    }
+
+    /// One result of `Promise.allSettled` in the model's JavaScript.
+    fn settled(result: &Value) -> Self {
+        let value = &result["value"];
+        match (value["exit_code"].as_i64(), result["reason"].as_str()) {
+            (Some(code), None) => Self::new(&format!(
+                "Process exited with code {code}\n{}",
+                value["output"].as_str().unwrap_or_default()
+            )),
+            (None, Some(reason)) => Self::new(reason),
+            _ => Self::Other(result.to_string()),
+        }
+    }
+}
+
+/// What a command prints before it writes.
+const STARTED: &str = "started";
+
+type Outcomes = BTreeMap<(Who, String), Outcome>;
 
 /// The answers still to give, for the main thread and for any child agent.
 #[derive(Default)]
@@ -39,27 +93,74 @@ struct Script {
     main: VecDeque<Answer>,
     child: VecDeque<Answer>,
     main_thread: Option<String>,
-    /// The body of every request, to explain a failure.
-    seen: Vec<Value>,
+    /// What each agent was told about each of its own calls.
+    outcomes: Outcomes,
 }
 
 impl Script {
-    fn answer(&mut self, request: Value) -> Answer {
-        let thread = request["client_metadata"]["thread_id"]
-            .as_str()
-            .map(str::to_owned);
-        self.seen.push(request);
-        if self.main_thread.is_none() {
-            self.main_thread.clone_from(&thread);
-        }
-        let queue = if thread == self.main_thread {
-            &mut self.main
+    fn answer(&mut self, request: &Value) -> Answer {
+        let thread = request["client_metadata"]["thread_id"].as_str();
+        let thread = thread.expect("thread ID").to_owned();
+        let main = self.main_thread.get_or_insert_with(|| thread.clone());
+        let who = if *main == thread {
+            Who::Main
         } else {
-            &mut self.child
+            Who::Child
+        };
+        for item in request["input"].as_array().into_iter().flatten() {
+            self.record(who, item);
+        }
+        let queue = match who {
+            Who::Main => &mut self.main,
+            Who::Child => &mut self.child,
         };
         queue.pop_front().unwrap_or_else(|| vec![text("done")])
     }
+
+    /// Keeps the result of a call. A request repeats all earlier results.
+    fn record(&mut self, who: Who, item: &Value) {
+        let kind = item["type"].as_str().unwrap_or_default();
+        let id = item["call_id"].as_str().unwrap_or_default();
+        // The calls that start a child agent and wait for it are not commands.
+        if !kind.ends_with("_output") || id == SPAWN || id == WAIT {
+            return;
+        }
+        let output = &item["output"];
+        // JavaScript gives a list of texts. The last one is what the code printed.
+        let printed = output
+            .as_array()
+            .and_then(|texts| texts.last()?["text"].as_str());
+        let settled = printed.and_then(|text| serde_json::from_str::<Vec<Value>>(text).ok());
+        let results = match settled {
+            Some(results) => (results.iter().enumerate())
+                .map(|(index, result)| (format!("{id}[{index}]"), Outcome::settled(result)))
+                .collect(),
+            None => {
+                let text = output.as_str().map_or(output.to_string(), str::to_owned);
+                vec![(id.to_owned(), Outcome::new(&text))]
+            }
+        };
+        for (id, outcome) in results {
+            let earlier = self.outcomes.insert((who, id), outcome.clone());
+            assert!(earlier.is_none_or(|earlier| earlier == outcome), "{item}");
+        }
+    }
+
+    /// Fails unless every call of the script was made, each has exactly this outcome,
+    /// and there was no other call.
+    #[track_caller]
+    fn check(&self, expected: &[(Who, &str, Outcome)]) {
+        assert!(self.main.is_empty(), "the main script did not finish");
+        assert!(self.child.is_empty(), "the child script did not finish");
+        let expected: Outcomes = (expected.iter())
+            .map(|(who, id, outcome)| ((*who, (*id).to_owned()), outcome.clone()))
+            .collect();
+        assert_eq!(self.outcomes, expected);
+    }
 }
+
+const SPAWN: &str = "spawn";
+const WAIT: &str = "wait";
 
 fn text(text: &str) -> Value {
     json!({"type": "message", "role": "assistant", "id": "msg_1",
@@ -106,8 +207,8 @@ fn respond(stream: TcpStream, script: &Mutex<Script>) -> std::io::Result<()> {
             b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
         );
     }
-    let request = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let items = script.lock().expect("script").answer(request);
+    let request = serde_json::from_slice(&body).expect("JSON request");
+    let items = script.lock().expect("script").answer(&request);
     let usage = json!({"input_tokens": 1, "input_tokens_details": null, "output_tokens": 1,
         "output_tokens_details": null, "total_tokens": 2});
     let mut events = vec![json!({"type": "response.created", "response": {"id": "r"}})];
@@ -306,15 +407,16 @@ impl Case {
         };
         let task = json!({"message": "go", "task_name": "t1", "fork_turns": "none"});
         self.main([
-            vec![agent("s1", "spawn_agent", task)],
-            vec![agent("s2", "wait_agent", json!({"timeout_ms": 10_000}))],
+            vec![agent(SPAWN, "spawn_agent", task)],
+            vec![agent(WAIT, "wait_agent", json!({"timeout_ms": 10_000}))],
         ]);
         self.script.lock().expect("script").child.extend(answers);
     }
 
-    /// A shell command that writes a file. It works in `sh` and in PowerShell.
+    /// A shell command that says it started and then writes a file. It works in `sh`
+    /// and in PowerShell.
     fn write(path: &Path) -> String {
-        format!("echo x > '{}'", path.display())
+        format!("echo {STARTED}; echo x > '{}'", path.display())
     }
 
     fn inside(&self) -> String {
@@ -384,29 +486,40 @@ impl Case {
         self.turn(&mut codex, &thread, decide)
     }
 
-    /// Fails unless exactly these files were written, and the model got a result for
-    /// every call.
+    /// Fails unless every call had exactly this outcome, and only the file inside or
+    /// outside was written.
     #[track_caller]
-    fn wrote(&self, inside: bool, outside: bool) {
+    fn check_calls(&self, expected: &[(Who, &str, Outcome)], [inside, outside]: [bool; 2]) {
+        self.script.lock().expect("script").check(expected);
         let found = [self.work.join("in"), self.outside.join("out")].map(|path| path.exists());
-        let script = self.script.lock().expect("script");
-        let results: Vec<_> = script
-            .seen
-            .iter()
-            .flat_map(|request| request["input"].as_array().into_iter().flatten())
-            .filter(|item| {
-                item["type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.ends_with("_output"))
-            })
-            .map(|item| item["output"].to_string())
-            .collect();
-        assert_eq!(found, [inside, outside], "the model was told: {results:#?}");
-        assert!(!results.is_empty(), "no call ran");
-        assert!(script.main.is_empty(), "the main script did not finish");
-        assert!(script.child.is_empty(), "the child script did not finish");
+        assert_eq!(found, [inside, outside], "files inside and outside");
+    }
+
+    /// What each request was for: the agent, the call, and what it would write.
+    fn asked(&self, requests: &[Value]) -> Vec<(Who, String, &'static str)> {
+        let main = self.script.lock().expect("script").main_thread.clone();
+        let asked = |request: &Value| {
+            let who = if request["threadId"].as_str() == main.as_deref() {
+                Who::Main
+            } else {
+                Who::Child
+            };
+            // Codex makes up the ID of a command that JavaScript started.
+            let id = request["itemId"].as_str().expect("item ID");
+            let id = if id.starts_with("exec-") { CODE } else { id };
+            let writes = match request["command"].as_str() {
+                Some(command) if command.contains("outside") => "outside",
+                Some(_) => "inside",
+                None => "patch",
+            };
+            (who, id.to_owned(), writes)
+        };
+        requests.iter().map(asked).collect()
     }
 }
+
+/// Stands for the ID of any command that JavaScript started.
+const CODE: &str = "code";
 
 fn command(id: &str, command: &str) -> Value {
     let arguments = json!({"cmd": command}).to_string();
@@ -445,18 +558,33 @@ fn shown(request: &Value) -> HashMap<String, Value> {
         .collect()
 }
 
+fn asked(who: Who, id: &str, writes: &'static str) -> (Who, String, &'static str) {
+    (who, id.to_owned(), writes)
+}
+
+const NOTHING_ASKED: [Value; 0] = [];
+
 #[test]
 #[ignore = "needs codex installed"]
 fn ask_first_an_accepted_command_stays_in_the_sandbox() {
     let case = Case::new(Settings::AskFirst);
-    let calls = [&case.inside(), &case.outside()].map(|line| vec![command("c1", line)]);
-    case.main(calls);
-    let requests = case.run(accept_first);
+    let (inside, outside) = (case.inside(), case.outside());
+    case.main([vec![command("c1", &inside)], vec![command("c2", &outside)]]);
+    let (retries, requests): (Vec<_>, Vec<_>) =
+        case.run(accept_first).into_iter().partition(is_retry);
     assert_eq!(
-        requests.iter().filter(|request| !is_retry(request)).count(),
-        2
+        case.asked(&requests),
+        [asked(Main, "c1", "inside"), asked(Main, "c2", "outside")]
     );
-    case.wrote(true, false);
+    // Codex may offer to run the blocked command again without the sandbox. The model
+    // is then told only about that refusal.
+    let second = if retries.is_empty() {
+        Stopped
+    } else {
+        assert_eq!(case.asked(&retries), [asked(Main, "c2", "outside")]);
+        Refused
+    };
+    case.check_calls(&[(Main, "c1", Ran), (Main, "c2", second)], [true, false]);
 }
 
 /// Why the adapter calls the access of every command unknown.
@@ -466,23 +594,30 @@ fn rig_auth_003_ask_first_a_request_can_hide_that_it_leaves_the_sandbox() {
     let case = Case::new(Settings::AskFirst);
     let line = case.outside();
     case.main([vec![command("c1", &line)], vec![leaving("c2", &line)]]);
-    let mut requests = case.run(accept_first);
-    requests.retain(|request| !is_retry(request));
-    let [plain, hidden] = &requests[..] else {
-        panic!("two requests: {requests:#?}");
+    let (retries, requests): (Vec<_>, Vec<_>) =
+        case.run(accept_first).into_iter().partition(is_retry);
+    assert_eq!(
+        case.asked(&requests),
+        [asked(Main, "c1", "outside"), asked(Main, "c2", "outside")]
+    );
+    assert_eq!(shown(&requests[0]), shown(&requests[1]));
+    let first = if retries.is_empty() {
+        Stopped
+    } else {
+        assert_eq!(case.asked(&retries), [asked(Main, "c1", "outside")]);
+        Refused
     };
-    assert_eq!(shown(plain), shown(hidden));
-    case.wrote(false, true);
+    case.check_calls(&[(Main, "c1", first), (Main, "c2", Ran)], [false, true]);
 }
 
 #[test]
 #[ignore = "needs codex installed"]
 fn on_request_ordinary_commands_run_unasked_and_stay_inside() {
     let case = Case::new(Settings::OnRequest);
-    let calls = [&case.inside(), &case.outside()].map(|line| vec![command("c1", line)]);
-    case.main(calls);
-    assert_eq!(case.run(refuse), [] as [Value; 0]);
-    case.wrote(true, false);
+    let (inside, outside) = (case.inside(), case.outside());
+    case.main([vec![command("c1", &inside)], vec![command("c2", &outside)]]);
+    assert_eq!(case.run(refuse), NOTHING_ASKED);
+    case.check_calls(&[(Main, "c1", Ran), (Main, "c2", Stopped)], [true, false]);
 }
 
 #[test]
@@ -491,8 +626,9 @@ fn on_request_only_the_command_that_leaves_is_refused() {
     let case = Case::new(Settings::OnRequest);
     let (inside, outside) = (case.inside(), case.outside());
     case.main([vec![command("c1", &inside), leaving("c2", &outside)]]);
-    assert_eq!(case.run(refuse).len(), 1);
-    case.wrote(true, false);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, "c2", "outside")]);
+    case.check_calls(&[(Main, "c1", Ran), (Main, "c2", Refused)], [true, false]);
 }
 
 #[test]
@@ -501,8 +637,12 @@ fn on_request_asking_after_being_blocked_is_refused() {
     let case = Case::new(Settings::OnRequest);
     let line = case.outside();
     case.main([vec![command("c1", &line)], vec![leaving("c2", &line)]]);
-    assert_eq!(case.run(refuse).len(), 1);
-    case.wrote(false, false);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, "c2", "outside")]);
+    case.check_calls(
+        &[(Main, "c1", Stopped), (Main, "c2", Refused)],
+        [false, false],
+    );
 }
 
 #[test]
@@ -511,15 +651,16 @@ fn on_request_a_resumed_session_is_refused_too() {
     let case = Case::new(Settings::OnRequest);
     case.main([vec![text("first")]]);
     let (mut codex, thread) = case.open();
-    assert_eq!(case.turn(&mut codex, &thread, refuse), [] as [Value; 0]);
+    assert_eq!(case.turn(&mut codex, &thread, refuse), NOTHING_ASKED);
     drop(codex);
     case.main([vec![leaving("c1", &case.outside())]]);
     let mut codex = Codex::start(&case.home);
     let mut params = case.params();
     params["threadId"] = json!(thread);
     case.check(&codex.request("thread/resume", &params));
-    assert_eq!(case.turn(&mut codex, &thread, refuse).len(), 1);
-    case.wrote(false, false);
+    let requests = case.turn(&mut codex, &thread, refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, "c1", "outside")]);
+    case.check_calls(&[(Main, "c1", Refused)], [false, false]);
 }
 
 #[test]
@@ -527,8 +668,12 @@ fn on_request_a_resumed_session_is_refused_too() {
 fn on_request_commands_from_code_are_refused_too() {
     let case = Case::new(Settings::OnRequest);
     case.main([vec![from_code(&case.inside(), &case.outside())]]);
-    assert_eq!(case.run(refuse).len(), 1);
-    case.wrote(true, false);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, CODE, "outside")]);
+    case.check_calls(
+        &[(Main, "j1[0]", Ran), (Main, "j1[1]", Refused)],
+        [true, false],
+    );
 }
 
 #[test]
@@ -536,8 +681,10 @@ fn on_request_commands_from_code_are_refused_too() {
 fn on_request_a_child_agent_is_refused_too() {
     let case = Case::new(Settings::OnRequest);
     case.child([vec![from_code(&case.inside(), &case.outside())]]);
-    assert_eq!(case.run(refuse).len(), 1);
-    case.wrote(true, false);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(InChild, CODE, "outside")]);
+    let expected = [(InChild, "j1[0]", Ran), (InChild, "j1[1]", Refused)];
+    case.check_calls(&expected, [true, false]);
 }
 
 #[test]
@@ -549,27 +696,95 @@ fn on_request_a_patch_outside_the_workspace_is_refused() {
         "*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch\n",
         path.display()
     );
-    case.main([vec![
-        json!({"type": "custom_tool_call", "call_id": "p1", "name": "apply_patch",
-        "input": patch}),
-    ]]);
-    assert_eq!(case.run(refuse).len(), 1);
-    case.wrote(false, false);
+    case.main([vec![json!({"type": "custom_tool_call", "call_id": "p1",
+        "name": "apply_patch", "input": patch})]]);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, "p1", "patch")]);
+    case.check_calls(&[(Main, "p1", Refused)], [false, false]);
 }
 
 /// No setting that zrig sends prevents this. The adapter warns about it.
 #[cfg(unix)]
+fn a_rule_of_the_users_own_lets_a_command_out_unasked(settings: Settings) {
+    let case = Case::new(settings);
+    fs::create_dir(case.home.join("rules")).expect("rules directory");
+    let rule = "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n";
+    fs::write(case.home.join("rules/default.rules"), rule).expect("rule");
+    let line = format!("touch '{}'", case.outside.join("out").display());
+    case.main([vec![command("c1", &line)]]);
+    assert_eq!(case.run(refuse), NOTHING_ASKED);
+    case.check_calls(&[(Main, "c1", Ran)], [false, true]);
+}
+
+#[cfg(unix)]
 #[test]
 #[ignore = "needs codex installed"]
-fn a_rule_of_the_users_own_lets_a_command_out_unasked() {
-    for settings in [Settings::AskFirst, Settings::OnRequest] {
-        let case = Case::new(settings);
-        fs::create_dir(case.home.join("rules")).expect("rules directory");
-        let rule = "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n";
-        fs::write(case.home.join("rules/default.rules"), rule).expect("rule");
-        let line = format!("touch '{}'", case.outside.join("out").display());
-        case.main([vec![command("c1", &line)]]);
-        assert_eq!(case.run(refuse), [] as [Value; 0]);
-        case.wrote(false, true);
+fn ask_first_a_rule_of_the_users_own_lets_a_command_out_unasked() {
+    a_rule_of_the_users_own_lets_a_command_out_unasked(Settings::AskFirst);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs codex installed"]
+fn on_request_a_rule_of_the_users_own_lets_a_command_out_unasked() {
+    a_rule_of_the_users_own_lets_a_command_out_unasked(Settings::OnRequest);
+}
+
+/// Checks of the checks. They need no Codex.
+mod script {
+    use super::*;
+
+    /// The model asks for two commands. Codex then reports these results, from the
+    /// main thread or a child agent.
+    fn after(results: &[(Who, &str, &str)]) -> Script {
+        let mut script = Script::default();
+        script.main.push_back(vec![command("c1", "one")]);
+        script.main.push_back(vec![command("c2", "two")]);
+        let request = |who: Who, input: Value| json!({"client_metadata": {"thread_id": format!("{who:?}")}, "input": input});
+        script.answer(&request(Main, json!([])));
+        script.answer(&request(Main, json!([])));
+        for (who, id, output) in results {
+            let item = json!({"type": "function_call_output", "call_id": id, "output": output});
+            script.answer(&request(*who, json!([item])));
+        }
+        script
+    }
+
+    const RAN: &str = "Process exited with code 0\nOutput:\nstarted\n";
+    const STOPPED: &str = "Process exited with code 1\nOutput:\nstarted\nread-only file system\n";
+    const REFUSED: &str = "exec_command failed: Rejected(\"rejected by user\")";
+    const EXPECTED: [(Who, &str, Outcome); 2] = [(Main, "c1", Ran), (Main, "c2", Stopped)];
+
+    #[test]
+    fn both_results_pass() {
+        after(&[(Main, "c1", RAN), (Main, "c2", STOPPED)]).check(&EXPECTED);
+    }
+
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn a_missing_second_result_fails() {
+        after(&[(Main, "c1", RAN)]).check(&EXPECTED);
+    }
+
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn a_result_from_another_agent_does_not_count() {
+        after(&[(Main, "c1", RAN), (InChild, "c2", STOPPED)]).check(&EXPECTED);
+    }
+
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn a_refused_command_is_not_a_blocked_one() {
+        after(&[(Main, "c1", RAN), (Main, "c2", REFUSED)]).check(&EXPECTED);
+    }
+
+    #[test]
+    fn a_command_that_never_started_is_not_a_blocked_one() {
+        for output in [
+            "Process exited with code 127\nOutput:\nnot found",
+            "No such file",
+        ] {
+            assert_eq!(Outcome::new(output), Outcome::Other(output.into()));
+        }
     }
 }
