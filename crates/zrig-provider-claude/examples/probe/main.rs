@@ -61,6 +61,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("workspace-hooks", raw::workspace_hooks),
     ("sandbox-exits", raw::sandbox_exits),
     ("permission-modes", raw::permission_modes),
+    ("note-files", raw::note_files),
 ];
 
 #[macro_export]
