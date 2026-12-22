@@ -49,6 +49,18 @@ impl Disk {
         self.dirty_from = self.dirty_from.filter(|d| *d < len);
     }
 
+    /// Change stored bytes, as failing hardware or another program could.
+    pub fn damage(&mut self, from: usize, len: usize, rng: &mut Rng) {
+        for at in from..from + len {
+            let mask = rng.range(1, 256) as u8;
+            for bytes in [&mut self.cache, &mut self.durable] {
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte ^= mask;
+                }
+            }
+        }
+    }
+
     pub fn sync(&mut self) {
         if let Some(from) = self.dirty_from.take() {
             self.persist(from, self.cache.len());

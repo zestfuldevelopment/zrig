@@ -74,9 +74,9 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 
 **Client replica.** Frames arrive in order, or are also lost, repeated and reordered. Hostile frames include a different event at a known position, and snapshots and attach answers that are out of date or from another log. A separate model of the protocol's rules says which actions are possible after each event. Run `cargo run --release -p zrig-sim --example replica -- 0 5000`.
 
-**Host and store.** The process is killed at any disk call, inside a write or between calls. Writes and syncs fail, and power is lost. History, snapshot and reply limits are small, so compaction and slow clients occur in most seeds. The stand-in logic saves its whole event log, so the checker reads the full history from the disk without asking the host. Run `cargo run --release -p zrig-sim --example host -- 0 1000`.
+**Host and store.** The process is killed at any disk call, inside a write or between calls. Writes and syncs fail, and power is lost. History, snapshot and reply limits are small, so compaction and slow clients occur in most seeds. In some seeds one stored file is changed, cut or deleted. Then the host must keep everything it had acknowledged, or begin a new incarnation from a true beginning and end every device's access, or refuse to open. The stand-in logic saves its whole event log, so the checker reads the full history from the disk without asking the host. Run `cargo run --release -p zrig-sim --example host -- 0 1000`.
 
-The host simulation does not cover damaged synced data, lost history and its new incarnation, the file-system `Disk`, sockets, authentication or two hosts on one store. It connects a device only after its admission is committed, as the real driver does.
+The host simulation does not cover damage to the last batch while `mark` is missing, more than one damaged place, a directory restored from an older copy, the file-system `Disk`, sockets, authentication or two hosts on one store. It does not judge whether a refusal to open was necessary. It connects a device only after its admission is committed, as the real driver does.
 
 ## Not covered
 

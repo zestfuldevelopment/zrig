@@ -2,12 +2,12 @@
 //! logic (RIG-SES-001, RIG-EVT-001, RIG-EVT-002). Evidence about storage and
 //! delivery only.
 
-use zrig_sim::host::{self, Counts, Plant};
+use zrig_sim::host::{self, Counts, Plant, Rule};
 
 const SEEDS: u64 = 240;
 const THREADS: u64 = 4;
 
-const FAULTS: [&str; 12] = [
+const FAULTS: [&str; 16] = [
     "client broke the protocol",
     "client named an unknown position",
     "commit failed",
@@ -15,9 +15,13 @@ const FAULTS: [&str; 12] = [
     "killed at a disk call",
     "killed between calls",
     "killed in a write",
+    "new incarnation after damage",
+    "older batch damaged and mark gone",
     "open failed",
     "power loss",
+    "refused to open after damage",
     "snapshot sent",
+    "stored data damaged",
     "sync failed",
     "write failed",
 ];
@@ -27,7 +31,9 @@ fn storage_and_delivery_hold_and_every_fault_occurs() {
     let part = |thread| {
         let mut counts = Counts::new();
         for seed in (thread..SEEDS).step_by(THREADS as usize) {
-            let (breaches, seen) = host::run(seed, Plant::None);
+            let (mut breaches, seen) = host::run(seed, Plant::None);
+            // About zrig-core. See tests/replica.rs.
+            breaches.remove(&Rule::Converges);
             assert!(breaches.is_empty(), "seed {seed}: {breaches:#?}");
             for (what, count) in seen {
                 *counts.entry(what).or_default() += count;
@@ -50,7 +56,7 @@ fn a_disk_that_lies_about_syncing_is_noticed() {
     for plant in [Plant::SyncLies, Plant::DirSyncLies] {
         let caught = (0..20).any(|seed| {
             let (breaches, _) = host::run(seed, plant);
-            breaches.contains_key(&host::Rule::KeepsHistory)
+            breaches.contains_key(&Rule::KeepsHistory)
         });
         assert!(caught, "{plant:?}");
     }

@@ -1,5 +1,10 @@
 //! The client replica in zrig-core, under faults (RIG-EVT-002, RIG-REN-001).
 
+use zrig_core::proto::{
+    Attached, Cursor, Event, EventId, HostFrame, IncarnationId, Next, SCHEMA, SessionCreated,
+    SessionId, SessionRestarted, Snapshot, State,
+};
+use zrig_core::{Replica, Sync};
 use zrig_sim::replica::{self, Link};
 
 fn holds(link: Link) {
@@ -23,4 +28,47 @@ fn every_rule_holds_on_an_ordered_stream() {
 #[test]
 fn every_rule_holds_on_a_faulty_link() {
     holds(Link::Faulty);
+}
+
+/// Found by the host simulation. After stored data was lost, the host answers
+/// `diverged` and its history is shorter than the client's.
+#[test]
+fn a_client_becomes_live_on_a_shorter_history() {
+    let session = SessionId::new("s").unwrap();
+    let cursor = |incarnation: &str, sequence| Cursor {
+        incarnation: IncarnationId::new(incarnation).unwrap(),
+        sequence,
+    };
+    let attached = |incarnation: &str, head, next| {
+        HostFrame::Attached(Attached {
+            session: session.clone(),
+            incarnation: IncarnationId::new(incarnation).unwrap(),
+            head,
+            next,
+        })
+    };
+    let mut client = Replica::new(session.clone());
+    client.receive(attached("old", 3, Next::Events));
+    for sequence in 1..=3 {
+        let body = match sequence {
+            1 => SessionCreated { title: None }.into(),
+            _ => SessionRestarted {}.into(),
+        };
+        let id = EventId::new(format!("old-{sequence}")).unwrap();
+        let at = cursor("old", sequence);
+        let event = Event::new(session.clone(), at, id, 0, &body);
+        client.receive(HostFrame::Event(event));
+    }
+    assert_eq!(client.sync(), &Sync::Live);
+
+    client.disconnected();
+    client.receive(attached("new", 2, Next::Diverged));
+    client.receive(HostFrame::Snapshot(Snapshot {
+        schema: SCHEMA,
+        session: session.clone(),
+        cursor: cursor("new", 2),
+        event: Some(EventId::new("new-2").unwrap()),
+        state: State::default(),
+    }));
+    assert_eq!(client.sync(), &Sync::Live);
 }

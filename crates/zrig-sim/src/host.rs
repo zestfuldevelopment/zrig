@@ -29,6 +29,9 @@ rules! {
     KeepsHistory,
     /// Without damage, the incarnation and session never change.
     KeepsIdentity,
+    /// If damage loses committed events, what is left is a true beginning, the
+    /// incarnation is new and no device keeps its access (RIG-SES-002).
+    FencesAfterLoss,
     /// A host starts again after any crash.
     Reopens,
     /// A commit fails only if the disk failed.
@@ -52,8 +55,11 @@ rules! {
     SilentAfterFailure,
     /// Device keys are stored together with the admission they belong to.
     KeepsKeys,
-    /// Without faults, every client gets to the committed state and gets an
-    /// answer to every command.
+    /// Without faults, every client is sent everything up to the last event and
+    /// an answer to every command.
+    Delivers,
+    /// Each client's replica gets to the same state as ordered replay. This is
+    /// about `zrig-core`, not the host.
     Converges,
 }
 
@@ -609,6 +615,16 @@ struct Truth {
     runs: BTreeMap<u64, bool>,
     /// Everyone ever admitted, and whether they were revoked.
     actors: BTreeMap<ActorId, bool>,
+    /// Stored data was damaged since the host last opened.
+    damaged: bool,
+}
+
+/// What a client must do about the history it knows.
+#[derive(PartialEq, Eq)]
+enum Kept {
+    All,
+    /// A new incarnation has begun.
+    Part,
 }
 
 impl Truth {
@@ -635,25 +651,72 @@ impl Truth {
             .is_some_and(|e| e.cursor == position.cursor && e.id == position.event)
     }
 
+    /// The incarnation of the host that wrote last.
+    fn incarnation(&self) -> Option<&IncarnationId> {
+        self.events.last().map(|e| &e.cursor.incarnation)
+    }
+
     /// Take over the history now on disk.
-    fn advance(&mut self, disk: Vec<Event>) -> Result<(), (Rule, String)> {
+    fn advance(&mut self, disk: Vec<Event>) -> Result<Kept, (Rule, String)> {
         let kept = self.events.iter().zip(&disk).take_while(|(a, b)| a == b);
         let kept = kept.count();
+        if let (true, Some(known)) = (self.damaged, self.incarnation()) {
+            // Events that were stored but never acknowledged may have survived.
+            let whole = kept == self.events.len();
+            let mut rest = disk[kept..].iter();
+            let survived = rest
+                .position(|e| !whole || e.cursor.incarnation != *known)
+                .filter(|n| disk[kept + n].cursor.incarnation != *known);
+            if let Some(survived) = survived {
+                return self.restart(disk, kept + survived);
+            }
+        }
+        self.damaged = false;
         if kept < self.events.len() {
             let (had, has) = (self.events.len(), disk.len());
             let detail = format!("{had} events were committed, {has} are left, {kept} are equal");
             return Err((Rule::KeepsHistory, detail));
         }
+        self.extend(disk, kept)?;
+        Ok(Kept::All)
+    }
+
+    /// The host found damage and began a new incarnation after `kept` events.
+    fn restart(&mut self, disk: Vec<Event>, kept: usize) -> Result<Kept, (Rule, String)> {
+        let mut fresh = Truth::default();
+        fresh.extend(disk[..kept].to_vec(), 0)?;
+        let old = fresh.events.iter().map(|e| &e.cursor.incarnation);
+        let old: BTreeSet<_> = old.chain(self.incarnation()).cloned().collect();
+        let mut rest = disk[kept..].iter();
+        if rest.any(|e| old.contains(&e.cursor.incarnation)) {
+            let detail = format!("an old incarnation goes on after {kept} events");
+            return Err((Rule::FencesAfterLoss, detail));
+        }
+        // The first event of the new incarnation may differ from those before.
+        fresh.damaged = true;
+        fresh.extend(disk, kept)?;
+        fresh.damaged = false;
+        if let Some((actor, _)) = fresh.actors.iter().find(|(_, revoked)| !**revoked) {
+            let detail = format!("{actor} keeps its access after a loss");
+            return Err((Rule::FencesAfterLoss, detail));
+        }
+        *self = fresh;
+        Ok(Kept::Part)
+    }
+
+    fn extend(&mut self, disk: Vec<Event>, kept: usize) -> Result<(), (Rule, String)> {
         for event in disk.into_iter().skip(kept) {
             let at = self.head() + 1;
             if event.cursor.sequence != at {
                 let detail = format!("event {} is at {at}", event.cursor.sequence);
                 return Err((Rule::KeepsHistory, detail));
             }
-            let first = self.events.first();
-            if first.is_some_and(|f| {
-                f.cursor.incarnation != event.cursor.incarnation || f.session != event.session
-            }) {
+            let same = self.events.last().is_none_or(|last| {
+                let renewed = self.damaged && at == kept as u64 + 1;
+                last.session == event.session
+                    && (last.cursor.incarnation == event.cursor.incarnation || renewed)
+            });
+            if !same {
                 let detail = format!("event {at} has another incarnation or session");
                 return Err((Rule::KeepsIdentity, detail));
             }
@@ -701,8 +764,9 @@ struct Conn {
     asked: Option<Option<Position>>,
     sent: Option<u64>,
     snapshot_due: bool,
-    /// Command frames without a result yet.
-    commands: Vec<CommandId>,
+    /// Command frames without a result yet, and whether they were made for an
+    /// earlier incarnation.
+    commands: Vec<(CommandId, bool)>,
     /// The driver broke this limit or rule, so the host may close.
     rude: Option<CloseReason>,
     closed: bool,
@@ -742,7 +806,9 @@ impl Conn {
                 let Some(asked) = self.asked.take() else {
                     return no(Rule::InOrder, "attached without asking".into());
                 };
-                let known = asked.as_ref().is_none_or(|p| truth.has(p));
+                let known = asked.as_ref().is_none_or(|p| {
+                    truth.has(p) && Some(&p.cursor.incarnation) == truth.incarnation()
+                });
                 if known == (a.next == Next::Diverged) || a.head != truth.head() {
                     let detail = format!("{a:?} for {asked:?}, head is {}", truth.head());
                     return no(Rule::InOrder, detail);
@@ -754,6 +820,9 @@ impl Conn {
                 let at = e.cursor.sequence;
                 if truth.events.get(at as usize - 1) != Some(e) {
                     return no(Rule::CommittedOnly, format!("event {at} is not committed"));
+                }
+                if Some(&e.cursor.incarnation) != truth.incarnation() {
+                    return no(Rule::InOrder, format!("event {at} is from before a loss"));
                 }
                 if self.snapshot_due || self.sent.map(|s| s + 1) != Some(at) {
                     let detail = format!("event {at} after {:?}", self.sent);
@@ -778,14 +847,19 @@ impl Conn {
                 self.snapshot_due = false;
             }
             HostFrame::Result(r) => {
-                let asked = self.commands.iter().position(|c| *c == r.command);
+                let asked = self.commands.iter().position(|(c, _)| *c == r.command);
+                let stale = asked.is_some_and(|at| self.commands[at].1);
                 let recorded = truth.receipts.get(&r.command);
-                let same = recorded.is_some_and(|(by, outcome, at)| {
-                    by == actor && *outcome == r.outcome && Some(*at) == r.sequence
-                });
-                let explained = self
-                    .sent
-                    .is_none_or(|s| !self.snapshot_due && r.sequence.is_some_and(|at| at <= s));
+                let same = if stale {
+                    let reason = Reason::WrongIncarnation;
+                    r.outcome == Outcome::Refused { reason } && r.sequence.is_none()
+                } else {
+                    recorded.is_some_and(|(by, outcome, at)| {
+                        by == actor && *outcome == r.outcome && Some(*at) == r.sequence
+                    })
+                };
+                let covered = |s| !self.snapshot_due && r.sequence.is_some_and(|at| at <= s);
+                let explained = stale || self.sent.is_none_or(covered);
                 if asked.is_none() || !same || !explained {
                     let detail = format!(
                         "{r:?}: asked {}, as recorded {same}, explained {explained}",
@@ -828,6 +902,16 @@ struct World {
     truth: Truth,
     conns: BTreeMap<ConnId, Conn>,
     clients: Vec<Client>,
+    /// Damage still to be done, at most once per run. Never together with power
+    /// loss: that pair can look like a tail that was never synced, which
+    /// `docs/design/host.md` lists as not covered.
+    damage: bool,
+    /// The first event of the last commit but one, and of the last.
+    commits: [Option<EventId>; 2],
+    /// The host rightly refused to open what is left.
+    over: bool,
+    /// The key of every device that was ever let in.
+    issued: BTreeMap<ActorId, Key>,
     /// Dispatches the provider holds. They die with the host.
     given: Vec<DispatchId>,
     stopping: bool,
@@ -846,7 +930,8 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
         if rng.chance(50) { rng.range(1, max) } else { 0 }
     };
     let (kill, write, sync) = (some(15), some(15), some(25));
-    let power = rng.range(0, 100);
+    let damage = rng.chance(35);
+    let power = if damage { 0 } else { rng.range(0, 100) };
     let limits = Limits {
         history: rng.range(1, 40) as usize,
         history_bytes: rng.range(1, 20_000) as usize,
@@ -884,6 +969,10 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
         truth: Truth::default(),
         conns: BTreeMap::new(),
         clients: (0..CLIENTS).map(client).collect(),
+        damage,
+        commits: [None, None],
+        over: false,
+        issued: BTreeMap::new(),
         given: vec![],
         stopping: false,
         next: 0,
@@ -892,11 +981,11 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
     };
     for _ in 0..300 {
         world.step();
-        if !world.breaches.is_empty() {
+        if world.over || !world.breaches.is_empty() {
             break; // Later findings would only follow from the first.
         }
     }
-    if world.breaches.is_empty() {
+    if !world.over && world.breaches.is_empty() {
         world.finish();
     }
     let counts = std::mem::take(&mut world.disk.0.borrow_mut().counts);
@@ -905,7 +994,7 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
 
 impl World {
     fn note(&mut self, text: String) {
-        if self.trail.len() == 14 {
+        if self.trail.len() == 24 {
             self.trail.pop_front();
         }
         self.trail.push_back(text);
@@ -957,6 +1046,21 @@ impl World {
             }
             Err(error) => {
                 self.note(format!("open failed: {error}"));
+                let refusal = match &error {
+                    HostError::Store(StoreError::Unrecoverable(_)) => {
+                        Some("refused to open after damage")
+                    }
+                    // Safe, though the message then names the wrong cause.
+                    HostError::Store(StoreError::UnsupportedVersion { .. }) => {
+                        Some("damage taken for another version")
+                    }
+                    _ => None,
+                };
+                if let (true, Some(what)) = (self.truth.damaged, refusal) {
+                    self.hit(what);
+                    self.over = true;
+                    return;
+                }
                 let io = matches!(&error, HostError::Store(StoreError::Io { .. }));
                 if !io || !self.disk.0.borrow().failed {
                     self.breach(Rule::Reopens, format!("open refused: {error}"));
@@ -970,10 +1074,10 @@ impl World {
     fn check_keys(&mut self) {
         let Some(host) = &self.host else { return };
         let kept = host.keys().iter().map(|(actor, key)| (actor.clone(), *key));
-        let clients = self.clients.iter().enumerate();
-        let expected = clients
-            .filter(|(_, c)| self.truth.actors.contains_key(&c.actor))
-            .map(|(n, c)| (c.actor.clone(), Self::key(n)));
+        let issued = self.issued.iter();
+        let expected = issued
+            .filter(|(actor, _)| self.truth.actors.contains_key(*actor))
+            .map(|(actor, key)| (actor.clone(), *key));
         if !kept.eq(expected) {
             self.breach(Rule::KeepsKeys, "keys differ from admissions".into());
         }
@@ -981,14 +1085,96 @@ impl World {
 
     /// The host said that it committed.
     fn advance(&mut self) {
+        let before = self.truth.head() as usize;
         let read = history(&self.disk.0.borrow().dir);
         let advanced = match read {
             Ok(events) => self.truth.advance(events),
             Err(error) => Err((Rule::KeepsHistory, format!("cannot read the disk: {error}"))),
         };
-        if let Err((rule, detail)) = advanced {
-            self.breach(rule, detail);
+        match advanced {
+            Ok(Kept::All) => {
+                if let Some(first) = self.truth.events.get(before) {
+                    self.commits.swap(0, 1);
+                    self.commits[1] = Some(first.id.clone());
+                }
+            }
+            Ok(Kept::Part) => {
+                self.note(format!("new incarnation, {} events", self.truth.head()));
+                self.hit("new incarnation after damage");
+                self.commits = [None, None];
+                self.next += 1;
+                // Everyone pairs again, with what they had on their screens.
+                for (n, client) in self.clients.iter_mut().enumerate() {
+                    client.actor = make!(ActorId, "device-{n}-{}", self.next);
+                    client.revoked = false;
+                }
+            }
+            Err((rule, detail)) => self.breach(rule, detail),
         }
+    }
+
+    /// Change, cut or delete one stored file.
+    fn harm(&mut self) {
+        self.damage = false;
+        self.truth.damaged = true;
+        self.hit("stored data damaged");
+        let mut disk = self.disk.0.borrow_mut();
+        let Shared { dir, rng, .. } = &mut *disk;
+        let names = dir.list();
+        // The note of what was synced is gone, as after a power loss, and a
+        // batch before the last one is damaged. The last batch still proves that
+        // the damaged one had been synced.
+        if let ([Some(earlier), Some(last)], true) = (&self.commits, rng.chance(25)) {
+            let both = names.iter().find_map(|name| {
+                let bytes = dir.file(name)?.read();
+                let find = |id: &EventId| {
+                    let id = id.as_str().as_bytes();
+                    bytes.windows(id.len()).position(|w| w == id)
+                };
+                let found = name.starts_with("log-") && find(last).is_some();
+                found.then(|| find(earlier))?.map(|at| (name.clone(), at))
+            });
+            if let Some((name, at)) = both {
+                let file = dir.file_mut(&name).expect("it was listed");
+                file.damage(at, 1, rng);
+                dir.remove("mark");
+                dir.sync_names();
+                drop(disk);
+                self.hit("older batch damaged and mark gone");
+                return self.note(format!("{name} is changed at {at} and mark is gone"));
+            }
+        }
+        let Some(name) = names.get(rng.range(0, names.len() as u64) as usize) else {
+            return;
+        };
+        let file = dir.file_mut(name).expect("it was listed");
+        let len = file.read().len() as u64;
+        // Often near the end, where the newest events are.
+        let from = if rng.chance(50) {
+            len.saturating_sub(300)
+        } else {
+            0
+        };
+        let at = rng.range(from, len) as usize;
+        let how = match rng.range(0, 5) {
+            0 => {
+                file.truncate(at);
+                "cut"
+            }
+            1 => {
+                dir.remove(name);
+                dir.sync_names();
+                "deleted"
+            }
+            _ => {
+                let many = rng.range(1, 40) as usize;
+                file.damage(at, many, rng);
+                "changed"
+            }
+        };
+        let text = format!("{name}, {len} bytes, is {how} at {at}");
+        drop(disk);
+        self.note(text);
     }
 
     /// The host process is gone, with everything it had not stored.
@@ -1006,6 +1192,9 @@ impl World {
             let Shared { dir, rng, .. } = &mut *disk;
             dir.power_loss(rng);
         }
+        if self.damage && self.truth.head() > 0 && self.rng.chance(30) {
+            self.harm();
+        }
     }
 
     fn input(&mut self, input: Input<Provider>) {
@@ -1021,8 +1210,11 @@ impl World {
         let Some(host) = &mut self.host else { return };
         match host.commit() {
             Ok(()) => {
-                self.note("commit".into());
+                let before = self.truth.head();
                 self.advance();
+                if self.truth.head() != before {
+                    self.note(format!("commit up to {}", self.truth.head()));
+                }
             }
             Err(error) => {
                 self.note(format!("commit failed: {error}"));
@@ -1101,6 +1293,7 @@ impl World {
     fn admit(&mut self, who: usize) {
         self.note(format!("admit {who}"));
         let actor = self.clients[who].actor.clone();
+        self.issued.insert(actor.clone(), Self::key(who));
         self.input(Input::Admit {
             actor,
             label: "device".into(),
@@ -1187,7 +1380,10 @@ impl World {
             ClientFrame::Detach(_) => {
                 (conn.asked, conn.sent, conn.snapshot_due) = (None, None, false);
             }
-            ClientFrame::Command(command) => conn.commands.push(command.id.clone()),
+            ClientFrame::Command(command) => {
+                let stale = Some(&command.incarnation) != self.truth.incarnation();
+                conn.commands.push((command.id.clone(), stale));
+            }
             _ => {}
         }
         let body = serde_json::to_vec(frame).expect("a frame has string keys");
@@ -1357,11 +1553,19 @@ impl World {
     /// One last crash, then a healthy disk and patient clients.
     fn finish(&mut self) {
         self.crash();
+        if self.damage && self.truth.head() > 0 {
+            self.harm();
+        }
         {
             let mut disk = self.disk.0.borrow_mut();
             (disk.kill, disk.write, disk.sync) = (0, 0, 0);
         }
         self.open();
+        if self.over {
+            return;
+        }
+        // A loss leaves nobody with access. Let some back in.
+        (0..CLIENTS).for_each(|who| self.admit(who));
         self.commit();
         for who in 0..CLIENTS {
             self.clients[who].stalled = false;
@@ -1377,7 +1581,9 @@ impl World {
                 let conn = self.clients[who].conn.and_then(|c| self.conns.get(&c));
                 let sent = conn.map(|c| c.commands.clone()).unwrap_or_default();
                 let mut waiting = self.clients[who].waiting.iter();
-                let unsent = waiting.find(|c| !sent.contains(&c.id)).cloned();
+                let unsent = waiting
+                    .find(|c| !sent.iter().any(|(id, _)| *id == c.id))
+                    .cloned();
                 if let Some(command) = unsent {
                     self.send(who, &ClientFrame::Command(command));
                 }
@@ -1396,19 +1602,29 @@ impl World {
             if !self.truth.admits(&client.actor) {
                 continue;
             }
+            let conn = client.conn.and_then(|c| self.conns.get(&c));
+            let sent = conn.and_then(|c| c.sent.filter(|_| !c.snapshot_due));
+            if sent != Some(self.truth.head()) || !client.waiting.is_empty() {
+                let detail = format!(
+                    "client {who} was sent up to {sent:?} of {}, {} commands unanswered",
+                    self.truth.head(),
+                    client.waiting.len()
+                );
+                self.breach(Rule::Delivers, detail);
+                continue;
+            }
             let replica = client.replica.as_ref();
             let good = replica.is_some_and(|r| {
                 *r.sync() == Sync::Live
                     && r.cursor().map(|c| c.sequence) == Some(self.truth.head())
                     && *r.state() == state
             });
-            if !good || !client.waiting.is_empty() {
+            if !good {
                 let detail = format!(
-                    "client {who} ends in {:?} at {:?} of {}, {} commands unanswered",
+                    "client {who} ends in {:?} at {:?} of {}",
                     replica.map(Replica::sync),
                     replica.and_then(Replica::cursor).map(|c| c.sequence),
-                    self.truth.head(),
-                    client.waiting.len()
+                    self.truth.head()
                 );
                 self.breach(Rule::Converges, detail);
             }
