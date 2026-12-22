@@ -132,17 +132,25 @@ impl Run {
     }
 
     fn calls(&mut self, id: &str, input: &Value) {
+        self.calls_tool(id, "Bash", input);
+    }
+
+    fn calls_tool(&mut self, id: &str, tool: &str, input: &Value) {
         self.says(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {
-            "id": "m", "content": [{"type": "tool_use", "id": id, "name": "Bash", "input": input}],
+            "id": "m", "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}],
         }}));
     }
 
     /// A permission call, returning its callback ID.
     fn asks(&mut self, id: &str, input: &Value) -> u64 {
+        self.asks_tool(id, "Bash", input)
+    }
+
+    fn asks_tool(&mut self, id: &str, tool: &str, input: &Value) -> u64 {
         self.next_callback += 1;
         let body = json!({"jsonrpc": "2.0", "id": self.next_callback, "method": "tools/call",
             "params": {"name": "approve", "arguments":
-                {"tool_name": "Bash", "tool_use_id": id, "input": input}}});
+                {"tool_name": tool, "tool_use_id": id, "input": input}}});
         let mut out = Vec::new();
         let callback = self.next_callback;
         let body = body.to_string().into_bytes();
@@ -628,17 +636,8 @@ fn rig_prv_003_nothing_being_approved_is_left_out() {
     let input = json!({"questions": [{"question": "Which?", "options": [
         {"label": "A", "description": "also deletes the cache", "preview": "rm -r cache"}]}]});
     let tool = "AskUserQuestion";
-    run.says(
-        &json!({"type": "assistant", "parent_tool_use_id": null, "message": {
-        "id": "m", "content": [{"type": "tool_use", "id": "q", "name": tool, "input": input}]}}),
-    );
-    let body = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params":
-        {"name": "approve", "arguments": {"tool_name": tool, "tool_use_id": "q", "input": input}}});
-    let mut out = Vec::new();
-    let body = body.to_string().into_bytes();
-    run.connection
-        .receive(Input::Callback { id: 9, body }, &mut out);
-    run.take(out);
+    run.calls_tool("q", tool, &input);
+    run.asks_tool("q", tool, &input);
     run.sandbox(json!({}));
     let request = run.requests().pop().expect("a question");
     let Subject::Question { fields } = request.subject else {
@@ -648,4 +647,43 @@ fn rig_prv_003_nothing_being_approved_is_left_out() {
         fields[0].prompt,
         "Which?\nA: also deletes the cache\nA: rm -r cache"
     );
+}
+
+#[test]
+fn rig_prv_003_a_question_with_unknown_parts_is_shown_whole() {
+    let tool = "AskUserQuestion";
+    let option = json!({"label": "A"});
+    for input in [
+        json!({"questions": [{"question": "Q?", "options": [option]}], "also": "x"}),
+        json!({"questions": [{"question": "Q?", "options": [option], "also": "x"}]}),
+        json!({"questions": [{"question": "Q?", "options": [{"label": "A", "also": "x"}]}]}),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("q", tool, &input);
+        run.asks_tool("q", tool, &input);
+        run.sandbox(json!({}));
+        let request = run.requests().pop().expect("a request");
+        let Subject::OtherTool { input: shown, .. } = request.subject else {
+            panic!("shown in part: {:?}", request.subject);
+        };
+        assert_eq!(serde_json::from_str::<Value>(&shown).expect("JSON"), input);
+    }
+}
+
+#[test]
+fn rig_prv_003_nothing_is_written_after_input_closes() {
+    // Shut down before Claude Code has said anything.
+    let mut run = Run::opened(provider(), None);
+    run.operate(Operation::Shutdown);
+    let written = run.writes.clone();
+    assert_eq!(written.last(), Some(&json!("closed")));
+    run.sandbox(json!({}));
+    run.init("s", TESTED_VERSION);
+    run.calls("t1", &touch());
+    let held = run.asks("t1", &touch());
+    let mut out = Vec::new();
+    run.connection.start(&mut out);
+    run.take(out);
+    assert!(run.denied(held));
+    assert_eq!(run.writes, written);
 }

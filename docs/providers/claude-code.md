@@ -71,7 +71,9 @@ Each needs a signed-in `claude` and no API key:
 cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 ```
 
-Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host, with the undocumented settings read on except in `default-settings`. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
+Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host, with the undocumented settings read on except in `default-settings`.
+
+**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. All 25 ran with no such change on 2026-12-22. A read of the same files afterwards found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the others pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
@@ -118,7 +120,7 @@ The CLI calls the MCP tool and waits. The reply is one text block holding `{"beh
 
 **Matching requests to calls.** Because commands the model runs can reach the endpoint, the adapter shows a request only when its ID, tool name and input match a tool call already in the stream, and only once per call. In every recorded trace the call came first. A request with no matching call is refused when the turn ends. What this cannot stop: a forged cancellation closes a real request, and an exact copy of a real call can take its place, in which case the real one is refused. Both end in "not allowed".
 
-**What a request leaves out.** Claude Code does not send the directory a command will run in, and by default a `cd` [carries over](https://code.claude.com/docs/en/tools-reference) to later commands. The request says the directory is unknown.
+**What a request leaves out.** A command or question with a field the adapter does not know is shown with its whole input instead. Claude Code does not send the directory a command will run in, and by default a `cd` [carries over](https://code.claude.com/docs/en/tools-reference) to later commands. The request says the directory is unknown.
 
 ### Sandbox
 
