@@ -54,12 +54,28 @@ impl Run {
         run
     }
 
+    /// Like [`Run::start`], for a session in this directory.
+    fn in_directory(cwd: &str) -> Self {
+        let mut run = Self::connected(provider(), &{
+            let mut open = open(false);
+            open.cwd = cwd.into();
+            open
+        });
+        run.submit("go");
+        run.init("s", TESTED_VERSION);
+        run
+    }
+
     fn opened(provider: ClaudeCode, posture: ApprovalPosture, resume: Option<&str>) -> Self {
         let mut open = open(false);
         open.approvals = posture;
         open.resume = resume.map(|id| ProviderSessionId(id.into()));
+        Self::connected(provider, &open)
+    }
+
+    fn connected(provider: ClaudeCode, open: &OpenSession) -> Self {
         let mut run = Self {
-            connection: provider.connect(RunId(1), &open),
+            connection: provider.connect(RunId(1), open),
             checker: Checker::default(),
             events: Vec::new(),
             replies: Vec::new(),
@@ -627,9 +643,10 @@ fn outside() -> Access {
     Access::Within(Basis::NeverSandboxed(probed()))
 }
 
-/// An absolute path on whichever system runs the test.
+/// An absolute path on whichever system runs the test, with no link in it.
 fn absolute(rest: &str) -> String {
-    std::env::temp_dir().join(rest).display().to_string()
+    let dir = resolve_path(&std::env::temp_dir()).expect("temporary directory");
+    dir.join(rest).display().to_string()
 }
 
 fn write_to(path: &str) -> Value {
@@ -854,11 +871,33 @@ fn rig_prv_003_the_users_plan_and_memory_files_are_ordinary_edits() {
     assert_eq!(judged(&mut run, "Write", &settings), Access::Expands);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod links {
     use super::*;
-    use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    /// A symbolic link at `name` that reads `target`, written with `/`.
+    fn symlink(target: &str, name: impl AsRef<Path>) -> std::io::Result<()> {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, name);
+        // Windows says what kind of thing a link leads to.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{symlink_dir, symlink_file};
+            let target = target.replace('/', "\\");
+            if name
+                .as_ref()
+                .parent()
+                .expect("parent")
+                .join(&target)
+                .is_dir()
+            {
+                symlink_dir(target, name)
+            } else {
+                symlink_file(target, name)
+            }
+        }
+    }
 
     /// A scratch project with a settings file, removed when dropped.
     struct Project(PathBuf);
@@ -869,7 +908,7 @@ mod links {
             std::fs::create_dir_all(dir.join(".claude")).expect("directory");
             std::fs::write(dir.join(".claude/settings.json"), "{}").expect("settings");
             // Spelled the system's way, so that only the links made here differ.
-            Self(std::fs::canonicalize(dir).expect("directory"))
+            Self(resolve_path(&dir).expect("directory"))
         }
 
         fn at(&self, rest: &str) -> String {
@@ -902,6 +941,17 @@ mod links {
             ("alias/settings.json", Access::Expands),
             ("alias/new.json", Access::Expands),
             ("innocent.txt", Access::Expands),
+            // Where the system ignores letter case, so must this.
+            #[cfg(any(target_os = "macos", windows))]
+            ("ALIAS/settings.json", Access::Expands),
+            #[cfg(any(target_os = "macos", windows))]
+            ("INNOCENT.TXT", Access::Expands),
+            #[cfg(windows)]
+            ("innocent.txt.", Access::Unknown),
+            #[cfg(windows)]
+            ("innocent.txt::$DATA", Access::Unknown),
+            #[cfg(windows)]
+            ("alias./settings.json", Access::Expands),
             // Leads nowhere yet.
             ("dangling.txt", Access::Unknown),
             // Neither the file nor its folder exists yet.
@@ -923,9 +973,14 @@ mod links {
             assert_eq!(alone("Write", &input), expected, "{path}");
         }
         // Where this leads depends on who is asking.
+        #[cfg(unix)]
         let input = write_to("/proc/self/cwd/plain.txt");
+        #[cfg(unix)]
         assert_eq!(alone("Write", &input), Access::Unknown);
-        // A second name for the settings file.
+        // A second name for the settings file. Windows does not say that a
+        // file has one, so there it is not caught.
+        #[cfg(not(unix))]
+        return;
         std::fs::hard_link(
             project.0.join(".claude/settings.json"),
             project.0.join("hard.txt"),
@@ -964,8 +1019,8 @@ mod links {
         let judge = |path: String| judged(&mut at_home(&home), "Write", &write_to(&path));
         for (rest, expected) in [
             ("home/.claude/plans/real.md", outside()),
-            // A link from outside the configuration lands on a note.
-            ("work/innocent.txt", outside()),
+            // A link lands on a note, which is not the path shown.
+            ("work/innocent.txt", Access::Unknown),
             ("home/.claude/plans/settings.md", Access::Expands),
             ("home/.claude/plans/dangling.md", Access::Expands),
             ("home/.claude/plans/out.md", Access::Expands),
@@ -978,23 +1033,30 @@ mod links {
         ] {
             assert_eq!(judge(project.at(rest)), expected, "{rest}");
         }
-        std::fs::hard_link(
-            at("home/.claude/settings.json"),
-            at("home/.claude/plans/hard.md"),
-        )
-        .expect("hard link");
-        assert_eq!(
-            judge(project.at("home/.claude/plans/hard.md")),
-            Access::Expands
-        );
+        #[cfg(unix)]
+        {
+            std::fs::hard_link(
+                at("home/.claude/settings.json"),
+                at("home/.claude/plans/hard.md"),
+            )
+            .expect("hard link");
+            assert_eq!(
+                judge(project.at("home/.claude/plans/hard.md")),
+                Access::Expands
+            );
+        }
 
         // The whole directory may be a link, as when it is kept with dotfiles.
         std::fs::create_dir_all(at("dotfiles/claude/plans")).expect("directory");
         std::fs::create_dir_all(at("other")).expect("directory");
         link("../dotfiles/claude", "other/.claude");
         let home = project.at("other/.claude");
+        // It is a note, so it ends nothing, but it lands elsewhere than shown.
         let plan = write_to(&format!("{home}/plans/a.md"));
-        assert_eq!(judged(&mut at_home(&home), "Write", &plan), outside());
+        let mut run = at_home(&home);
+        assert_eq!(judged(&mut run, "Write", &plan), Access::Unknown);
+        run.says(&result_of("c0", false));
+        assert_eq!(judged(&mut run, "Bash", &touch()), within());
 
         // With no directory named there is no exception.
         let provider = ClaudeCode {
@@ -1032,11 +1094,32 @@ mod links {
         };
         let real = |rest: &str| Some(format!("Writes to {}", project.at(rest)));
         assert_eq!(shown("plain.txt"), (outside(), None));
-        assert_eq!(shown("early.txt"), (outside(), real("other/real.txt")));
+        assert_eq!(
+            shown("early.txt"),
+            (Access::Unknown, real("other/real.txt"))
+        );
         assert_eq!(
             shown("innocent.txt"),
             (Access::Expands, real(".claude/settings.json"))
         );
+    }
+
+    #[test]
+    fn rig_prv_003_only_the_sessions_own_link_may_change_the_path() {
+        let project = Project::new("session");
+        std::fs::create_dir_all(project.0.join("real/sub")).expect("directory");
+        symlink("real", project.0.join("linked")).expect("link");
+        symlink("sub", project.0.join("real/inner")).expect("link");
+        let session = project.at("linked");
+        let mut run = Run::in_directory(&session);
+        let mut judge =
+            |rest: &str| judged(&mut run, "Write", &write_to(&format!("{session}/{rest}")));
+        // Behind the link the session is in, as `/tmp` is on macOS.
+        assert_eq!(judge("a.txt"), outside());
+        assert_eq!(judge("sub/new.txt"), outside());
+        // Behind another one.
+        assert_eq!(judge("inner/a.txt"), Access::Unknown);
+        assert_eq!(judge("sub/../a.txt"), Access::Unknown);
     }
 
     #[test]

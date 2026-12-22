@@ -58,6 +58,8 @@ pub(crate) struct Judge {
     pub config_dirs: Vec<PathBuf>,
     /// The user's own Claude directory.
     pub user_dir: Option<PathBuf>,
+    /// The session's directory.
+    pub cwd: PathBuf,
 }
 
 impl Judge {
@@ -90,6 +92,9 @@ impl Judge {
         if !matches!(path.to_str(), Some(text) if text == text.trim()) {
             return None;
         }
+        if cfg!(windows) && path.components().any(rewritten_by_windows) {
+            return None;
+        }
         Some(vec![
             (self.resolve)(path)?,
             (self.resolve)(&collapsed(path))?,
@@ -117,9 +122,25 @@ impl Judge {
         match self.is_configuration(Path::new(path)) {
             Some(true) => Reach::More,
             None => Reach::Unclear,
-            Some(false) if plain_edit(tool, input) => Reach::Outside,
+            Some(false) if plain_edit(tool, input) && self.lands_as_shown(Path::new(path)) => {
+                Reach::Outside
+            }
             Some(false) => Reach::Unjudged,
         }
+    }
+
+    /// Whether a write lands at the path the user is shown. The session's own
+    /// directory may be reached through a link, as `/tmp` is on macOS.
+    fn lands_as_shown(&self, sent: &Path) -> bool {
+        let Some(real) = self.destinations(sent) else {
+            return false;
+        };
+        let in_session = sent
+            .strip_prefix(&self.cwd)
+            .ok()
+            .and_then(|rest| Some((self.resolve)(&self.cwd)?.join(rest)));
+        real.iter()
+            .all(|real| *real == sent || Some(real) == in_session.as_ref())
     }
 
     /// Whether writing to `path` changes Claude Code's configuration. Both the
@@ -154,6 +175,16 @@ impl Judge {
         (!named || is_note(&sent, own) || is_note(&sent, &resolved))
             && real.iter().all(|real| is_note(real, &resolved))
     }
+}
+
+/// Windows reads `name:stream` as `name`, and drops trailing dots and spaces.
+/// What it then opens is not left to guesswork.
+fn rewritten_by_windows(part: Component) -> bool {
+    let Component::Normal(name) = part else {
+        return false;
+    };
+    let name = name.to_string_lossy();
+    name.contains(':') || name.ends_with(['.', ' '])
 }
 
 /// `plans/<name>.md` or `projects/<project>/memory/<name>.md` in `dir`,
