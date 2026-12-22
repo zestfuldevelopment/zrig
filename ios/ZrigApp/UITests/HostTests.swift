@@ -19,6 +19,15 @@ final class HostTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sample-notice"].exists)
         attach(app, named: "host-connected")
 
+        // A quiet session long enough for the host to give up on a client that
+        // does not answer its pings. It has to be the same connection after.
+        if let idle = environment["ZRIG_IDLE"].flatMap(TimeInterval.init) {
+            Thread.sleep(forTimeInterval: idle)
+            XCTAssertEqual(connection.label, "Live")
+            let report = connection.value as? String ?? ""
+            XCTAssertTrue(report.hasPrefix("attached 1,"), "did not stay connected: \(report)")
+        }
+
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         composer.tap()
         composer.typeText("install")

@@ -91,7 +91,8 @@ new directory and prints the port, device ID, key and session; today that is the
 host draft's `stand_in` example. Without it that test is skipped, as in CI.
 The number slows the host's script, and the test then requires that events were
 missed while the app was away and were replayed once. Without it the test only
-shows that the app attaches again.
+shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet connection
+outlives the host's 45 seconds, by answering its pings.
 
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement. Until
