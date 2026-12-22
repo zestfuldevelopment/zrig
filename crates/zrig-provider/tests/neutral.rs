@@ -262,6 +262,7 @@ impl Connection for FakeConnection {
             resumed: self.resume.is_some(),
             provider_version: None,
             sandbox: Sandbox::Unknown,
+            approver: Approver::Unknown,
         };
         self.emit(out, ready);
     }
@@ -344,7 +345,7 @@ impl Connection for FakeConnection {
                         reason: None,
                         ask: Ask::Approval(Approval {
                             subject: Subject::Command { command, cwd: None },
-                            expands_access: None,
+                            access: Access::Unknown,
                             choices: vec![Choice {
                                 id: ChoiceId(format!("v{version}-allow")),
                                 label: "Allow once".into(),
