@@ -15,6 +15,6 @@ mod replica;
 pub use host::{
     Call, Effect, Input, Released, ReplayError, RequestClose, Session, Signal, Stamp, Step, digest,
 };
-pub use project::{apply, check_decide, check_interrupt, check_submit, controls};
+pub use project::{apply, check_decide, check_interrupt, check_submit, controls, offered};
 pub use replica::{Checkpoint, Delivery, Replica, ResyncReason, Sync};
 pub use zrig_proto as proto;
