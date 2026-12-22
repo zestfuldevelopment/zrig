@@ -80,7 +80,7 @@ impl Judge {
             .iter()
             .filter(|real| *real != sent)
             // A link's name must not be able to add lines of its own.
-            .map(|real| real.to_string_lossy().replace(char::is_control, "\u{fffd}"))
+            .map(|real| one_line(&real.to_string_lossy()))
             .collect();
         (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")))
     }
@@ -175,6 +175,20 @@ impl Judge {
         (!named || is_note(&sent, own) || is_note(&sent, &resolved))
             && real.iter().all(|real| is_note(real, &resolved))
     }
+}
+
+/// `text` with whatever could start a line or reorder what follows replaced, for
+/// words shown beside the adapter's own.
+pub(crate) fn one_line(text: &str) -> String {
+    let moves = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{061c}'
+            )
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.replace(moves, "\u{fffd}")
 }
 
 /// Windows reads `name:stream` as `name`, and drops trailing dots and spaces.

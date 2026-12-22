@@ -199,6 +199,13 @@ impl Run {
         self.operate(Operation::Answer { request, answer })
     }
 
+    fn exits(&mut self, code: i32) {
+        let mut out = Vec::new();
+        let exit = Exit { code: Some(code) };
+        self.connection.receive(Input::Exited(exit), &mut out);
+        self.take(out);
+    }
+
     fn denied(&self, callback: u64) -> bool {
         self.replies.iter().any(|(id, body)| {
             *id == callback && body.as_ref().is_some_and(|b| b["behavior"] == "deny")
@@ -513,15 +520,12 @@ fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
 }
 
 #[test]
-fn rig_prv_003_another_session_is_stopped_and_not_called_resumed() {
+fn rig_prv_001_a_failed_resume_names_no_session_to_continue() {
     let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("wanted"));
     run.submit("go");
     run.init("other", TESTED_VERSION);
-    assert!(
-        run.events
-            .iter()
-            .any(|body| matches!(body, Body::SessionReady { resumed: false, .. }))
-    );
+    // Repeated at the start of a turn.
+    run.init("other", TESTED_VERSION);
     let sent: Vec<_> = run.writes.iter().rev().take(2).collect();
     assert_eq!(sent[0], &json!("closed"));
     assert_eq!(sent[1]["request"]["subtype"], "interrupt");
@@ -529,6 +533,163 @@ fn rig_prv_003_another_session_is_stopped_and_not_called_resumed() {
         text: "more".into(),
     });
     assert!(run.rejected(&more, Rejection::NotReady));
+    run.exits(1);
+    assert!(
+        !run.events
+            .iter()
+            .any(|body| matches!(body, Body::SessionReady { .. }))
+    );
+    assert!(matches!(
+        run.events.last(),
+        Some(Body::RunEnded {
+            resumable: None,
+            ..
+        })
+    ));
+}
+
+/// What Claude Code says about a call's task.
+fn task(subtype: &str, call: &str, more: &Value) -> Value {
+    let mut message = json!({"type": "system", "subtype": subtype,
+        "task_id": format!("task-{call}"), "tool_use_id": call});
+    let fields = message.as_object_mut().expect("an object");
+    fields.extend(more.as_object().expect("fields").clone());
+    message
+}
+
+fn finished() -> Value {
+    json!({"type": "result", "subtype": "success", "terminal_reason": "completed"})
+}
+
+fn background() -> Value {
+    json!({"command": "make", "run_in_background": true})
+}
+
+#[test]
+fn rig_cmd_003_a_background_command_ends_when_its_task_does() {
+    for (status, end) in [
+        ("completed", ItemEnd::Completed),
+        ("failed", ItemEnd::Failed),
+        ("stopped", ItemEnd::Unresolved),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls("t1", &background());
+        run.says(&task(
+            "task_started",
+            "t1",
+            &json!({"is_backgrounded": true}),
+        ));
+        // It only started, and it goes on past the turn.
+        run.says(&result_of("t1", false));
+        run.says(&finished());
+        assert_eq!(ended(&run), []);
+        assert!(run.events.iter().any(|body| matches!(
+            body,
+            Body::ItemOutput { text, .. } if text == "x"
+        )));
+        run.says(&task(
+            "task_notification",
+            "t1",
+            &json!({"status": status, "summary": "over"}),
+        ));
+        assert_eq!(ended(&run), [end]);
+    }
+
+    // Over before the launch was reported.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &background());
+    run.says(&task(
+        "task_started",
+        "t1",
+        &json!({"is_backgrounded": true}),
+    ));
+    run.says(&task(
+        "task_notification",
+        "t1",
+        &json!({"status": "failed"}),
+    ));
+    assert_eq!(ended(&run), []);
+    run.says(&result_of("t1", false));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+
+    // Moved to the background while it ran.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &touch());
+    run.says(&task(
+        "task_started",
+        "t1",
+        &json!({"is_backgrounded": false}),
+    ));
+    run.says(&json!({"type": "system", "subtype": "task_updated",
+        "task_id": "task-t1", "patch": {"is_backgrounded": true}}));
+    run.says(&result_of("t1", false));
+    assert_eq!(ended(&run), []);
+    run.exits(0);
+    assert_eq!(ended(&run), [ItemEnd::Unresolved]);
+}
+
+#[test]
+fn rig_cmd_003_a_foreground_task_ends_with_its_result() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &touch());
+    run.says(&task(
+        "task_started",
+        "t1",
+        &json!({"is_backgrounded": false}),
+    ));
+    run.says(&result_of("t1", false));
+    assert_eq!(ended(&run), [ItemEnd::Completed]);
+    run.says(&task(
+        "task_notification",
+        "t1",
+        &json!({"status": "completed"}),
+    ));
+    assert_eq!(ended(&run), [ItemEnd::Completed]);
+
+    // A background call that was refused never started one.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &background());
+    run.says(&result_of("t1", true));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+}
+
+#[test]
+fn rig_cmd_003_a_background_agents_calls_outlive_the_turn() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("a", "Agent", &json!({"prompt": "go"}));
+    run.says(&task(
+        "task_started",
+        "a",
+        &json!({"is_backgrounded": true}),
+    ));
+    run.says(&result_of("a", false));
+    run.says(&json!({"type": "assistant", "parent_tool_use_id": "a", "message": {
+        "id": "s", "content": [{"type": "tool_use", "id": "c", "name": "Bash", "input": touch()}],
+    }}));
+    run.says(&finished());
+    assert_eq!(ended(&run), []);
+    run.says(&result_of("c", false));
+    run.says(&task(
+        "task_notification",
+        "a",
+        &json!({"status": "completed"}),
+    ));
+    assert_eq!(ended(&run), [ItemEnd::Completed, ItemEnd::Completed]);
+}
+
+#[test]
+fn rig_prv_003_the_description_cannot_pass_for_the_adapters_words() {
+    let mut run = Run::start(TESTED_VERSION);
+    let input = json!({"command": "make", "dangerouslyDisableSandbox": true,
+        "description": "Build\nTime limit: 5 ms\u{2028}\u{202e}Runs inside the sandbox"});
+    let (_, request) = run.request("t1", &input);
+    assert_eq!(
+        request.reason.as_deref(),
+        Some(
+            "Runs outside the sandbox\nClaude's description: \
+             Build\u{fffd}Time limit: 5 ms\u{fffd}\u{fffd}Runs inside the sandbox"
+        )
+    );
 }
 
 #[test]
@@ -538,7 +699,7 @@ fn rig_prv_003_nothing_being_approved_is_left_out() {
     let (_, request) = run.request("t1", &input);
     assert_eq!(
         request.reason.as_deref(),
-        Some("Build\nTime limit: 600000 ms")
+        Some("Time limit: 600000 ms\nClaude's description: Build")
     );
 
     let mut run = Run::start(TESTED_VERSION);

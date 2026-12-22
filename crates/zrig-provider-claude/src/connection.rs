@@ -1,4 +1,4 @@
-use crate::access::{Judge, Reach};
+use crate::access::{Judge, Reach, one_line};
 use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -21,10 +21,8 @@ const DENY: &str = "deny";
 const IGNORED: &[&str] = &[
     "command_lifecycle",
     "rate_limit_event",
-    "system/task_notification",
+    "system/background_tasks_changed",
     "system/task_progress",
-    "system/task_started",
-    "system/task_updated",
     "system/thinking_tokens",
 ];
 
@@ -71,6 +69,19 @@ struct Item {
     streamed: Option<(String, bool)>,
     /// The name and input of a tool call.
     call: Option<(String, Value)>,
+    /// The call of the agent that made this one.
+    parent: Option<ItemId>,
+    /// Set when Claude Code runs the call's task in the background, so that its
+    /// result only says that it started.
+    background: Option<Background>,
+}
+
+#[derive(Default)]
+struct Background {
+    /// The call's result has arrived.
+    launched: bool,
+    /// How the task ended, if it did so before the result arrived.
+    ended: Option<(ItemEnd, Option<String>)>,
 }
 
 pub(crate) struct ClaudeConnection {
@@ -91,6 +102,8 @@ pub(crate) struct ClaudeConnection {
     /// The message now streaming.
     message: Option<String>,
     items: BTreeMap<ItemId, Item>,
+    /// The call each task named by Claude Code came from.
+    tasks: BTreeMap<String, ItemId>,
     /// Streamed blocks of the current message, oldest first.
     streaming: VecDeque<ItemId>,
     waiting: Vec<Waiting>,
@@ -274,6 +287,7 @@ impl ClaudeConnection {
             next_block: 0,
             message: None,
             items: BTreeMap::new(),
+            tasks: BTreeMap::new(),
             streaming: VecDeque::new(),
             waiting: Vec::new(),
             pending: Vec::new(),
@@ -313,8 +327,13 @@ impl ClaudeConnection {
             return false;
         }
         let turn = self.ensure_turn(sink);
-        let call = None;
-        self.items.insert(item.clone(), Item { streamed, call });
+        let new = Item {
+            streamed,
+            call: None,
+            parent: None,
+            background: None,
+        };
+        self.items.insert(item.clone(), new);
         sink.emit(Body::ItemStarted { turn, item, kind });
         true
     }
@@ -335,6 +354,9 @@ impl ClaudeConnection {
             // Most status events are about something else.
             ("system", Some("status")) if message["permissionMode"].is_null() => {}
             ("system", Some("status")) => self.mode(sink, message),
+            ("system", Some("task_started")) => self.task_started(message),
+            ("system", Some("task_updated")) => self.task_updated(message),
+            ("system", Some("task_notification")) => self.task_notification(sink, message),
             ("system", Some("api_retry")) => sink.emit(Body::Notice {
                 level: Level::Retrying,
                 message: "retrying after a provider error".into(),
@@ -356,11 +378,78 @@ impl ClaudeConnection {
         }
     }
 
+    fn task_started(&mut self, message: &Value) {
+        let Some(tool_use) = message["tool_use_id"].as_str() else {
+            return;
+        };
+        let item = ItemId(tool_use.to_owned());
+        if let Some(task) = message["task_id"].as_str() {
+            self.tasks.insert(task.to_owned(), item.clone());
+        }
+        if message["is_backgrounded"] == json!(true) {
+            self.in_background(&item);
+        }
+    }
+
+    // A foreground task can be moved to the background later.
+    fn task_updated(&mut self, message: &Value) {
+        if message["patch"]["is_backgrounded"] == json!(true)
+            && let Some(task) = message["task_id"].as_str()
+            && let Some(item) = self.tasks.get(task).cloned()
+        {
+            self.in_background(&item);
+        }
+    }
+
+    fn in_background(&mut self, item: &ItemId) {
+        if let Some(item) = self.items.get_mut(item) {
+            item.background.get_or_insert_default();
+        }
+    }
+
+    fn task_notification(&mut self, sink: &mut Sink, message: &Value) {
+        let by_task = message["task_id"].as_str();
+        let item = match message["tool_use_id"].as_str() {
+            Some(tool_use) => Some(ItemId(tool_use.to_owned())),
+            None => by_task.and_then(|task| self.tasks.get(task).cloned()),
+        };
+        let Some(item) = item else {
+            return;
+        };
+        let Some(background) = self
+            .items
+            .get_mut(&item)
+            .and_then(|item| item.background.as_mut())
+        else {
+            return;
+        };
+        let end = match message["status"].as_str() {
+            Some("completed") => ItemEnd::Completed,
+            Some("failed") => ItemEnd::Failed,
+            // Stopped part way, or a status not known here.
+            _ => ItemEnd::Unresolved,
+        };
+        let summary = message["summary"].as_str().map(str::to_owned);
+        if background.launched {
+            self.end_item(sink, &item, end, summary);
+        } else {
+            background.ended = Some((end, summary));
+        }
+    }
+
     // Repeated at the start of every turn.
     fn init(&mut self, sink: &mut Sink, message: &Value) {
         let Some(session) = message["session_id"].as_str() else {
             return sink.malformed("init without a session ID");
         };
+        // Nothing about another session is reported, so that a host cannot
+        // continue it by mistake.
+        if self.is_other_session(session) {
+            if !self.closing {
+                self.abandon(sink, "Claude Code did not resume the session asked for");
+            }
+            return;
+        }
         if self.session.is_none() {
             self.session = Some(session.to_owned());
             let version = message["claude_code_version"].as_str();
@@ -369,9 +458,6 @@ impl ClaudeConnection {
                 .narrowed(version.unwrap_or("unknown"), &self.host);
             self.ready(sink, session, version, approver(message));
         }
-        if self.is_other_session(session) && !self.closing {
-            return self.abandon(sink, "Claude Code did not resume the session asked for");
-        }
         self.mode(sink, message);
     }
 
@@ -379,7 +465,7 @@ impl ClaudeConnection {
         self.approver = Some(by);
         sink.emit(Body::SessionReady {
             session: Some(ProviderSessionId(session.to_owned())),
-            resumed: self.open.resume.is_some() && !self.is_other_session(session),
+            resumed: self.open.resume.is_some(),
             provider_version: version.map(str::to_owned),
             // No documented request or event says whether it is on.
             sandbox: Sandbox::Unknown,
@@ -587,6 +673,8 @@ impl ClaudeConnection {
                     if self.start_item(sink, item.clone(), kind, None) {
                         if let Some(item) = self.items.get_mut(&item) {
                             item.call = Some((name.to_owned(), block["input"].clone()));
+                            let parent = message["parent_tool_use_id"].as_str();
+                            item.parent = parent.map(|id| ItemId(id.to_owned()));
                         }
                         self.show_waiting(sink);
                     }
@@ -687,6 +775,26 @@ impl ClaudeConnection {
         if !declined && self.could_have_widened(&item) {
             self.widen(sink);
         }
+        let text = result_text(&block["content"]);
+        if !failed
+            && !declined
+            && let Some(background) = self
+                .items
+                .get_mut(&item)
+                .and_then(|item| item.background.as_mut())
+        {
+            // The result only says that the task started.
+            background.launched = true;
+            match background.ended.take() {
+                Some((end, summary)) => self.end_item(sink, &item, end, summary),
+                None => {
+                    if let Some(text) = text {
+                        sink.emit(Body::ItemOutput { item, text });
+                    }
+                }
+            }
+            return;
+        }
         let end = if declined {
             ItemEnd::Declined
         } else if failed && self.interrupting {
@@ -697,7 +805,7 @@ impl ClaudeConnection {
         } else {
             ItemEnd::Completed
         };
-        self.end_item(sink, &item, end, result_text(&block["content"]));
+        self.end_item(sink, &item, end, text);
     }
 
     fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
@@ -725,8 +833,13 @@ impl ClaudeConnection {
         if open.iter().any(|item| self.could_have_widened(item)) {
             self.widen(sink);
         }
-        for item in std::mem::take(&mut self.items).into_keys() {
-            sink.item_ended(item, ItemEnd::Unresolved, None);
+        // A background task and what its agent is doing go on past the turn.
+        let ended: Vec<ItemId> = open
+            .into_iter()
+            .filter(|item| !self.outlives_turn(item))
+            .collect();
+        for item in ended {
+            self.end_item(sink, &item, ItemEnd::Unresolved, None);
         }
         self.streaming.clear();
         self.message = None;
@@ -771,6 +884,21 @@ impl ClaudeConnection {
         self.turn = None;
         self.interrupting = false;
         sink.emit(Body::TurnEnded { turn, end });
+    }
+
+    fn outlives_turn(&self, item: &ItemId) -> bool {
+        let mut at = self.items.get(item);
+        // Bounded, in case the calls name each other.
+        for _ in 0..self.items.len() {
+            let Some(item) = at else {
+                break;
+            };
+            if item.background.as_ref().is_some_and(|b| b.launched) {
+                return true;
+            }
+            at = item.parent.as_ref().and_then(|id| self.items.get(id));
+        }
+        false
     }
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
@@ -927,14 +1055,18 @@ impl ClaudeConnection {
                         let flag = |key: &str, says: &str| {
                             (ask.input[key] == json!(true)).then(|| says.to_owned())
                         };
-                        let said = text("description")
+                        // The model writes the description, so it comes last, on
+                        // one line, under its own name.
+                        let described = text("description")
+                            .map(|said| format!("Claude's description: {}", one_line(&said)));
+                        let said = limit
                             .into_iter()
-                            .chain(limit)
                             .chain(flag("run_in_background", "Runs in the background"))
                             .chain(flag(
                                 "dangerouslyDisableSandbox",
                                 "Runs outside the sandbox",
-                            ));
+                            ))
+                            .chain(described);
                         let said: Vec<String> = said.collect();
                         reason = (!said.is_empty()).then(|| said.join("\n"));
                         Subject::Command { command, cwd }
