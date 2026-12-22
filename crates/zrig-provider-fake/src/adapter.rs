@@ -9,6 +9,13 @@ use crate::wire::{About, FromProcess, ToProcess};
 const VERSION: &str = "0";
 const HOST: &str = "simulated";
 
+fn probed() -> Probed {
+    Probed {
+        provider_version: VERSION.into(),
+        host: HOST.into(),
+    }
+}
+
 /// The fake provider, as a host sees it.
 #[derive(Clone, Debug)]
 pub struct Fake {
@@ -46,7 +53,7 @@ impl Provider for Fake {
             transport: "json lines".into(),
             provider_version: VERSION.into(),
             host: HOST.into(),
-            probed: vec![],
+            probed: vec![probed()],
             entries: Capability::ALL.map(|c| (c, entry(c))).into(),
         }
     }
@@ -123,7 +130,6 @@ struct Adapter {
     session: Option<ProviderSessionId>,
     /// Set once the session is ready.
     sandbox: Option<Sandbox>,
-    /// Access is unknown from then on.
     /// A message from before the process was ready.
     held: Option<(OpId, String)>,
     /// A message was written and its turn has not started.
@@ -613,10 +619,7 @@ impl Adapter {
         let access = match (self.sandbox, expands) {
             (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
             (_, Some(true)) => Access::Expands,
-            (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(Probed {
-                provider_version: VERSION.into(),
-                host: HOST.into(),
-            })),
+            (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(probed())),
             _ => Access::Unknown,
         };
         let approval = Approval {

@@ -3,9 +3,10 @@
 use std::collections::BTreeSet;
 use std::process::Command;
 
-use zrig_sim::check::Invariant;
+use zrig_sim::check::{Case, Invariant};
 use zrig_sim::standin::Plant;
 use zrig_sim::sweep::{self, BUGS, Bug, FIXED_SEEDS};
+use zrig_sim::world::Fault;
 
 #[test]
 fn a_seed_always_gives_the_same_log() {
@@ -33,10 +34,10 @@ fn digests_match_the_pinned_ones() {
 }
 
 const PINNED: [&str; 4] = [
-    "15ce1b58ba882ff6",
-    "48bcd442fb6ee6fc",
-    "2882beed3ed8b7ef",
-    "dc1a68e56651afc6",
+    "2290229c0f59e17c",
+    "7d6169710e718bf2",
+    "cc33f861800f9dc8",
+    "03c0ea818b52f638",
 ];
 
 #[test]
@@ -48,8 +49,9 @@ fn a_source_the_seed_does_not_control_is_noticed() {
     );
 }
 
-/// RIG-EVT-002, RIG-CMD-001, RIG-CMD-002, and revocation from RIG-AUTH-002,
-/// against the stand-in host.
+/// RIG-EVT-002/004, RIG-CMD-001/002/004/005/006, and revocation from
+/// RIG-AUTH-002, against the stand-in host. Every situation that the matrix
+/// names must come up.
 #[test]
 fn fixed_seeds_hold_every_invariant_and_hit_every_fault() {
     let report = sweep::sweep(FIXED_SEEDS, None, 5);
@@ -58,6 +60,50 @@ fn fixed_seeds_hold_every_invariant_and_hit_every_fault() {
     }
     assert!(report.failures.is_empty(), "see the seeds above");
     assert_eq!(report.never_hit(), []);
+    assert_eq!(report.never_came_up(), []);
+}
+
+/// A case may only count if its cause happened in that run.
+#[test]
+fn each_case_has_its_cause() {
+    use Case::*;
+    for seed in 0..600 {
+        let run = sweep::run(seed, None, false);
+        let count = |case| run.cases.get(&case).copied().unwrap_or(0);
+        let hit = |fault| run.faults.get(&fault).copied().unwrap_or(0);
+        let cuts = hit(Fault::PowerLost) + hit(Fault::PowerLostWhileDown);
+        for case in [
+            PowerCutBeforeSync,
+            PowerCutBeforePublish,
+            PowerCutAfterDelivery,
+        ] {
+            assert!(count(case) <= cuts, "seed {seed}: {case:?}");
+        }
+        let left = hit(Fault::ProviderExited) > 0;
+        for case in [ExitThenDecision, DecisionThenExit] {
+            assert!(left || count(case) == 0, "seed {seed}: {case:?}");
+        }
+        let retried = hit(Fault::CommandRetried);
+        assert!(count(RetryAfterRestart) <= retried, "seed {seed}");
+    }
+}
+
+/// RIG-CMD-004: a provider may have read a command although no host was told.
+/// To call it delivered is a guess, also when the guess is right.
+#[test]
+fn every_guess_that_a_command_was_delivered_is_caught() {
+    let bug = Some(Bug::Host(Plant::AssumeDelivered));
+    let mut crashes = 0;
+    for seed in 0..PLANT_SEEDS {
+        let run = sweep::run(seed, bug, false);
+        let mut windows = [Case::CrashBeforeSend, Case::CrashAfterSend].iter();
+        if windows.any(|case| run.cases.contains_key(case)) {
+            crashes += 1;
+            let broken = run.violation.map(|v| v.invariant);
+            assert_eq!(broken, Some(Invariant::OneDispatch), "seed {seed}");
+        }
+    }
+    assert!(crashes > 0);
 }
 
 /// Enough for the rarest plant to be caught several times over.

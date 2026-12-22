@@ -1,8 +1,9 @@
 //! Running many seeds, and planting bugs.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
-use crate::check::{Invariant, Violation};
+use crate::check::{Case, Invariant, Violation};
 use crate::fact::Fact;
 use crate::standin::{Bugs, Mangle, Plant, Standin};
 use crate::world::{self, ClientPlant, Counts, Fault, Outcome};
@@ -25,6 +26,10 @@ pub const BUGS: &[(Bug, Invariant)] = {
     use Plant::*;
     &[
         (Host(PublishBeforeSync), DurableFirst),
+        (Host(DispatchBeforeSync), DurableFirst),
+        (Host(ForgetIntents), Settled),
+        (Host(AssumeDelivered), OneDispatch),
+        (Host(ExitKeepsRequests), RequestsEnd),
         (Host(SkipRecoverySync), DurableFirst),
         (Host(SyncWithoutRewrite), DurableFirst),
         (Host(IgnoreSyncFailure), DurableFirst),
@@ -131,6 +136,7 @@ pub struct Report {
     pub seeds: u64,
     pub events: u64,
     pub faults: Counts,
+    pub cases: BTreeMap<Case, u64>,
     pub failures: Vec<Failure>,
 }
 
@@ -140,11 +146,19 @@ impl Report {
         Fault::ALL.iter().copied().filter(|f| !hit(f)).collect()
     }
 
+    pub fn never_came_up(&self) -> Vec<Case> {
+        let known = |c: &Case| self.cases.contains_key(c);
+        Case::ALL.iter().copied().filter(|c| !known(c)).collect()
+    }
+
     fn add(&mut self, seed: u64, bug: Option<Bug>, outcome: Outcome, max_failures: usize) {
         self.seeds += 1;
         self.events += outcome.events as u64;
         for (fault, n) in outcome.faults {
             *self.faults.entry(fault).or_default() += n;
+        }
+        for (case, n) in outcome.cases {
+            *self.cases.entry(case).or_default() += n;
         }
         if let Some(violation) = outcome.violation
             && self.failures.len() < max_failures

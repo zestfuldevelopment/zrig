@@ -27,20 +27,20 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 | Invariant | Rule | Requirement |
 | --- | --- | --- |
 | `Converges` | A client always holds a prefix of the durable log. An unrevoked one ends with all of it. | RIG-EVT-002 |
-| `OneDispatch` | Each command is dispatched at most once, as it was accepted, to the run it was accepted for. | RIG-CMD-001 |
-| `Settled` | A command accepted by a host that survives is dispatched. Every dispatched command ends as delivered, or as unresolved if its run is over. | RIG-CMD-001, RIG-CMD-002 |
+| `OneDispatch` | Each command is dispatched at most once, as it was accepted, to the run it was accepted for. It is recorded as delivered only if a running host was told so. | RIG-CMD-001, RIG-CMD-004 |
+| `Settled` | A command accepted by a host that survives is dispatched. Every dispatched command ends as delivered, or as unresolved if its run is over. | RIG-CMD-001, RIG-CMD-002, RIG-CMD-004 |
 | `OneStart` | A provider starts once for each recorded run, after the run is durable. | None yet |
-| `OneResult` | Each command has one durable result. Retries return it. A device that uses another device's command ID gets no answer about that command. | RIG-CMD-001 |
+| `OneResult` | Each command has one durable result. Retries return it. A device that uses another device's command ID gets no answer about that command. | RIG-CMD-001, RIG-CMD-005 |
 | `OneDecision` | One decision per request revision. | RIG-CMD-002 |
 | `Private` | The shared log never holds what a rejected command said, or a secret answer. | None yet |
 | `Effective` | Every accepted command has the change it asked for, recorded in the same commit. | RIG-CMD-001, RIG-CMD-002, RIG-AUTH-002 |
 | `Justified` | Every other recorded change has a cause outside the host. | None yet |
-| `ValidDecision` | A decision names an open request, its current revision and an offered option. | RIG-CMD-002 |
-| `DurableFirst` | Nothing is sent or dispatched before it is durable. | None yet |
-| `HistoryKept` | Durable events never change or disappear, and event IDs are unique. | RIG-EVT-001 |
+| `ValidDecision` | A decision names an open request, its current revision and an offered option. | RIG-CMD-002, RIG-CMD-006 |
+| `DurableFirst` | Nothing is sent or dispatched before it is durable. | RIG-EVT-004, RIG-CMD-004 |
+| `HistoryKept` | Durable events never change or disappear, and event IDs are unique. | RIG-EVT-001, RIG-EVT-004 |
 | `SilentAfterRevocation` | Once a revocation is durable, the host writes nothing to that device. | RIG-AUTH-002 |
 | `NoCommandAfterRevocation` | A revoked device commits nothing. | RIG-AUTH-002 |
-| `RequestsEnd` | A request ends with its turn, or when an interrupt of that turn commits. | None yet |
+| `RequestsEnd` | A request ends with its turn, or when an interrupt of that turn commits. | RIG-CMD-006 |
 | `TrueOutput` | Output is recorded once, with the content the checker compares, against the run and turn that produced it, even if that turn is over. | None yet |
 | `OutputKept` | Output given to a host that survives is in the log. | None yet |
 | `Progress` | Once faults stop, every command gets a result and the run goes quiet. | RIG-CMD-001 |
@@ -53,6 +53,23 @@ The shared log shows every device each command's ID, sender, digest and outcome.
 
 Bugs are planted in the stand-in host and the simulated client only, never in a product crate. They stay there. A test requires every invariant to have a planted bug and every planted bug to be caught by the invariant it is meant to break. Another test takes each kind of fact in turn and loses it, records it twice, or changes one of its fields. All must be caught.
 
+## Requirements covered by the stand-in
+
+The verification matrix asks for these situations by name. The simulator counts each one, and the fixed seeds must reach them all. A bug planted for each requirement must be caught.
+
+| Requirement | Situations | Planted bugs |
+| --- | --- | --- |
+| RIG-EVT-004 | The power is cut with a write not synced, with a synced event sent to nobody, and with the newest event at a client. An event counts for one cut of each kind at most. | `PublishBeforeSync`, `SkipRecoverySync`, `SyncWithoutRewrite`, `IgnoreSyncFailure`, `LoseLastRecord` |
+| RIG-CMD-004 | The host stops with an intent recorded and not sent, and with one sent and not confirmed. This is counted when the host stops, whatever it records later. | `DispatchBeforeSync`, `ForgetIntents`, `AssumeDelivered`, `Redispatch` |
+| RIG-CMD-005 | The sender of a dispatched command got no answer before a restart, sends it again and reads the original result | `ForgetCommands`, `SilentRetry` |
+| RIG-CMD-006 | A decision before and after the end of the turn, an interrupt, and an exit that the provider makes while the host is running | `LeaveRequestsOpen`, `InterruptKeepsRequests`, `ExitKeepsRequests`, `AcceptStaleDecision` |
+
+This shows that the checks work, not that the product meets the requirements. The same rules have to run against the real host for that.
+
+One guess is not caught. A host hears that a command was delivered, its write fails, and it stops. If the next host records the command as delivered, the checker accepts it, because a host was told so, although this one cannot know. The statement is true, and this comes after the two windows that RIG-CMD-004 names. Seed 1162 shows it: compare `--seed 1162 --log` with and without `--plant AssumeDelivered`. The real host has to be tested for this order too.
+
+The stand-in cannot cover RIG-EVT-005 and RIG-EVT-006. It never loses committed history, and its queues have no limit.
+
 ## Faults covered
 
 | Where | Faults |
@@ -61,7 +78,7 @@ Bugs are planted in the stand-in host and the simulated client only, never in a 
 | Storage | Write fails part way. Sync fails. |
 | Host process | Killed before, during or after a write, and before or after a sync, a send, a provider start and a dispatch |
 | Power | Lost at a kill, or later while the host is down. Any part of the unsynced data may survive, with zeros in the gaps. |
-| Provider | Repeated or malformed output, exit during a turn, interrupt ignored or acknowledged late, output after an interrupt, request replaced by a new revision, output from a dead run |
+| Provider | Repeated or malformed output, exit during a turn, interrupt ignored or acknowledged late, output after an interrupt, request replaced by a new revision, turn or process that ends while a request is open, output from a dead run |
 | Clients | Revocation sent, device durably revoked, revoked device returns, command retried, command ID reused by another device, decision on a request that has ended |
 
 Each seed uses its own mix of faults. Faults stop before the end so that recovery can be judged. The fixed seeds must hit every fault in this table.
