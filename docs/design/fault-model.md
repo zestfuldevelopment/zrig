@@ -6,7 +6,7 @@
 
 ## What a result means
 
-**The host under test is a stand-in inside `zrig-sim`.** It exists to test the harness. A clean run says that the checker and the stand-in agree. It says nothing yet about `zrig-core`, `zrig-store` or `zrig-host`, and it is not evidence for a row in the verification matrix. The real host takes the stand-in's place when its interfaces are available.
+**The host under test is a stand-in inside `zrig-sim`.** It exists to test the harness. A clean run says that the checker and the stand-in agree. It says nothing about `zrig-core`, `zrig-store` or `zrig-host`, and it is not evidence for a row in the verification matrix. Two further simulations run real components. See [below](#real-components).
 
 ## Running it
 
@@ -65,7 +65,23 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 - A truncation is treated as durable at once.
 - A dropped, duplicated or reordered message cannot happen inside one healthy stream socket. The simulator still injects them because RIG-EVT-002 requires clients to handle them.
 
+## Real components
+
+| Simulation | Real | Stand-in | What it is evidence about |
+| --- | --- | --- | --- |
+| `replica.rs` | `Replica` and the control rules in `zrig-core` | The host. Histories are generated and grouped into commits. | What a client shows and offers |
+| `host.rs` | `Host`, `Store` and the clients' `Replica` | The session logic, the provider, the disk and the transport | Storage and delivery only |
+
+**Client replica.** Frames arrive in order, or are also lost, repeated and reordered. Hostile frames include a different event at a known position, and snapshots and attach answers that are out of date or from another log. A separate model of the protocol's rules says which actions are possible after each event. Run `cargo run --release -p zrig-sim --example replica -- 0 5000`.
+
+**Host and store.** The process is killed at any disk call, inside a write or between calls. Writes and syncs fail, and power is lost. History, snapshot and reply limits are small, so compaction and slow clients occur in most seeds. The stand-in logic saves its whole event log, so the checker reads the full history from the disk without asking the host. Run `cargo run --release -p zrig-sim --example host -- 0 1000`.
+
+The host simulation does not cover damaged synced data, lost history and its new incarnation, the file-system `Disk`, sockets, authentication or two hosts on one store. It connects a device only after its admission is committed, as the real driver does.
+
 ## Not covered
+
+This list is about the stand-in simulation.
+
 
 - Corruption of data that was already synced, and a log restored from an older copy. The log's incarnation never changes in the simulator.
 - Snapshots, compaction and a cursor older than the retained history

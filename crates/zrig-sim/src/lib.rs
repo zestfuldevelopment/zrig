@@ -7,6 +7,7 @@ pub mod check;
 pub mod dir;
 pub mod disk;
 pub mod fact;
+pub mod host;
 pub mod ports;
 pub mod replica;
 pub mod rng;

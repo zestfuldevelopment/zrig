@@ -22,6 +22,7 @@ macro_rules! rules {
         }
     };
 }
+pub(crate) use rules;
 
 rules! {
     /// After a conflict nothing is offered until the client has started again
