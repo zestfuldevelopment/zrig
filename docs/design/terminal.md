@@ -4,7 +4,11 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** The view and command types in `view.rs` are stand-ins for the `zrig-core` projection and `zrig-proto` commands, and are to be replaced by them. There is no session host to attach to yet, so the only session is `zrig demo`, which is scripted and runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection, which are still drafts (ZRIG-12). There is no session host to attach to yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
+
+## State and actions
+
+The view draws core's `State` and `Sync` and offers only the actions core's `Controls` lists, less those this client already has in flight. It derives no session state and does not filter actions of its own accord. It keeps scroll, focus, drafts, the choice not yet sent, and the commands sent and not yet answered.
 
 ## Library choice
 
@@ -20,13 +24,13 @@ Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation
 
 ## Provider text
 
-Anything from a provider, a tool or the network is held as `Untrusted`, which has no `Display`. The only ways to get a printable string are in `text.rs`.
+Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them.
 
 - **Controls are spelled out.** C0, C1, DEL, line and paragraph separators, bidirectional overrides and isolates, and other invisible characters appear as `<U+XXXX>`. A lone carriage return counts as a control.
-- **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In a request's operation and scope nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces.
+- **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In the operation a request asks about nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces.
 - **Stacked combining marks are capped** at eight per character.
 - **Provider text cannot pose as a control.** A row holding it either starts with the gutter `│ `, or is our own wording with the text quoted in `‹ ›` and clipped. `‹` and `›` inside provider text are escaped. We wrap it ourselves, and the full-screen mode turns the terminal's own wrapping off.
-- **Controls come from typed state only.** `actions()` reads the pending requests and availability in the view and the commands in flight. Nothing reads message or tool text to offer an action (RIG-REN-002).
+- **Controls come from typed state only.** Actions come from core's `Controls`. Nothing reads message or tool text to offer one (RIG-REN-002).
 
 ## Answering
 
@@ -35,13 +39,15 @@ An approval is hard to take back, so it takes deliberate input.
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
 - The request must have been on screen for 500 ms and the choice for 100 ms, so type-ahead and pasted keystrokes decide nothing. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
-- A command names the request ID and the revision that was shown. A new revision clears the choice.
-- Gap, stale, disconnected, revoked and unsupported states remove the answer actions and say why. Interrupting stays available across a gap or stale state.
+- Each option is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant. A request that widens access says so.
+- A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
+- Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
+- While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
 - Losing a decision race shows the committed answer and who gave it.
 
 ## Commands in flight
 
-The client keeps no session state beyond scroll, focus and drafts, with one addition: the commands it has sent and has no result for. After a reconnect it sends them again with the same command ID, so the host can treat them as retries (RIG-CMD-001). They are dropped on revocation or when the view is of another session. They do not survive a restart of the client.
+A command stays with the client until its result arrives. After a reconnect it is sent again with the same ID, so the host can treat it as a retry (RIG-CMD-001). It is not sent again if the history diverged or changed incarnation, or the host closed the connection for good; the person is told its outcome is unknown. A message the host turns down goes back to the composer. A gap or resync makes the client attach again, once. Nothing in flight survives a restart of the client.
 
 ## Plain mode
 
@@ -49,13 +55,15 @@ Used when input or output is not a terminal, or with `--plain`. It writes no esc
 
 ```
 say <text>
-answer <request> <choice>
+answer <request> <choices> [; <choices>]
 text <request> <answer>
 interrupt
 detach
 ```
 
-Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after that number was printed, so `yes |`, or a line prepared in advance, decides nothing.
+Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after that number was printed, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
+
+Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 
 ## Keys
 
@@ -63,6 +71,7 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 | --- | --- |
 | `Tab` | Go to the next waiting request, then back to the composer |
 | `1`–`9`, `↑`, `↓` | Choose |
+| `Space` | Mark or unmark, where a question takes several answers |
 | `Enter` | Confirm a choice, or send the message |
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
@@ -74,15 +83,17 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 
 ```rust
 pub trait Session {
-    fn subscribe(&mut self, updates: Updates) -> io::Result<()>;
-    fn send(&mut self, envelope: &Envelope) -> io::Result<()>;
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()>;
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()>;
 }
 ```
 
-The implementation delivers the current view, then every newer view and each command result. Reconnecting and resuming from the cursor are its job; while disconnected it delivers a view marked `Disconnected`. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
+The implementation owns the socket. It says `hello`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. What to attach and what to resend is decided in this crate. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
 
 ## Limitations
 
+- The draft projection offers an approval that does not say whether it widens access. Unknown is to be refused by default; the change belongs to core (ZRIG-12), and the view will follow it and show why a grant is not offered.
+- The full-screen input loop has no automated test; it is checked by hand.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
 - Terminals disagree about some character widths. With wrapping off, an over-wide row loses its end rather than spilling. Operations and scopes are wrapped using the wider measure to avoid this; messages and tool output are not.
@@ -94,4 +105,4 @@ The implementation delivers the current view, then every newer view and each com
 
 ## Tests
 
-`cargo test -p zrig-terminal -p zrig-cli`. Golden files under `tests/golden` record the screen, the offered actions and the plain output at each checkpoint; regenerate with `ZRIG_UPDATE_GOLDEN=1` and review the diff. They cover the local view model, not the shared protocol fixtures, which do not exist yet.
+`cargo test -p zrig-terminal -p zrig-cli`. Golden files under `tests/golden` record the screen, the offered and blocked actions and the plain output at each checkpoint of the shared fixtures in `fixtures/protocol/v0` and of the unhappy states they do not yet reach; regenerate with `ZRIG_UPDATE_GOLDEN=1` and review the diff.
