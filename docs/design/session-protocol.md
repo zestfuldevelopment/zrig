@@ -228,6 +228,8 @@ An approval shows an operation, what allowing it does to the provider's access, 
 
 `approver` in `run.ready` says who decides what the provider would ask about: `user` when every request comes to the host, or `provider` when a mode or an agent of the provider may approve in the user's place. When it is left out, nobody knows. A view then says so and never names the user. This changes nothing about what can be decided.
 
+**An active sandbox does not mean that everything runs in it.** The user's own settings for a provider can let some commands run outside without a question. The host then gets no request, and the provider may not report it either. A view never says that everything runs in the sandbox. An adapter that knows this about its provider says so in a `notice` at the start of the run.
+
 `offered()` in `zrig-core` lists the options that remain, for the host and for views.
 
 After a refusal, a provider may ask for the same thing again. That is a new request, which the earlier decision does not answer.
