@@ -33,6 +33,14 @@ rules! {
     LiveTurnOnly,
     /// No decision is offered on a request that expands access, or might.
     NoExpandedAccess,
+    /// A pending request is always shown, with a reason if it is not offered.
+    ShownWithReason,
+    /// Another event at a position the client holds is reported as a conflict,
+    /// also at the edge of a snapshot.
+    SeesConflicts,
+    /// A snapshot or attach answer that cannot be right is not acted on: a
+    /// wrong schema or incarnation, or one that is behind the client.
+    RejectsForeign,
     /// Exactly the possible actions are offered.
     TrueActions,
     /// The final state equals ordered replay (RIG-EVT-002).
@@ -492,6 +500,8 @@ struct Client<'a> {
     link: Vec<InFlight>,
     /// A conflict was reported and the client has not started again since.
     stopped: bool,
+    /// What ended the client's stop without a new start.
+    cleared_by: String,
     breaches: Breaches,
     trail: Vec<String>,
 }
@@ -527,6 +537,7 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         attached: false,
         link: vec![],
         stopped: false,
+        cleared_by: String::new(),
         breaches: Breaches::new(),
         trail: vec![],
     };
@@ -669,6 +680,9 @@ impl Client<'_> {
 
     fn disconnect(&mut self) {
         self.trail.push("disconnect".into());
+        if matches!(self.replica.sync(), Sync::Resync { .. }) {
+            self.cleared_by = "disconnect".into();
+        }
         self.replica.disconnected();
         self.link.clear();
         self.attached = false;
@@ -679,45 +693,60 @@ impl Client<'_> {
     /// not send now.
     fn attack(&mut self, rng: &mut Rng) {
         let applied = self.replica.cursor().map_or(0, |c| c.sequence);
-        if !self.attached || applied == 0 || matches!(self.replica.sync(), Sync::Closed { .. }) {
+        if !self.attached || applied == 0 {
             return;
-        }
-        if !self.stopped {
-            // Another event where this one is already applied.
-            let mut forged = self.history.events[applied as usize - 1].clone();
-            forged.id = make!(EventId, "forged");
-            return self.deliver(InFlight {
-                frame: HostFrame::Event(forged),
-                restarts: false,
-            });
         }
         let at = self.history.commits[rng.range(0, self.committed as u64) as usize];
         let mut snapshot = self.history.snapshot(at);
-        let frame = match rng.range(0, 4) {
-            0 => result(at),
-            1 => {
-                snapshot.cursor.incarnation = make!(IncarnationId, "other");
-                HostFrame::Snapshot(snapshot)
+        let answer = |incarnation, head| {
+            HostFrame::Attached(Attached {
+                session: make!(SessionId, "{SESSION}"),
+                incarnation: make!(IncarnationId, "{incarnation}"),
+                head,
+                next: Next::Events,
+            })
+        };
+        let before = self.replica.sync().clone();
+        let (frame, rule) = match rng.range(0, 7) {
+            0 | 1 => {
+                // Another event where this one is already applied.
+                let mut forged = self.history.events[applied as usize - 1].clone();
+                forged.id = make!(EventId, "forged");
+                (HostFrame::Event(forged), Some(Rule::SeesConflicts))
             }
             2 => {
-                snapshot.schema = SCHEMA + 99;
-                HostFrame::Snapshot(snapshot)
+                snapshot.cursor.incarnation = make!(IncarnationId, "other");
+                (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign))
             }
-            _ => HostFrame::Attached(Attached {
-                session: make!(SessionId, "{SESSION}"),
-                incarnation: make!(IncarnationId, "other"),
-                head: at,
-                next: Next::Events,
-            }),
+            3 => {
+                snapshot.schema = SCHEMA + 99;
+                (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign))
+            }
+            4 if at < applied => (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign)),
+            5 if at < applied => (answer(INCARNATION, at), Some(Rule::RejectsForeign)),
+            6 => (answer("other", at), Some(Rule::RejectsForeign)),
+            // Correct in itself. It only must not end a stop.
+            _ => (result(at), None),
         };
-        self.deliver(InFlight {
+        let what = describe(&frame);
+        let delivery = self.deliver(InFlight {
             frame,
             restarts: false,
         });
+        let live = before != Sync::Live && *self.replica.sync() == Sync::Live;
+        let taken = matches!(delivery, Delivery::Applied(_) | Delivery::Duplicate);
+        if let Some(rule) = rule
+            && (taken || live)
+        {
+            let detail = format!("{what} was taken as {delivery:?}, from {before:?}");
+            self.breach(rule, detail);
+        }
     }
 
-    fn deliver(&mut self, item: InFlight) {
+    fn deliver(&mut self, item: InFlight) -> Delivery {
         let what = describe(&item.frame);
+        let cause = what.split(' ').next().unwrap_or_default().to_owned();
+        let was_stopped = matches!(self.replica.sync(), Sync::Resync { .. });
         let delivery = self.replica.receive(item.frame);
         let sync = self.replica.sync().clone();
         self.trail.push(format!("{what} -> {delivery:?}, {sync:?}"));
@@ -727,14 +756,22 @@ impl Client<'_> {
         if delivery == Delivery::Stopped && matches!(sync, Sync::Resync { .. }) {
             self.stopped = true;
         }
+        if self.stopped && was_stopped && !matches!(sync, Sync::Resync { .. }) {
+            self.cleared_by = cause;
+        }
         self.check();
+        delivery
     }
 
     fn check(&mut self) {
-        let offered = self.replica.controls(&self.viewer).actions;
+        let controls = self.replica.controls(&self.viewer);
+        let offered = controls.actions;
         if self.stopped {
             if !offered.is_empty() {
-                let detail = format!("{offered:?} offered after a conflict");
+                let detail = format!(
+                    "{offered:?} offered after a conflict, cleared by: {}",
+                    self.cleared_by
+                );
                 self.breach(Rule::StaysStopped, detail);
             }
             return; // Nothing else is meaningful until it starts again.
@@ -749,6 +786,16 @@ impl Client<'_> {
             return; // What is possible is only defined between commits.
         }
         let truth = &self.history.truth[at as usize];
+        let shown = |id: &RequestId| {
+            let mut all = offered
+                .iter()
+                .chain(controls.blocked.iter().map(|b| &b.action));
+            all.any(|a| matches!(a, Action::Decide { request, .. } if request == id))
+        };
+        if let Some(hidden) = truth.requests.keys().find(|id| !shown(id)) {
+            let detail = format!("{hidden} is pending at event {at} and not shown");
+            self.breach(Rule::ShownWithReason, detail);
+        }
         let wrong = offered
             .iter()
             .find_map(|a| Some((a, truth.allows(a).err()?)));
