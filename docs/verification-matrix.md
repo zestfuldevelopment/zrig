@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**44 checks planned for 41 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**52 checks planned for 49 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -52,6 +52,20 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-CMD-003](requirements.md#rig-cmd-003) (simulated) | Session host | Interrupt a fake turn with the acknowledgement delayed, absent and late, and with the turn completing first. Require both views to show the same requested, acknowledged or unresolved state at each point. | Pending |
 | [RIG-AUTH-002](requirements.md#rig-auth-002) (simulated) | Session host | Revoke one attached view of a fake session while events are streaming. Require no further events to it, a refused reconnect and no committed command from it, while the other view remains usable. | Pending |
 | Linked run: [RIG-SES-001](requirements.md#rig-ses-001), [RIG-REN-001](requirements.md#rig-ren-001) | Terminal and mobile views | Attach a terminal and an iPhone simulator to the same running fake session, not to separate fixture replays. Disconnect the phone during a tool call, reconnect it, answer a pending question from it while the terminal competes, interrupt, then revoke it. Repeat with the terminal detached. Require one provider start and matching state until revocation. | Pending |
+| [RIG-EVT-004](requirements.md#rig-evt-004) | Event log | Cut power, or a simulation that discards unsynced writes, between writing, syncing and publishing and immediately after delivery. Require every event a client received to be recovered with the same ID, cursor and content. | Pending |
+| [RIG-EVT-005](requirements.md#rig-evt-005) | Event log | Remove committed records from a fake log and restart. Require a new identity, a client resync and no effect from an earlier command or grant. Then restore an older copy of the whole directory and connect a client that saw later events. Require that client to resync, and none of its earlier commands to take effect. | Pending |
+| [RIG-EVT-006](requirements.md#rig-evt-006) | Local host | Declare the queue limit and its unit, stop one client reading and stream more than the limit. Require the queue to stay within it and the other view to progress while the client is still stopped, then resume it and require it to resync and converge. | Pending |
+| [RIG-CMD-004](requirements.md#rig-cmd-004) | Command dispatcher | Crash a simulated host after the intent is durable but before sending, and again after sending but before confirmation. Require an unresolved state after recovery in both, with total sends of zero and one. | Pending |
+| [RIG-CMD-005](requirements.md#rig-cmd-005) | Command dispatcher | Lose the response, restart the host and retry. Require the original result and one provider dispatch. | Pending |
+| [RIG-CMD-006](requirements.md#rig-cmd-006) | Decision store | Force both orderings of a decision against a turn end, an interrupt and a provider exit. If withdrawal wins, require it recorded, the late answer rejected and no dispatch. If the decision wins, require one committed decision and no second outcome. | Pending |
+| [RIG-AUTH-004](requirements.md#rig-auth-004) | Local transport | Connect as an unauthenticated local process and, where reachable, as a web page. Require no session data, no accepted command and no dispatch, while an authenticated control client works. | Pending |
+| [RIG-PRIV-004](requirements.md#rig-priv-004) | Event log | Create a session on each native host. Require that a separate unprivileged user cannot read or change the log or other stored session state, while the owner can. | Pending |
+
+### Definitions for RIG-EVT-005
+
+- **Evidence of loss.** The host's own check of its log at startup, against its synced marker. A client with a cursor the host does not recognise is evidence about that client only. It does not prove that the host was rolled back.
+- **Reconciled.** Commands from the old identity are never run, and their senders see that the result is unknown. A grant made before the loss counts again only after the owner admits the device again.
+- **Known limit.** If an older copy of the whole session directory is restored, nothing inside it shows that, and the host may not detect it. RIG-AUTH-002 is then not met for access revoked since the copy was taken. No ZH-M0 evidence may claim that it is.
 
 ## ZH-M1
 
