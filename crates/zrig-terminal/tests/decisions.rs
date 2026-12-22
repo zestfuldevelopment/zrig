@@ -3,12 +3,13 @@
 
 mod common;
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use common::*;
 use zrig_terminal::zrig_core::Sync;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key, Line, Plain, REQUEST_DWELL};
+use zrig_terminal::{App, Key, Line, Plain, REQUEST_DWELL, paint};
 
 const APPROVE: [Key; 3] = [Key::Tab, Key::Char('1'), Key::Enter];
 
@@ -429,4 +430,34 @@ fn plain_streaming_text_appends_without_repeating() {
         joined,
         "one two three four five six seven eight nine ten eleven twelvered and the end"
     );
+}
+
+/// Painted into a terminal of exactly its own size, nothing is lost: not the
+/// last row, and not the last column.
+#[test]
+fn rig_ren_001_the_terminal_shows_every_row_of_a_screen() {
+    for (width, height) in [(64, 24), (24, 40), (80, 12), (20, 3)] {
+        let mut app = app(waiting(), (width, height));
+        let screen = app.frame(Instant::now());
+        let mut bytes = Vec::new();
+        paint(&mut bytes, &screen, false).unwrap();
+
+        let size = |n| NonZeroU16::new(n).unwrap();
+        let mut terminal = vt100::Parser::new(size(height), size(width), 0);
+        // Wrapping off, as in the app, over whatever was there before.
+        terminal.process(b"\x1b[?7l");
+        for y in 1..=height {
+            terminal.process(format!("\x1b[{y};1Hstale").as_bytes());
+        }
+        terminal.process(&bytes);
+
+        let painted: Vec<String> = terminal
+            .screen()
+            .rows(0, width)
+            .map(|r| r.trim_end().to_string())
+            .collect();
+        let mut wanted: Vec<String> = screen_text(&screen).lines().map(String::from).collect();
+        wanted.resize(height.into(), String::new());
+        assert_eq!(painted, wanted, "{width}x{height}");
+    }
 }

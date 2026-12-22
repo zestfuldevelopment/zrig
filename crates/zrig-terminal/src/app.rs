@@ -85,6 +85,8 @@ struct Scroll {
 #[derive(Debug)]
 pub struct Screen {
     pub rows: Vec<Row>,
+    /// Rows the terminal has; `rows` may be fewer.
+    pub height: usize,
     /// Nothing can be answered on a screen this small.
     pub too_small: bool,
 }
@@ -625,6 +627,7 @@ impl App {
             rows.truncate(height);
             return Screen {
                 rows,
+                height,
                 too_small: true,
             };
         }
@@ -695,6 +698,7 @@ impl App {
         rows.extend(controls);
         Screen {
             rows,
+            height,
             too_small: false,
         }
     }

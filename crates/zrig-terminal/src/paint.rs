@@ -45,7 +45,11 @@ pub fn paint(out: &mut impl Write, screen: &Screen, color: bool) -> io::Result<(
             SetAttribute(Attribute::Reset).write_ansi(f)
         })?;
     }
-    if let Ok(rows) = u16::try_from(screen.rows.len()) {
+    // Only if there is a row below: a terminal moves a cursor sent past its
+    // last row back onto it, and clearing from there would erase that row.
+    if screen.rows.len() < screen.height
+        && let Ok(rows) = u16::try_from(screen.rows.len())
+    {
         put(&mut frame, &|f| MoveTo(0, rows).write_ansi(f))?;
         put(&mut frame, &|f| {
             Clear(ClearType::FromCursorDown).write_ansi(f)
