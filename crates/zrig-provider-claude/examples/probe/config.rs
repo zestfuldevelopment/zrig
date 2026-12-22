@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub struct Snapshot {
     settings: [Option<Vec<u8>>; 2],
     servers: Value,
+    /// Consents the state file records, such as for skipping prompts.
+    consents: Map<String, Value>,
     projects: Map<String, Value>,
 }
 
@@ -37,6 +39,13 @@ pub fn snapshot((dir, state): &(PathBuf, PathBuf)) -> Snapshot {
     Snapshot {
         settings: ["settings.json", "settings.local.json"].map(|name| read(&dir.join(name))),
         servers: state["mcpServers"].clone(),
+        consents: state
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.contains("ypass") || key.contains("Accepted"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
         projects: state["projects"].as_object().cloned().unwrap_or_default(),
     }
 }
@@ -68,6 +77,9 @@ pub fn changes(before: &Snapshot, after: &Snapshot, dir: &Path) -> Vec<&'static 
     }
     if before.servers != after.servers {
         changed.push("the user's MCP servers");
+    }
+    if before.consents != after.consents {
+        changed.push("a recorded consent");
     }
     if after
         .projects

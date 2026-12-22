@@ -194,6 +194,22 @@ The same fetch with `--permission-prompt-tool stdio`, the control protocol the S
 
 Approving a file write can therefore widen the sandbox policy for later commands.
 
+### Who decides
+
+`permission-modes` runs `touch` in a scratch directory under each mode, observed on 2.1.356, Linux aarch64:
+
+| Mode | Reached the permission tool | Ran |
+| --- | --- | --- |
+| `manual` (reported as `default`) | Yes | When allowed |
+| `acceptEdits` | No | Yes |
+| `auto` | No | Yes |
+| `bypassPermissions` | No | Yes |
+| `dontAsk` | No | No |
+| `manual` with an allow rule for the command | No | Yes |
+| `manual`, a read-only command | No | Yes |
+
+`system/init` reports the mode in `permissionMode`. After an allowed `ExitPlanMode`, a `system/status` message reported the change from `plan` to `default`. So a host is **not** asked about every action, and in three modes is not asked about a command that writes. The user's allow rules are their choice; nothing here should suggest zrig asked about what they cover. **The adapter does not yet read the mode.** It passes `--permission-mode manual` when the host asks first.
+
 ## Undocumented dependencies
 
 Checked against the vendor's pages on 2026-12-22. "SDK only" means documented for the Agent SDK, not for the CLI this adapter drives.
