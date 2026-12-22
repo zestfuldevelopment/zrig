@@ -11,7 +11,7 @@ private func command(_ id: String, incarnation: String = "inc_1") -> Command {
 private func attached(_ next: String, incarnation: String = "inc_1") throws -> Attached {
     guard
         case .attached(let attached) = try frame(
-            #"{"kind":"attached","body":{"session":"ses_1","incarnation":"\#(incarnation)","head":1,"next":"\#(next)"}}"#)
+            #"{"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"\#(incarnation)","head":1,"next":"\#(next)"}}"#)
     else { throw CancellationError() }
     return attached
 }

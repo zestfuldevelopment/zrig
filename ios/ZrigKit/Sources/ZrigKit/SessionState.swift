@@ -26,12 +26,15 @@ public struct Run: Equatable, Sendable, Codable {
     public var label: WireString
     public var status: RunStatus
     public var capabilities: [String: Support]
+    /// Nil when the provider has not said.
+    public var sandbox: Sandbox?
+    public var provider: RunProvider?
     public var reason: RunEnd?
     public var exitCode: Int64?
     public var detail: WireString?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, status, capabilities, reason, detail
+        case id, label, status, capabilities, sandbox, provider, reason, detail
         case exitCode = "exit_code"
     }
 }
@@ -42,7 +45,8 @@ public struct Turn: Equatable, Sendable, Codable {
     /// Nil while the turn is active.
     public var outcome: TurnOutcome?
     public var detail: WireString?
-    public var interrupt: InterruptState?
+    /// Every attempt to interrupt it, the latest last.
+    public var interrupts: [InterruptState] = []
 }
 
 public struct InterruptState: Equatable, Sendable, Codable {

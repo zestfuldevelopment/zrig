@@ -30,8 +30,15 @@ extension SessionState {
         case .sessionCreated(let e):
             guard sequence == 1 else { return false }
             title = e.title
-        case .unchanged:
+        case .sessionRestarted:
             break
+        case .commandRecorded(let e):
+            // One that contradicts the log stops all actions.
+            switch e.outcome {
+            case .accepted: return cause(of: e.command) == e.actor
+            case .rejected: return cause(of: e.command) == nil
+            case .refused: return false
+            }
         case .historyLost:
             // A revocation may be among the lost events.
             actors = []
@@ -53,22 +60,30 @@ extension SessionState {
             guard isLive(run: e.run) else { return false }
             run?.status = .ready
             run?.capabilities = e.capabilities
+            run?.sandbox = e.sandbox
+            run?.provider = e.provider
         case .runEnded(let e):
             guard isLive(run: e.run) else { return false }
             run?.status = .ended
             run?.reason = e.reason
             run?.exitCode = e.exit_code
             run?.detail = e.detail
+            closeRun()
         case .turnStarted(let e):
+            guard isLive(run: e.run) else { return false }
             guard !turns.contains(where: { $0.id == e.turn }) else { return false }
             turns.append(Turn(id: e.turn, run: e.run))
         case .turnEnded(let e):
-            guard let index = activeTurn(e.turn) else { return false }
+            guard let index = turns.lastIndex(where: { $0.id == e.turn }) else { return false }
+            if let outcome = turns[index].outcome { return outcome == e.outcome }
             turns[index].outcome = e.outcome
             turns[index].detail = e.detail
+            withdrawRequests(of: e.turn, .turnEnded)
         case .interruptRequested(let e):
-            guard let index = activeTurn(e.turn) else { return false }
-            turns[index].interrupt = InterruptState(by: e.by, command: e.command)
+            guard let index = turns.lastIndex(where: { $0.id == e.turn }), turns[index].outcome == nil
+            else { return false }
+            turns[index].interrupts.append(InterruptState(by: e.by, command: e.command))
+            withdrawRequests(of: e.turn, .interrupted)
         case .itemAdded(let e):
             guard !items.contains(where: { $0.id == e.item }), hasTurn(e.turn) else { return false }
             items.append(
@@ -79,7 +94,8 @@ extension SessionState {
             guard let index = openItem(e.item) else { return false }
             items[index].text.append(e.text)
         case .itemEnded(let e):
-            guard let index = openItem(e.item) else { return false }
+            guard let index = items.lastIndex(where: { $0.id == e.item }) else { return false }
+            if let outcome = items[index].outcome { return outcome == e.outcome }
             items[index].outcome = e.outcome
             items[index].exitCode = e.exit_code
             if let text = e.text { items[index].text = text }
@@ -101,38 +117,34 @@ extension SessionState {
                         item: e.item, ask: e.ask, digest: e.digest, status: .pending))
             }
         case .requestDecided(let e):
-            guard let index = pendingRequest(e.request, revision: e.revision) else { return false }
+            guard let index = requests.lastIndex(where: { $0.id == e.request }),
+                requests[index].status == .pending, requests[index].revision == e.revision
+            else { return false }
             requests[index].status = .decided
             requests[index].decision = Decision(answer: e.answer, by: e.by, command: e.command)
         case .requestWithdrawn(let e):
-            guard let index = pendingRequest(e.request, revision: e.revision) else { return false }
-            requests[index].status = .withdrawn
-            requests[index].reason = e.reason
+            guard let index = requests.lastIndex(where: { $0.id == e.request }),
+                requests[index].status != .decided, requests[index].revision == e.revision
+            else { return false }
+            withdraw(index, e.reason)
         case .dispatchIntended(let e):
-            // A later attempt may only replace one whose outcome is known.
-            return updateDispatch(e.target) { slot in
-                guard slot == nil || slot?.status == .refused else { return false }
-                slot = DispatchState(id: e.dispatch, status: .pending)
-                return true
-            }
+            guard isLive(run: e.run) else { return false }
+            return intend(DispatchState(id: e.dispatch, status: .pending), for: e.target, by: e.command)
         case .dispatchUpdated(let e):
-            guard hasTurn(e.turn) else { return false }
-            let updated = updateDispatch(e.target) { slot in
-                guard let current = slot, current.id == e.dispatch else { return false }
-                let allowed =
-                    switch current.status {
-                    case .pending: e.status != .pending
-                    // An uncertain dispatch can still be reconciled.
-                    case .sent, .unresolved: e.status == .acknowledged || e.status == .refused
-                    case .acknowledged, .refused: false
-                    }
-                guard allowed else { return false }
-                slot?.status = e.status
-                slot?.detail = e.detail
-                return true
-            }
-            guard updated else { return false }
-            if case .item(let id) = e.target, let turn = e.turn,
+            guard hasTurn(e.turn),
+                let found = updateDispatch(
+                    e.target, e.dispatch,
+                    { dispatch in
+                        // The same news twice changes nothing.
+                        if dispatch.status == e.status { return .unchanged }
+                        guard dispatch.status.canBecome(e.status) else { return .refused }
+                        dispatch.status = e.status
+                        dispatch.detail = e.detail
+                        return .changed
+                    })
+            else { return false }
+            guard found != .refused else { return false }
+            if found == .changed, case .item(let id) = e.target, let turn = e.turn,
                 let index = items.lastIndex(where: { $0.id == id })
             {
                 items[index].turn = turn
@@ -150,36 +162,103 @@ extension SessionState {
         run?.id == id && run?.status != .ended
     }
 
-    private func activeTurn(_ id: TurnID) -> Int? {
-        turns.lastIndex { $0.id == id }.flatMap { turns[$0].outcome == nil ? $0 : nil }
-    }
-
     private func openItem(_ id: ItemID) -> Int? {
         items.lastIndex { $0.id == id }.flatMap { items[$0].outcome == nil ? $0 : nil }
     }
 
-    private func pendingRequest(_ id: RequestID, revision: UInt64) -> Int? {
-        requests.lastIndex { $0.id == id }.flatMap {
-            requests[$0].status == .pending && requests[$0].revision == revision ? $0 : nil
+    /// Does nothing to a request that has ended. The first reason stays.
+    private mutating func withdraw(_ index: Int, _ reason: WithdrawReason) {
+        guard requests[index].status == .pending else { return }
+        requests[index].status = .withdrawn
+        requests[index].reason = reason
+    }
+
+    private mutating func withdrawRequests(of turn: TurnID, _ reason: WithdrawReason) {
+        for index in requests.indices where requests[index].turn == turn { withdraw(index, reason) }
+    }
+
+    /// Close what the run left open. Nothing can report on it any more.
+    private mutating func closeRun() {
+        // The turns that the end of the run cuts off.
+        var active: Set<TurnID> = []
+        for index in turns.indices {
+            if turns[index].outcome == nil {
+                turns[index].outcome = .lost
+                active.insert(turns[index].id)
+            }
+            let turn = turns[index].id
+            for attempt in turns[index].interrupts.indices {
+                turns[index].interrupts[attempt].dispatch?.lose(turn: turn, active)
+            }
+        }
+        for index in items.indices {
+            if items[index].outcome == nil { items[index].outcome = .unresolved }
+            let turn = items[index].turn
+            items[index].dispatch?.lose(turn: turn, active)
+        }
+        for index in requests.indices {
+            withdraw(index, .runEnded)
+            let turn = requests[index].turn
+            requests[index].decision?.dispatch?.lose(turn: turn, active)
         }
     }
 
-    private mutating func updateDispatch(
-        _ target: Target, _ change: (inout DispatchState?) -> Bool
-    ) -> Bool {
+    /// Who gave the command that led to a message, a decision or an interrupt.
+    /// Nil when it led to nothing.
+    private func cause(of command: CommandID) -> ActorID? {
+        if let item = items.last(where: { $0.command == command }), let by = item.by { return by }
+        if let decision = requests.reversed().lazy.compactMap(\.decision).first(where: { $0.command == command }) {
+            return decision.by
+        }
+        return turns.reversed().lazy.flatMap { $0.interrupts.reversed() }.first { $0.command == command }?.by
+    }
+
+    /// Records the dispatch of what `command` did to `target`, once.
+    private mutating func intend(_ dispatch: DispatchState, for target: Target, by command: CommandID) -> Bool {
+        func set(_ slot: inout DispatchState?) -> Bool {
+            guard slot == nil else { return false }
+            slot = dispatch
+            return true
+        }
         switch target {
         case .item(let id):
-            guard let index = items.lastIndex(where: { $0.id == id }) else { return false }
-            return change(&items[index].dispatch)
+            guard let index = items.lastIndex(where: { $0.id == id }), items[index].command == command
+            else { return false }
+            return set(&items[index].dispatch)
         case .request(let id):
             guard let index = requests.lastIndex(where: { $0.id == id }),
-                requests[index].decision != nil
+                requests[index].decision?.command == command
             else { return false }
-            return change(&requests[index].decision!.dispatch)
+            return set(&requests[index].decision!.dispatch)
         case .turn(let id):
-            guard let index = turns.lastIndex(where: { $0.id == id }), turns[index].interrupt != nil
+            guard let index = turns.lastIndex(where: { $0.id == id }),
+                let attempt = turns[index].interrupts.lastIndex(where: { $0.command == command })
             else { return false }
-            return change(&turns[index].interrupt!.dispatch)
+            return set(&turns[index].interrupts[attempt].dispatch)
+        }
+    }
+
+    private enum Update { case changed, unchanged, refused }
+
+    /// Nil when the target has no dispatch with this ID.
+    private mutating func updateDispatch(
+        _ target: Target, _ id: DispatchID, _ change: (inout DispatchState) -> Update
+    ) -> Update? {
+        switch target {
+        case .item(let item):
+            guard let index = items.lastIndex(where: { $0.id == item }), items[index].dispatch?.id == id
+            else { return nil }
+            return change(&items[index].dispatch!)
+        case .request(let request):
+            guard let index = requests.lastIndex(where: { $0.id == request }),
+                requests[index].decision?.dispatch?.id == id
+            else { return nil }
+            return change(&requests[index].decision!.dispatch!)
+        case .turn(let turn):
+            guard let index = turns.lastIndex(where: { $0.id == turn }),
+                let attempt = turns[index].interrupts.firstIndex(where: { $0.dispatch?.id == id })
+            else { return nil }
+            return change(&turns[index].interrupts[attempt].dispatch!)
         }
     }
 
@@ -214,14 +293,18 @@ extension SessionState {
         return controls
     }
 
+    /// What an unknown required event changed cannot be known, so nothing is
+    /// safe to offer.
+    var isFrozen: Bool {
+        unsupported.contains { !$0.skippable }
+    }
+
     private func blockActor(_ id: ActorID, _ kind: CommandKind) -> Reason? {
         guard let actor = actors.first(where: { $0.id == id && !$0.revoked }) else {
             return .notAdmitted
         }
         guard actor.can.contains(kind) else { return .notPermitted }
-        // What an unknown required event changed cannot be known.
-        if unsupported.contains(where: { !$0.skippable }) { return .unsupportedEvent }
-        return nil
+        return isFrozen ? .unsupportedEvent : nil
     }
 
     private func blockSubmit(_ actor: ActorID) -> Reason? {
@@ -238,12 +321,11 @@ extension SessionState {
         if turn.outcome != nil { return .turnEnded }
         guard run?.status == .ready, run?.id == turn.run else { return .notReady }
         guard run?.capabilities["interrupt"] == .supported else { return .unsupported }
-        guard let interrupt = turn.interrupt else { return nil }
-        // Only a failed interrupt can be asked for again.
-        switch interrupt.dispatch?.status {
-        case .refused, .unresolved: return nil
-        default: return .alreadyRequested
+        // Only after every earlier attempt failed is there a reason for another.
+        let failed = turn.interrupts.allSatisfy {
+            $0.dispatch?.status == .refused || $0.dispatch?.status == .unresolved
         }
+        return failed ? nil : .alreadyRequested
     }
 
     private func blockDecide(_ actor: ActorID, _ id: RequestID, _ revision: UInt64) -> Reason? {
@@ -255,20 +337,64 @@ extension SessionState {
         case .pending: break
         }
         if request.revision != revision { return .staleRevision }
-        if let id = request.turn, let turn = turns.last(where: { $0.id == id }) {
+        if let id = request.turn {
+            guard let turn = turns.last(where: { $0.id == id }) else { return .unknownTurn }
             // A refused interrupt left the turn as it was.
-            if turn.interrupt != nil && turn.interrupt?.dispatch?.status != .refused { return .interrupted }
+            if !turn.interrupts.allSatisfy({ $0.dispatch?.status == .refused }) { return .interrupted }
             if turn.outcome != nil { return .turnEnded }
         }
-        guard run?.status == .ready else { return .notReady }
-        switch request.ask {
+        guard let run, run.status == .ready else { return .notReady }
+        return run.blocks(request.ask)
+    }
+}
+
+extension Run {
+    /// Why nobody can answer this at all, if so.
+    fileprivate func blocks(_ ask: Ask) -> Reason? {
+        let capability: String? =
+            switch ask {
+            case .question: "question"
+            case .approval(let approval):
+                switch approval.operation {
+                case .command: "command_approval"
+                case .fileChange: "file_change_approval"
+                case .tool: nil
+                }
+            }
+        // The request itself shows that the provider can ask, so this takes a
+        // clear no.
+        if let capability, capabilities[capability] == .unsupported { return .unsupported }
+        switch ask {
         case .approval(let approval):
             guard approval.isActionable else { return .expandsAccess }
             let canAllow = approval.options.contains { $0.effect == .allow && approval.offers($0) }
             return canAllow ? nil : .notAnswerable
         case .question(let questions):
-            let answerable = !questions.isEmpty && questions.allSatisfy { !$0.secret }
+            let answerable = !questions.isEmpty
+                && questions.allSatisfy { !$0.secret && ($0.freeText || !$0.options.isEmpty) }
             return answerable ? nil : .notAnswerable
+        }
+    }
+}
+
+extension DispatchState {
+    /// `active` has the turns that the end of the run cut off. What was sent for
+    /// a turn that ended before then is no longer in doubt.
+    fileprivate mutating func lose(turn: TurnID?, _ active: Set<TurnID>) {
+        let inDoubt = turn.map(active.contains) ?? true
+        if status == .pending || (status == .sent && inDoubt) { status = .unresolved }
+    }
+}
+
+extension DispatchStatus {
+    /// What news about a dispatch may do to it.
+    fileprivate func canBecome(_ next: DispatchStatus) -> Bool {
+        switch self {
+        case .pending: next != .pending
+        case .sent: next == .closed || next == .acknowledged || next == .refused || next == .unresolved
+        case .unresolved: next == .closed || next == .acknowledged || next == .refused
+        case .closed: next == .acknowledged || next == .refused
+        case .acknowledged, .refused: false
         }
     }
 }

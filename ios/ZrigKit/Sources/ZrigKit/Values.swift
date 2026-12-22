@@ -32,6 +32,35 @@ public struct WithdrawReason: OpenValue {
     /// The host refused it itself, as widening access or possibly so.
     public static let expandsAccess = Self(rawValue: "expands_access")
     public static let notAnswerable = Self(rawValue: "not_answerable")
+    public static let turnEnded = Self(rawValue: "turn_ended")
+    public static let interrupted = Self(rawValue: "interrupted")
+    public static let runEnded = Self(rawValue: "run_ended")
+}
+
+/// Whether the provider confines what its tools can reach.
+public struct Sandbox: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let active = Self(rawValue: "active")
+    /// Whatever is allowed runs with the user's own access.
+    public static let inactive = Self(rawValue: "inactive")
+}
+
+/// The provider behind a run, and where its support was tested.
+public struct RunProvider: Equatable, Sendable, Codable {
+    public struct Tested: Equatable, Sendable, Codable {
+        public var version: WireString
+        public var host: WireString
+    }
+
+    public var version: WireString?
+    public var host: WireString
+    public var tested: [Tested]
+
+    /// Evidence from one host does not count for another.
+    public var isTested: Bool {
+        tested.contains { $0.version == version && $0.host == host }
+    }
 }
 
 public struct RunEnd: OpenValue {
@@ -149,8 +178,15 @@ public enum ToolOperation: Hashable, Sendable, Codable {
 
 public struct FileChange: Hashable, Sendable, Codable {
     public var path: WireString
+    /// Where the change also moves the file to.
+    public var movedTo: WireString?
     public var change: WireString
     public var diff: WireString
+
+    private enum CodingKeys: String, CodingKey {
+        case path, change, diff
+        case movedTo = "moved_to"
+    }
 }
 
 public enum ApprovalEffect: String, Sendable, Codable { case allow, deny }
@@ -291,7 +327,8 @@ public enum TurnOutcome: String, Sendable, Codable { case completed, interrupted
 public enum ItemOutcome: String, Sendable, Codable { case completed, failed, declined, unresolved }
 public enum RunStatus: String, Sendable, Codable { case starting, ready, ended }
 public enum DispatchStatus: String, Sendable, Codable {
-    /// `sent` means handed to a provider that does not confirm receipt.
-    case pending, sent, acknowledged, refused, unresolved
+    /// `sent` means handed over with no receipt. `closed` means the provider
+    /// closed the request after the answer was sent, not that it used it.
+    case pending, sent, closed, acknowledged, refused, unresolved
 }
 public enum RequestStatus: String, Sendable, Codable { case pending, decided, withdrawn }

@@ -2,9 +2,9 @@ import Foundation
 
 /// The contract's JSON, read strictly. Foundation's decoder silently accepts
 /// duplicate keys and large integers, so host bytes go through this instead.
-/// Rejected: duplicate keys, member names that are not ASCII, fractions and
-/// exponents, integers beyond ±(2^53 − 1), lone surrogates and anything after
-/// the value.
+/// Rejected: duplicate keys, member names that are not ASCII, `null`,
+/// fractions, exponents, `-0`, integers beyond ±(2^53 − 1), arrays and objects
+/// more than 64 deep, lone surrogates and anything after the value.
 public struct StrictJSON {
     public struct Invalid: Error, Equatable, Sendable {
         public let reason: String
@@ -12,7 +12,7 @@ public struct StrictJSON {
     }
 
     private static let largest: Int64 = (1 << 53) - 1
-    private static let depthLimit = 128
+    private static let depthLimit = 64
 
     private let bytes: [UInt8]
     private var index = 0
@@ -40,16 +40,16 @@ public struct StrictJSON {
     }
 
     private mutating func value(depth: Int) throws -> JSONValue {
-        guard depth < Self.depthLimit else { throw fail("too deeply nested") }
         skipSpace()
         guard index < bytes.count else { throw fail("unexpected end") }
         switch bytes[index] {
-        case UInt8(ascii: "{"): return try object(depth: depth)
-        case UInt8(ascii: "["): return try array(depth: depth)
+        case UInt8(ascii: "{"), UInt8(ascii: "["):
+            // `depth` counts the arrays and objects around this one.
+            guard depth < Self.depthLimit else { throw fail("too deeply nested") }
+            return bytes[index] == UInt8(ascii: "{") ? try object(depth: depth) : try array(depth: depth)
         case UInt8(ascii: "\""): return .string(try string())
         case UInt8(ascii: "t"): return try word("true", .bool(true))
         case UInt8(ascii: "f"): return try word("false", .bool(false))
-        case UInt8(ascii: "n"): return try word("null", .null)
         default: return try integer()
         }
     }
@@ -103,6 +103,7 @@ public struct StrictJSON {
         guard let number = Int64(String(decoding: bytes[start..<index], as: UTF8.self)),
             (-Self.largest...Self.largest).contains(number)
         else { throw fail("integer out of range") }
+        guard number != 0 || bytes[start] != UInt8(ascii: "-") else { throw fail("negative zero") }
         return .integer(number)
     }
 

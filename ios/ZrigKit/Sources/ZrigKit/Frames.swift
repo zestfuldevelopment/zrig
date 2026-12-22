@@ -7,6 +7,8 @@ public enum HostFrame: Sendable, Equatable {
     case snapshot(Snapshot)
     case event(Event)
     case result(CommandResult)
+    case ping(Ping)
+    case pong(Ping)
     case closed(Closed)
     case other(String)
 
@@ -25,6 +27,8 @@ public enum HostFrame: Sendable, Equatable {
         case "snapshot": self = .snapshot(try body.decode(Snapshot.self))
         case "event": self = .event(try Event(body))
         case "result": self = .result(try body.decode(CommandResult.self))
+        case "ping": self = .ping(try body.decode(Ping.self))
+        case "pong": self = .pong(try body.decode(Ping.self))
         case "closed": self = .closed(try body.decode(Closed.self))
         default: self = .other(kind)
         }
@@ -37,6 +41,8 @@ public enum ClientFrame: Sendable, Equatable, Encodable {
     case attach(Attach)
     case detach(SessionID)
     case command(Command)
+    case ping(Ping)
+    case pong(Ping)
 
     private enum Keys: String, CodingKey { case kind, body }
     private struct Detach: Encodable { var session: SessionID }
@@ -56,24 +62,26 @@ public enum ClientFrame: Sendable, Equatable, Encodable {
         case .command(let command):
             try frame.encode("command", forKey: .kind)
             try frame.encode(command, forKey: .body)
+        case .ping(let ping):
+            try frame.encode("ping", forKey: .kind)
+            try frame.encode(ping, forKey: .body)
+        case .pong(let ping):
+            try frame.encode("pong", forKey: .kind)
+            try frame.encode(ping, forKey: .body)
         }
     }
 }
 
-/// Never prints its credential.
-public struct Hello: Sendable, Equatable, Encodable, CustomStringConvertible, CustomReflectable {
+/// It holds no credential: the transport knows who is on the connection before
+/// the first frame.
+public struct Hello: Sendable, Equatable, Encodable {
     public var schemas: [UInt32]
     public var client: String
-    public var credential: String?
 
-    public init(schemas: [UInt32] = [0], client: String, credential: String? = nil) {
+    public init(schemas: [UInt32] = [0], client: String) {
         self.schemas = schemas
         self.client = client
-        self.credential = credential
     }
-
-    public var description: String { "Hello(\(client), credential \(credential == nil ? "none" : "hidden"))" }
-    public var customMirror: Mirror { Mirror(self, children: ["client": client, "schemas": schemas]) }
 }
 
 public struct Welcome: Sendable, Equatable, Decodable {
@@ -88,13 +96,24 @@ public struct Position: Sendable, Equatable, Encodable {
 
 public struct Attach: Sendable, Equatable, Encodable {
     public var session: SessionID
+    /// The answer repeats it, so an answer to an earlier attach cannot pass.
+    public var attach: UInt64
     public var after: Position?
+}
+
+public struct Ping: Sendable, Equatable, Codable {
+    public var n: UInt64
+
+    public init(n: UInt64) {
+        self.n = n
+    }
 }
 
 public enum Next: String, Sendable, Decodable { case events, snapshot, diverged }
 
 public struct Attached: Sendable, Equatable, Decodable {
     public var session: SessionID
+    public var attach: UInt64
     public var incarnation: IncarnationID
     public var head: UInt64
     public var next: Next
@@ -103,8 +122,10 @@ public struct Attached: Sendable, Equatable, Decodable {
 public struct Snapshot: Sendable, Equatable, Decodable {
     public var schema: UInt32
     public var session: SessionID
+    public var attach: UInt64
     public var cursor: Cursor
-    public var event: EventID?
+    /// The event at `cursor`.
+    public var event: EventID
     public var state: SessionState
 }
 

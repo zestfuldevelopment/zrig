@@ -10,16 +10,16 @@ public struct Event: Sendable, Equatable, Encodable {
     public let kind: String
     /// Whether a reader that cannot apply this may go on offering actions.
     public let skippable: Bool
+    /// Whether this is the last event of its commit. A client shows nothing of a
+    /// commit before it has this event.
+    public let endsCommit: Bool
     public let body: JSONValue
+    /// The whole event, unknown members included, with both defaults written out.
     private let members: [String: JSONValue]
-
-    private static let known: Set = [
-        "schema", "session", "cursor", "id", "at", "kind", "skippable", "body",
-    ]
 
     public init(_ value: JSONValue) throws {
         struct Missing: Error { var member: String }
-        guard case .object(let members) = value else { throw Missing(member: "object") }
+        guard case .object(var members) = value else { throw Missing(member: "object") }
         func member<T: Decodable>(_ name: String) throws -> T {
             guard let member = members[name] else { throw Missing(member: name) }
             return try member.decode(T.self)
@@ -31,9 +31,11 @@ public struct Event: Sendable, Equatable, Encodable {
         at = try member("at")
         kind = try member("kind")
         skippable = try members["skippable"]?.decode(Bool.self) ?? false
-        // The body keeps its nulls: an unknown member may hold one.
+        endsCommit = try members["ends_commit"]?.decode(Bool.self) ?? false
         guard let body = members["body"] else { throw Missing(member: "body") }
         self.body = body
+        members["skippable"] = .bool(skippable)
+        members["ends_commit"] = .bool(endsCommit)
         self.members = members
     }
 
@@ -42,11 +44,9 @@ public struct Event: Sendable, Equatable, Encodable {
         try value.encode(members)
     }
 
-    /// The same event, unknown members included. Bodies are compared as JSON
-    /// values; the Rust core compares their bytes.
+    /// Equal values, unknown members included, at every depth. Strings are
+    /// compared by their bytes.
     public static func == (a: Event, b: Event) -> Bool {
-        a.schema == b.schema && a.session == b.session && a.cursor == b.cursor && a.id == b.id
-            && a.at == b.at && a.kind.utf8.elementsEqual(b.kind.utf8) && a.skippable == b.skippable && a.body == b.body
-            && a.members.filter { !known.contains($0.key) } == b.members.filter { !known.contains($0.key) }
+        a.members == b.members
     }
 }

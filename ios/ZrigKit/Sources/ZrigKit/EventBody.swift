@@ -1,7 +1,8 @@
 /// The typed body of every event this version knows.
 enum EventBody {
     case sessionCreated(SessionCreated)
-    case unchanged  // session.restarted and command.recorded
+    case sessionRestarted
+    case commandRecorded(CommandRecorded)
     case historyLost
     case actorAdmitted(ActorAdmitted)
     case actorRevoked(ActorRevoked)
@@ -27,9 +28,9 @@ enum EventBody {
         let decoded: EventBody? =
             switch event.kind {
             case "session.created": body(SessionCreated.self).map { .sessionCreated($0) }
-            case "session.restarted": body(SessionRestarted.self).map { _ in .unchanged }
+            case "session.restarted": body(SessionRestarted.self).map { _ in .sessionRestarted }
             case "history.lost": body(HistoryLost.self).map { _ in .historyLost }
-            case "command.recorded": body(CommandRecorded.self).map { _ in .unchanged }
+            case "command.recorded": body(CommandRecorded.self).map { .commandRecorded($0) }
             case "actor.admitted": body(ActorAdmitted.self).map { .actorAdmitted($0) }
             case "actor.revoked": body(ActorRevoked.self).map { .actorRevoked($0) }
             case "run.starting": body(RunStarting.self).map { .runStarting($0) }
@@ -68,7 +69,8 @@ struct HistoryLost: Decodable {
 
 struct CommandRecorded: Decodable {
     var actor: ActorID
-    var command: Command
+    var command: CommandID
+    var digest: WireString
     var outcome: Outcome
 }
 
@@ -88,6 +90,8 @@ struct RunStarting: Decodable {
 struct RunReady: Decodable {
     var run: UInt64
     var capabilities: [String: Support]
+    var sandbox: Sandbox?
+    var provider: RunProvider?
 }
 
 struct RunEnded: Decodable {

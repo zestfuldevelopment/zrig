@@ -48,6 +48,9 @@ struct OperationView: View {
             case .fileChange(let changes):
                 ForEach(changes, id: \.self) { change in
                     Text(verbatim: "\(change.change) \(change.path)").bold()
+                    if let movedTo = change.movedTo {
+                        Text(verbatim: "moves to \(movedTo)").bold()
+                    }
                     Text(verbatim: change.diff.text)
                 }
             case .tool(let name, let input):

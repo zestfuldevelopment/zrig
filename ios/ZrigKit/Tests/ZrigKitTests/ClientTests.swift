@@ -39,6 +39,8 @@ private struct Peer {
     let pipe: Pipe
     var received: AsyncStream<Data>.Iterator
     var decoder = FrameDecoder(limit: FrameLimit.toHost)
+    /// The number in the client's latest attach.
+    var number: Int64 = 0
 
     init(_ pipe: Pipe) {
         self.pipe = pipe
@@ -90,17 +92,26 @@ private struct Peer {
         let hello = try await expect("hello")
         #expect(hello["credential"] == nil)
         try write(#"{"kind":"welcome","body":{"schema":0,"actor":"act_phone"}}"#)
-        return try await expect("attach")
+        return try await nextAttach()
+    }
+
+    mutating func nextAttach() async throws -> JSONValue {
+        let attach = try await expect("attach")
+        guard case .integer(let number) = attach["attach"] else { throw CancellationError() }
+        self.number = number
+        return attach
     }
 
     func attached(head: Int, next: String = "events", incarnation: String = "inc_1") throws {
         try write(
-            #"{"kind":"attached","body":{"session":"ses_1","incarnation":"\#(incarnation)","head":\#(head),"next":"\#(next)"}}"#)
+            #"{"kind":"attached","body":{"session":"ses_1","attach":\#(number),"incarnation":"\#(incarnation)","head":\#(head),"next":"\#(next)"}}"#)
     }
 
-    func event(_ sequence: Int, _ kind: String, _ body: String, incarnation: String = "inc_1") throws {
+    func event(
+        _ sequence: Int, _ kind: String, _ body: String, incarnation: String = "inc_1", ends: Bool = true
+    ) throws {
         try write(
-            #"{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"\#(incarnation)","sequence":\#(sequence)},"id":"e\#(sequence)","at":1,"kind":"\#(kind)","skippable":false,"body":\#(body)}}"#)
+            #"{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"\#(incarnation)","sequence":\#(sequence)},"id":"e\#(sequence)","at":1,"kind":"\#(kind)","skippable":false,"ends_commit":\#(ends),"body":\#(body)}}"#)
     }
 
     /// A session with one pending approval.
@@ -124,10 +135,10 @@ private struct Harness {
     var connections: AsyncStream<Pipe>.Iterator
     var updates: AsyncStream<SessionUpdate>.Iterator
 
-    init() {
+    init(silence: Duration = .seconds(45)) {
         let (stream, continuation) = AsyncStream<Pipe>.makeStream()
         client = SessionClient(
-            session: session, credential: credential,
+            session: session, credential: credential, silence: silence,
             connect: {
                 let pipe = Pipe()
                 continuation.yield(pipe)
@@ -236,19 +247,19 @@ func divergedIsUnknown() async throws {
 }
 
 @Test("RIG-EVT-001: after a gap the client attaches again from what it applied", .timeLimit(.minutes(1)))
-func gapReconnects() async throws {
+func gapAttachesAgain() async throws {
     var harness = Harness()
-    var first = try await harness.connection()
-    _ = try await first.welcome()
-    try first.history()
-    try first.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    try peer.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
 
-    var second = try await harness.connection()
-    let again = try await second.welcome()
+    let again = try await peer.nextAttach()
+    #expect(again["attach"] == .integer(2))
     #expect(again["after"]?["cursor"]?["sequence"] == .integer(5))
-    try second.attached(head: 7)
-    try second.event(6, "item.added", #"{"item":"h","kind":"notice","text":"earlier"}"#)
-    try second.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+    try peer.attached(head: 7)
+    try peer.event(6, "item.added", #"{"item":"h","kind":"notice","text":"earlier"}"#)
+    try peer.event(7, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
     let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 7 }
     #expect(update.view.state.items.map(\.text) == ["earlier", "later"])
 }
@@ -256,24 +267,55 @@ func gapReconnects() async throws {
 @Test("RIG-EVT-001, RIG-CMD-001: a new log incarnation is reloaded from nothing", .timeLimit(.minutes(1)))
 func newIncarnation() async throws {
     var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow)
+    _ = try await peer.expect("command")
+    try peer.event(6, "session.restarted", "{}", incarnation: "inc_2")
+
+    let again = try await peer.nextAttach()
+    #expect(again["after"] == nil)
+    try peer.attached(head: 1, incarnation: "inc_2")
+    try peer.event(1, "session.created", "{}", incarnation: "inc_2")
+    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.incarnation.text == "inc_2" }
+    #expect(update.view.state.requests.isEmpty)
+    #expect(update.problem == .outcomeUnknown)
+    peer.drop()
+    #expect(try await peer.read() == nil)
+}
+
+@Test("RIG-EVT-003: a frame that cannot be read means starting from nothing", .timeLimit(.minutes(1)))
+func unreadableFrame() async throws {
+    var harness = Harness()
     var first = try await harness.connection()
     _ = try await first.welcome()
     try first.history()
     _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
-    await harness.client.send(allow)
-    _ = try await first.expect("command")
-    try first.event(6, "session.restarted", "{}", incarnation: "inc_2")
+    try first.write(#"{"kind":"event","body":{"schema":0,"title":null}}"#)
+    let stopped = try await harness.until { $0.view.sync == .resync(.invalid) }
+    #expect(stopped.view.controls.actions.isEmpty)
 
     var second = try await harness.connection()
     let again = try await second.welcome()
     #expect(again["after"] == nil)
-    try second.attached(head: 1, incarnation: "inc_2")
-    try second.event(1, "session.created", "{}", incarnation: "inc_2")
-    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.incarnation.text == "inc_2" }
-    #expect(update.view.state.requests.isEmpty)
-    #expect(update.problem == .outcomeUnknown)
-    second.drop()
-    #expect(try await second.read() == nil)
+}
+
+@Test("A host that pings is answered, and left once it goes silent", .timeLimit(.minutes(1)))
+func heartbeat() async throws {
+    var harness = Harness(silence: .milliseconds(200))
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live }
+    try first.write(#"{"kind":"ping","body":{"n":41}}"#)
+    let pong = try await first.expect("pong")
+    #expect(pong["n"] == .integer(41))
+    #expect(try await first.read() == nil)
+
+    var second = try await harness.connection()
+    _ = try await second.welcome()
 }
 
 @Test("A client set aside closes, and on return resumes from what it applied", .timeLimit(.minutes(1)))

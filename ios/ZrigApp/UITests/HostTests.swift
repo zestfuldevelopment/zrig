@@ -24,7 +24,8 @@ final class HostTests: XCTestCase {
         composer.typeText("install")
         app.buttons["send"].tap()
 
-        // Away while the turn is under way.
+        // Away while the turn is under way. The message shows that it started.
+        XCTAssertTrue(app.staticTexts["install"].waitForExistence(timeout: 15))
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         Thread.sleep(forTimeInterval: 3)
@@ -32,7 +33,13 @@ final class HostTests: XCTestCase {
 
         expect(connection, "value BEGINSWITH 'attached 2,'")
         expect(connection, "label == 'Live'")
-        let resumed = XCTAttachment(string: connection.value as? String ?? "")
+        let report = connection.value as? String ?? ""
+        // With a slowed host, events arrive while the app is away, and they have
+        // to be replayed.
+        if environment["ZRIG_EXPECT_MISSED"] != nil {
+            XCTAssertFalse(report.hasSuffix("behind 0"), "nothing was missed: \(report)")
+        }
+        let resumed = XCTAttachment(string: report)
         resumed.name = "host-resume"
         resumed.lifetime = .keepAlways
         add(resumed)
@@ -41,6 +48,9 @@ final class HostTests: XCTestCase {
             NSPredicate(format: "identifier BEGINSWITH 'option-' AND identifier ENDSWITH '-yes'")
         ).firstMatch
         XCTAssertTrue(yes.waitForExistence(timeout: 15))
+        // Each thing once, replayed or not.
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'install'")).count, 1)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Stand-in request. Nothing is run.'")).count, 1)
         attach(app, named: "host-reconnected")
         yes.tap()
 

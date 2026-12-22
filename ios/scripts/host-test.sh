@@ -3,7 +3,11 @@
 # start: it takes a new directory and prints one line of JSON with port,
 # device_id, key and session. The key goes only to the test run's environment.
 #
-#   ZRIG_HOST=/path/to/stand_in ios/scripts/host-test.sh
+#   ZRIG_HOST=/path/to/stand_in ios/scripts/host-test.sh [milliseconds]
+#
+# The host gets the milliseconds as the pause before each step of its script.
+# Given them, the test also requires that events were missed while the app was
+# away, so make it long enough for that: 1500 does.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${ZRIG_HOST:?the host program to start}"
@@ -17,7 +21,7 @@ finish() {
 trap finish EXIT
 
 umask 077
-"$ZRIG_HOST" "$work/session" >"$work/line" 2>"$work/host.log" &
+"$ZRIG_HOST" "$work/session" ${1:+"$1"} >"$work/line" 2>"$work/host.log" &
 host=$!
 for _ in $(seq 100); do
   [ -s "$work/line" ] && break
@@ -33,5 +37,6 @@ TEST_RUNNER_ZRIG_SESSION=$(field session)
 TEST_RUNNER_ZRIG_DEVICE_ID=$(field device_id)
 TEST_RUNNER_ZRIG_DEVICE_KEY=$(field key)
 export TEST_RUNNER_ZRIG_PORT TEST_RUNNER_ZRIG_SESSION TEST_RUNNER_ZRIG_DEVICE_ID TEST_RUNNER_ZRIG_DEVICE_KEY
+[ -z "${1:-}" ] || export TEST_RUNNER_ZRIG_EXPECT_MISSED=1
 
 scripts/sim-test.sh

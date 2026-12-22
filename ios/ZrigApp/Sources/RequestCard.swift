@@ -35,6 +35,11 @@ struct RequestCard: View {
                     .font(.footnote.weight(.semibold))
                     .accessibilityIdentifier("refused-\(request.id)")
                 } else if request.status == .pending {
+                    if let warning = view.sandboxWarning {
+                        Text(warning)
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityIdentifier("sandbox-\(request.id)")
+                    }
                     options(approval)
                 }
             case .question(let questions):

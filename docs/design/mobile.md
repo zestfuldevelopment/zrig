@@ -10,10 +10,10 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the Rust draft (`98f7a2c`, not yet reviewed), with the stricter rules below |
+| Wire types, projection, replica | Ported from the contract draft (`521ec19`, not yet reviewed) |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
-| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session). No heartbeat yet |
+| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session), which follows an earlier draft of the contract |
 
 ## Replay and reconnect
 
@@ -22,36 +22,34 @@ equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
 order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
 event that may not be skipped disables all of them (RIG-EVT-003).
 
-`docs/design/session-protocol.md` on the contract branch records the settled
-rules. Swift follows what the Rust draft has built, and also:
+`docs/design/session-protocol.md` on the contract branch records the rules.
+In short, for a client:
 
-- After a conflict or change of history nothing is actionable, and no old
-  position is offered, until the replica is rebuilt from nothing and caught up.
-- An attach reply or snapshot of the wrong schema or history, or behind the
-  position it claims to know, is refused.
-- A decision is blocked as `interrupted`, `turn_ended` or `not_ready`, and as
-  `expands_access` when allowing it would widen access or might.
-- Host JSON is parsed strictly: no duplicate keys (after escapes are decoded),
-  member names outside ASCII, fractions, out-of-range integers, or `null` where
-  a field does not allow it. Protocol strings compare byte for byte.
-
-**Settled but not yet in Swift**, to follow when the shared fixtures carry them:
-commit boundaries (`ends_commit`), attach numbers, the snapshot event ID check,
-`gap` for dropped events, `ping`/`pong`, the `closed` dispatch status, separate
-interrupt attempts, and the run's sandbox state. Until commit boundaries are in,
-a view can show the middle of a commit.
+- Nothing of a commit shows before its last event.
+- Only the answer to the latest attach counts.
+- After a conflict, a change of history or a frame that cannot be read, nothing
+  is actionable and no old position is offered until the host accepts a start
+  from nothing.
+- Host JSON is read strictly, and protocol strings compare byte for byte.
 
 A command with no answer is sent again unchanged (RIG-CMD-001). If the host
 says the client's position has diverged, or the incarnation changed, it is not
-sent again and its outcome is unknown. A `revoked` or `unauthorized` close is
+sent again and its outcome is unknown. Unanswered commands go again once on
+each connection. A `revoked` or `unauthorized` close is
 final, and is believed only after the host's proof has verified.
 
 ## Connection
 
-One connection at a time: handshake, `hello`, `welcome`, `attach`. A drop, a gap
-or a conflict ends it, and the client connects again with a growing delay.
-`unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
+One connection at a time: handshake, `hello`, `welcome`, `attach`. After a gap
+or a conflict the client attaches again on the same connection, up to three
+times. A drop or a frame that cannot be read ends the connection, and the client
+connects again with a growing delay. `unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
 prove it holds the key is sent no proof and cannot mark the device revoked.
+
+The client answers `ping`. It sends none: the host draft closes a connection
+that does. It gives up on a silent connection after 45 seconds only once the
+host has pinged, because a host that does not ping is silent when nothing
+happens.
 
 iOS does not keep a socket for a suspended app, so the client closes it when the
 app goes to the background and attaches again from its last event on return.
@@ -68,6 +66,7 @@ release build has no way to reach a host.
   allowing it widens the provider's access.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
+- A pending approval says when the run has no sandbox, or has not said.
 - A question with a secret answer is shown but cannot be answered here.
 
 ## Build and test
@@ -86,13 +85,13 @@ does not replace running the app and its UI tests on one.
 
 CI's single entry point is `ios/ci.sh`, which runs both.
 
-`ZRIG_HOST=<program> ios/scripts/host-test.sh` also runs the disconnect,
+`ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a
 new directory and prints the port, device ID, key and session; today that is the
 host draft's `stand_in` example. Without it that test is skipped, as in CI.
-The test shows that the app attaches again. Whether events were missed while it
-was away depends on the host's timing, so it records that number and does not
-require it.
+The number slows the host's script, and the test then requires that events were
+missed while the app was away and were replayed once. Without it the test only
+shows that the app attaches again.
 
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement. Until

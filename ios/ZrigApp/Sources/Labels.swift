@@ -21,6 +21,16 @@ extension Checkpoint {
         state.actors.first { $0.id == id }?.label.text ?? id.text
     }
 
+    /// What to know about the run before allowing anything.
+    var sandboxWarning: String? {
+        guard let run = state.run, run.status == .ready else { return nil }
+        return switch run.sandbox {
+        case .active: nil
+        case .inactive: "No sandbox: what you allow runs with your own access"
+        default: "The provider has not said whether it has a sandbox"
+        }
+    }
+
     /// Why the composer is off, when the host would say.
     var submitBlockedLabel: String? {
         guard let blocked = controls.blocked.first(where: { $0.action == .submit }) else { return nil }
@@ -35,11 +45,12 @@ extension Checkpoint {
     }
 
     var interruptLabel: String? {
-        guard let turn = state.turns.last, let interrupt = turn.interrupt else { return nil }
+        guard let turn = state.turns.last, let interrupt = turn.interrupts.last else { return nil }
         if turn.outcome == .completed { return "The turn completed before the interrupt" }
         return switch interrupt.dispatch?.status {
         case nil, .pending: "Interrupt requested"
         case .sent: "Interrupt sent, not confirmed"
+        case .closed: "Interrupt closed by the provider, not confirmed"
         case .acknowledged: "Interrupt acknowledged. Tools may still be running."
         case .refused: "Interrupt refused"
         case .unresolved: "Interrupt unresolved"
@@ -63,7 +74,8 @@ extension DispatchState {
     var deliveryLabel: String {
         switch status {
         case .pending: "Waiting to reach the provider"
-        case .sent: "Sent, the provider does not confirm"
+        case .sent: "Sent, no receipt from the provider"
+        case .closed: "The provider closed the request. It may not have used the answer."
         case .acknowledged: "Provider received it"
         case .refused: "Provider refused it"
         case .unresolved: "May not have reached the provider"

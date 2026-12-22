@@ -6,11 +6,11 @@ import ZrigKit
 
 private func event(
     _ sequence: Int, kind: String, body: String, id: String? = nil, skippable: Bool = false,
-    extra: String = "", incarnation: String = "inc_1"
+    ends: Bool = true, incarnation: String = "inc_1"
 ) throws -> HostFrame {
     try frame(
         """
-        {"kind":"event","body":{"schema":0,"session":"ses_1",\(extra)
+        {"kind":"event","body":{"schema":0,"session":"ses_1","ends_commit":\(ends),
         "cursor":{"incarnation":"\(incarnation)","sequence":\(sequence)},"id":"\(id ?? "e\(sequence)")",
         "at":1,"kind":"\(kind)","skippable":\(skippable),"body":\(body)}}
         """)
@@ -19,15 +19,31 @@ private func event(
 private let phone = ActorID("act_phone")!
 private let request = RequestID("req_1")!
 
-private func attached(head: Int, next: String = "events", incarnation: String = "inc_1") throws -> HostFrame {
+/// Attaches, and answers with the number of that attach.
+private func attach(
+    _ replica: inout Replica, head: Int, next: String = "events", incarnation: String = "inc_1"
+) throws -> Delivery {
+    let number = replica.attach().attach
+    return replica.receive(try attached(number, head: head, next: next, incarnation: incarnation))
+}
+
+private func attached(
+    _ number: UInt64, head: Int, next: String = "events", incarnation: String = "inc_1"
+) throws -> HostFrame {
     try frame(
-        #"{"kind":"attached","body":{"session":"ses_1","incarnation":"\#(incarnation)","head":\#(head),"next":"\#(next)"}}"#)
+        #"{"kind":"attached","body":{"session":"ses_1","attach":\#(number),"incarnation":"\#(incarnation)","head":\#(head),"next":"\#(next)"}}"#)
+}
+
+/// The position the next attach would name.
+private func position(_ replica: Replica) -> Position? {
+    var copy = replica
+    return copy.attach().after
 }
 
 /// A live replica with one pending approval that the phone may answer.
 private func waitingForApproval(text: String = "Run this") throws -> Replica {
     var replica = Replica(session: SessionID("ses_1")!)
-    replica.receive(try attached(head: 6))
+    _ = try attach(&replica, head: 6)
     replica.receive(try event(1, kind: "session.created", body: "{}"))
     replica.receive(
         try event(
@@ -53,7 +69,7 @@ private func waitingForApproval(text: String = "Run this") throws -> Replica {
 @Test("RIG-REN-002: approval-like text produces no approval action")
 func textIsNotAControl() throws {
     var replica = Replica(session: SessionID("ses_1")!)
-    replica.receive(try attached(head: 3))
+    _ = try attach(&replica, head: 3)
     replica.receive(try event(1, kind: "session.created", body: "{}"))
     replica.receive(
         try event(2, kind: "actor.admitted", body: #"{"actor":"act_phone","label":"P","can":["decide"]}"#))
@@ -92,11 +108,13 @@ func unknownSkippableEvent() throws {
 func unknownMembersSurvive() throws {
     let source = try json(
         #"""
-        {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,
-        "kind":"later.thing","body":{"a":[1,null,{"b":true}]},"later":{"c":-1},"skippable":true}
+        {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1,"shard":2},"id":"e1","at":1,
+        "kind":"later.thing","body":{"a":[1,{"b":true}]},"later":{"c":-1},"skippable":true}
         """#)
     let event = try Event(source)
-    #expect(try JSONValue(encoding: event) == source)
+    guard case .object(var expected) = source else { throw CancellationError() }
+    expected["ends_commit"] = .bool(false)
+    #expect(try JSONValue(encoding: event) == .object(expected))
 }
 
 @Test("RIG-EVT-001: a conflict stops the replica, and a later result does not revive it")
@@ -109,7 +127,7 @@ func conflictStaysStopped() throws {
             #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":6}}"#))
     #expect(replica.sync == .resync(.conflict))
     #expect(replica.controls(for: phone).actions.isEmpty)
-    #expect(replica.attach.after == nil)
+    #expect(position(replica) == nil)
 }
 
 @Test("RIG-EVT-001: an event from another incarnation forces a fresh attach")
@@ -117,7 +135,7 @@ func otherIncarnation() throws {
     var replica = try waitingForApproval()
     replica.receive(try event(7, kind: "session.restarted", body: "{}", incarnation: "inc_2"))
     #expect(replica.sync == .resync(.incarnation))
-    #expect(replica.attach.after == nil)
+    #expect(position(replica) == nil)
 }
 
 @Test("A dropped connection keeps the state, disables actions and resumes after the last event")
@@ -126,9 +144,9 @@ func dropAndResume() throws {
     replica.disconnected()
     #expect(replica.state.requests.count == 1)
     #expect(replica.controls(for: phone).actions.isEmpty)
-    #expect(replica.attach.after?.cursor.sequence == 6)
-    #expect(replica.attach.after?.event == EventID("e6"))
-    replica.receive(try attached(head: 7))
+    #expect(position(replica)?.cursor.sequence == 6)
+    #expect(position(replica)?.event == EventID("e6"))
+    _ = try attach(&replica, head: 7)
     #expect(replica.sync == .catchingUp(head: 7))
     replica.receive(try event(7, kind: "session.restarted", body: "{}", skippable: true))
     #expect(replica.sync == .live)
@@ -137,14 +155,14 @@ func dropAndResume() throws {
 @Test("A diverged attach waits for the snapshot and takes it whole")
 func divergedSnapshot() throws {
     var replica = try waitingForApproval()
-    replica.receive(try attached(head: 2, next: "diverged", incarnation: "inc_2"))
+    _ = try attach(&replica, head: 2, next: "diverged", incarnation: "inc_2")
     #expect(replica.controls(for: phone).actions.isEmpty)
     let ignored = replica.receive(try event(3, kind: "session.restarted", body: "{}", incarnation: "inc_2"))
     #expect(ignored == .ignored)
     replica.receive(
         try frame(
             #"""
-            {"kind":"snapshot","body":{"schema":0,"session":"ses_1",
+            {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,
             "cursor":{"incarnation":"inc_2","sequence":2},"event":"x2",
             "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
             """#))
@@ -179,29 +197,28 @@ func stringsCompareByBytes() {
 private func emptySnapshot(_ sequence: Int, incarnation: String = "inc_1", schema: Int = 0) throws -> HostFrame {
     try frame(
         #"""
-        {"kind":"snapshot","body":{"schema":\#(schema),"session":"ses_1",
+        {"kind":"snapshot","body":{"schema":\#(schema),"session":"ses_1","attach":1,
         "cursor":{"incarnation":"\#(incarnation)","sequence":\#(sequence)},"event":"x",
         "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
         """#)
 }
 
-@Test("RIG-EVT-001: a conflict survives disconnect and re-attach until rebuilt and caught up")
+@Test("RIG-EVT-001: a conflict survives a disconnect until a new start is accepted")
 func conflictNeedsFreshRecovery() throws {
     var replica = try waitingForApproval()
     replica.receive(try event(6, kind: "later.thing", body: "{}", id: "other"))
     replica.disconnected()
-    #expect(replica.attach.after == nil)
-    replica.receive(try attached(head: 2))
+    #expect(replica.sync == .closed(.disconnected))
+    #expect(position(replica) == nil)
+    _ = try attach(&replica, head: 2)
     #expect(replica.sync == .catchingUp(head: 2))
     replica.receive(try event(1, kind: "session.created", body: "{}"))
     replica.disconnected()
-    // Half rebuilt: still not offering a position.
-    #expect(replica.attach.after == nil)
-    replica.receive(try attached(head: 2))
-    replica.receive(try event(1, kind: "session.created", body: "{}"))
+    // Part of the new history, which the host may continue from.
+    #expect(position(replica)?.cursor.sequence == 1)
+    _ = try attach(&replica, head: 2)
     replica.receive(try event(2, kind: "session.restarted", body: "{}"))
     #expect(replica.sync == .live)
-    #expect(replica.attach.after?.cursor.sequence == 2)
 }
 
 @Test(
@@ -217,40 +234,84 @@ func badSnapshot(sequence: Int, incarnation: String, schema: Int) throws {
 
 @Test("An attach reply behind our position, or of another history, is refused")
 func badAttachReply() throws {
-    for reply in [try attached(head: 2), try attached(head: 9, incarnation: "inc_2")] {
+    for (head, incarnation) in [(2, "inc_1"), (9, "inc_2")] {
         var replica = try waitingForApproval()
         replica.disconnected()
-        let delivery = replica.receive(reply)
+        let delivery = try attach(&replica, head: head, incarnation: incarnation)
         #expect(delivery == .stopped)
-        #expect(replica.attach.after == nil)
+        #expect(position(replica) == nil)
     }
 }
 
-@Test("No decision once the turn is interrupted or ended, or the run has ended")
-func noDecisionAfterTheEnd() throws {
-    let turn = [
-        try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#),
+@Test("RIG-EVT-001: only the answer to the latest attach counts")
+func lateAttachReply() throws {
+    var replica = try waitingForApproval()
+    replica.disconnected()
+    let first = replica.attach().attach
+    let second = replica.attach().attach
+    replica.receive(try attached(first, head: 9))
+    #expect(replica.sync == .closed(.disconnected))
+    replica.receive(try attached(second, head: 6))
+    #expect(replica.sync == .live)
+}
+
+@Test("RIG-EVT-001: nothing of a commit shows before its last event")
+func wholeCommits() throws {
+    var replica = try waitingForApproval()
+    let held = replica.receive(
+        try event(7, kind: "item.added", body: #"{"item":"a","kind":"notice","text":"a"}"#, ends: false))
+    #expect(held == .held)
+    #expect(replica.state.items.count == 1)
+    #expect(replica.sync == .catchingUp(head: 7))
+    #expect(replica.controls(for: phone).actions.isEmpty)
+    #expect(position(replica)?.cursor.sequence == 6)
+    let applied = replica.receive(
+        try event(8, kind: "item.added", body: #"{"item":"b","kind":"notice","text":"b"}"#))
+    #expect(applied == .applied(2))
+    #expect(replica.state.items.count == 3)
+    #expect(replica.sync == .live)
+}
+
+@Test("RIG-AUTH-002: an interrupt or the end of the turn or run withdraws the request")
+func endingsWithdraw() throws {
+    let turn = try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#)
+    let request = #"""
+        {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
+        "operation":{"kind":"command","command":"ls"},"expands_access":false,
+        "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
+        """#
+    let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
+    for (kind, body, reason) in [
+        ("turn.ended", #"{"turn":"t","outcome":"completed"}"#, WithdrawReason.turnEnded),
+        ("interrupt.requested", #"{"turn":"t","by":"act_phone","command":"c"}"#, .interrupted),
+        ("run.ended", #"{"run":1,"reason":"exited"}"#, .runEnded),
+    ] {
+        var replica = try waitingForApproval()
+        replica.receive(turn)
+        replica.receive(try event(8, kind: "request.opened", body: request))
+        #expect(replica.checkpoint(for: phone).allows(decide))
+        replica.receive(try event(9, kind: kind, body: body))
+        #expect(replica.state.requests.last?.reason == reason)
+        #expect(!replica.checkpoint(for: phone).allows(decide))
+    }
+}
+
+@Test("RIG-AUTH-002: a request opened after an interrupt cannot be approved")
+func requestAfterInterrupt() throws {
+    var replica = try waitingForApproval()
+    replica.receive(try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#))
+    replica.receive(
+        try event(8, kind: "interrupt.requested", body: #"{"turn":"t","by":"act_phone","command":"c"}"#))
+    replica.receive(
         try event(
-            8, kind: "request.opened",
+            9, kind: "request.opened",
             body: #"""
                 {"request":"req_2","revision":1,"turn":"t","digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"ls"},"expands_access":false,
                 "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
-                """#),
-    ]
+                """#))
     let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
-    for (ending, reason) in [
-        (try event(9, kind: "turn.ended", body: #"{"turn":"t","outcome":"completed"}"#), Reason.turnEnded),
-        (try event(9, kind: "interrupt.requested", body: #"{"turn":"t","by":"act_phone","command":"c"}"#), .interrupted),
-        (try event(9, kind: "run.ended", body: #"{"run":1,"reason":"exited"}"#), .notReady),
-    ] {
-        var replica = try waitingForApproval()
-        for frame in turn { replica.receive(frame) }
-        #expect(replica.checkpoint(for: phone).allows(decide))
-        replica.receive(ending)
-        let blocked = replica.controls(for: phone).blocked.first { $0.action == decide }
-        #expect(blocked?.reason == reason)
-    }
+    #expect(replica.controls(for: phone).blocked.first { $0.action == decide }?.reason == .interrupted)
 }
 
 @Test(
@@ -313,7 +374,8 @@ func grantRule() throws {
     "Host JSON is read strictly",
     arguments: [
         #"{"a":1,"a":2}"#, #"{"a":1,"\u0061":2}"#, "{\"\u{C5}\":1}", #"{"a":{"\u00e9":1}}"#, "9007199254740992", "-9007199254740992", "1.5", "1e3",
-        "01", #""\uD800""#, "{} x", "[1,]", String(repeating: "[", count: 200),
+        "01", #""\uD800""#, "{} x", "[1,]", "null", #"{"a":[null]}"#, "-0",
+        String(repeating: "[", count: 65) + String(repeating: "]", count: 65),
     ])
 func strictRefuses(text: String) {
     #expect(throws: StrictJSON.Invalid.self) { try json(text) }
@@ -321,21 +383,10 @@ func strictRefuses(text: String) {
 
 @Test("Host JSON keeps what it accepts")
 func strictAccepts() throws {
-    let value = try json(#"{"big":9007199254740991,"low":-9007199254740991,"s":"\uD83D\uDE00\n","n":null}"#)
+    let value = try json(#"{"big":9007199254740991,"low":-9007199254740991,"s":"\uD83D\uDE00\n"}"#)
     #expect(value["big"] == .integer(9_007_199_254_740_991))
     #expect(value["s"] == .string("\u{1F600}\n"))
-    #expect(value["n"] == .null)
-}
-
-@Test("An explicit null in a known field is not a missing member")
-func explicitNull() throws {
-    #expect(throws: (any Error).self) {
-        try frame(
-            #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":null}}"#)
-    }
-    var replica = try waitingForApproval()
-    replica.receive(try event(7, kind: "session.created", body: #"{"title":null}"#, skippable: true))
-    #expect(replica.state.unsupported.map(\.kind) == ["session.created"])
+    _ = try json(String(repeating: "[", count: 64) + String(repeating: "]", count: 64))
 }
 
 @Test("Option values that differ only in spelling stay distinct")
@@ -343,15 +394,6 @@ func wireStrings() {
     #expect(WireString("\u{e9}") != WireString("e\u{301}"))
     #expect(Set([WireString("\u{212B}"), WireString("\u{C5}")]).count == 2)
     #expect(CloseReason(rawValue: "\u{212A}") != CloseReason(rawValue: "K"))
-}
-
-@Test("The connection credential is never printed")
-func credentialIsHidden() {
-    let hello = Hello(client: "c", credential: "s3cret-value")
-    var dumped = ""
-    dump(ClientFrame.hello(hello), to: &dumped)
-    #expect(!"\(hello) \(ClientFrame.hello(hello))".contains("s3cret"))
-    #expect(!dumped.contains("s3cret"))
 }
 
 @Test("Host text in state and commands compares byte for byte")

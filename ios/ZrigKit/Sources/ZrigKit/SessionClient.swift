@@ -30,6 +30,8 @@ public actor SessionClient: SessionSource {
     private let pause: Pause
     /// How long the host has to get from the first frame to the attach reply.
     private let patience: Duration
+    /// How long a host that pings may send nothing.
+    private let silence: Duration
 
     private var replica: Replica
     private var outbox = Outbox()
@@ -46,12 +48,13 @@ public actor SessionClient: SessionSource {
 
     public init(
         session: SessionID, credential: DeviceCredential, patience: Duration = .seconds(10),
-        connect: Connect? = nil,
+        silence: Duration = .seconds(45), connect: Connect? = nil,
         pause: @escaping Pause = { try await Task.sleep(for: .milliseconds(min(10_000, 500 << min($0, 5)))) }
     ) {
         replica = Replica(session: session)
         self.credential = credential
         self.patience = patience
+        self.silence = silence
         let port = credential.port
         self.connect = connect ?? { try await LoopbackTransport.connect(port: port) }
         self.pause = pause
@@ -198,22 +201,53 @@ public actor SessionClient: SessionSource {
             }
         }
 
-        try await write(ClientFrame.attach(replica.attach), to: transport)
+        // The number of the attach that has no answer yet.
+        var asked = try await attach(over: transport)
+        // Unanswered commands go again once on each connection.
+        var resent = false
         self.transport = transport
+        // Set once the host has pinged, which shows that it keeps the connection
+        // busy. Until it does, silence proves nothing.
+        var hostPings = false
+        var asksAgain = 0
+        var silent: Task<Void, any Error>?
+        defer { silent?.cancel() }
 
         while !Task.isCancelled {
-            let frame = try HostFrame(try await reader.next())
+            let payload = try await reader.payload()
+            let frame: HostFrame
+            do {
+                frame = try HostFrame(parsing: payload)
+            } catch {
+                replica.unreadable()
+                publish()
+                return
+            }
+            if case .ping(let ping) = frame {
+                hostPings = true
+                try await write(ClientFrame.pong(ping), to: transport)
+            }
+            if hostPings {
+                silent?.cancel()
+                let silence = silence
+                silent = Task {
+                    try await Task.sleep(for: silence)
+                    transport.close()
+                }
+            }
             let applied = replica.cursor?.sequence ?? 0
             replica.receive(frame)
             var resend: [Command] = []
             switch frame {
-            case .attached(let attached) where attached.session == replica.session:
+            case .attached(let attached) where attached.session == replica.session && attached.attach == asked:
+                asked = nil
                 watchdog.cancel()
                 attaches += 1
                 behind = attached.head > applied ? attached.head - applied : 0
                 let pending = outbox.attached(attached)
                 if !pending.unknown.isEmpty { problem = .outcomeUnknown }
-                resend = pending.resend
+                if !resent { resend = pending.resend }
+                resent = true
             case .result(let result):
                 if outbox.resolve(result) != nil {
                     switch result.outcome {
@@ -228,15 +262,27 @@ public actor SessionClient: SessionSource {
             publish()
             switch replica.sync {
             case .live: retries = 0
-            // Start again: from the last applied event after a gap, from
-            // nothing after a conflict.
-            case .gap, .resync, .closed: return
+            // Ask again on the same connection: from the last applied event
+            // after a gap, from nothing after a conflict. A host that keeps
+            // getting it wrong is left, so that the pauses grow.
+            case .gap, .resync:
+                asksAgain += 1
+                if asksAgain > 3 { return }
+                asked = try await attach(over: transport)
+                publish()
+            case .closed: return
             case .catchingUp: break
             }
             for command in resend {
                 try await write(ClientFrame.command(command), to: transport)
             }
         }
+    }
+
+    private func attach(over transport: any Transport) async throws -> UInt64? {
+        let attach = replica.attach()
+        try await write(ClientFrame.attach(attach), to: transport)
+        return attach.attach
     }
 
     private func write(_ frame: some Encodable, to transport: any Transport) async throws {
@@ -292,8 +338,12 @@ private struct FrameReader: Sendable {
     var decoder = FrameDecoder()
 
     mutating func next() async throws -> JSONValue {
+        try StrictJSON.parse(try await payload())
+    }
+
+    mutating func payload() async throws -> Data {
         while true {
-            if let payload = try decoder.next() { return try StrictJSON.parse(payload) }
+            if let payload = try decoder.next() { return payload }
             let transport = transport
             let bytes = try await withTaskCancellationHandler {
                 try await transport.receive()

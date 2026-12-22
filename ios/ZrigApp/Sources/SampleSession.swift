@@ -35,8 +35,9 @@ actor SampleSession: SessionSource {
     private func start() {
         guard !started else { return }
         started = true
+        let attach = replica.attach().attach
         receive(
-            #"{"kind":"attached","body":{"session":"ses_sample","incarnation":"inc_1","head":0,"next":"events"}}"#)
+            #"{"kind":"attached","body":{"session":"ses_sample","attach":\#(attach),"incarnation":"inc_1","head":0,"next":"events"}}"#)
         event("session.created", #"{"title":"Sample"}"#)
         event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
@@ -64,7 +65,7 @@ actor SampleSession: SessionSource {
     private func event(_ kind: String, _ body: String, skippable: Bool = false) {
         sequence += 1
         receive(
-            #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"body":\#(body)}}"#)
+            #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"ends_commit":true,"body":\#(body)}}"#)
     }
 
     func send(_ intent: SessionIntent) {

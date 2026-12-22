@@ -61,20 +61,10 @@ public enum JSONValue: Sendable, Equatable, Codable {
         self = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
     }
 
-    /// Decode as a type of this contract. No field of it may be `null`, so each
-    /// one is handed to the decoder as a value no field accepts. `Decodable`
-    /// alone would read an explicit null as a missing member.
+    /// Decode as a type of this contract. `Decodable` reads an explicit null as
+    /// a missing member, which is why `StrictJSON` refuses `null` first.
     public func decode<T: Decodable>(_ type: T.Type) throws -> T {
-        try JSONDecoder().decode(type, from: JSONEncoder().encode(refusingNull))
-    }
-
-    private var refusingNull: JSONValue {
-        switch self {
-        case .null: .number(0.5)
-        case .array(let array): .array(array.map(\.refusingNull))
-        case .object(let object): .object(object.mapValues(\.refusingNull))
-        default: self
-        }
+        try JSONDecoder().decode(type, from: JSONEncoder().encode(self))
     }
 
     public subscript(member: String) -> JSONValue? {

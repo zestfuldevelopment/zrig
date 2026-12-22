@@ -80,6 +80,9 @@ struct SessionScreen: View {
                     Text(verbatim: detail.text).font(.caption2)
                 }
             }
+            if let provider = view.state.run?.provider, !provider.isTested {
+                Text("This provider version is untested on this host").font(.caption2)
+            }
             if model.isSample {
                 Text("Sample data, not connected to a host")
                     .font(.caption2)
