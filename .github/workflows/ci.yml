@@ -68,6 +68,23 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  # A readable report for the fixed seeds. It exercises a stand-in host, not
+  # zrig-core or zrig-host. The same seeds also run in `cargo test` on every target.
+  stand-in-simulator:
+    name: stand-in-simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: Run the fixed seeds
+        run: cargo run --release --locked -p zrig-sim
+
   ios:
     name: ios
     runs-on: macos-26
