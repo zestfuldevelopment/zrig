@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 use zrig_client::auth::{
-    Bytes32, ClientAuth, CloseCode, Endpoint, FromClient, FromHost, HostAuth, Key, NotTheHost,
+    Bytes32, ClientAuth, Endpoint, FromClient, FromHost, HostAuth, Key, NotTheHost, Refusal,
 };
 use zrig_client::frame::{Decoder, FrameError, MAX_UNAUTHENTICATED, encode};
 
@@ -78,19 +78,17 @@ fn exchange(
     key: Key,
     dialled: u16,
     listening: u16,
-) -> Result<Result<(String, u32), CloseCode>, NotTheHost> {
-    let (client, hello) = ClientAuth::hello(device.into(), key, NONCE, Endpoint::Loopback(dialled));
+) -> Result<Result<String, Refusal>, NotTheHost> {
+    let (client, opening) =
+        ClientAuth::open(device.into(), key, NONCE, Endpoint::Loopback(dialled));
     let (host, challenge) =
-        HostAuth::challenge(&hello, Endpoint::Loopback(listening), RANDOM, find).unwrap();
+        HostAuth::challenge(&opening, Endpoint::Loopback(listening), RANDOM, find).unwrap();
     Ok(host.verify(&client.answer(&challenge)?))
 }
 
 #[test]
 fn both_sides_must_hold_the_key() {
-    assert_eq!(
-        exchange("phone", KEY, 5000, 5000),
-        Ok(Ok(("phone".into(), 0)))
-    );
+    assert_eq!(exchange("phone", KEY, 5000, 5000), Ok(Ok("phone".into())));
     assert_eq!(
         exchange("phone", Key(Bytes32([9; 32])), 5000, 5000),
         Err(NotTheHost)
@@ -104,102 +102,97 @@ fn both_sides_must_hold_the_key() {
 fn an_exchange_cannot_be_relayed_from_another_port() {
     assert_eq!(exchange("phone", KEY, 5000, 5001), Err(NotTheHost));
     // Even if the client did not check the host.
-    let hello = FromClient::Hello {
-        versions: vec![0],
+    let opening = FromClient::Auth {
         device_id: "phone".into(),
         nonce: NONCE,
     };
-    let start = |port| HostAuth::challenge(&hello, Endpoint::Loopback(port), RANDOM, find).unwrap();
-    let (client, _) = ClientAuth::hello("phone".into(), KEY, NONCE, Endpoint::Loopback(5000));
+    let start =
+        |port| HostAuth::challenge(&opening, Endpoint::Loopback(port), RANDOM, find).unwrap();
+    let (client, _) = ClientAuth::open("phone".into(), KEY, NONCE, Endpoint::Loopback(5000));
     let proof = client.answer(&start(5000).1).unwrap();
-    assert_eq!(start(5000).0.verify(&proof), Ok(("phone".into(), 0)));
-    assert_eq!(start(5001).0.verify(&proof), Err(CloseCode::Unauthorized));
+    assert_eq!(start(5000).0.verify(&proof), Ok("phone".into()));
+    assert_eq!(start(5001).0.verify(&proof), Err(Refusal::Unauthorized));
 }
 
 #[test]
 fn the_hosts_proof_cannot_be_sent_back_as_the_clients() {
-    let hello = FromClient::Hello {
-        versions: vec![0],
+    let opening = FromClient::Auth {
         device_id: "phone".into(),
         nonce: NONCE,
     };
     let (host, challenge) =
-        HostAuth::challenge(&hello, Endpoint::Loopback(1), RANDOM, find).unwrap();
+        HostAuth::challenge(&opening, Endpoint::Loopback(1), RANDOM, find).unwrap();
     let FromHost::Challenge { proof, .. } = challenge else {
         panic!("{challenge:?}")
     };
     assert_eq!(
-        host.verify(&FromClient::Proof(proof)),
-        Err(CloseCode::Unauthorized)
+        host.verify(&FromClient::Proof { proof }),
+        Err(Refusal::Unauthorized)
     );
 }
 
 #[test]
 fn an_unknown_device_is_challenged_like_a_known_one() {
-    let hello = |id: &str| FromClient::Hello {
-        versions: vec![0],
+    let opening = |id: &str| FromClient::Auth {
         device_id: id.into(),
         nonce: NONCE,
     };
     let (host, challenge) =
-        HostAuth::challenge(&hello("stranger"), Endpoint::Loopback(1), RANDOM, find).unwrap();
+        HostAuth::challenge(&opening("stranger"), Endpoint::Loopback(1), RANDOM, find).unwrap();
     assert!(matches!(challenge, FromHost::Challenge { .. }));
     assert_eq!(
-        host.verify(&FromClient::Proof(NONCE)),
-        Err(CloseCode::Unauthorized)
+        host.verify(&FromClient::Proof { proof: NONCE }),
+        Err(Refusal::Unauthorized)
     );
 }
 
 #[test]
 fn malformed_openings_are_refused() {
-    let refused = |hello: FromClient| {
-        HostAuth::challenge(&hello, Endpoint::Loopback(1), RANDOM, find).unwrap_err()
+    let refused = |opening: FromClient| {
+        HostAuth::challenge(&opening, Endpoint::Loopback(1), RANDOM, find).unwrap_err()
     };
-    let hello = |versions: &[u32], id: &str| FromClient::Hello {
-        versions: versions.to_vec(),
-        device_id: id.into(),
-        nonce: NONCE,
-    };
-    assert_eq!(refused(FromClient::Proof(NONCE)), CloseCode::Protocol);
-    assert_eq!(refused(hello(&[7], "phone")), CloseCode::Version);
-    for id in ["", "Phone", "a b", "a\0b", &"a".repeat(65)] {
-        assert_eq!(refused(hello(&[0], id)), CloseCode::Protocol, "{id:?}");
+    assert_eq!(
+        refused(FromClient::Proof { proof: NONCE }),
+        Refusal::ProtocolError
+    );
+    for id in ["", "a b", "a\0b", "phone\n", &"a".repeat(65)] {
+        let opening = FromClient::Auth {
+            device_id: id.into(),
+            nonce: NONCE,
+        };
+        assert_eq!(refused(opening), Refusal::ProtocolError, "{id:?}");
     }
 }
 
 #[test]
 fn messages_have_the_documented_shape() {
-    let json = |message: &FromHost| serde_json::to_string(message).unwrap();
-    assert_eq!(
-        json(&FromHost::Close(CloseCode::Revoked)),
-        r#"{"close":"revoked"}"#
-    );
-    assert_eq!(
-        json(&FromHost::Welcome {
-            version: 0,
-            session_id: "s1".into()
-        }),
-        r#"{"welcome":{"version":0,"session_id":"s1"}}"#
-    );
-    let newer: FromHost = serde_json::from_str(r#"{"close":"moved"}"#).unwrap();
-    let FromHost::Close(code) = newer else {
-        panic!("{newer:?}")
+    let hex = "04".repeat(32);
+    let auth = format!(r#"{{"kind":"auth","body":{{"device_id":"phone","nonce":"{hex}"}}}}"#);
+    let opening = FromClient::Auth {
+        device_id: "phone".into(),
+        nonce: NONCE,
     };
-    assert_eq!(code, CloseCode::Other("moved".into()));
-    assert!(code.may_reconnect());
-    assert!(!CloseCode::Revoked.may_reconnect());
-    let hello: FromClient = serde_json::from_str(&format!(
-        r#"{{"hello":{{"versions":[0],"device_id":"phone","nonce":"{}"}}}}"#,
-        "04".repeat(32)
-    ))
-    .unwrap();
+    assert_eq!(serde_json::to_string(&opening).unwrap(), auth);
+    assert_eq!(serde_json::from_str::<FromClient>(&auth).unwrap(), opening);
+    let proof = serde_json::to_string(&FromClient::Proof { proof: NONCE }).unwrap();
     assert_eq!(
-        hello,
-        FromClient::Hello {
-            versions: vec![0],
-            device_id: "phone".into(),
-            nonce: NONCE
-        }
+        proof,
+        format!(r#"{{"kind":"proof","body":{{"proof":"{hex}"}}}}"#)
+    );
+    let challenge = FromHost::Challenge {
+        nonce: NONCE,
+        proof: NONCE,
+    };
+    assert_eq!(
+        serde_json::to_string(&challenge).unwrap(),
+        format!(r#"{{"kind":"challenge","body":{{"nonce":"{hex}","proof":"{hex}"}}}}"#)
+    );
+    let closed = FromHost::Closed {
+        reason: Refusal::Unauthorized.as_str().into(),
+    };
+    assert_eq!(
+        serde_json::to_string(&closed).unwrap(),
+        r#"{"kind":"closed","body":{"reason":"unauthorized"}}"#
     );
     assert_eq!(format!("{KEY:?}"), "Key(..)");
 }
@@ -240,14 +233,14 @@ fn shared_vectors_match() {
             At::Port(port) => Endpoint::Loopback(port),
             At::Pipe(name) => Endpoint::Pipe(name),
         };
-        let (client, hello) = ClientAuth::hello(
+        let (client, opening) = ClientAuth::open(
             case.device_id.clone(),
             case.key,
             case.client_nonce,
             endpoint.clone(),
         );
         let (host, challenge) =
-            HostAuth::challenge(&hello, endpoint, [case.host_nonce, RANDOM[1]], |_| {
+            HostAuth::challenge(&opening, endpoint, [case.host_nonce, RANDOM[1]], |_| {
                 Some(case.key)
             })
             .unwrap();
@@ -263,15 +256,12 @@ fn shared_vectors_match() {
         let answer = client.answer(&challenge).unwrap();
         assert_eq!(
             answer,
-            FromClient::Proof(case.client_proof),
+            FromClient::Proof {
+                proof: case.client_proof
+            },
             "{}",
             case.name
         );
-        assert_eq!(
-            host.verify(&answer),
-            Ok((case.device_id, 0)),
-            "{}",
-            case.name
-        );
+        assert_eq!(host.verify(&answer), Ok(case.device_id), "{}", case.name);
     }
 }

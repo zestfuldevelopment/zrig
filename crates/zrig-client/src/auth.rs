@@ -11,9 +11,6 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-/// Protocol versions this build can speak.
-pub const VERSIONS: &[u32] = &[0];
-
 const HOST_LABEL: &[u8] = b"zrig-host-v0";
 const CLIENT_LABEL: &[u8] = b"zrig-client-v0";
 const MAX_DEVICE_ID: usize = 64;
@@ -86,53 +83,44 @@ impl Endpoint {
     }
 }
 
-/// Why the host closed the connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CloseCode {
-    /// The device's access was withdrawn. Sent only after the host proved
-    /// itself and the device proved it holds the key.
-    Revoked,
+/// Why the host turned a peer away before the session protocol started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
     /// The device is unknown or its proof was wrong.
     Unauthorized,
-    /// No protocol version in common.
-    Version,
-    /// The client sent something the protocol does not allow.
-    Protocol,
-    /// The connection stopped making progress.
-    Idle,
-    /// The host is stopping.
-    Shutdown,
-    /// A code from a newer host.
-    #[serde(untagged)]
-    Other(String),
+    /// The peer sent something this exchange does not allow.
+    ProtocolError,
 }
 
-impl CloseCode {
-    /// Whether connecting again can help. A client must believe a code only if
-    /// the host had proved itself first.
-    pub fn may_reconnect(&self) -> bool {
-        !matches!(self, Self::Revoked | Self::Unauthorized | Self::Version)
+impl Refusal {
+    /// The session protocol's name for this reason.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::ProtocolError => "protocol_error",
+        }
     }
 }
 
+/// Sent before the session protocol's own first frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", content = "body", rename_all = "snake_case")]
 pub enum FromClient {
-    Hello {
-        versions: Vec<u32>,
-        device_id: String,
-        nonce: Bytes32,
-    },
-    Proof(Bytes32),
+    Auth { device_id: String, nonce: Bytes32 },
+    Proof { proof: Bytes32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", content = "body", rename_all = "snake_case")]
 pub enum FromHost {
-    Challenge { nonce: Bytes32, proof: Bytes32 },
-    Welcome { version: u32, session_id: String },
-    Close(CloseCode),
+    Challenge {
+        nonce: Bytes32,
+        proof: Bytes32,
+    },
+    /// The session protocol's last frame, with the same shape.
+    Closed {
+        reason: String,
+    },
 }
 
 fn mac(
@@ -158,23 +146,12 @@ fn mac(
     mac
 }
 
+/// The session protocol's rule for IDs, because a device is an actor there.
 fn valid_device_id(id: &str) -> bool {
     (1..=MAX_DEVICE_ID).contains(&id.len())
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
-/// The newest protocol version both sides speak.
-pub fn negotiate(hello: &FromClient) -> Result<u32, CloseCode> {
-    let FromClient::Hello { versions, .. } = hello else {
-        return Err(CloseCode::Protocol);
-    };
-    let shared = VERSIONS
-        .iter()
-        .copied()
-        .filter(|ours| versions.contains(ours));
-    shared.max().ok_or(CloseCode::Version)
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// The host side of one exchange.
@@ -186,28 +163,23 @@ pub struct HostAuth {
     client_nonce: Bytes32,
     host_nonce: Bytes32,
     endpoint: Endpoint,
-    version: u32,
 }
 
 impl HostAuth {
-    /// Answers a hello. `find` returns the key of a device, including a revoked
+    /// Answers a client's opening. `find` returns the key of a device, including a revoked
     /// one. `random` must be fresh for every connection. An unknown device gets
     /// a challenge too, so the answer does not reveal which IDs exist.
     pub fn challenge(
-        hello: &FromClient,
+        opening: &FromClient,
         endpoint: Endpoint,
         random: [Bytes32; 2],
         find: impl FnOnce(&str) -> Option<Key>,
-    ) -> Result<(Self, FromHost), CloseCode> {
-        let version = negotiate(hello)?;
-        let FromClient::Hello {
-            device_id, nonce, ..
-        } = hello
-        else {
-            return Err(CloseCode::Protocol);
+    ) -> Result<(Self, FromHost), Refusal> {
+        let FromClient::Auth { device_id, nonce } = opening else {
+            return Err(Refusal::ProtocolError);
         };
         if !valid_device_id(device_id) {
-            return Err(CloseCode::Protocol);
+            return Err(Refusal::ProtocolError);
         }
         let [host_nonce, decoy] = random;
         let auth = Self {
@@ -216,7 +188,6 @@ impl HostAuth {
             client_nonce: *nonce,
             host_nonce,
             endpoint,
-            version,
         };
         let proof = auth.mac(HOST_LABEL, &auth.key.unwrap_or(Key(decoy)));
         let proof = Bytes32(proof.finalize().into_bytes().into());
@@ -240,17 +211,17 @@ impl HostAuth {
         )
     }
 
-    /// Checks the client's proof. Returns the device ID and protocol version.
-    /// The caller must then check whether that device is revoked.
-    pub fn verify(self, reply: &FromClient) -> Result<(String, u32), CloseCode> {
-        let FromClient::Proof(proof) = reply else {
-            return Err(CloseCode::Protocol);
+    /// Checks the client's proof. Returns the device ID. The
+    /// caller must then check whether that device is revoked.
+    pub fn verify(self, reply: &FromClient) -> Result<String, Refusal> {
+        let FromClient::Proof { proof } = reply else {
+            return Err(Refusal::ProtocolError);
         };
-        let key = self.key.ok_or(CloseCode::Unauthorized)?;
+        let key = self.key.ok_or(Refusal::Unauthorized)?;
         self.mac(CLIENT_LABEL, &key)
             .verify_slice(&proof.0)
-            .map_err(|_| CloseCode::Unauthorized)?;
-        Ok((self.device_id, self.version))
+            .map_err(|_| Refusal::Unauthorized)?;
+        Ok(self.device_id)
     }
 }
 
@@ -270,14 +241,13 @@ pub struct ClientAuth {
 
 impl ClientAuth {
     /// `nonce` must be random and fresh for every connection.
-    pub fn hello(
+    pub fn open(
         device_id: String,
         key: Key,
         nonce: Bytes32,
         endpoint: Endpoint,
     ) -> (Self, FromClient) {
-        let hello = FromClient::Hello {
-            versions: VERSIONS.to_vec(),
+        let opening = FromClient::Auth {
             device_id: device_id.clone(),
             nonce,
         };
@@ -288,7 +258,7 @@ impl ClientAuth {
                 nonce,
                 endpoint,
             },
-            hello,
+            opening,
         )
     }
 
@@ -310,8 +280,7 @@ impl ClientAuth {
         mac(HOST_LABEL)
             .verify_slice(&proof.0)
             .map_err(|_| NotTheHost)?;
-        Ok(FromClient::Proof(Bytes32(
-            mac(CLIENT_LABEL).finalize().into_bytes().into(),
-        )))
+        let proof = Bytes32(mac(CLIENT_LABEL).finalize().into_bytes().into());
+        Ok(FromClient::Proof { proof })
     }
 }

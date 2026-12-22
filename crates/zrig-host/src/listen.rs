@@ -10,8 +10,6 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
-#[cfg(unix)]
-use zrig_client::auth::negotiate;
 use zrig_client::auth::{Bytes32, Endpoint, FromClient, FromHost, HostAuth, Key};
 use zrig_client::frame::{Decoder, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
 
@@ -44,7 +42,6 @@ pub struct Pending {
 /// for the host to decide, and nothing has been sent to it that says so.
 pub struct Authenticated {
     pub device_id: String,
-    pub version: u32,
     pub stream: Box<dyn Stream>,
     /// Holds any bytes that arrived behind the last frame.
     pub decoder: Decoder,
@@ -226,38 +223,39 @@ impl Pending {
         find: impl FnOnce(&str) -> Option<Key>,
     ) -> io::Result<Authenticated> {
         let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-        let hello = receive(&mut self.stream, &mut decoder).await?;
-        let outcome = match self.trust {
+        let device_id = match self.trust {
             #[cfg(unix)]
-            Trust::SameUser => negotiate(&hello).map(|version| (LOCAL_DEVICE.to_owned(), version)),
+            Trust::SameUser => LOCAL_DEVICE.to_owned(),
             Trust::Key(endpoint) => {
+                let opening = receive(&mut self.stream, &mut decoder).await?;
                 let random = [random()?, random()?];
-                match HostAuth::challenge(&hello, endpoint, random, find) {
+                let outcome = match HostAuth::challenge(&opening, endpoint, random, find) {
                     Ok((auth, challenge)) => {
                         send(&mut self.stream, &challenge).await?;
                         auth.verify(&receive(&mut self.stream, &mut decoder).await?)
                     }
-                    Err(code) => Err(code),
+                    Err(refusal) => Err(refusal),
+                };
+                match outcome {
+                    Ok(device_id) => device_id,
+                    Err(refusal) => {
+                        let reason = refusal.as_str();
+                        let closed = FromHost::Closed {
+                            reason: reason.into(),
+                        };
+                        send(&mut self.stream, &closed).await?;
+                        self.stream.shutdown().await?;
+                        return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+                    }
                 }
             }
         };
-        match outcome {
-            Ok((device_id, version)) => {
-                decoder.set_limit(MAX_TO_HOST);
-                Ok(Authenticated {
-                    device_id,
-                    version,
-                    stream: self.stream,
-                    decoder,
-                })
-            }
-            Err(code) => {
-                let refusal = format!("refused: {code:?}");
-                send(&mut self.stream, &FromHost::Close(code)).await?;
-                self.stream.shutdown().await?;
-                Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal))
-            }
-        }
+        decoder.set_limit(MAX_TO_HOST);
+        Ok(Authenticated {
+            device_id,
+            stream: self.stream,
+            decoder,
+        })
     }
 }
 

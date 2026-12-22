@@ -94,37 +94,33 @@ A zero length, an excessive length or invalid JSON closes the connection. The ho
 
 ### Authentication
 
-On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The client still sends the first message, the host skips the challenge, and the actor is the device `local` whatever the message says. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
+On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The actor is then the device `local`, and the session protocol starts at once. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
 
 ```text
-client  {"hello":{"versions":[0],"device_id":"phone-1","nonce":"<hex>"}}
-host    {"challenge":{"nonce":"<hex>","proof":"<hex>"}}
-client  {"proof":"<hex>"}
-host    {"welcome":{"version":0,"session_id":"…"}}   or   {"close":"<code>"}
+client  {"kind":"auth","body":{"device_id":"phone-1","nonce":"<hex>"}}
+host    {"kind":"challenge","body":{"nonce":"<hex>","proof":"<hex>"}}
+client  {"kind":"proof","body":{"proof":"<hex>"}}
 ```
 
-A proof is `HMAC-SHA256(key, label 00 device_id 00 client_nonce host_nonce endpoint)`. The label is `zrig-host-v0` or `zrig-client-v0`. Nonces are 32 bytes. The endpoint is the port as two big-endian bytes, or the pipe name in UTF-8. The client uses the endpoint it dialled and the host the one it listens on. This stops a process that took over an old port from relaying the exchange to the host's new port. A device ID is 1 to 64 characters from `a-z`, `0-9` and `-`.
+The session protocol follows, starting with the client's `hello`, which the client may send together with its proof. A refused peer gets `{"kind":"closed","body":{"reason":"unauthorized"}}` instead. Hexadecimal digits are lowercase.
+
+A proof is `HMAC-SHA256(key, label 00 device_id 00 client_nonce host_nonce endpoint)`. The label is `zrig-host-v0` or `zrig-client-v0`. Nonces are 32 bytes. The endpoint is the port as two big-endian bytes, or the pipe name in UTF-8. The client uses the endpoint it dialled and the host the one it listens on. This stops a process that took over an old port from relaying the exchange to the host's new port. A device ID follows the session protocol's rule for IDs, because the device is the actor.
 
 [Test vectors](../../crates/zrig-client/fixtures/handshake-v0.json) come from a separate implementation.
 
-An unknown device gets a challenge like any other and is refused after it answers. A revoked device completes the exchange and then gets `revoked`, so its key is kept.
+An unknown device gets a challenge like any other and is refused after it answers. A revoked device completes the exchange and gets `revoked` in answer to `hello`, so its key is kept.
 
 The exchange must finish within 5 seconds. At most 16 connections may be in it at once.
 
 A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write.
 
-### Close codes
+### Closing
 
-| Code | Reconnect |
-| --- | --- |
-| `revoked`, `unauthorized`, `version` | No |
-| `protocol`, `idle`, `shutdown`, any unknown code | Yes, from the last applied cursor |
-
-A client believes a code only after the host has proved itself. Before that, any close is an ordinary connection failure.
+The reasons belong to the session protocol. A client believes a reason only after the host has proved itself. Before that, any close is an ordinary connection failure, so another process on the port cannot make a phone give up.
 
 ### Liveness
 
-Either side may send `{"ping":n}` and the other answers `{"pong":n}`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
+Proposed to the session protocol: either side may send a `ping` and the other answers with a `pong`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
 
 ## Open questions
 
