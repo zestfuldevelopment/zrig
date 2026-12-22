@@ -68,6 +68,15 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # The count catches a renamed test, which the filter would not find.
+      - name: Try to reach a session as another user
+        if: runner.os != 'Windows'
+        env:
+          ZRIG_TEST_AS_OTHER: sudo -n -u nobody
+        run: |
+          cargo test -p zrig-host --locked --test other_user -- --ignored another_user | tee "$RUNNER_TEMP/other-user.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/other-user.log"
+
   ios:
     name: ios
     runs-on: macos-26
