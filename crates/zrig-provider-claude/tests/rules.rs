@@ -951,7 +951,7 @@ mod links {
             #[cfg(windows)]
             ("innocent.txt::$DATA", Access::Unknown),
             #[cfg(windows)]
-            ("alias./settings.json", Access::Expands),
+            ("alias./settings.json", Access::Unknown),
             // Leads nowhere yet.
             ("dangling.txt", Access::Unknown),
             // Neither the file nor its folder exists yet.
@@ -1092,7 +1092,13 @@ mod links {
             assert!(input.contains(name), "the path as sent");
             (approval(&request).access.clone(), request.reason)
         };
-        let real = |rest: &str| Some(format!("Writes to {}", project.at(rest)));
+        // Spelled as the system spells it, whatever was sent.
+        let real = |rest: &str| {
+            let path = rest
+                .split('/')
+                .fold(project.0.clone(), |path, part| path.join(part));
+            Some(format!("Writes to {}", path.display()))
+        };
         assert_eq!(shown("plain.txt"), (outside(), None));
         assert_eq!(
             shown("early.txt"),
