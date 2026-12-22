@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 41 requirements**
+**Proposed obligations · 49 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -46,6 +46,24 @@ Handle unsupported events without inventing controls or corrupting history.
 
 [ZH-M0 · Schema reader](verification-matrix.md#zh-m0)
 
+### RIG-EVT-004
+
+Show a client no event that a host crash could take back.
+
+[ZH-M0 · Event log](verification-matrix.md#zh-m0)
+
+### RIG-EVT-005
+
+When the host finds that its log lost committed history, give the log a new identity, make clients resync, and refuse earlier commands and grants until they are reconciled. When a client presents history the host does not have, make that client resync and refuse its earlier commands.
+
+[ZH-M0 · Event log](verification-matrix.md#zh-m0)
+
+### RIG-EVT-006
+
+Bound what the host queues for each client. A slow client must not stall the session or another client.
+
+[ZH-M0 · Local host](verification-matrix.md#zh-m0)
+
 ## Command integrity
 
 ### RIG-CMD-001
@@ -65,6 +83,24 @@ Accept only one matching decision for a pending request revision.
 Report whether interruption was requested, acknowledged or unresolved.
 
 [ZH-M1 · Interrupt handler](verification-matrix.md#zh-m1)
+
+### RIG-CMD-004
+
+Record the intent to dispatch a command before sending it. After a crash, show an unconfirmed dispatch as unresolved and do not send it again by default.
+
+[ZH-M0 · Command dispatcher](verification-matrix.md#zh-m0)
+
+### RIG-CMD-005
+
+Keep each command's identity and result across a host restart.
+
+[ZH-M0 · Command dispatcher](verification-matrix.md#zh-m0)
+
+### RIG-CMD-006
+
+Withdraw a pending request when its turn ends, an interrupt commits or its provider exits, and accept no decision for it afterwards.
+
+[ZH-M0 · Decision store](verification-matrix.md#zh-m0)
 
 ## Rendering
 
@@ -151,6 +187,12 @@ Enforce revocation on active subscriptions, reconnects and commands.
 Bind approval to authorized session, actor, scope and exact operation.
 
 [ZH-M3 · Command authorization](verification-matrix.md#zh-m3)
+
+### RIG-AUTH-004
+
+Authenticate every local client before sending it session data or accepting a command from it.
+
+[ZH-M0 · Local transport](verification-matrix.md#zh-m0)
 
 ## Delegation
 
@@ -245,6 +287,12 @@ Send generic wake-up notices without task content or credentials.
 Exclude credentials and disclose included content before session export.
 
 [ZH-M5 · Export service](verification-matrix.md#zh-m5)
+
+### RIG-PRIV-004
+
+Restrict session logs and other stored session state to the owning user.
+
+[ZH-M0 · Event log](verification-matrix.md#zh-m0)
 
 ## Cross-platform requirements
 
