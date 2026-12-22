@@ -1,5 +1,6 @@
 //! The canonical projection and the rules for available actions.
 
+use std::collections::BTreeSet;
 use zrig_proto::*;
 
 /// The event refers to something the state does not have, or that has ended.
@@ -10,12 +11,9 @@ type Applied = Result<(), Inapplicable>;
 /// Apply the next event. An event that cannot be decoded or applied changes
 /// nothing except `unsupported`.
 pub fn apply(state: &mut State, event: &Event) {
-    apply_decoded(state, event, event.decode().ok());
-}
-
-pub(crate) fn apply_decoded(state: &mut State, event: &Event, body: Option<EventBody>) {
-    let applied = body
-        .ok_or(Inapplicable)
+    let applied = event
+        .decode()
+        .map_err(|_| Inapplicable)
         .and_then(|body| apply_body(state, event.cursor.sequence, body));
     if applied.is_err() {
         record_unsupported(state, event);
@@ -46,8 +44,16 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             ensure(sequence == 1)?;
             state.title = e.title;
         }
-        EventBody::SessionRestarted(_) | EventBody::CommandRecorded(_) => {}
+        EventBody::SessionRestarted(_) => {}
         EventBody::HistoryLost(_) => state.actors.clear(),
+        EventBody::CommandRecorded(e) => {
+            let cause = cause(state, &e.command);
+            ensure(match e.outcome {
+                Outcome::Accepted => cause == Some(&e.actor),
+                Outcome::Rejected { .. } => cause.is_none(),
+                Outcome::Refused { .. } => false,
+            })?;
+        }
 
         EventBody::ActorAdmitted(e) => match actor_mut(state, &e.actor) {
             Some(actor) => {
@@ -76,6 +82,8 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
                 label: e.label,
                 status: RunStatus::Starting,
                 capabilities: Default::default(),
+                sandbox: None,
+                provider: None,
                 reason: None,
                 exit_code: None,
                 detail: None,
@@ -85,6 +93,8 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             let run = live_run_mut(state, e.run)?;
             run.status = RunStatus::Ready;
             run.capabilities = e.capabilities;
+            run.sandbox = e.sandbox;
+            run.provider = e.provider;
         }
         EventBody::RunEnded(e) => {
             let run = live_run_mut(state, e.run)?;
@@ -92,29 +102,37 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             run.reason = Some(e.reason);
             run.exit_code = e.exit_code;
             run.detail = e.detail;
+            close_run(state);
         }
 
         EventBody::TurnStarted(e) => {
+            live_run_mut(state, e.run)?;
             ensure(turn_mut(state, &e.turn).is_none())?;
             state.turns.push(Turn {
                 id: e.turn,
                 run: e.run,
                 outcome: None,
                 detail: None,
-                interrupt: None,
+                interrupts: Vec::new(),
             });
         }
         EventBody::TurnEnded(e) => {
-            let turn = active_turn_mut(state, &e.turn)?;
+            let turn = turn_mut(state, &e.turn).ok_or(Inapplicable)?;
+            if let Some(outcome) = turn.outcome {
+                return ensure(outcome == e.outcome);
+            }
             turn.outcome = Some(e.outcome);
             turn.detail = e.detail;
+            withdraw_requests(state, &e.turn, &WithdrawReason::TurnEnded);
         }
         EventBody::InterruptRequested(e) => {
-            active_turn_mut(state, &e.turn)?.interrupt = Some(InterruptState {
+            let turn = turn_mut(state, &e.turn).filter(|turn| turn.outcome.is_none());
+            turn.ok_or(Inapplicable)?.interrupts.push(InterruptState {
                 by: e.by,
                 command: e.command,
                 dispatch: None,
             });
+            withdraw_requests(state, &e.turn, &WithdrawReason::Interrupted);
         }
 
         EventBody::ItemAdded(e) => {
@@ -136,7 +154,10 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
         }
         EventBody::ItemDelta(e) => open_item_mut(state, &e.item)?.text.push_str(&e.text),
         EventBody::ItemEnded(e) => {
-            let item = open_item_mut(state, &e.item)?;
+            let item = item_mut(state, &e.item).ok_or(Inapplicable)?;
+            if let Some(outcome) = item.outcome {
+                return ensure(outcome == e.outcome);
+            }
             item.outcome = Some(e.outcome);
             item.exit_code = e.exit_code;
             if let Some(text) = e.text {
@@ -174,7 +195,9 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             }
         }
         EventBody::RequestDecided(e) => {
-            let request = pending_request_mut(state, &e.request, e.revision)?;
+            let request = request_mut(state, &e.request)
+                .filter(|r| r.status == RequestStatus::Pending && r.revision == e.revision)
+                .ok_or(Inapplicable)?;
             request.status = RequestStatus::Decided;
             request.decision = Some(Decision {
                 answer: e.answer,
@@ -184,18 +207,16 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             });
         }
         EventBody::RequestWithdrawn(e) => {
-            let request = pending_request_mut(state, &e.request, e.revision)?;
-            request.status = RequestStatus::Withdrawn;
-            request.reason = Some(e.reason);
+            let request = request_mut(state, &e.request)
+                .filter(|r| r.status != RequestStatus::Decided && r.revision == e.revision)
+                .ok_or(Inapplicable)?;
+            withdraw(request, &e.reason);
         }
 
         EventBody::DispatchIntended(e) => {
-            let slot = dispatch_mut(state, &e.target)?;
-            // A later attempt may only replace one whose outcome is known.
-            ensure(match slot {
-                None => true,
-                Some(dispatch) => dispatch.status == DispatchStatus::Refused,
-            })?;
+            live_run_mut(state, e.run)?;
+            let slot = effect_mut(state, &e.target, &e.command).ok_or(Inapplicable)?;
+            ensure(slot.is_none())?;
             *slot = Some(Dispatch {
                 id: e.dispatch,
                 status: DispatchStatus::Pending,
@@ -204,18 +225,11 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
         }
         EventBody::DispatchUpdated(e) => {
             ensure(has_turn(state, e.turn.as_ref()))?;
-            let slot = dispatch_mut(state, &e.target)?;
-            let dispatch = slot.as_mut().ok_or(Inapplicable)?;
-            ensure(dispatch.id == e.dispatch)?;
-            ensure(match dispatch.status {
-                DispatchStatus::Pending => e.status != DispatchStatus::Pending,
-                // An uncertain dispatch can still be reconciled.
-                DispatchStatus::Sent | DispatchStatus::Unresolved => matches!(
-                    e.status,
-                    DispatchStatus::Acknowledged | DispatchStatus::Refused
-                ),
-                DispatchStatus::Acknowledged | DispatchStatus::Refused => false,
-            })?;
+            let dispatch = dispatch_mut(state, &e.target, &e.dispatch).ok_or(Inapplicable)?;
+            if dispatch.status == e.status {
+                return Ok(());
+            }
+            ensure(can_become(dispatch.status, e.status))?;
             dispatch.status = e.status;
             dispatch.detail = e.detail;
             if let (Target::Item(item), Some(turn)) = (&e.target, e.turn)
@@ -230,6 +244,83 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
 
 fn ensure(holds: bool) -> Applied {
     if holds { Ok(()) } else { Err(Inapplicable) }
+}
+
+/// What news about a dispatch may do to it.
+fn can_become(from: DispatchStatus, to: DispatchStatus) -> bool {
+    use DispatchStatus::*;
+    match from {
+        Pending => to != Pending,
+        Sent => matches!(to, Closed | Acknowledged | Refused | Unresolved),
+        Unresolved => matches!(to, Closed | Acknowledged | Refused),
+        Closed => matches!(to, Acknowledged | Refused),
+        Acknowledged | Refused => false,
+    }
+}
+
+/// Does nothing to a request that has ended. The first reason stays.
+fn withdraw(request: &mut Request, reason: &WithdrawReason) {
+    if request.status == RequestStatus::Pending {
+        request.status = RequestStatus::Withdrawn;
+        request.reason = Some(reason.clone());
+    }
+}
+
+fn withdraw_requests(state: &mut State, turn: &TurnId, reason: &WithdrawReason) {
+    for request in &mut state.requests {
+        if request.turn.as_ref() == Some(turn) {
+            withdraw(request, reason);
+        }
+    }
+}
+
+/// Close what the run left open. Nothing can report on it any more.
+fn close_run(state: &mut State) {
+    let mut active = BTreeSet::new();
+    for turn in &mut state.turns {
+        if turn.outcome.is_none() {
+            turn.outcome = Some(TurnOutcome::Lost);
+            active.insert(turn.id.clone());
+        }
+        for interrupt in &mut turn.interrupts {
+            lose(&mut interrupt.dispatch, Some(&turn.id), &active);
+        }
+    }
+    for item in &mut state.items {
+        item.outcome.get_or_insert(ItemOutcome::Unresolved);
+        lose(&mut item.dispatch, item.turn.as_ref(), &active);
+    }
+    for request in &mut state.requests {
+        withdraw(request, &WithdrawReason::RunEnded);
+        if let Some(decision) = &mut request.decision {
+            lose(&mut decision.dispatch, request.turn.as_ref(), &active);
+        }
+    }
+}
+
+/// `active` has the turns that the end of the run cut off. What was sent for a turn
+/// that ended before then is no longer in doubt.
+fn lose(dispatch: &mut Option<Dispatch>, turn: Option<&TurnId>, active: &BTreeSet<TurnId>) {
+    let Some(dispatch) = dispatch else { return };
+    let in_doubt = turn.is_none_or(|turn| active.contains(turn));
+    if dispatch.status == DispatchStatus::Pending
+        || (dispatch.status == DispatchStatus::Sent && in_doubt)
+    {
+        dispatch.status = DispatchStatus::Unresolved;
+    }
+}
+
+/// Who gave the command that led to a message, a decision or an interrupt. `None`
+/// when it led to nothing.
+fn cause<'a>(state: &'a State, command: &CommandId) -> Option<&'a ActorId> {
+    let mut messages = state.items.iter().rev();
+    let mut decisions = state.requests.iter().rev().flat_map(|r| &r.decision);
+    let mut interrupts = state.turns.iter().rev().flat_map(|t| &t.interrupts);
+    messages
+        .find(|item| item.command.as_ref() == Some(command))
+        .and_then(|item| item.by.as_ref())
+        .or_else(|| Some(&decisions.find(|d| d.command == *command)?.by))
+        .or_else(|| Some(&interrupts.find(|i| i.command == *command)?.by))
 }
 
 // Lookups search from the end, because events nearly always concern the latest
@@ -263,42 +354,53 @@ fn live_run_mut(state: &mut State, id: u64) -> Result<&mut Run, Inapplicable> {
         .ok_or(Inapplicable)
 }
 
-fn active_turn_mut<'a>(state: &'a mut State, id: &TurnId) -> Result<&'a mut Turn, Inapplicable> {
-    turn_mut(state, id)
-        .filter(|turn| turn.outcome.is_none())
-        .ok_or(Inapplicable)
-}
-
 fn open_item_mut<'a>(state: &'a mut State, id: &ItemId) -> Result<&'a mut Item, Inapplicable> {
     item_mut(state, id)
         .filter(|item| item.outcome.is_none())
         .ok_or(Inapplicable)
 }
 
-fn pending_request_mut<'a>(
+/// The place for the dispatch of what `command` did to `target`.
+fn effect_mut<'a>(
     state: &'a mut State,
-    id: &RequestId,
-    revision: u64,
-) -> Result<&'a mut Request, Inapplicable> {
-    request_mut(state, id)
-        .filter(|r| r.status == RequestStatus::Pending && r.revision == revision)
-        .ok_or(Inapplicable)
+    target: &Target,
+    command: &CommandId,
+) -> Option<&'a mut Option<Dispatch>> {
+    match target {
+        Target::Item(id) => {
+            let item = item_mut(state, id)?;
+            (item.command.as_ref() == Some(command)).then_some(&mut item.dispatch)
+        }
+        Target::Request(id) => {
+            let decision = request_mut(state, id)?.decision.as_mut()?;
+            (decision.command == *command).then_some(&mut decision.dispatch)
+        }
+        Target::Turn(id) => {
+            let mut interrupts = turn_mut(state, id)?.interrupts.iter_mut();
+            let interrupt = interrupts.rfind(|i| i.command == *command)?;
+            Some(&mut interrupt.dispatch)
+        }
+    }
 }
 
 fn dispatch_mut<'a>(
     state: &'a mut State,
     target: &Target,
-) -> Result<&'a mut Option<Dispatch>, Inapplicable> {
+    id: &DispatchId,
+) -> Option<&'a mut Dispatch> {
     match target {
-        Target::Item(id) => item_mut(state, id).map(|item| &mut item.dispatch),
-        Target::Request(id) => request_mut(state, id)
-            .and_then(|request| request.decision.as_mut())
-            .map(|decision| &mut decision.dispatch),
-        Target::Turn(id) => turn_mut(state, id)
-            .and_then(|turn| turn.interrupt.as_mut())
-            .map(|interrupt| &mut interrupt.dispatch),
+        Target::Item(item) => item_mut(state, item)?.dispatch.as_mut(),
+        Target::Request(request) => {
+            let decision = request_mut(state, request)?.decision.as_mut()?;
+            decision.dispatch.as_mut()
+        }
+        Target::Turn(turn) => {
+            let interrupts = turn_mut(state, turn)?.interrupts.iter_mut();
+            let mut dispatches = interrupts.filter_map(|i| i.dispatch.as_mut());
+            return dispatches.find(|dispatch| dispatch.id == *id);
+        }
     }
-    .ok_or(Inapplicable)
+    .filter(|dispatch| dispatch.id == *id)
 }
 
 /// What `actor` can do in this state. The host accepts exactly the actions this
@@ -339,11 +441,7 @@ pub(crate) fn list(state: &State, check: impl Fn(&Action) -> Result<(), Reason>)
 
 /// These come first and the host refuses a command that fails them. Anything
 /// later is evaluated and recorded.
-pub(crate) fn check_actor(
-    state: &State,
-    actor: &ActorId,
-    kind: &CommandKind,
-) -> Result<(), Reason> {
+fn check_actor(state: &State, actor: &ActorId, kind: &CommandKind) -> Result<(), Reason> {
     let actor = state
         .actors
         .iter()
@@ -401,21 +499,17 @@ pub fn check_interrupt(state: &State, actor: &ActorId, turn: &TurnId) -> Result<
     if run.capabilities.get("interrupt") != Some(&Support::Supported) {
         return Err(Reason::Unsupported);
     }
-    match &turn.interrupt {
-        None => Ok(()),
-        // Only a failed interrupt can be asked for again.
-        Some(InterruptState {
-            dispatch: Some(dispatch),
-            ..
-        }) if matches!(
-            dispatch.status,
-            DispatchStatus::Refused | DispatchStatus::Unresolved
-        ) =>
-        {
-            Ok(())
-        }
-        Some(_) => Err(Reason::AlreadyRequested),
+    // Only after every earlier attempt failed is there a reason for another.
+    let failed = [DispatchStatus::Refused, DispatchStatus::Unresolved];
+    let mut attempts = turn.interrupts.iter();
+    if attempts.any(|i| {
+        !i.dispatch
+            .as_ref()
+            .is_some_and(|d| failed.contains(&d.status))
+    }) {
+        return Err(Reason::AlreadyRequested);
     }
+    Ok(())
 }
 
 pub fn check_decide(
@@ -441,24 +535,25 @@ pub fn check_decide(
     if let Some(turn) = &request.turn {
         check_turn(state, turn)?;
     }
-    check_run(state, None)?;
-    check_ask(&request.ask)
+    let run = check_run(state, None)?;
+    check_ask(run, &request.ask)
 }
 
-/// Whether work may still be approved for this turn. It does not depend on the
-/// host having closed the turn's requests.
-pub(crate) fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
+/// Whether work may still be approved for this turn. A request that was opened
+/// after the interrupt, or after the end of the turn, is pending until the host
+/// withdraws it.
+fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
     let turn = state
         .turns
         .iter()
         .rfind(|known| known.id == *turn)
         .ok_or(Reason::UnknownTurn)?;
-    let interrupted = turn.interrupt.as_ref().is_some_and(|interrupt| {
-        // A refused interrupt left the turn as it was.
-        let status = interrupt.dispatch.as_ref().map(|dispatch| dispatch.status);
-        status != Some(DispatchStatus::Refused)
-    });
-    if interrupted {
+    // A refused interrupt left the turn as it was.
+    let refused = |i: &InterruptState| {
+        let status = i.dispatch.as_ref().map(|dispatch| dispatch.status);
+        status == Some(DispatchStatus::Refused)
+    };
+    if !turn.interrupts.iter().all(refused) {
         Err(Reason::Interrupted)
     } else if turn.outcome.is_some() {
         Err(Reason::TurnEnded)
@@ -469,7 +564,21 @@ pub(crate) fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
 
 /// Whether a person can answer this at all. The host closes a request that
 /// fails, so that the provider is not left waiting.
-pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
+fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
+    let capability = match ask {
+        Ask::Question { .. } => Some("question"),
+        Ask::Approval { operation, .. } => match operation {
+            Operation::Command { .. } => Some("command_approval"),
+            Operation::FileChange { .. } => Some("file_change_approval"),
+            Operation::Tool { .. } => None,
+        },
+    };
+    // The request itself shows that the provider can ask, so this takes a clear no.
+    // An interrupt has no such evidence and needs a clear yes.
+    let support = capability.and_then(|name| run.capabilities.get(name));
+    if support == Some(&Support::Unsupported) {
+        return Err(Reason::Unsupported);
+    }
     let answerable = match ask {
         Ask::Approval { expands_access, .. } => {
             if *expands_access != Some(false) {
@@ -479,7 +588,8 @@ pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
             offered.any(|option| option.effect == Effect::Allow)
         }
         Ask::Question { questions } => {
-            !questions.is_empty() && questions.iter().all(|question| !question.secret)
+            let answerable = |q: &Question| !q.secret && (q.free_text || !q.options.is_empty());
+            !questions.is_empty() && questions.iter().all(answerable)
         }
     };
     if answerable {
@@ -487,18 +597,6 @@ pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
     } else {
         Err(Reason::NotAnswerable)
     }
-}
-
-/// The answer the host gives when it refuses a request itself: a denial that holds
-/// once, and one that lets the turn go on if there is a choice.
-pub(crate) fn denial(ask: &Ask) -> Option<&ApprovalOption> {
-    let Ask::Approval { options, .. } = ask else {
-        return None;
-    };
-    options
-        .iter()
-        .filter(|option| option.effect == Effect::Deny && option.scope == Scope::Once)
-        .min_by_key(|option| option.ends_turn)
 }
 
 /// The approval options a person may choose, in the provider's order. Views and

@@ -14,6 +14,9 @@ pub struct Cursor {
 
 /// Exactly what a tool does or asks to do. All text is provider data. Show it
 /// and never interpret it.
+///
+/// When something about an operation does not fit here, a request for it leaves
+/// out `expands_access`, so that nobody approves what they cannot see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
@@ -34,6 +37,9 @@ pub enum Operation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
+    /// Where the change also moves the file to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
     /// The provider's word for the change, such as `add`.
     pub change: String,
     pub diff: String,
@@ -149,12 +155,41 @@ open_enum! {
 }
 
 open_enum! {
-    /// Only `Supported` makes an action available.
+    /// Whether a run supports a capability. One that it does not list is
+    /// `Unknown`. One that it loses while it runs becomes `Unsupported`.
     Support {
         Supported = "supported",
         Unsupported = "unsupported",
         Unknown = "unknown",
     }
+}
+
+open_enum! {
+    /// Whether the provider confines what its tools can reach.
+    Sandbox {
+        Active = "active",
+        /// Whatever is allowed runs with the user's own access.
+        Inactive = "inactive",
+    }
+}
+
+/// The provider behind a run, and where its support was tested.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunProvider {
+    /// Left out when the provider has not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The operating system and CPU it runs on, such as `linux-aarch64`.
+    pub host: String,
+    /// Evidence from one host does not count for another. When this version and
+    /// host are not listed, a view says that they are untested.
+    pub tested: Vec<Tested>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tested {
+    pub version: String,
+    pub host: String,
 }
 
 open_enum! {

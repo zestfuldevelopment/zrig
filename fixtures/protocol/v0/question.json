@@ -1,0 +1,80 @@
+{
+  "name": "question",
+  "requirements": ["RIG-REN-001"],
+  "about": "A question with three typed fields. It replaces an earlier version of itself, so only revision 2 can be answered. A secret question and questions without any possible answer cannot be answered here.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":false,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_watch","label":"Watch","can":[]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"question":"supported"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":4,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":5,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"branch","prompt":"Which branch?","options":["main","next"],"free_text":false,"multiple":false,"secret":false}]},"digest":"sha256:b534f07202f0b9ba732c7698e7d225e11b24d4918a1d5858f6ae109eaaf4d7dc"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":6,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":2,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"branch","prompt":"Which branch?","options":["main","next"],"free_text":false,"multiple":false,"secret":false},{"id":"notes","prompt":"Anything else?","options":[],"free_text":true,"multiple":false,"secret":false},{"id":"parts","prompt":"Which parts?","options":["core","host","view"],"free_text":false,"multiple":true,"secret":false}]},"digest":"sha256:a4fb118bf5bc59da0dec3b1b055e1207d3faaa05f52f8d4e0c94d62332f7941f"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":7,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_1","revision":2,"answer":{"kind":"answers","answers":[{"question":"branch","values":["next"]},{"question":"notes","values":["Naïve café ☕"]},{"question":"parts","values":["core","view"]}]},"by":"act_phone","command":"cmd_1"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":7,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"request":"req_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"e11","at":7,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_1","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000001","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"e12","at":8,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_1","target":{"request":"req_1"},"status":"closed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"e13","at":9,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"token","prompt":"Paste the token","options":[],"free_text":true,"multiple":false,"secret":true}]},"digest":"sha256:53eacdf9c97a5ed3c3d06f7ac624c8e52099da05b5b7e8326319d8ff7614cf40"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":14},"id":"e14","at":10,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_3","revision":1,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"void","prompt":"Choose","options":[],"free_text":false,"multiple":false,"secret":false}]},"digest":"sha256:56f36718fddd5b36b47951973e28f2f3e5cd22ed4591a97374f95e5e2ef1983d"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":15},"id":"e15","at":11,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_4","revision":1,"turn":"trn_1","ask":{"kind":"question","questions":[]},"digest":"sha256:d1712a36b4ddb1771f9698f00cb2b136f344cfcc8cb518b63401df62b30900a7"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6","e7"]},
+    {"controls": {"session":"ses_1","viewer":"act_phone","actions":[{"kind":"decide","request":"req_1","revision":1}],"blocked":[{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"}]}},
+    {"deliver": ["e8"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":8},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit","decide"],"revoked":false},
+          {"id":"act_watch","label":"Watch","can":[],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"question":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":2,"sequence":7,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"branch","prompt":"Which branch?","options":["main","next"],"free_text":false,"multiple":false,"secret":false},{"id":"notes","prompt":"Anything else?","options":[],"free_text":true,"multiple":false,"secret":false},{"id":"parts","prompt":"Which parts?","options":["core","host","view"],"free_text":false,"multiple":true,"secret":false}]},"digest":"sha256:a4fb118bf5bc59da0dec3b1b055e1207d3faaa05f52f8d4e0c94d62332f7941f","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"decide","request":"req_1","revision":2}],
+      "blocked": [{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"}]
+    }},
+    {"controls": {"session":"ses_1","viewer":"act_watch","actions":[],"blocked":[{"kind":"submit","reason":"not_permitted"},{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"},{"kind":"decide","request":"req_1","revision":2,"reason":"not_permitted"}]}},
+    {"deliver": ["e9","e10","e11","e12","e13","e14","e15"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":15},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit","decide"],"revoked":false},
+          {"id":"act_watch","label":"Watch","can":[],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"question":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":2,"sequence":7,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"branch","prompt":"Which branch?","options":["main","next"],"free_text":false,"multiple":false,"secret":false},{"id":"notes","prompt":"Anything else?","options":[],"free_text":true,"multiple":false,"secret":false},{"id":"parts","prompt":"Which parts?","options":["core","host","view"],"free_text":false,"multiple":true,"secret":false}]},"digest":"sha256:a4fb118bf5bc59da0dec3b1b055e1207d3faaa05f52f8d4e0c94d62332f7941f","status":"decided","decision":{"answer":{"kind":"answers","answers":[{"question":"branch","values":["next"]},{"question":"notes","values":["Naïve café ☕"]},{"question":"parts","values":["core","view"]}]},"by":"act_phone","command":"cmd_1","dispatch":{"id":"dsp_1","status":"closed"}}},
+          {"id":"req_2","revision":1,"sequence":13,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"token","prompt":"Paste the token","options":[],"free_text":true,"multiple":false,"secret":true}]},"digest":"sha256:53eacdf9c97a5ed3c3d06f7ac624c8e52099da05b5b7e8326319d8ff7614cf40","status":"pending"},
+          {"id":"req_3","revision":1,"sequence":14,"turn":"trn_1","ask":{"kind":"question","questions":[{"id":"void","prompt":"Choose","options":[],"free_text":false,"multiple":false,"secret":false}]},"digest":"sha256:56f36718fddd5b36b47951973e28f2f3e5cd22ed4591a97374f95e5e2ef1983d","status":"pending"},
+          {"id":"req_4","revision":1,"sequence":15,"turn":"trn_1","ask":{"kind":"question","questions":[]},"digest":"sha256:d1712a36b4ddb1771f9698f00cb2b136f344cfcc8cb518b63401df62b30900a7","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"busy"},{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"},{"kind":"decide","request":"req_2","revision":1,"reason":"not_answerable"},{"kind":"decide","request":"req_3","revision":1,"reason":"not_answerable"},{"kind":"decide","request":"req_4","revision":1,"reason":"not_answerable"}]
+    }}
+  ]
+}

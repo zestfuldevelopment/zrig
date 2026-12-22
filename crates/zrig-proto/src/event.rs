@@ -1,7 +1,7 @@
 use crate::{
-    ActorId, Answer, Ask, Command, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus,
-    EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, SCHEMA,
-    SessionId, Support, TurnId, TurnOutcome, WithdrawReason,
+    ActorId, Answer, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus, EventId,
+    ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunProvider, SCHEMA,
+    Sandbox, SessionId, Support, TurnId, TurnOutcome, WithdrawReason, strict,
 };
 use serde::de::{DeserializeOwned, Error as _};
 use serde::ser::SerializeMap;
@@ -48,6 +48,11 @@ pub enum Undecodable {
 impl Event {
     /// An event that does not end its commit. Set `ends_commit` on the last one.
     pub fn new(session: SessionId, cursor: Cursor, id: EventId, at: u64, body: &EventBody) -> Self {
+        let raw = body.to_raw();
+        debug_assert!(
+            strict::check(&raw, strict::ENCLOSED - 1).is_ok(),
+            "no reader takes this event: {body:?}"
+        );
         Self {
             schema: SCHEMA,
             session,
@@ -57,7 +62,7 @@ impl Event {
             kind: body.kind().to_owned(),
             skippable: body.skippable(),
             ends_commit: false,
-            body: body.to_raw(),
+            body: raw,
             unknown: Members::new(),
             unknown_in_cursor: Members::new(),
         }
@@ -163,7 +168,8 @@ fn required<T: DeserializeOwned, E: serde::de::Error>(
 
 impl<'de> Deserialize<'de> for Event {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut members = Members::deserialize(deserializer)?;
+        let text = strict::read(deserializer, strict::ENCLOSED)?;
+        let mut members: Members = serde_json::from_str(text.get()).map_err(D::Error::custom)?;
         let mut cursor: Members = required(&mut members, "cursor")?;
         Ok(Self {
             schema: required(&mut members, "schema")?,
@@ -246,7 +252,7 @@ event_bodies! {
     InterruptRequested = "interrupt.requested", skippable: false;
     DispatchIntended = "dispatch.intended", skippable: false;
     DispatchUpdated = "dispatch.updated", skippable: false;
-    CommandRecorded = "command.recorded", skippable: true;
+    CommandRecorded = "command.recorded", skippable: false;
 }
 
 /// The first event of every log.
@@ -256,8 +262,8 @@ pub struct SessionCreated {
     pub title: Option<String>,
 }
 
-/// The host opened this log again after stopping. The events that follow it in
-/// the same commit close whatever the stop left open.
+/// The host opened this log again after stopping. If a provider run was live,
+/// `run.ended` follows in the same commit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRestarted {}
 
@@ -291,14 +297,23 @@ pub struct RunStarting {
     pub label: String,
 }
 
-/// The run accepts input. Sent again when its capabilities change.
+/// The run accepts input. Sent again when any of this changes. Each one replaces
+/// all that an earlier one said.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReady {
     pub run: u64,
     pub capabilities: BTreeMap<String, Support>,
+    /// Left out when the provider has not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<RunProvider>,
 }
 
-/// The events that follow it in the same commit close whatever the run left open.
+/// Also closes what the run left open, without further events. Pending requests
+/// are withdrawn as `run_ended`, active turns end as `lost` and open items as
+/// `unresolved`. A dispatch becomes `unresolved` when it is `pending`, or when it is
+/// `sent` and its turn had not ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunEnded {
     pub run: u64,
@@ -315,7 +330,8 @@ pub struct TurnStarted {
     pub run: u64,
 }
 
-/// Ends the turn, not its items. A tool may still be running.
+/// Also withdraws the pending requests of the turn as `turn_ended`. It does not
+/// end the turn's items. A tool may still be running.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnEnded {
     pub turn: TurnId,
@@ -389,6 +405,8 @@ pub struct RequestDecided {
     pub command: CommandId,
 }
 
+/// The request ended without a decision. When its turn or run has closed it
+/// already, this changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestWithdrawn {
     pub request: RequestId,
@@ -396,6 +414,7 @@ pub struct RequestWithdrawn {
     pub reason: WithdrawReason,
 }
 
+/// Also withdraws the pending requests of the turn as `interrupted`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptRequested {
     pub turn: TurnId,
@@ -411,11 +430,12 @@ pub enum Target {
     Item(ItemId),
     /// A decision to deliver.
     Request(RequestId),
-    /// A turn to interrupt.
+    /// A turn to interrupt. The command or the dispatch tells which attempt.
     Turn(TurnId),
 }
 
-/// The host will hand this to the provider once the event is durable.
+/// The host will hand this to the provider once the event is durable. The effect
+/// of a command is handed over once at most.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DispatchIntended {
     pub dispatch: DispatchId,
@@ -437,9 +457,16 @@ pub struct DispatchUpdated {
 }
 
 /// The receipt for a command the host evaluated. A retry gets the same outcome.
+///
+/// What an accepted command said is only in the event that it caused, earlier in
+/// the same commit. What a rejected one said is nowhere.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandRecorded {
     pub actor: ActorId,
-    pub command: Command,
+    pub command: CommandId,
+    /// Tells a retry from another command with the same ID. Only the host can
+    /// compute it, because a plain hash of a short text could be guessed.
+    pub digest: String,
+    /// Accepted or rejected. A refused command is not recorded.
     pub outcome: Outcome,
 }
