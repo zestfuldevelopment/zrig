@@ -74,7 +74,7 @@ cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 
 Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host, with the undocumented settings read on except in `default-settings`.
 
-**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. All 25 ran with no such change on 2026-12-22. A read of the same files afterwards found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the others pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
+**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
@@ -269,5 +269,7 @@ Decided by the maintainers on 2026-12-22.
 
 - Sessions have been run live on Linux aarch64 and a claude.ai sign-in only. CI runs the offline tests on the other hosts, which is not evidence of provider support there.
 - The probe is the only host that has driven the adapter. No session host has.
+- The adapter has not been run with a sandbox running; `sandbox-exits` drives the CLI directly.
+- `long-approval` and `default-mcp-timeout` were last run on an earlier version of the adapter.
 - Ending a run's descendant processes belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Decisions are not durable. The session protocol owns that.
