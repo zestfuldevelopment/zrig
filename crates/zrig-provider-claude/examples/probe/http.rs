@@ -14,7 +14,8 @@ const MAX_CONNECTIONS: usize = 32;
 /// An unauthenticated caller may not hold a connection slot for longer.
 const UNAUTHENTICATED_READ: Duration = Duration::from_secs(10);
 
-/// Takes a request body. An empty reply is `202 Accepted`, and `None` refuses.
+/// Takes a request body. An empty reply is `202 Accepted`, and `None` refuses
+/// with `400`.
 pub type Handler = Arc<dyn Fn(Vec<u8>) -> Option<Vec<u8>> + Send + Sync>;
 
 pub struct Server {
@@ -116,7 +117,7 @@ fn serve(stream: TcpStream, token: &str, handler: &Handler) -> io::Result<()> {
         match handler(body) {
             Some(reply) if reply.is_empty() => respond(&mut writer, "202 Accepted", None)?,
             Some(reply) => respond(&mut writer, "200 OK", Some(&reply))?,
-            None => respond(&mut writer, "403 Forbidden", None)?,
+            None => respond(&mut writer, "400 Bad Request", None)?,
         }
     }
 }

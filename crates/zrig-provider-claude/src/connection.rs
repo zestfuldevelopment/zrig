@@ -2,10 +2,10 @@ use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit,
-    Field, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession,
-    Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId,
-    Scope, Subject, TurnEnd, TurnId,
+    Answer, ApprovalPosture, Body, CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection,
+    Event, Exit, Field, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId,
+    OpenSession, Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
+    RunId, Sandbox, Scope, Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. A tool result can hold a whole file.
@@ -27,16 +27,14 @@ const IGNORED: &[&str] = &[
     "system/thinking_tokens",
 ];
 
-/// Whether Claude Code's Bash sandbox is on, as far as it has told us.
+/// What a settings reply said about Claude Code's Bash sandbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sandbox {
-    Off,
+enum Setting {
     On,
-    Unknown,
+    /// No layer turns it on, and it is off unless one does.
+    NotOn,
+    Unreadable,
 }
-
-/// Shown where a person decides, so they do not think the run is contained.
-const NO_SANDBOX: &str = "Runs without a sandbox";
 
 /// A permission call not yet shown. It waits for the tool call it names to
 /// appear in the stream, and for a fresh reading of the sandbox setting.
@@ -46,7 +44,7 @@ struct Waiting {
     ask: Ask,
     /// The settings request made for this call.
     query: String,
-    sandbox: Option<Sandbox>,
+    setting: Option<Setting>,
 }
 
 /// A request that has been shown and not answered or withdrawn.
@@ -89,10 +87,14 @@ pub(crate) struct ClaudeConnection {
     pending: Vec<Pending>,
     /// Tool calls of this turn that have had a permission call.
     asked: BTreeSet<String>,
-    /// The last reading, to report a change once.
-    sandbox: Option<Sandbox>,
-    /// The settings request made when the session opened.
+    /// The settings request made at start, and what it said.
     first_query: Option<String>,
+    opening: Option<Setting>,
+    /// The session ID and version, until `SessionReady` can be sent.
+    unannounced: Option<(String, Option<String>)>,
+    /// What `SessionReady` said, and the last reading since.
+    declared: Sandbox,
+    current: Sandbox,
     /// Tool calls refused by a decision made here.
     denied: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
@@ -100,6 +102,8 @@ pub(crate) struct ClaudeConnection {
     /// Interrupt control requests not yet answered.
     interrupts: BTreeMap<String, OpId>,
     interrupting: bool,
+    /// The session's token total at the last result of this run.
+    total: Option<Tokens>,
     /// The session has had a turn, so Claude Code should be able to resume it.
     stored: bool,
     closing: bool,
@@ -126,11 +130,12 @@ impl Sink<'_> {
         self.out.push(Output::Write(bytes));
     }
 
+    fn answer_callback(&mut self, id: u64, reply: CallbackReply) {
+        self.out.push(Output::CallbackReply { id, reply });
+    }
+
     fn reply(&mut self, id: u64, body: Vec<u8>) {
-        self.out.push(Output::CallbackReply {
-            id,
-            body: Some(body),
-        });
+        self.answer_callback(id, CallbackReply::Json(body));
     }
 
     fn reject(&mut self, op: OpId, reason: Rejection, message: impl Into<String>) {
@@ -172,8 +177,12 @@ impl Connection for ClaudeConnection {
         &self.capabilities
     }
 
-    // Claude Code says nothing until it gets input.
-    fn start(&mut self, _out: &mut Vec<Output>) {}
+    // Claude Code says nothing until it gets input, but answers control
+    // requests. This asks about the sandbox before `SessionReady` is due.
+    fn start(&mut self, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        self.first_query = Some(self.query_settings(&mut sink));
+    }
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
@@ -213,7 +222,7 @@ impl Connection for ClaudeConnection {
         let mut sink = Sink { run: self.run, out };
         if self.ended {
             if let Input::Callback { id, .. } = input {
-                sink.out.push(Output::CallbackReply { id, body: None });
+                sink.answer_callback(id, CallbackReply::Refused);
             }
             return;
         }
@@ -244,6 +253,7 @@ impl ClaudeConnection {
     ) -> Self {
         Self {
             run,
+            total: None,
             stored: open.resume.is_some(),
             open,
             capabilities,
@@ -261,8 +271,11 @@ impl ClaudeConnection {
             waiting: Vec::new(),
             pending: Vec::new(),
             asked: BTreeSet::new(),
-            sandbox: None,
             first_query: None,
+            opening: None,
+            unannounced: None,
+            declared: Sandbox::Unknown,
+            current: Sandbox::Unknown,
             denied: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
@@ -347,13 +360,8 @@ impl ClaudeConnection {
             self.capabilities = self
                 .capabilities
                 .narrowed(version.unwrap_or("unknown"), &self.host);
-            sink.emit(Body::SessionReady {
-                session: Some(ProviderSessionId(session.to_owned())),
-                resumed: self.open.resume.is_some(),
-                provider_version: version.map(str::to_owned),
-            });
-            // To say early that nothing contains this run.
-            self.first_query = Some(self.query_settings(sink));
+            self.unannounced = Some((session.to_owned(), version.map(str::to_owned)));
+            self.announce(sink, false);
         }
         let other = self.open.resume.as_ref().is_some_and(|r| r.0 != session);
         if other && !self.closing {
@@ -582,6 +590,7 @@ impl ClaudeConnection {
 
     fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
         let turn = self.ensure_turn(sink);
+        self.announce(sink, true);
         for waiting in std::mem::take(&mut self.waiting) {
             sink.reply(
                 waiting.callback,
@@ -607,20 +616,25 @@ impl ClaudeConnection {
         self.message = None;
         self.denied.clear();
 
-        let usage = &message["usage"];
-        if usage.is_object() {
-            let count = |key: &str| usage[key].as_u64();
-            let cached = count("cache_read_input_tokens");
-            // Claude reports cached input apart from the rest. The total
-            // includes it.
-            let input = count("input_tokens").map(|fresh| {
-                fresh + cached.unwrap_or(0) + count("cache_creation_input_tokens").unwrap_or(0)
-            });
+        // `usage` covers this turn but not its subagents. `modelUsage` covers
+        // them, as a total for the whole session, so it gives the turn's share
+        // once an earlier total is known. A resumed session has none at first.
+        let total = Tokens::session(&message["modelUsage"]);
+        let before = self
+            .total
+            .or(self.open.resume.is_none().then_some(Tokens::default()));
+        let turn_tokens = total
+            .zip(before)
+            .and_then(|(total, before)| total.since(before))
+            .map(Tokens::reported)
+            .or_else(|| Tokens::turn(&message["usage"]));
+        self.total = total.or(self.total);
+        if let Some((input_tokens, cached_input_tokens, output_tokens)) = turn_tokens {
             sink.emit(Body::Usage {
                 turn: turn.clone(),
-                input_tokens: input,
-                cached_input_tokens: cached,
-                output_tokens: count("output_tokens"),
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
             });
         }
 
@@ -663,17 +677,15 @@ impl ClaudeConnection {
     fn callback(&mut self, sink: &mut Sink, callback: u64, body: &[u8]) {
         match mcp::read(body) {
             None => {
-                sink.out.push(Output::CallbackReply {
-                    id: callback,
-                    body: None,
-                });
+                sink.answer_callback(callback, CallbackReply::Refused);
                 sink.malformed("callback that is not an MCP message");
             }
             Some(Message::Reply(reply)) => sink.reply(callback, reply.to_string().into_bytes()),
-            // An empty body is "202 Accepted".
-            Some(Message::Notification) => sink.reply(callback, Vec::new()),
+            Some(Message::Notification) => {
+                sink.answer_callback(callback, CallbackReply::Accepted);
+            }
             Some(Message::Cancelled(rpc_id)) => {
-                sink.reply(callback, Vec::new());
+                sink.answer_callback(callback, CallbackReply::Accepted);
                 if let Some(at) = self.waiting.iter().position(|w| w.rpc_id == rpc_id) {
                     let waiting = self.waiting.remove(at);
                     sink.reply(
@@ -728,7 +740,7 @@ impl ClaudeConnection {
             rpc_id,
             ask,
             query,
-            sandbox: None,
+            setting: None,
         });
         self.show_waiting(sink);
     }
@@ -742,10 +754,10 @@ impl ClaudeConnection {
             let call = self.items.get(&item).and_then(|item| item.call.as_ref());
             let matches =
                 call.map(|(tool, input)| *tool == waiting.ask.tool && *input == waiting.ask.input);
-            match (matches, waiting.sandbox) {
-                (Some(true), Some(sandbox)) => {
+            match (matches, waiting.setting) {
+                (Some(true), Some(setting)) => {
                     let waiting = self.waiting.remove(at);
-                    self.open_request(sink, waiting, sandbox);
+                    self.open_request(sink, waiting, setting);
                 }
                 (Some(false), _) => {
                     let waiting = self.waiting.remove(at);
@@ -760,7 +772,10 @@ impl ClaudeConnection {
         }
     }
 
-    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting, sandbox: Sandbox) {
+    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting, setting: Setting) {
+        self.announce(sink, true);
+        let sandbox = self.sandbox(setting);
+        self.note_change(sink, sandbox);
         let Waiting {
             callback,
             rpc_id,
@@ -779,7 +794,7 @@ impl ClaudeConnection {
                 choices.push(choice(ALLOW, "Allow once", true));
                 let subject = match item_kind(&ask.tool, &ask.input) {
                     ItemKind::Command { command, cwd } => {
-                        reason = text("description").map(|said| format!("Claude says: {said}"));
+                        reason = text("description");
                         Subject::Command { command, cwd }
                     }
                     _ => Subject::OtherTool {
@@ -791,17 +806,13 @@ impl ClaudeConnection {
             }
         };
         choices.push(choice(DENY, "Deny", false));
-        let expands_access = match sandbox {
-            Sandbox::Off => Some(false),
-            Sandbox::On => (ask.input["dangerouslyDisableSandbox"] == json!(true)).then_some(true),
-            Sandbox::Unknown => None,
+        let leaves = ask.input["dangerouslyDisableSandbox"] == json!(true);
+        // `Some(false)` only while the run is still what it was declared to be.
+        let expands_access = match (self.declared, sandbox) {
+            (Sandbox::Inactive, Sandbox::Inactive) => Some(false),
+            (Sandbox::Active | Sandbox::Unknown, Sandbox::Active) if leaves => Some(true),
+            _ => None,
         };
-        if sandbox == Sandbox::Off && !matches!(subject, Subject::Question { .. }) {
-            reason = Some(match reason {
-                Some(said) => format!("{NO_SANDBOX}. {said}"),
-                None => NO_SANDBOX.into(),
-            });
-        }
         self.next_request += 1;
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         let item = ItemId(ask.tool_use_id.clone());
@@ -909,36 +920,80 @@ impl ClaudeConnection {
         self.first_query.as_deref() == Some(id) || self.waiting.iter().any(|w| w.query == id)
     }
 
+    /// "Not on" counts as no sandbox only where that was checked.
+    fn sandbox(&self, setting: Setting) -> Sandbox {
+        match setting {
+            Setting::On => Sandbox::Active,
+            Setting::NotOn if self.capabilities.is_probed() => Sandbox::Inactive,
+            Setting::NotOn | Setting::Unreadable => Sandbox::Unknown,
+        }
+    }
+
+    /// Sends `SessionReady` once the sandbox has been read, or now if it cannot
+    /// wait any longer.
+    fn announce(&mut self, sink: &mut Sink, now: bool) {
+        if self.opening.is_none() && !now {
+            return;
+        }
+        let Some((session, version)) = self.unannounced.take() else {
+            return;
+        };
+        self.declared = self
+            .opening
+            .map_or(Sandbox::Unknown, |setting| self.sandbox(setting));
+        self.current = self.declared;
+        sink.emit(Body::SessionReady {
+            session: Some(ProviderSessionId(session)),
+            resumed: self.open.resume.is_some(),
+            provider_version: version,
+            sandbox: self.declared,
+        });
+        if !self.capabilities.is_probed() {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: format!(
+                    "Claude Code {} on {} has not been probed; tested with {}",
+                    self.capabilities.provider_version,
+                    self.capabilities.host,
+                    self.capabilities.probed_on()
+                ),
+            });
+        }
+    }
+
+    /// `SessionReady` holds for the whole run, but settings reload during one.
+    fn note_change(&mut self, sink: &mut Sink, sandbox: Sandbox) {
+        if std::mem::replace(&mut self.current, sandbox) == sandbox {
+            return;
+        }
+        let message = match sandbox {
+            Sandbox::Active => "Claude Code's sandbox was turned on during this run",
+            Sandbox::Inactive => "Claude Code's sandbox was turned off during this run",
+            Sandbox::Unknown => "Claude Code's sandbox setting can no longer be read",
+        };
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: message.into(),
+        });
+    }
+
     // The reply holds the user's settings. Read one flag and keep nothing else.
     fn settings(&mut self, sink: &mut Sink, id: &str, response: &Value) {
         let effective = &response["response"]["effective"];
-        let probed = self.capabilities.is_probed();
-        let reading = if response["subtype"] != json!("success") || !effective.is_object() {
-            Sandbox::Unknown
+        let setting = if response["subtype"] != json!("success") || !effective.is_object() {
+            Setting::Unreadable
         } else if effective["sandbox"]["enabled"] == json!(true) {
-            Sandbox::On
-        } else if probed {
-            Sandbox::Off
+            Setting::On
         } else {
-            // "Absent means off" has only been checked on the probed version.
-            Sandbox::Unknown
+            Setting::NotOn
         };
-        if self.sandbox.replace(reading) != Some(reading) {
-            let (level, message) = match reading {
-                Sandbox::Off => (Level::Warning, NO_SANDBOX),
-                Sandbox::On => (Level::Info, "Claude Code's Bash sandbox is turned on"),
-                Sandbox::Unknown => (Level::Warning, "Whether a sandbox is on is unknown"),
-            };
-            sink.emit(Body::Notice {
-                level,
-                message: message.into(),
-            });
-        }
         if self.first_query.as_deref() == Some(id) {
             self.first_query = None;
+            self.opening = Some(setting);
+            self.announce(sink, false);
         }
         if let Some(waiting) = self.waiting.iter_mut().find(|w| w.query == id) {
-            waiting.sandbox = Some(reading);
+            waiting.setting = Some(setting);
         }
         self.show_waiting(sink);
     }
@@ -976,20 +1031,15 @@ impl ClaudeConnection {
             .into_iter()
             .map(|(op, _)| op)
             .chain(std::mem::take(&mut self.interrupts).into_values());
+        self.announce(sink, true);
         for op in unresolved {
             sink.emit(Body::OpUnresolved { op });
         }
         for waiting in std::mem::take(&mut self.waiting) {
-            sink.out.push(Output::CallbackReply {
-                id: waiting.callback,
-                body: None,
-            });
+            sink.answer_callback(waiting.callback, CallbackReply::Refused);
         }
         for pending in std::mem::take(&mut self.pending) {
-            sink.out.push(Output::CallbackReply {
-                id: pending.callback,
-                body: None,
-            });
+            sink.answer_callback(pending.callback, CallbackReply::Refused);
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::RunEnded,
@@ -1085,6 +1135,59 @@ fn answered(questions: &[(String, bool)], fields: &BTreeMap<String, Vec<String>>
         answers.insert(prompt.clone(), json!(values.join(", ")));
     }
     Some(Value::Object(answers))
+}
+
+type Reported = (Option<u64>, Option<u64>, Option<u64>);
+
+/// Claude Code reports cached input apart from the rest.
+#[derive(Clone, Copy, Default)]
+struct Tokens {
+    fresh: u64,
+    read: u64,
+    written: u64,
+    output: u64,
+}
+
+impl Tokens {
+    /// The session total, summed over the models it used.
+    fn session(models: &Value) -> Option<Self> {
+        let models = models.as_object().filter(|models| !models.is_empty())?;
+        models.values().try_fold(Self::default(), |sum, model| {
+            Some(Self {
+                fresh: sum.fresh + model["inputTokens"].as_u64()?,
+                read: sum.read + model["cacheReadInputTokens"].as_u64()?,
+                written: sum.written + model["cacheCreationInputTokens"].as_u64()?,
+                output: sum.output + model["outputTokens"].as_u64()?,
+            })
+        })
+    }
+
+    /// `None` if a total went backwards.
+    fn since(self, before: Self) -> Option<Self> {
+        Some(Self {
+            fresh: self.fresh.checked_sub(before.fresh)?,
+            read: self.read.checked_sub(before.read)?,
+            written: self.written.checked_sub(before.written)?,
+            output: self.output.checked_sub(before.output)?,
+        })
+    }
+
+    /// Input, the cached part of it, and output.
+    fn reported(self) -> Reported {
+        let input = self.fresh + self.read + self.written;
+        (Some(input), Some(self.read), Some(self.output))
+    }
+
+    /// From one result's `usage`, where a count may be missing.
+    fn turn(usage: &Value) -> Option<Reported> {
+        usage.as_object()?;
+        let count = |key: &str| usage[key].as_u64();
+        let read = count("cache_read_input_tokens");
+        let input = count("input_tokens").map(|fresh| {
+            fresh + read.unwrap_or(0) + count("cache_creation_input_tokens").unwrap_or(0)
+        });
+        Some((input, read, count("output_tokens")))
+    }
 }
 
 fn result_text(content: &Value) -> Option<String> {
