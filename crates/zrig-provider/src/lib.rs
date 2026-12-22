@@ -16,8 +16,12 @@
 //!   operation automatically.
 //! - A turn, item or request that opens also closes, exactly once. When the run
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
+//! - Events describe this run only. History that a provider replays on resume is
+//!   not emitted, because the host already has it in its own log.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
+//! - When a provider's protocol requires a reply to open requests on interrupt,
+//!   the adapter sends its "cancelled" reply, never a choice nobody made.
 //! - A closed request says only whether an answer had been sent. It is not
 //!   evidence that the provider acted on the answer.
 //! - [`Operation::Submit`] is valid as soon as the connection has started. Some

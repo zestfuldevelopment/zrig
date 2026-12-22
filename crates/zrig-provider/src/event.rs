@@ -89,8 +89,9 @@ pub enum Body {
         state: SignIn,
     },
 
-    /// The provider replied to the operation. For an interrupt this means the
-    /// request was accepted, not that work stopped. Answers are never
+    /// The provider replied to the operation, or showed that it took effect when
+    /// its protocol has no reply. For an interrupt this means the turn is ending,
+    /// not that work stopped. Answers are never
     /// acknowledged this way. Their only signal is `RequestClosed`.
     OpAcknowledged {
         op: OpId,
@@ -303,6 +304,9 @@ pub enum Scope {
     Session,
     /// Outlives the session, for example a saved rule.
     Persistent,
+    /// Remembered, but the provider does not say for how long. Present it as no
+    /// weaker than `Persistent`.
+    Unspecified,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
