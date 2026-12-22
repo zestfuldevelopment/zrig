@@ -193,6 +193,10 @@ fn provider(message: &Value) -> Value {
                         ],
                     );
                     placeholder(block, &mut short);
+                    // A subagent's report carries an agent ID and real counts.
+                    if short["content"].to_string().contains("agentId:") {
+                        short["content"] = json!([{"type": "text", "text": "(subagent report)"}]);
+                    }
                     short
                 })
                 .collect(),

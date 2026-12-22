@@ -27,7 +27,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
 - **Output** is one JSON object per line. Events the adapter does not know are reported by name, without their content.
 - **Permission calls** go to the host's loopback endpoint, which speaks HTTP [MCP](https://code.claude.com/docs/en/mcp). The arguments name `${ZRIG_CALLBACK_TOKEN}`, which Claude Code expands, so the token is not visible in `ps`.
-- **The host must** send `202 Accepted` with no body for an empty reply, `200` for any other, refuse when there is none, and answer anything but `POST` with `405`.
+- **The host** sends each reply as the interface types it (`200`, `202` or `400`) and answers anything but `POST` with `405`.
 - **Environment.** Only the variables the adapter names. Those describing an enclosing agent session are left out.
 - **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
 - **Permission mode.** `AskFirst` passes `manual`; the adapter closes the run if the CLI reports another mode. The user's own allow rules still apply.
@@ -56,7 +56,7 @@ Behaviour an adapter has to expect:
 | Resume by session ID | Supported | Documented | Same ID, context kept |
 | Pending request asked again after resume | Unsupported | Observed | |
 | Input added during a turn | Supported | **Observed** | Joins the turn at the next tool result |
-| Usage | Supported | Documented | On the `result` event. The adapter counts cached input inside input tokens |
+| Usage | Supported | Documented; subagent share **observed** | Per turn, cached input counted inside input. The result's `usage` leaves out subagents, so the adapter takes differences of `modelUsage`, a session total. The first turn of a resumed run has nothing to subtract and leaves subagents out |
 | Permission request from a subagent | Supported | **Observed** | Its tool call appears in the stream |
 | Several requests pending at once | Unknown | | Two calls in one response were asked one at a time. Do not assume that holds |
 | Windows, macOS, Linux x86-64 | Unknown | | Not probed |
@@ -82,7 +82,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `question` | The chosen option reached the model |
 | `file-write` | `Write` asked with its path and content; the file was created after approval |
 | `subagent` | A subagent's call asked and matched its tool call in the stream |
-| `sandbox-setting` | No sandbox: expansion reported as no. Turned on in project settings during the run: unknown |
+| `sandbox-setting` | No sandbox: run declared `inactive`, expansion no. Turned on in project settings during the run: a notice, expansion unknown |
 | `interrupt` | Turn interrupted, the same process ran another turn |
 | `interrupt-pending` | A late answer was refused, the tool did not run, the process later exited 1 |
 | `interrupt-tool` | `sleep 10; touch` interrupted: the file never appeared |
@@ -93,16 +93,20 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `resume` | Same session ID, word recalled |
 | `token-visibility` | A command run by the model saw the token variable |
 | `signal-interrupt` | SIGINT ended the turn, then the process exited 0 |
-| `long-approval` | LONG_APPROVAL |
-| `default-mcp-timeout` | DEFAULT_TIMEOUT |
+| `long-approval` | Allow sent after 330 s was accepted and the tool ran |
+| `default-mcp-timeout` | Without a per-server `timeout` each call failed with "The operation timed out" after about 62 s; nothing ran |
 | `hook-permission-request` | HTTP hook allowed the call. Its input has no `tool_use_id` |
 | `hook-defer` | Turn ended `tool_deferred`; after `--resume` with streaming input the call ran only once input was closed |
 | `control-protocol` | `can_use_tool` request answered over stdin |
 | `workspace-hooks` | `claude -p` ran a never-trusted directory's `SessionStart` hook with the `project` source. It did not run with `user`, with none, or through the adapter's defaults |
 
-SIGINT while a request was pending was also observed by hand: the CLI cancelled the request and a late allow did nothing.
+Also observed by hand:
 
-Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. A path split across text deltas and one random agent ID were replaced by hand, as was reasoning text.
+- SIGINT while a request was pending: the CLI cancelled the request and a late allow did nothing.
+- A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
+- Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
+
+Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. Token counts, reasoning text and subagent reports are replaced by placeholders.
 
 ## Approvals
 
@@ -110,16 +114,23 @@ The CLI calls the MCP tool and waits. The reply is one text block holding `{"beh
 
 **Matching requests to calls.** Because commands the model runs can reach the endpoint, the adapter shows a request only when its ID, tool name and input match a tool call already in the stream, and only once per call. In every recorded trace the call came first. A request with no matching call is refused when the turn ends. What this cannot stop: a forged cancellation closes a real request, and an exact copy of a real call can take its place, in which case the real one is refused. Both end in "not allowed".
 
-**Sandbox.** Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off by default and any settings layer can turn it on. The adapter asks the running CLI with the `get_settings` control request, which is **undocumented** for this transport, when the session opens and again for each permission call, because a change to a settings file was picked up within 0.2 s.
+**Sandbox.** Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off by default and any settings layer can turn it on. The adapter asks the running CLI with the `get_settings` control request, which is **undocumented** for this transport, at start and again for each permission call, because a change to a settings file was picked up within 0.2 s.
 
-| Reading | Expansion reported | Shown |
-| --- | --- | --- |
-| Off, on the probed version and host | No | "Runs without a sandbox", on the run and on each approval |
-| On, and the call sets `dangerouslyDisableSandbox` | Yes | |
-| On, otherwise | Unknown | |
-| No usable reply, or another version or host | Unknown | |
+The first reading is the run's declared sandbox in `SessionReady`:
 
-The interface has no field for "this run has no sandbox", so the adapter says it in a notice and in the request's reason. Not observed: a sandbox actually running (this host lacks `socat`), so the "Yes" row is tested by hand-built input only; and managed settings, which the vendor ranks above all others.
+| Reading at start | Declared |
+| --- | --- |
+| Not turned on, on the probed version and host | `inactive`; a view says the run has no sandbox |
+| Turned on | `active` |
+| No usable reply, or not turned on for another version or host | `unknown` |
+
+| Declared, and reading for this call | Expansion reported |
+| --- | --- |
+| `inactive`, still not on | No |
+| `active` or `unknown`, on, and the call sets `dangerouslyDisableSandbox` | Yes |
+| Anything else, including a change during the run | Unknown |
+
+A change during the run is also reported as a warning. Not observed: a sandbox actually running (this host lacks `socat`), so the "Yes" row is tested by hand-built input only; and managed settings, which the vendor ranks above all others.
 
 **Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to 24 hours. It has no clock: a host that expires a request withdraws it.
 

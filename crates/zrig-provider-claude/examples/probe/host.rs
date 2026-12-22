@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Callback, Checker, ChoiceId, Connection, Exit, Input,
-    LaunchSpec, OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request, RunId,
-    TurnId,
+    Answer, ApprovalPosture, Body, Callback, CallbackReply, Checker, ChoiceId, Connection, Exit,
+    Input, LaunchSpec, OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request,
+    RunId, TurnId,
 };
 use zrig_provider_claude::ClaudeCode;
 
@@ -176,11 +176,16 @@ impl Host {
                     trace.0.push(json!({"close_input": true}));
                     self.stdin = None;
                 }
-                Output::CallbackReply { id, body } => {
+                Output::CallbackReply { id, reply } => {
+                    let body = match reply {
+                        CallbackReply::Json(body) => Some(body),
+                        CallbackReply::Accepted => Some(Vec::new()),
+                        CallbackReply::Refused => None,
+                    };
                     let shown = body.as_deref().map(parsed);
                     trace.0.push(json!({"reply": {"id": id, "body": shown}}));
-                    if let Some(reply) = self.replies.remove(&id) {
-                        let _ = reply.send(body);
+                    if let Some(waiting) = self.replies.remove(&id) {
+                        let _ = waiting.send(body);
                     }
                 }
                 Output::Event(event) => {

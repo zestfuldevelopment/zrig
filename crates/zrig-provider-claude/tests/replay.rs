@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
-    ApprovalPosture, Body, Checker, Connection, Event, Exit, Input, OpId, OpenSession, Operation,
-    Output, Provider, ProviderSessionId, RunId,
+    ApprovalPosture, Body, CallbackReply, Checker, Connection, Event, Exit, Input, OpId,
+    OpenSession, Operation, Output, Provider, ProviderSessionId, RunId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST};
 
@@ -53,8 +53,12 @@ impl Replay {
             match output {
                 Output::Write(bytes) => self.asked.push(json!({"host": shown(&bytes)})),
                 Output::CloseInput => self.asked.push(json!({"close_input": true})),
-                Output::CallbackReply { id, body } => {
-                    let body = body.as_deref().map(shown);
+                Output::CallbackReply { id, reply } => {
+                    let body = match reply {
+                        CallbackReply::Json(body) => Some(shown(&body)),
+                        CallbackReply::Accepted => Some(json!("")),
+                        CallbackReply::Refused => None,
+                    };
                     self.asked.push(json!({"reply": {"id": id, "body": body}}));
                 }
                 Output::Event(event) => {

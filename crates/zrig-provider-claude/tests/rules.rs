@@ -2,9 +2,9 @@
 
 use serde_json::{Value, json};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Callback, Capability, Checker, ChoiceId, Connection, Exit,
-    Input, OpId, OpenSession, Operation, Output, Provider, Rejection, Request, RequestClose,
-    RequestId, RunId, SignIn, Support, TurnId,
+    Answer, ApprovalPosture, Body, Callback, CallbackReply, Capability, Checker, ChoiceId,
+    Connection, Exit, Input, Level, OpId, OpenSession, Operation, Output, Provider, Rejection,
+    Request, RequestClose, RequestId, RunId, Sandbox, SignIn, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE};
 
@@ -35,8 +35,14 @@ struct Run {
 }
 
 impl Run {
-    /// A session that has had its first input, on a CLI of this version.
+    /// A session that has had its first input, on a CLI of this version, with
+    /// no sandbox set.
     fn start(version: &str) -> Self {
+        Self::with_settings(version, Some(json!({})))
+    }
+
+    /// `opening` is the reply to the settings request made at start, if any.
+    fn with_settings(version: &str, opening: Option<Value>) -> Self {
         let mut run = Self {
             connection: provider().connect(RunId(1), &open(false)),
             checker: Checker::default(),
@@ -46,6 +52,12 @@ impl Run {
             next_op: 0,
             next_callback: 0,
         };
+        let mut out = Vec::new();
+        run.connection.start(&mut out);
+        run.take(out);
+        if let Some(settings) = opening {
+            run.sandbox(settings);
+        }
         run.submit("go");
         run.says(
             &json!({"type": "system", "subtype": "init", "session_id": "s",
@@ -66,13 +78,15 @@ impl Run {
                         .push(serde_json::from_slice(&bytes).expect("JSON"));
                 }
                 Output::CloseInput => self.writes.push(json!("closed")),
-                Output::CallbackReply { id, body } => {
-                    let decision = body.map(|body| {
-                        let reply: Value = serde_json::from_slice(&body).unwrap_or_default();
-                        let text = reply["result"]["content"][0]["text"].as_str();
-                        text.and_then(|t| serde_json::from_str(t).ok())
-                            .unwrap_or(reply)
-                    });
+                Output::CallbackReply { id, reply } => {
+                    let decision = match reply {
+                        CallbackReply::Json(body) => {
+                            let reply: Value = serde_json::from_slice(&body).unwrap_or_default();
+                            let text = reply["result"]["content"][0]["text"].as_str();
+                            text.and_then(|t| serde_json::from_str(t).ok())
+                        }
+                        CallbackReply::Accepted | CallbackReply::Refused => None,
+                    };
                     self.replies.push((id, decision));
                 }
                 Output::Event(event) => {
@@ -218,46 +232,107 @@ fn rig_prv_003_forged_requests_are_refused() {
     assert_eq!(run.requests(), []);
 }
 
+fn declared(run: &Run) -> Option<Sandbox> {
+    run.events.iter().find_map(|body| match body {
+        Body::SessionReady { sandbox, .. } => Some(*sandbox),
+        _ => None,
+    })
+}
+
+fn warned(run: &Run, about: &str) -> bool {
+    run.events.iter().any(|body| {
+        matches!(body, Body::Notice { level: Level::Warning, message } if message.contains(about))
+    })
+}
+
 #[test]
-fn rig_prv_003_expansion_is_no_only_without_a_sandbox() {
-    let escape = json!({"command": "touch x", "dangerouslyDisableSandbox": true});
-    for (version, settings, input, expected) in [
-        (TESTED_VERSION, json!({}), touch(), Some(false)),
-        (
-            TESTED_VERSION,
-            json!({"sandbox": {"enabled": false}}),
-            touch(),
-            Some(false),
-        ),
-        (
-            TESTED_VERSION,
-            json!({"sandbox": {"enabled": true}}),
-            touch(),
-            None,
-        ),
-        (
-            TESTED_VERSION,
-            json!({"sandbox": {"enabled": true}}),
-            escape,
-            Some(true),
-        ),
-        // An unprobed version may report it some other way.
-        ("9.9.9", json!({}), touch(), None),
-        // No settings at all in the reply.
-        (TESTED_VERSION, Value::Null, touch(), None),
+fn rig_prv_003_the_run_declares_its_sandbox() {
+    let on = json!({"sandbox": {"enabled": true}});
+    let off = json!({"sandbox": {"enabled": false}});
+    for (version, settings, expected) in [
+        (TESTED_VERSION, Some(json!({})), Sandbox::Inactive),
+        (TESTED_VERSION, Some(off), Sandbox::Inactive),
+        (TESTED_VERSION, Some(on), Sandbox::Active),
+        // An unprobed version may mean something else by saying nothing.
+        ("9.9.9", Some(json!({})), Sandbox::Unknown),
+        // No settings in the reply.
+        (TESTED_VERSION, Some(Value::Null), Sandbox::Unknown),
     ] {
-        let mut run = Run::start(version);
+        let run = Run::with_settings(version, settings);
+        assert_eq!(declared(&run), Some(expected), "{version}");
+    }
+    // No reply by the end of the first turn.
+    let mut run = Run::with_settings(TESTED_VERSION, None);
+    assert_eq!(declared(&run), None);
+    run.says(&json!({"type": "result", "subtype": "success", "terminal_reason": "completed"}));
+    assert_eq!(declared(&run), Some(Sandbox::Unknown));
+}
+
+#[test]
+fn rig_prv_003_expansion_follows_the_declared_and_current_sandbox() {
+    let on = || json!({"sandbox": {"enabled": true}});
+    let escape = || json!({"command": "touch x", "dangerouslyDisableSandbox": true});
+    for (at_start, now, input, expected) in [
+        (json!({}), json!({}), touch(), Some(false)),
+        (on(), on(), touch(), None),
+        (on(), on(), escape(), Some(true)),
+        // Changed during the run. Never "no", and never "yes" against a run
+        // declared to have no sandbox.
+        (json!({}), on(), touch(), None),
+        (json!({}), on(), escape(), None),
+        (on(), json!({}), touch(), None),
+    ] {
+        let mut run = Run::with_settings(TESTED_VERSION, Some(at_start.clone()));
         run.calls("t1", &input);
         run.asks("t1", &input);
         assert_eq!(run.requests(), [], "shown before the settings were read");
-        run.sandbox(settings.clone());
+        run.sandbox(now.clone());
         let request = run.requests().pop().expect("a request");
-        assert_eq!(request.expands_access, expected, "{version} {settings}");
-        let says_so = request
-            .reason
-            .is_some_and(|r| r.contains("without a sandbox"));
-        assert_eq!(says_so, expected == Some(false));
+        assert_eq!(request.expands_access, expected, "{at_start} then {now}");
+        assert_eq!(warned(&run, "during this run"), at_start != now);
     }
+    let run = Run::start("9.9.9");
+    assert!(warned(&run, "9.9.9"), "names the unprobed version");
+}
+
+#[test]
+fn rig_prv_001_a_turns_usage_includes_its_subagents() {
+    let result = |total: u64| {
+        json!({
+            "type": "result",
+            "subtype": "success",
+            "terminal_reason": "completed",
+            // The turn without its subagents.
+            "usage": {"input_tokens": 1, "cache_read_input_tokens": 2,
+                      "cache_creation_input_tokens": 3, "output_tokens": 4},
+            "modelUsage": {"m": {"inputTokens": total, "cacheReadInputTokens": total,
+                                 "cacheCreationInputTokens": total, "outputTokens": total}},
+        })
+    };
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&result(10));
+    run.submit("again");
+    run.says(&result(25));
+    let counted: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Usage {
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                ..
+            } => Some((*input_tokens, *cached_input_tokens, *output_tokens)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            (Some(30), Some(10), Some(10)),
+            (Some(45), Some(15), Some(15)),
+        ]
+    );
 }
 
 #[test]
