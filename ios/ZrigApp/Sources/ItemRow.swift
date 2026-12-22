@@ -12,7 +12,7 @@ struct ItemRow: View {
                 Text(verbatim: speaker)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(verbatim: item.text)
+                Text(verbatim: item.text.text)
                     .foregroundStyle(item.kind == .reasoning ? .secondary : .primary)
                 if let dispatch = item.dispatch, dispatch.status != .acknowledged {
                     Text(dispatch.deliveryLabel).font(.caption2)
@@ -41,18 +41,18 @@ struct OperationView: View {
         VStack(alignment: .leading, spacing: 4) {
             switch operation {
             case .command(let command, let directory):
-                Text(verbatim: command)
+                Text(verbatim: command.text)
                 if let directory {
                     Text(verbatim: "in \(directory)").foregroundStyle(.secondary)
                 }
             case .fileChange(let changes):
                 ForEach(changes, id: \.self) { change in
                     Text(verbatim: "\(change.change) \(change.path)").bold()
-                    Text(verbatim: change.diff)
+                    Text(verbatim: change.diff.text)
                 }
             case .tool(let name, let input):
-                Text(verbatim: name).bold()
-                Text(verbatim: input)
+                Text(verbatim: name.text).bold()
+                Text(verbatim: input.text)
             }
         }
         .font(.system(.footnote, design: .monospaced))
@@ -69,9 +69,9 @@ struct ToolCard: View {
                 if let operation = item.operation {
                     OperationView(operation: operation)
                 }
-                if !item.text.isEmpty {
+                if !item.text.text.isEmpty {
                     Divider()
-                    Text(verbatim: item.text)
+                    Text(verbatim: item.text.text)
                         .font(.system(.footnote, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -92,7 +92,7 @@ struct ToolCard: View {
         switch item.operation {
         case .command: "Command"
         case .fileChange: "File changes"
-        case .tool(let name, _): name
+        case .tool(let name, _): name.text
         case nil: "Tool"
         }
     }

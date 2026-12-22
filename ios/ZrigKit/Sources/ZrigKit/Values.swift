@@ -98,9 +98,9 @@ public struct Cursor: Hashable, Sendable, Codable {
 
 /// Exactly what a tool does or asks to do. All text is provider data.
 public enum ToolOperation: Hashable, Sendable, Codable {
-    case command(command: String, directory: String?)
+    case command(command: WireString, directory: WireString?)
     case fileChange([FileChange])
-    case tool(name: String, input: String)
+    case tool(name: WireString, input: WireString)
 
     private enum Keys: String, CodingKey { case kind, command, directory, changes, name, input }
 
@@ -109,14 +109,14 @@ public enum ToolOperation: Hashable, Sendable, Codable {
         switch try body.decode(String.self, forKey: .kind) {
         case "command":
             self = .command(
-                command: try body.decode(String.self, forKey: .command),
-                directory: try body.decodeIfPresent(String.self, forKey: .directory))
+                command: try body.decode(WireString.self, forKey: .command),
+                directory: try body.decodeIfPresent(WireString.self, forKey: .directory))
         case "file_change":
             self = .fileChange(try body.decode([FileChange].self, forKey: .changes))
         case "tool":
             self = .tool(
-                name: try body.decode(String.self, forKey: .name),
-                input: try body.decode(String.self, forKey: .input))
+                name: try body.decode(WireString.self, forKey: .name),
+                input: try body.decode(WireString.self, forKey: .input))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind, in: body, debugDescription: "unknown operation")
@@ -142,9 +142,9 @@ public enum ToolOperation: Hashable, Sendable, Codable {
 }
 
 public struct FileChange: Hashable, Sendable, Codable {
-    public var path: String
-    public var change: String
-    public var diff: String
+    public var path: WireString
+    public var change: WireString
+    public var diff: WireString
 }
 
 public enum ApprovalEffect: String, Sendable, Codable { case allow, deny }
@@ -154,17 +154,10 @@ public enum ApprovalScope: String, Sendable, Codable { case once, session, persi
 
 public struct ApprovalOption: Hashable, Sendable, Codable, Identifiable {
     public var id: OptionID
-    public var label: String
+    public var label: WireString
     public var effect: ApprovalEffect
     public var scope: ApprovalScope
     public var endsTurn: Bool
-
-    /// Whether this may be offered for a request that says `expandsAccess`. A
-    /// grant is offered only when the host says it does not widen access and it
-    /// does not outlive the session. Unknown counts as widening.
-    public func isOffered(expandsAccess: Bool?) -> Bool {
-        effect == .deny || (expandsAccess == false && scope != .persistent)
-    }
 
     private enum CodingKeys: String, CodingKey {
         case id, label, effect, scope
@@ -174,7 +167,7 @@ public struct ApprovalOption: Hashable, Sendable, Codable, Identifiable {
 
 public struct Question: Hashable, Sendable, Codable, Identifiable {
     public var id: WireString
-    public var prompt: String
+    public var prompt: WireString
     public var options: [WireString]
     public var freeText: Bool
     public var multiple: Bool
@@ -188,9 +181,18 @@ public struct Question: Hashable, Sendable, Codable, Identifiable {
 
 public struct Approval: Hashable, Sendable {
     public var operation: ToolOperation
-    public var reason: String?
+    public var reason: WireString?
     public var expandsAccess: Bool?
     public var options: [ApprovalOption]
+
+    /// A request that widens access, or may, is declined by the host itself, so
+    /// nothing on it can be chosen. Unknown counts as widening.
+    public var isActionable: Bool { expandsAccess == false }
+
+    /// A grant that outlives the session is never offered.
+    public func offers(_ option: ApprovalOption) -> Bool {
+        isActionable && (option.effect == .deny || option.scope != .persistent)
+    }
 }
 
 /// What a request asks a person.
@@ -210,7 +212,7 @@ public enum Ask: Hashable, Sendable, Codable {
             self = .approval(
                 Approval(
                     operation: try body.decode(ToolOperation.self, forKey: .operation),
-                    reason: try body.decodeIfPresent(String.self, forKey: .reason),
+                    reason: try body.decodeIfPresent(WireString.self, forKey: .reason),
                     expandsAccess: try body.decodeIfPresent(Bool.self, forKey: .expandsAccess),
                     options: try body.decode([ApprovalOption].self, forKey: .options)))
         case "question":

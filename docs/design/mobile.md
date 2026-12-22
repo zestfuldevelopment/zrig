@@ -10,7 +10,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the Rust draft (`ffac52b`, not yet reviewed). Match its two golden fixtures when run against a copy of them |
+| Wire types, projection, replica | Ported from the Rust draft (`ffac52b`, not yet reviewed), with the stricter rules below. One of its two golden fixtures is being corrected and fails until then |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
 | Connection to a host | Not written. There is no host that answers after the handshake yet |
@@ -31,11 +31,15 @@ which is being corrected:
   position it claims to know, is refused.
 - No decision is offered once the turn is interrupted or ended or the run has
   ended, and no interrupt once the run has ended.
-- An approval's "allow" is offered only when the host says it does not widen
-  access and it does not outlive the session.
-- Host JSON is parsed strictly: no duplicate keys, fractions, out-of-range
-  integers, or `null` where a field does not allow it. Host text used as an
-  identifier compares byte for byte.
+- A request that widens access, or may, offers no decision. The card shows it
+  and says why. On other requests, a grant that outlives the session is not
+  offered.
+- Host JSON is parsed strictly: no duplicate keys (after escapes are decoded),
+  fractions, out-of-range integers, or `null` where a field does not allow it.
+  Protocol strings compare byte for byte.
+- One difference: object keys that differ only in Unicode spelling are refused
+  as duplicates, because Foundation's coders would merge them. All keys the
+  protocol defines are ASCII.
 
 **Not met:** events of one commit should appear as one unit. Nothing on the wire
 marks where a commit ends, so a live view shows each event as it arrives.

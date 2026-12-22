@@ -8,6 +8,8 @@ public struct WireString: Hashable, Sendable, Codable, CustomStringConvertible, 
     public init(stringLiteral text: String) { self.text = text }
     public var description: String { text }
 
+    public mutating func append(_ more: WireString) { self = WireString(text + more.text) }
+
     public static func == (a: Self, b: Self) -> Bool { a.text.utf8.elementsEqual(b.text.utf8) }
 
     public func hash(into hasher: inout Hasher) {

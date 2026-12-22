@@ -22,20 +22,20 @@ struct RequestCard: View {
             case .approval(let approval):
                 header("Approval needed")
                 if let reason = approval.reason {
-                    Text(verbatim: reason)
+                    Text(verbatim: reason.text)
                 }
                 OperationView(operation: approval.operation)
-                if approval.expandsAccess != false {
+                if !approval.isActionable {
                     Label(
                         approval.expandsAccess == true
-                            ? "Allowing would give the provider more access, so it is off"
-                            : "The host cannot say whether allowing widens access, so it is off",
+                            ? "Refused: allowing this would give the provider more access"
+                            : "Refused: the host cannot say whether this would widen access",
                         systemImage: "exclamationmark.triangle"
                     )
                     .font(.footnote.weight(.semibold))
-                }
-                if request.status == .pending {
-                    options(approval.options, expandsAccess: approval.expandsAccess)
+                    .accessibilityIdentifier("refused-\(request.id)")
+                } else if request.status == .pending {
+                    options(approval)
                 }
             case .question(let questions):
                 header("Question")
@@ -44,7 +44,7 @@ struct RequestCard: View {
                         decide(.answers($0))
                     }
                 } else {
-                    ForEach(questions) { Text(verbatim: $0.prompt) }
+                    ForEach(questions) { Text(verbatim: $0.prompt.text) }
                 }
             }
             outcome
@@ -61,22 +61,22 @@ struct RequestCard: View {
     }
 
     @ViewBuilder
-    private func options(_ options: [ApprovalOption], expandsAccess: Bool?) -> some View {
-        if options.isEmpty {
+    private func options(_ approval: Approval) -> some View {
+        if approval.options.isEmpty {
             Text("This cannot be answered from here").font(.footnote)
         }
-        ForEach(options) { option in
+        ForEach(approval.options) { option in
             Button {
                 decide(.option(option.id))
             } label: {
                 VStack {
-                    Text(verbatim: option.label)
+                    Text(verbatim: option.label.text)
                     Text(option.consequence).font(.caption2)
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
-            .disabled(!enabled || !option.isOffered(expandsAccess: expandsAccess))
+            .disabled(!enabled || !approval.offers(option))
             .accessibilityIdentifier("option-\(request.id)-\(option.id)")
         }
     }
@@ -105,7 +105,7 @@ struct RequestCard: View {
             if case .approval(let approval) = request.ask,
                 let option = approval.options.first(where: { $0.id == id })
             {
-                return option.label
+                return option.label.text
             }
             return id.text
         case .answers(let answers):
@@ -133,11 +133,11 @@ struct QuestionForm: View {
     var body: some View {
         // Answers are stored in the log, so a secret is never typed here.
         if questions.contains(where: \.secret) {
-            ForEach(questions) { Text(verbatim: $0.prompt) }
+            ForEach(questions) { Text(verbatim: $0.prompt.text) }
             Text("This asks for a secret. Answer it on the host.").font(.footnote)
         } else {
             ForEach(questions) { question in
-                Text(verbatim: question.prompt)
+                Text(verbatim: question.prompt.text)
                 ForEach(question.options, id: \.self) { option in
                     Button {
                         toggle(option, in: question)

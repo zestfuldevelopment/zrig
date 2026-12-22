@@ -1,8 +1,9 @@
 // Canonical state: what every client shows after applying the same events.
-// Lists are in the order their entries were committed.
+// Lists are in the order their entries were committed. Text from the host is a
+// `WireString`, so that two states are equal only byte for byte.
 
 public struct SessionState: Equatable, Sendable, Codable {
-    public var title: String?
+    public var title: WireString?
     public var actors: [SessionActor] = []
     public var run: Run?
     public var turns: [Turn] = []
@@ -15,14 +16,14 @@ public struct SessionState: Equatable, Sendable, Codable {
 
 public struct SessionActor: Equatable, Sendable, Codable {
     public var id: ActorID
-    public var label: String
+    public var label: WireString
     public var can: [CommandKind]
     public var revoked: Bool
 }
 
 public struct Run: Equatable, Sendable, Codable {
     public var id: UInt64
-    public var label: String
+    public var label: WireString
     public var status: RunStatus
     public var capabilities: [String: Support]
     public var reason: RunEnd?
@@ -39,7 +40,7 @@ public struct Turn: Equatable, Sendable, Codable {
     public var run: UInt64
     /// Nil while the turn is active.
     public var outcome: TurnOutcome?
-    public var detail: String?
+    public var detail: WireString?
     public var interrupt: InterruptState?
 }
 
@@ -52,7 +53,7 @@ public struct InterruptState: Equatable, Sendable, Codable {
 public struct DispatchState: Equatable, Sendable, Codable {
     public var id: DispatchID
     public var status: DispatchStatus
-    public var detail: String?
+    public var detail: WireString?
 }
 
 public struct Item: Equatable, Sendable, Codable, Identifiable {
@@ -60,7 +61,7 @@ public struct Item: Equatable, Sendable, Codable, Identifiable {
     public var sequence: UInt64
     public var turn: TurnID?
     public var kind: ItemKind
-    public var text: String
+    public var text: WireString
     public var operation: ToolOperation?
     public var outcome: ItemOutcome?
     public var exitCode: Int64?
@@ -82,7 +83,7 @@ public struct SessionRequest: Equatable, Sendable, Codable, Identifiable {
     public var turn: TurnID?
     public var item: ItemID?
     public var ask: Ask
-    public var digest: String
+    public var digest: WireString
     public var status: RequestStatus
     public var decision: Decision?
     public var reason: WithdrawReason?
@@ -97,7 +98,7 @@ public struct Decision: Equatable, Sendable, Codable {
 
 /// Events of one kind that this reader could not apply.
 public struct Unsupported: Equatable, Sendable, Codable {
-    public var kind: String
+    public var kind: WireString
     public var skippable: Bool
     public var count: UInt64
     public var first: UInt64

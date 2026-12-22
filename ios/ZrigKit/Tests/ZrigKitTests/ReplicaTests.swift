@@ -252,24 +252,39 @@ func noDecisionAfterTheEnd() throws {
     #expect(!replica.checkpoint(for: phone).allows(.decide(request, revision: 1)))
 }
 
-@Test("A grant is offered only when the host says it does not widen access")
+@Test("A request that widens access, or may, offers no decision at all", arguments: [#""expands_access":true,"#, ""])
+func wideningIsRefused(member: String) throws {
+    var replica = try waitingForApproval()
+    replica.receive(
+        try event(
+            5, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},\#(member)
+                "options":[{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}
+                """#))
+    #expect(replica.state.requests.count == 2)
+    #expect(!replica.checkpoint(for: phone).allows(.decide(RequestID("req_2")!, revision: 1)))
+}
+
+@Test("A grant that outlives the session is not offered")
 func grantRule() throws {
-    let option = { (effect: String, scope: String) in
-        try json(#"{"id":"o","label":"l","effect":"\#(effect)","scope":"\#(scope)","ends_turn":false}"#)
-            .decode(ApprovalOption.self)
-    }
-    let once = try option("allow", "once")
-    #expect(once.isOffered(expandsAccess: false))
-    #expect(!once.isOffered(expandsAccess: true))
-    #expect(!once.isOffered(expandsAccess: nil))
-    #expect(try !option("allow", "persistent").isOffered(expandsAccess: false))
-    #expect(try option("deny", "persistent").isOffered(expandsAccess: nil))
+    let ask = try json(
+        #"""
+        {"kind":"approval","operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[
+        {"id":"a","label":"l","effect":"allow","scope":"session","ends_turn":false},
+        {"id":"b","label":"l","effect":"allow","scope":"persistent","ends_turn":false},
+        {"id":"c","label":"l","effect":"deny","scope":"persistent","ends_turn":false}]}
+        """#
+    ).decode(Ask.self)
+    guard case .approval(let approval) = ask else { throw CancellationError() }
+    #expect(approval.options.map(approval.offers) == [true, false, true])
 }
 
 @Test(
     "Host JSON is read strictly",
     arguments: [
-        #"{"a":1,"a":2}"#, "{\"\u{212B}\":1,\"\u{C5}\":2}", "9007199254740992", "-9007199254740992", "1.5", "1e3",
+        #"{"a":1,"a":2}"#, #"{"a":1,"\u0061":2}"#, "{\"\u{212B}\":1,\"\u{C5}\":2}", "9007199254740992", "-9007199254740992", "1.5", "1e3",
         "01", #""\uD800""#, "{} x", "[1,]", String(repeating: "[", count: 200),
     ])
 func strictRefuses(text: String) {
@@ -309,4 +324,19 @@ func credentialIsHidden() {
     dump(ClientFrame.hello(hello), to: &dumped)
     #expect(!"\(hello) \(ClientFrame.hello(hello))".contains("s3cret"))
     #expect(!dumped.contains("s3cret"))
+}
+
+@Test("Host text in state and commands compares byte for byte")
+func stateTextComparesByBytes() throws {
+    func state(_ text: String) throws -> SessionState {
+        var replica = try waitingForApproval(text: text)
+        replica.disconnected()
+        return replica.state
+    }
+    #expect(try state("\u{e9}") != state("e\u{301}"))
+    #expect(try state("\u{e9}") == state("\u{e9}"))
+    #expect(Submit(text: "\u{212B}") != Submit(text: "\u{C5}"))
+    #expect(
+        ToolOperation.command(command: "rm \u{e9}", directory: nil)
+            != ToolOperation.command(command: "rm e\u{301}", directory: nil))
 }
