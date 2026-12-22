@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use zrig_provider::{
     Answer, ApprovalPosture, Body, Checker, ChoiceId, Connection, Event, Exit, Input, OpId,
     OpenSession, Operation, Output, Provider, ProviderSessionId, Rejection, RequestClose, RunId,
-    Support,
+    Sandbox, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
@@ -785,4 +785,50 @@ fn an_unprobed_version_is_named_to_the_user() {
         (record.provider_version.as_str(), record.is_probed()),
         ("0.180.0", false)
     );
+}
+
+#[test]
+fn each_token_is_counted_once_and_in_its_own_run() {
+    let mut connection = running(1, TESTED_VERSION);
+    let update = |turn: &str, total: u64| {
+        json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1",
+            "turnId": turn, "tokenUsage": {"total": {"totalTokens": total},
+                "last": {"inputTokens": 90, "cachedInputTokens": 80, "outputTokens": 10}}}})
+    };
+    let messages = [
+        update("a turn of the last run", 500),
+        update("turn-1", 600),
+        update("turn-1", 600),
+        update("turn-1", 700),
+    ];
+    let (events, _) = feed(&mut *connection, &messages);
+    let one = Body::Usage {
+        turn: "turn-1".into(),
+        input_tokens: Some(90),
+        cached_input_tokens: Some(80),
+        output_tokens: Some(10),
+    };
+    assert_eq!(events, [one.clone(), one]);
+}
+
+#[test]
+fn the_sandbox_is_active_only_where_it_was_probed() {
+    for (version, sandbox, expected) in [
+        (TESTED_VERSION, "workspaceWrite", Sandbox::Active),
+        (TESTED_VERSION, "readOnly", Sandbox::Active),
+        (TESTED_VERSION, "dangerFullAccess", Sandbox::Unknown),
+        ("0.180.0", "workspaceWrite", Sandbox::Unknown),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+        let (events, _) = feed(&mut *connection, &[agent, opened("on-request", sandbox)]);
+        let Some(Body::SessionReady {
+            sandbox: reported, ..
+        }) = events.last()
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*reported, expected, "{version} {sandbox}");
+    }
 }

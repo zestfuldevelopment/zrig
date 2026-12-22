@@ -94,6 +94,7 @@ pub enum Body {
         session: Option<ProviderSessionId>,
         resumed: bool,
         provider_version: Option<String>,
+        sandbox: Sandbox,
     },
     SignIn {
         state: SignIn,
@@ -162,11 +163,16 @@ pub enum Body {
         close: RequestClose,
     },
 
+    /// Tokens used since the last `Usage` of this turn, so the sum over a turn is
+    /// what the turn used. The adapter drops repeats and converts running totals.
     /// Absent fields were not reported. They are not zero.
     Usage {
         turn: TurnId,
+        /// All input, including tokens read from or written to a cache.
         input_tokens: Option<u64>,
+        /// The part of `input_tokens` read from a cache.
         cached_input_tokens: Option<u64>,
+        /// All output, including reasoning.
         output_tokens: Option<u64>,
     },
     /// Provider text for a person. Never a source of controls.
@@ -274,13 +280,27 @@ pub struct Request {
     pub subject: Subject,
     pub reason: Option<String>,
     /// Whether allowing this gives the provider more access than the session's
-    /// sandbox. `None` means unknown. An adapter says `Some(false)` only for a
+    /// sandbox. `Some(false)` when the run reported [`Sandbox::Inactive`],
+    /// because there is no limit to expand. A view then says that the operation
+    /// runs without a sandbox. `None` means unknown. An adapter says `Some(false)` only for a
     /// case it knows stays inside, never because a warning sign is missing. See
     /// [`Request::may_expand_access`].
     pub expands_access: Option<bool>,
     /// Everything that may be answered with [`Answer::Choice`]. When this is
     /// empty and there are no fields, the request cannot be answered here.
     pub choices: Vec<Choice>,
+}
+
+/// Whether something other than approvals limits what the provider's tools can
+/// reach. It holds for the whole run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sandbox {
+    Active,
+    /// The adapter has established that there is none. A missing report is
+    /// `Unknown`.
+    Inactive,
+    Unknown,
 }
 
 impl Request {

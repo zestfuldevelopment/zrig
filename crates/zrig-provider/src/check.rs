@@ -1,4 +1,4 @@
-use crate::{Body, Event, ItemId, OpId, RequestId, RunId, Subject, TurnId};
+use crate::{Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, Subject, TurnId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -17,6 +17,7 @@ pub struct Checker {
     /// Every choice and field ID a request has used.
     answers: BTreeMap<RequestId, BTreeSet<String>>,
     settled: BTreeSet<OpId>,
+    sandbox: Option<Sandbox>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,13 @@ impl Checker {
             return fail(format!("event from another run: {:?}", event.run));
         }
         match &event.body {
+            Body::SessionReady { sandbox, .. } => {
+                self.sandbox = Some(*sandbox);
+                Ok(())
+            }
+            Body::Usage { turn, .. } if !self.turns.contains_key(turn) => {
+                fail(format!("usage for an unknown turn: {turn}"))
+            }
             Body::TurnStarted { turn } => open(&mut self.turns, turn),
             Body::TurnEnded { turn, .. } => close(&mut self.turns, turn),
             Body::ItemStarted { turn, item, .. } => {
@@ -45,6 +53,16 @@ impl Checker {
             }
             Body::ItemEnded { item, .. } => close(&mut self.items, item),
             Body::RequestOpened(request) => {
+                match (request.expands_access, self.sandbox) {
+                    (Some(false), None | Some(Sandbox::Unknown))
+                    | (Some(true), Some(Sandbox::Inactive)) => {
+                        return fail(format!(
+                            "access does not fit the sandbox: {} {:?}",
+                            request.id, self.sandbox
+                        ));
+                    }
+                    _ => {}
+                }
                 // Opening it again while it is open replaces it.
                 if self.requests.get(&request.id) != Some(&true) {
                     open(&mut self.requests, &request.id)?;
@@ -247,5 +265,51 @@ mod tests {
             let violation = check(events).expect_err(expected);
             assert!(violation.0.contains(expected), "{violation:?}");
         }
+    }
+
+    #[test]
+    fn access_must_fit_the_reported_sandbox() {
+        let events = |sandbox: Option<Sandbox>, expands_access| {
+            let ready = sandbox.map(|sandbox| Body::SessionReady {
+                session: None,
+                resumed: false,
+                provider_version: None,
+                sandbox,
+            });
+            let request = Body::RequestOpened(crate::Request {
+                id: "r".into(),
+                turn: None,
+                item: None,
+                subject: Subject::Command {
+                    command: "make".into(),
+                    cwd: None,
+                },
+                reason: None,
+                expands_access,
+                choices: Vec::new(),
+            });
+            check(ready.into_iter().chain([request]).collect()).is_ok()
+        };
+        for (sandbox, no, yes) in [
+            (None, false, true),
+            (Some(Sandbox::Unknown), false, true),
+            (Some(Sandbox::Active), true, true),
+            (Some(Sandbox::Inactive), true, false),
+        ] {
+            assert_eq!(events(sandbox, Some(false)), no, "{sandbox:?}");
+            assert_eq!(events(sandbox, Some(true)), yes, "{sandbox:?}");
+            assert!(events(sandbox, None), "{sandbox:?}");
+        }
+    }
+
+    #[test]
+    fn usage_belongs_to_a_turn_of_this_run() {
+        let usage = Body::Usage {
+            turn: "old".into(),
+            input_tokens: None,
+            cached_input_tokens: None,
+            output_tokens: None,
+        };
+        assert!(check(vec![usage]).is_err());
     }
 }

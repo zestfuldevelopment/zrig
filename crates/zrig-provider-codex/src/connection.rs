@@ -1,11 +1,11 @@
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit,
-    FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession,
-    Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId,
-    Scope, SignIn, Subject, TurnEnd, TurnId,
+    Answer, ApprovalPosture, Body, CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection,
+    Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId,
+    OpenSession, Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
+    RunId, Sandbox, Scope, SignIn, Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. Resume asks for no history, so messages stay small.
@@ -69,6 +69,10 @@ pub(crate) struct CodexConnection {
     /// The version and host are the ones that were probed.
     probed: bool,
     turns: Vec<TurnId>,
+    /// Every turn started in this run.
+    started: BTreeSet<TurnId>,
+    /// The thread's running token total at the last update.
+    tokens: Option<u64>,
     /// The thread has had a turn, so Codex should be able to resume it.
     stored: bool,
     items: BTreeMap<ItemId, ItemKind>,
@@ -188,7 +192,10 @@ impl Connection for CodexConnection {
                 }
             }
             Input::Callback { id, .. } => {
-                sink.out.push(Output::CallbackReply { id, body: None });
+                sink.out.push(Output::CallbackReply {
+                    id,
+                    reply: CallbackReply::Refused,
+                });
                 sink.malformed("callback, which this provider does not use");
             }
             Input::Exited(exit) => self.finish(&mut sink, exit),
@@ -219,6 +226,8 @@ impl CodexConnection {
             sandbox: None,
             probed: false,
             turns: Vec::new(),
+            started: BTreeSet::new(),
+            tokens: None,
             items: BTreeMap::new(),
             pending: Vec::new(),
             held: Vec::new(),
@@ -350,6 +359,7 @@ impl CodexConnection {
                         session: Some(ProviderSessionId(thread.to_owned())),
                         resumed,
                         provider_version: self.version.clone(),
+                        sandbox: self.sandbox_state(),
                     });
                     for (op, text) in std::mem::take(&mut self.held) {
                         self.submit(sink, thread, op, &text);
@@ -532,8 +542,7 @@ impl CodexConnection {
             .as_object()?
             .iter()
             .all(|(key, value)| value.is_null() || PLAIN.contains(&key.as_str()));
-        let sandboxed = self.sandbox.as_deref() == Some("workspaceWrite")
-            || self.sandbox.as_deref() == Some("readOnly");
+        let sandboxed = self.sandbox_state() == Sandbox::Active;
         let inside = match subject {
             Subject::Command { .. } => {
                 sandboxed && params.get("kind").is_none_or(|kind| kind == "command")
@@ -548,6 +557,15 @@ impl CodexConnection {
         };
         let asks_first = self.policy.as_deref() == Some("untrusted");
         (self.probed && asks_first && plain && inside).then_some(false)
+    }
+
+    /// Codex names the sandbox, and probes showed that these two hold. The setting
+    /// without one was never probed, so it is unknown.
+    fn sandbox_state(&self) -> Sandbox {
+        match self.sandbox.as_deref() {
+            Some("workspaceWrite" | "readOnly") if self.probed => Sandbox::Active,
+            _ => Sandbox::Unknown,
+        }
     }
 
     /// Under the workspace, with no `..` and no dot folder. Codex protects some
@@ -584,6 +602,7 @@ impl CodexConnection {
             ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
                 self.stored = true;
                 self.turns.push(turn.clone());
+                self.started.insert(turn.clone());
                 sink.emit(Body::TurnStarted { turn });
             }
             ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
@@ -640,6 +659,16 @@ impl CodexConnection {
                 }
             }
             ("thread/tokenUsage/updated", Some(turn), _) => {
+                // Codex repeats an update when a turn is interrupted, and sends
+                // the last one again after a resume, for a turn of the old run.
+                let total = params
+                    .pointer("/tokenUsage/total/totalTokens")
+                    .and_then(Value::as_u64);
+                let repeated = total.is_some() && total == self.tokens;
+                self.tokens = total;
+                if repeated || !self.started.contains(&turn) {
+                    return;
+                }
                 let count =
                     |key: &str| params.pointer(&format!("/tokenUsage/last/{key}"))?.as_u64();
                 sink.emit(Body::Usage {

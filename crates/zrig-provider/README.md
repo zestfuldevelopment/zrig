@@ -13,6 +13,8 @@ Codex was probed live. The Claude Code column comes from rig-claude's review of 
 | Request arrives | Standard output | `Callback` | Standard output | Scripted |
 | Choices | Listed per request | Allow or deny | Listed. "Always" has no stated duration, so it is not offered | Any |
 | Knows if access expands | Only for the cases probed | Not checked yet | The protocol does not say, so unknown | Scripted |
+| Sandbox reported | Active where probed, otherwise unknown | Reported by the adapter | The protocol does not say, so unknown | Scripted |
+| Usage | Running total and last step. Repeats are dropped | Cached input is reported apart, so the adapter adds it | Not compared | Scripted |
 | Answer confirmed | No, only closed | Not checked yet | No | Scripted |
 | Withdrawing a request | Sent as a denial | Not checked yet | Sent as `cancelled` | Scripted |
 | Interrupt acknowledged by | A reply | A reply on an undocumented message | No reply. The turn ends as cancelled | Reply, late or never |
