@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 56 · ‹ses_1›
+! unsupported event ×1 · actions off ‹session.created›
+! unsupported event ×2 · actions off ‹run.starting›
+! unsupported event ×2 · actions off ‹run.ready›
+! 14 more kinds of unsupported event.
+you:
+│ Go
+approval request rev 2 ‹req_1›
+command:
+│ make install
+  answered by you:
+  (deny)
+  │ Deny
+  not yet handed to the provider
+approval request rev 1 ‹req_3›
+command:
+│ make install
+  withdrawn without an answer: the provider closed it
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

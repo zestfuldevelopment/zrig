@@ -67,6 +67,12 @@ fn hostile(s: &str) -> State {
     }
     let run = state.run.as_mut().unwrap();
     run.label = s.into();
+    run.sandbox = Some(Sandbox::Other(s.into()));
+    run.provider = Some(RunProvider {
+        version: Some(s.into()),
+        host: s.into(),
+        tested: Vec::new(),
+    });
     let mut over = turn();
     over.id = id("turn-0");
     over.outcome = Some(TurnOutcome::Failed);
@@ -98,6 +104,7 @@ fn hostile(s: &str) -> State {
         Operation::FileChange {
             changes: vec![FileChange {
                 path: s.into(),
+                moved_to: Some(s.into()),
                 change: s.into(),
                 diff: s.into(),
             }],

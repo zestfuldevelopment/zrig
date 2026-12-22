@@ -1,0 +1,28 @@
+zrig · revoked · turn running · cursor 32 · ‹ses-1›
+! REVOKED: this client's access was removed. Nothing can be
+  sent.
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+  Earlier attempts: 1 refused, 0 unresolved.
+│ Clean the build directory.
+assistant:
+│ I will remove it.
+approval request rev 1 ‹req-1›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+  answered by ‹Phone›:
+  (allow once)
+  │ Allow once
+  the provider closed the request; that does not show it used
+  the answer
+* Events were lost on the way, so they were asked for again.
+> (sending is off: not connected)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"closed"}
+{"kind":"interrupt","turn":"turn-1","reason":"closed"}

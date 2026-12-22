@@ -15,11 +15,11 @@ in directory:
 
 
 
-
 == approval needed 1/1 rev 1 ‹req-1› ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
   Answering is off: catching up.
+* Events were lost on the way, so they were asked for again.
 > (sending is off: catching up)
 Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---

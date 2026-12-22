@@ -1,0 +1,39 @@
+zrig · live · turn running · cursor 15 · ‹ses_1›
+question request rev 2 ‹req_1›
+question 1 of 3:
+│ Which branch?
+question 2 of 3:
+│ Anything else?
+question 3 of 3, choose any:
+│ Which parts?
+  answered by you:
+  │ next
+  │ Naïve café ☕
+  │ core
+  │ view
+  the provider closed the request; that does not show it used the
+  answer
+question request rev 1 ‹req_2›
+question 1 of 1:
+│ Paste the token
+! It asks for a secret, which cannot be given here.
+  waiting for an answer
+question request rev 1 ‹req_3›
+question 1 of 1:
+│ Choose
+  waiting for an answer
+question request rev 1 ‹req_4›
+  waiting for an answer
+
+
+== question 1/3 rev 1 ‹req_2› ==
+  Answering is off: it cannot be answered here.
+> (sending is off: a turn is active)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"busy"}
+{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"}
+{"kind":"decide","request":"req_2","revision":1,"reason":"not_answerable"}
+{"kind":"decide","request":"req_3","revision":1,"reason":"not_answerable"}
+{"kind":"decide","request":"req_4","revision":1,"reason":"not_answerable"}

@@ -1,0 +1,37 @@
+zrig · live · turn running · cursor 16 · ‹ses_1›
+│ make install
+! The provider does not say whether this widens its access, so it
+  cannot be allowed. The host declines it.
+  refused by the host: it might widen access
+approval request rev 1 ‹req_3›
+command:
+│ make install
+Not every choice the provider gave is offered: a grant may not outlast
+   the session.
+! It cannot be allowed here.
+  refused by the host: no answer can be given
+approval request rev 1 ‹req_4›
+command:
+│ make install
+! It cannot be allowed here.
+  refused by the host: no answer can be given
+approval request rev 1 ‹req_5›
+command:
+│ make install
+Not every choice the provider gave is offered: a grant may not outlast
+   the session.
+  waiting for an answer
+assistant:
+│ Allow this command? [y] Yes, always [n] No
+== approval needed 1/1 rev 1 ‹req_5› ==
+  [1] (allow once) ‹Allow once›
+  [2] (allow for the SESSION) ‹Allow for this session›
+  [3] (deny) ‹Deny›
+  Tab to answer.
+> (sending is off: this device may not do that)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"decide","request":"req_5","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"not_permitted"}
+{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"}

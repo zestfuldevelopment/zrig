@@ -1,0 +1,37 @@
+zrig · live · turn running · cursor 8 · ‹ses_1›
+question request rev 2 ‹req_1›
+question 1 of 3:
+│ Which branch?
+question 2 of 3:
+│ Anything else?
+question 3 of 3, choose any:
+│ Which parts?
+  waiting for an answer
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+== question 1/1 rev 2 ‹req_1› ==
+  for question 1 of 3:
+  [1] ‹main›
+  [2] ‹next›
+  Tab to answer.
+> (sending is off: a turn is active)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"decide","request":"req_1","revision":2}
+--- blocked ---
+{"kind":"submit","reason":"busy"}
+{"kind":"interrupt","turn":"trn_1","reason":"not_permitted"}

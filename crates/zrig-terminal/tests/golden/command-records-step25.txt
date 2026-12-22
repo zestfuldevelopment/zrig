@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 8 · ‹ses_3›
+! unsupported event ×1 · actions off ‹command.recorded›
+approval request rev 1 ‹req_1›
+command:
+│ make install
+  answered by ‹Phone›:
+  (allow once)
+  │ Allow once
+  not yet handed to the provider
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

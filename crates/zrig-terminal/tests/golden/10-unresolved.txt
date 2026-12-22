@@ -2,7 +2,6 @@ zrig · live · turn running · cursor 26 · ‹ses-1›
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
 ! Dispatches unresolved: 1. They are not sent again.
-you:
 │ Clean the build directory.
 assistant:
 │ I will remove it.
@@ -20,6 +19,7 @@ in directory:
 tool [running] command
   │ cargo test --workspace
   (output lines: 1; Ctrl-O shows details)
+* Events were lost on the way, so they were asked for again.
 > (sending is off: a turn is active)
 Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---

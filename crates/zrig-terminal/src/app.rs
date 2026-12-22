@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::time::{Duration, Instant};
 
-use zrig_core::offered;
 use zrig_core::proto::*;
+use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
@@ -71,6 +71,7 @@ struct Presented {
     revision: u64,
     digest: String,
     step: usize,
+    sandbox: Option<Sandbox>,
     since: Instant,
     selected: Option<(BTreeSet<usize>, Instant)>,
     seen: HashSet<usize>,
@@ -167,9 +168,26 @@ impl App {
         effect
     }
 
+    /// Asks again for what was lost, and says so: the new attach ends the gap
+    /// before the screen is drawn. Call it after [`App::receive`].
+    pub fn recover(&mut self) -> Effect {
+        let words = match self.client.sync() {
+            Sync::Gap { .. } => "Events were lost on the way, so they were asked for again.",
+            Sync::Resync { .. } => "The state could not be continued, so it was asked for again.",
+            _ => return Effect::default(),
+        };
+        self.notice = Some(Notice::Say(words));
+        Self::sending(self.client.recover())
+    }
+
     /// The connection dropped.
     pub fn disconnected(&mut self) {
         self.client.disconnected();
+    }
+
+    /// The host sent a frame that could not be read.
+    pub fn unreadable(&mut self) {
+        self.client.unreadable();
     }
 
     /// A frame could not be handed over.
@@ -676,11 +694,13 @@ impl App {
         match (request, &focused) {
             (Some(request), Some(block)) => {
                 let step = self.picking.step;
+                let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
                 let same = self.presented.as_ref().is_some_and(|p| {
                     p.request == request.id
                         && p.revision == request.revision
                         && p.digest == request.digest
                         && p.step == step
+                        && p.sandbox == sandbox
                         && p.rows == block.len()
                 });
                 if !same {
@@ -689,6 +709,7 @@ impl App {
                         revision: request.revision,
                         digest: request.digest.clone(),
                         step,
+                        sandbox,
                         since: now,
                         selected: None,
                         seen: HashSet::new(),

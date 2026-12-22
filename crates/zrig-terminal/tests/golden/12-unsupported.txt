@@ -19,7 +19,7 @@ zrig · live · idle · cursor 28 · ‹ses-1›
 
 
 
-
+* Events were lost on the way, so they were asked for again.
 > (sending is off: an event this version cannot read)
 Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---

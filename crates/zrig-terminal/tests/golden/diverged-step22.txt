@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 8 · ‹ses_1›
+! The provider was lost; it may still be running.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: this device has no access)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_admitted"}

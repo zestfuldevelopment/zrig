@@ -90,13 +90,15 @@ impl Demo {
             incarnation: id("inc-1"),
             sequence,
         };
-        let event = Event::new(
+        let mut event = Event::new(
             self.session.clone(),
             cursor,
             id(&format!("event-{sequence}")),
             0,
             &body.into(),
         );
+        // The demo writes each event as a commit of its own.
+        event.ends_commit = true;
         apply(&mut self.state, &event);
         self.send_frame(HostFrame::Event(event.clone()));
         self.log.push(event);
@@ -122,6 +124,8 @@ impl Demo {
         self.emit(RunReady {
             run: 1,
             capabilities: BTreeMap::from([("interrupt".to_string(), Support::Supported)]),
+            sandbox: None,
+            provider: None,
         });
         let turn = self.begin_turn("Clean the build directory.", id("opening"));
         self.says(
@@ -340,20 +344,6 @@ impl Demo {
         let target = Target::Turn(turn.clone());
         let dispatch = self.intend(command, target.clone());
         self.acknowledge(dispatch, target, None);
-        let waiting: Vec<(RequestId, u64)> = self
-            .state
-            .requests
-            .iter()
-            .filter(|r| r.status == RequestStatus::Pending)
-            .map(|r| (r.id.clone(), r.revision))
-            .collect();
-        for (request, revision) in waiting {
-            self.emit(RequestWithdrawn {
-                request,
-                revision,
-                reason: WithdrawReason::Interrupted,
-            });
-        }
         self.end_turn(turn, TurnOutcome::Interrupted);
     }
 
@@ -402,6 +392,7 @@ impl Session for Demo {
                 let after = attach.after.as_ref().map_or(0, |p| p.cursor.sequence);
                 self.send_frame(HostFrame::Attached(Attached {
                     session: self.session.clone(),
+                    attach: attach.attach,
                     incarnation: id("inc-1"),
                     head: self.log.len() as u64,
                     next: Next::Events,

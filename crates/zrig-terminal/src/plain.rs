@@ -12,8 +12,8 @@ use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Reaction};
 use crate::layout::{
     Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
-    option_rows, pending, receipt_words, request_rows, resolution_rows, state_banners, timeline,
-    tool_name, tool_status, unsupported_rows,
+    option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
+    state_banners, timeline, tool_name, tool_status, unsupported_rows,
 };
 use crate::text::{self, Measure};
 
@@ -43,6 +43,8 @@ struct Listed {
     number: u64,
     revision: u64,
     digest: String,
+    /// Whether it was printed with a warning about the sandbox.
+    sandbox: Option<Sandbox>,
     /// When this revision was printed.
     since: Instant,
     status: RequestStatus,
@@ -62,6 +64,8 @@ pub struct Plain {
     offered: String,
     /// The state has been current at least once.
     been_live: bool,
+    /// The last state shown was not current.
+    behind: bool,
     said_loading: bool,
 }
 
@@ -84,6 +88,7 @@ impl Plain {
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
+            behind: false,
             said_loading: false,
         }
     }
@@ -111,6 +116,18 @@ impl Plain {
     pub fn receive(&mut self, frame: HostFrame, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
         self.react(reaction, now)
+    }
+
+    /// Asks again for what was lost. Call it after [`Plain::receive`], which
+    /// has already said what is wrong.
+    pub fn recover(&mut self) -> Option<ClientFrame> {
+        self.client.recover()
+    }
+
+    /// The host sent a frame that could not be read.
+    pub fn unreadable(&mut self, now: Instant) -> Vec<String> {
+        self.client.unreadable();
+        self.react(Reaction::default(), now).0
     }
 
     /// The connection dropped.
@@ -154,13 +171,19 @@ impl Plain {
         } else {
             state_banners(page, self.client.state(), self.client.sync())
         };
-        if !loading && state_now != self.banners {
-            if state_now.is_empty() {
+        if !loading {
+            // Warnings about the run stay, so being current again is its own news.
+            let behind = *self.client.sync() != Sync::Live;
+            let caught_up = self.behind && !behind;
+            self.behind = behind;
+            let changed = state_now != self.banners;
+            if caught_up || (changed && state_now.is_empty()) {
                 page.say(&mut head, Style::Chrome, "* State is current again.");
-            } else {
-                head.extend(state_now.iter().cloned());
             }
-            self.banners = state_now;
+            if changed {
+                head.extend(state_now.iter().cloned());
+                self.banners = state_now;
+            }
         }
         // Once per kind: a flood of one kind must not flood the output.
         for event in &self.client.state().unsupported {
@@ -307,7 +330,12 @@ impl Plain {
         let mut number = known.map_or(0, |k| k.number);
         let mut since = known.map_or(now, |k| k.since);
         let mut rows = Vec::new();
-        if known.is_none_or(|k| k.revision != request.revision || k.digest != request.digest) {
+        let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
+        if known.is_none_or(|k| {
+            k.revision != request.revision
+                || k.digest != request.digest
+                || (waiting && k.sandbox != sandbox)
+        }) {
             if known.is_some() {
                 page.say(
                     &mut rows,
@@ -319,7 +347,7 @@ impl Plain {
             number = self.listed;
             since = now;
             page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
-            rows.extend(request_rows(page, request));
+            rows.extend(request_rows(page, request, state.run.as_ref()));
             if waiting {
                 self.how_to_answer(request, number, &mut rows);
             } else {
@@ -343,6 +371,7 @@ impl Plain {
                 number,
                 revision: request.revision,
                 digest: request.digest.clone(),
+                sandbox,
                 since,
                 status: request.status,
                 receipt,
@@ -356,11 +385,16 @@ impl Plain {
 
     fn how_to_answer(&self, request: &Request, number: u64, rows: &mut Vec<Row>) {
         let page = self.page;
+        if let Some(reason) = self.client.unanswerable(request) {
+            // The request's own rows explain why nothing can be granted.
+            if !matches!(reason, Reason::ExpandsAccess | Reason::NotAnswerable) {
+                let words = format!("* Answering is off: {}.", reason_words(&reason));
+                page.line(rows, Style::Alert, &words);
+            }
+            return;
+        }
         match &request.ask {
             Ask::Approval { .. } => {
-                if self.client.unanswerable(request).is_some() {
-                    return;
-                }
                 let options = offered(&request.ask);
                 for (i, option) in options.iter().enumerate() {
                     let ours = effect_words(option);
@@ -375,9 +409,6 @@ impl Plain {
                 }
             }
             Ask::Question { questions } => {
-                if questions.iter().any(|q| q.secret) {
-                    return;
-                }
                 let mut parts = Vec::new();
                 for (i, question) in questions.iter().enumerate() {
                     if questions.len() > 1 {

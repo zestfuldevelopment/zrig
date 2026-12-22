@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 142 · ‹ses_1›
+! Dispatches unresolved: 5. They are not sent again.
+! unsupported event ×16 · actions off ‹dispatch.updated›
+  (THE PROVIDER REFUSED THIS MESSAGE)
+you:
+│ Go
+  (THE PROVIDER REFUSED THIS MESSAGE)
+you:
+│ Go
+  (THE PROVIDER REFUSED THIS MESSAGE)
+you:
+│ Go
+  (THE PROVIDER REFUSED THIS MESSAGE)
+you:
+│ Go
+  (unresolved whether the provider got this message)
+you:
+│ Go
+  (unresolved whether the provider got this message)
+you:
+│ Go
+  (closed by the provider; receipt is not confirmed)
+you:
+│ Go
+you:
+│ Go
+  (THE PROVIDER REFUSED THIS MESSAGE)
+you:
+│ Go
+  (unresolved whether the provider got this message)
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

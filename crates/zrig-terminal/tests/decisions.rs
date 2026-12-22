@@ -312,7 +312,7 @@ fn rig_cmd_001_reconnect_sends_the_same_command_again() {
 
     let attach = app.receive(welcome()).send;
     assert!(matches!(attach.as_slice(), [ClientFrame::Attach(a)] if a.after.is_some()));
-    assert_eq!(app.receive(attached(20, Next::Events)).send, out);
+    assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
     assert_eq!(app.draft(), "hi");
 
     app.receive(result(&out[0], Outcome::Accepted));
@@ -326,7 +326,11 @@ fn nothing_is_sent_again_into_a_diverged_history() {
     person.press(&mut app, &APPROVE);
     app.disconnected();
     app.receive(welcome());
-    assert!(app.receive(attached(3, Next::Diverged)).send.is_empty());
+    assert!(
+        app.receive(on(2, attached(3, Next::Diverged)))
+            .send
+            .is_empty()
+    );
     assert!(app.client().awaiting().is_empty());
     let screen = shown(&mut app, person.now);
     assert!(screen.contains("outcome is unknown"), "{screen}");
@@ -335,12 +339,141 @@ fn nothing_is_sent_again_into_a_diverged_history() {
 #[test]
 fn a_gap_blocks_actions_and_asks_once() {
     let mut app = waiting_app();
-    let first = app.receive(event(25)).send;
-    assert!(matches!(first.as_slice(), [ClientFrame::Attach(_)]));
-    assert!(app.receive(event(26)).send.is_empty());
+    assert!(app.receive(event(25)).send.is_empty());
     assert_eq!(*app.client().sync(), Sync::Gap { missing: 21 });
     assert!(app.client().offered().is_empty());
+
+    let asked = app.recover().send;
+    assert!(
+        matches!(asked.as_slice(), [ClientFrame::Attach(a)] if a.attach == 2 && a.after.is_some())
+    );
+    assert!(app.recover().send.is_empty());
+    assert!(app.receive(event(26)).send.is_empty());
+    assert!(app.client().offered().is_empty());
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("Events were lost on the way"), "{screen}");
     assert!(app.key(Key::Interrupt, Instant::now()).detach);
+}
+
+#[test]
+fn rig_evt_003_after_an_unreadable_frame_the_attach_starts_from_nothing() {
+    let mut app = waiting_app();
+    app.unreadable();
+    assert!(app.client().offered().is_empty());
+    app.disconnected();
+    let attach = app.receive(welcome()).send;
+    assert!(matches!(attach.as_slice(), [ClientFrame::Attach(a)] if a.after.is_none()));
+}
+
+#[test]
+fn rig_cmd_001_a_late_answer_to_an_earlier_attach_changes_nothing() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(1, attached(3, Next::Diverged)))
+            .send
+            .is_empty()
+    );
+    assert_eq!(app.client().awaiting().len(), 1);
+    assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
+}
+
+fn without_a_sandbox() -> State {
+    let mut state = waiting();
+    state.run.as_mut().unwrap().sandbox = Some(Sandbox::Inactive);
+    state
+}
+
+#[test]
+fn rig_ren_001_an_approval_says_when_there_is_no_sandbox() {
+    let mut app = app(without_a_sandbox(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    // Once for the session and once on the request itself.
+    assert_eq!(screen.matches("NO SANDBOX").count(), 2, "{screen}");
+    let (out, _) = plain_after(without_a_sandbox(), &[]);
+    let request = &out[out.find("== request 1 ==").unwrap()..];
+    assert!(
+        request.find("NO SANDBOX") < request.find("to answer"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_warning_that_appears_later_has_to_be_read_before_approval() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.receive(snapshot(21, without_a_sandbox()));
+    assert!(app.key(Key::Enter, person.now).send.is_empty());
+
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(waiting()) {
+        printer.receive(frame, printed);
+    }
+    let later = printed + REQUEST_DWELL;
+    let rows = printer
+        .receive(snapshot(21, without_a_sandbox()), later)
+        .0
+        .join("\n");
+    assert!(rows.contains("== request 2 =="), "{rows}");
+    for line in ["answer 1 1", "answer 2 1"] {
+        assert!(
+            matches!(printer.line(line, later), Line::Reply(_)),
+            "{line}"
+        );
+    }
+    assert!(matches!(
+        printer.line("answer 2 1", later + REQUEST_DWELL),
+        Line::Send(_)
+    ));
+}
+
+#[test]
+fn rig_auth_003_a_move_shows_both_paths_before_approval() {
+    let mut state = waiting();
+    state.requests = vec![request(
+        "req-1",
+        7,
+        approval_of(Operation::FileChange {
+            changes: vec![FileChange {
+                path: "notes/old.txt".into(),
+                moved_to: Some("/etc/elsewhere".into()),
+                change: "update".into(),
+                diff: "+x".into(),
+            }],
+        }),
+    )];
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    for shown in ["│ notes/old.txt", "moved to:", "│ /etc/elsewhere"] {
+        assert!(screen.contains(shown), "{screen}");
+    }
+    let (out, _) = plain_after(state, &[]);
+    assert!(out.contains("│ /etc/elsewhere"), "{out}");
+}
+
+#[test]
+fn a_request_of_an_interrupted_turn_offers_no_choice() {
+    let mut state = waiting();
+    state.turns[0].interrupts = vec![InterruptState {
+        by: id("phone"),
+        command: id("cmd-7"),
+        dispatch: None,
+    }];
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains("[1]"), "{screen}");
+    assert!(
+        screen.contains("Answering is off: the turn was interrupted"),
+        "{screen}"
+    );
+    let (out, frames) = plain_after(state, &["answer 1 1"]);
+    assert!(frames.is_empty());
+    assert!(!out.contains("to answer"), "{out}");
 }
 
 #[test]
@@ -383,6 +516,7 @@ fn every_question_is_shown_before_one_answer_is_sent() {
 #[test]
 fn a_secret_question_cannot_be_answered() {
     let mut state = ready();
+    state.turns = vec![turn()];
     let mut ask = questions();
     let Ask::Question { questions } = &mut ask.ask else {
         unreachable!()
@@ -472,6 +606,7 @@ fn plain_answers_several_questions_in_one_line() {
     let printed = Instant::now();
     let read = printed + REQUEST_DWELL;
     let mut state = ready();
+    state.turns = vec![turn()];
     state.requests = vec![questions()];
     let mut printer = Plain::new(client(), 80);
     for frame in join(state) {
@@ -609,7 +744,7 @@ fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
             app.receive(welcome()).send.as_slice(),
             [ClientFrame::Attach(_)]
         ));
-        assert_eq!(app.receive(attached(20, Next::Events)).send, out);
+        assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
         assert_eq!(*app.client().sync(), Sync::Live);
     }
 }

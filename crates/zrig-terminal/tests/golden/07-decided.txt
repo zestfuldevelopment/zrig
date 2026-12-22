@@ -19,7 +19,7 @@ tool [running] command
   (output lines: 1; Ctrl-O shows details)
 
 
-
+* Events were lost on the way, so they were asked for again.
 > (sending is off: a turn is active)
 Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---

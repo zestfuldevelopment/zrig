@@ -4,7 +4,7 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** Built on the `zrig-proto` types and `zrig-core` projection, which are still drafts (ZRIG-12). There is no session host to attach to yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection, which are still in review (ZRIG-12, PR 13). There is no session host to attach to yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
 
 ## State and actions
 
@@ -42,13 +42,24 @@ An approval is hard to take back, so it takes deliberate input.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, or does not say whether it does, cannot be allowed: the view says why and offers no choice, and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
+- A file change that also moves a file shows both paths.
+- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. If that is first said after a request was shown, the request has to be read again: plain mode gives it a new number.
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
+- A request whose turn was interrupted or is over offers no choices, and the view says why.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
 - Losing a decision race shows the committed answer and who gave it.
 
+## What became of things
+
+Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. For interrupts the latest attempt is shown, with a count of earlier refused and unresolved ones. A run on a provider version and system that nobody tested is marked as untested.
+
 ## Commands in flight
 
-A command stays with the client until its result arrives. After a reconnect it is sent again with the same ID, so the host can treat it as a retry (RIG-CMD-001). It is not sent again if the history diverged or changed incarnation, or the host closed the connection for good; the person is told its outcome is unknown. A message the host turns down goes back to the composer. A gap or resync makes the client attach again, once. Nothing in flight survives a restart of the client.
+A command stays with the client until its result arrives. After a reconnect it is sent again with the same ID, so the host can treat it as a retry (RIG-CMD-001). It is not sent again if the history diverged or changed incarnation, or the host closed the connection for good; the person is told its outcome is unknown. A message the host turns down goes back to the composer. Only the answer to the latest attach can drop or resend a command. Nothing in flight survives a restart of the client.
+
+## Lost events
+
+After a gap or a state that cannot be continued, the client attaches again, once for each cause. `receive` only takes a frame; `recover` then gives the attach to send, so the shared fixtures can stop between the two. The gap itself is over before a full screen is drawn, so the view also says in words that events were lost. Plain mode prints the warning first.
 
 ## Plain mode
 
@@ -89,12 +100,13 @@ pub trait Session {
 }
 ```
 
-The implementation owns the socket. It says `hello`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure an unanswered command is sent again. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
+The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure an unanswered command is sent again. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
 
 ## Limitations
 
-- Known faults in the draft replica are still to be fixed under ZRIG-12.
-- Whether a run has a sandbox is not yet reported, so an approval cannot say when an action runs without one.
+- Faults found in review of the replica (PR 13) are still to be fixed under ZRIG-12.
+- A sandbox is warned about only when the run says it has none. A provider that does not say is not warned about.
+- The client library under ZRIG-13 does not yet report a frame it cannot read.
 - The full-screen input loop has no automated test; it is checked by hand.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.

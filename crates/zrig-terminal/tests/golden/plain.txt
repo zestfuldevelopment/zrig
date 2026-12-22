@@ -95,7 +95,35 @@ in directory:
 ! The provider does not say whether this widens its access, so
    it cannot be allowed. The host declines it.
 > you can now: interrupt
-=== 15-revoked
+=== 15-no-sandbox
+! NO SANDBOX: whatever is allowed runs with your own access.
+! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
+== request 4 ==
+approval request rev 1 ‹req-4›
+the provider's reason:
+│ The command deletes files
+file change ‹update›:
+│ notes/old.txt
+moved to:
+│ notes/new.txt
+diff:
+│ -a
+│ +b
+! NO SANDBOX: whatever is allowed runs with your own access.
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  to answer: answer 4 <choice>
+> you can now: interrupt · answer 4
+=== 16-closed-and-tried-again
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+  Earlier attempts: 1 refused, 0 unresolved.
+request 1: the provider closed the request; that does not show
+   it used the answer
+> you can now: nothing
+=== 17-revoked
 ! REVOKED: this client's access was removed. Nothing can be
   sent.
-> you can now: nothing
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+  Earlier attempts: 1 refused, 0 unresolved.

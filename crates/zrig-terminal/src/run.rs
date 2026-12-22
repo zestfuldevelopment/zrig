@@ -17,9 +17,11 @@ use crate::plain::{Line, Plain};
 
 /// A connection to a session host, carrying protocol frames.
 ///
-/// The implementation owns the socket: it says `hello`, delivers the `welcome`
-/// and every later frame in order, reports a drop, and connects again unless
-/// the host closed for good. What to attach and what to resend is decided here.
+/// The implementation owns the socket: it says `hello`, answers `ping`, delivers
+/// the `welcome` and every later frame in order, reports a drop, and connects
+/// again unless the host closed for good. A frame it cannot read it reports as
+/// [`Incoming::Unreadable`], then drops the connection and waits longer after
+/// each such failure. What to attach and what to resend is decided here.
 pub trait Session {
     /// Starts connecting and delivering.
     fn connect(&mut self, deliver: Deliver) -> io::Result<()>;
@@ -35,6 +37,8 @@ pub enum Incoming {
     Frame(Box<HostFrame>),
     /// The connection dropped without a `closed` frame.
     Disconnected,
+    /// The host sent a frame that could not be read.
+    Unreadable,
 }
 
 enum Message {
@@ -166,7 +170,15 @@ pub fn interactive(
             }
             while let Some(message) = next {
                 let effect = match message {
-                    Message::Host(Incoming::Frame(frame)) => app.receive(*frame),
+                    Message::Host(Incoming::Frame(frame)) => {
+                        let mut effect = app.receive(*frame);
+                        effect.send.extend(app.recover().send);
+                        effect
+                    }
+                    Message::Host(Incoming::Unreadable) => {
+                        app.unreadable();
+                        Effect::default()
+                    }
                     Message::Host(Incoming::Disconnected) => {
                         app.disconnected();
                         Effect::default()
@@ -248,7 +260,12 @@ pub fn plain(
             },
         };
         let (rows, send) = match message {
-            Message::Host(Incoming::Frame(frame)) => printer.receive(*frame, Instant::now()),
+            Message::Host(Incoming::Frame(frame)) => {
+                let (rows, mut send) = printer.receive(*frame, Instant::now());
+                send.extend(printer.recover());
+                (rows, send)
+            }
+            Message::Host(Incoming::Unreadable) => (printer.unreadable(Instant::now()), Vec::new()),
             Message::Host(Incoming::Disconnected) => {
                 (printer.disconnected(Instant::now()), Vec::new())
             }

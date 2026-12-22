@@ -1,0 +1,36 @@
+zrig · live · idle · cursor 33 · ‹ses_1›
+  withdrawn without an answer: the turn was interrupted
+approval request rev 1 ‹req_3›
+command:
+│ make install
+  waiting for an answer
+approval request rev 1 ‹req_4›
+command:
+│ make install
+  withdrawn without an answer: the turn was interrupted
+approval request rev 1 ‹req_5›
+command:
+│ make install
+  withdrawn without an answer: the turn was interrupted
+approval request rev 1 ‹req_6›
+command:
+│ make install
+  withdrawn without an answer: the turn ended
+approval request rev 1 ‹req_7›
+command:
+│ make install
+  withdrawn without an answer: the turn ended
+approval request rev 1 ‹req_8›
+command:
+│ make install
+  withdrawn without an answer: the turn ended
+== approval needed 1/1 rev 1 ‹req_3› ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Tab to answer.
+> _
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+{"kind":"decide","request":"req_3","revision":1}
+--- blocked ---

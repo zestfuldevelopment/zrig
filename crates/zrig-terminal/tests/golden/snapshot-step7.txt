@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 47 · ‹Long session›
+! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
+! The turn failed.
+! unsupported event ×2 ‹future.note›
+reasoning (cut off):
+  (1 lines; Ctrl-O shows them)
+notice:
+│ Part of this session's history was lost.
+tool [failed · exit 2] command
+  │ make install
+  (output lines: 1; Ctrl-O shows details)
+approval request rev 1 ‹req_1›
+command:
+│ make install
+  answered by ‹Terminal›:
+  (allow once)
+  │ Allow once
+  the provider closed the request; that does not show it used the
+  answer
+approval request rev 2 ‹req_2›
+command:
+│ make install
+  answered by you:
+  (deny)
+  │ Deny
+  the provider has not confirmed it
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

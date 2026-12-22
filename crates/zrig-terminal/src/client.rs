@@ -33,8 +33,8 @@ pub struct Client {
     outbox: Vec<Command>,
     /// A new connection has to repeat what is still unanswered.
     resend: bool,
-    /// The gap already asked about, so one gap means one new attach.
-    asked_for: Option<u64>,
+    /// The number of the attach whose answer is still to come.
+    asking: Option<u64>,
     dropped: bool,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
@@ -47,7 +47,7 @@ impl Client {
             actor: None,
             outbox: Vec::new(),
             resend: false,
-            asked_for: None,
+            asking: None,
             dropped: false,
             new_id: Box::new(new_id),
         }
@@ -97,7 +97,14 @@ impl Client {
     pub fn unanswerable(&self, request: &Request) -> Option<Reason> {
         let actor = self.actor.as_ref()?;
         match check_decide(self.state(), actor, &request.id, request.revision) {
-            Err(reason @ (Reason::ExpandsAccess | Reason::NotAnswerable)) => Some(reason),
+            Err(
+                reason @ (Reason::ExpandsAccess
+                | Reason::NotAnswerable
+                | Reason::Unsupported
+                | Reason::Interrupted
+                | Reason::TurnEnded
+                | Reason::UnknownTurn),
+            ) => Some(reason),
             _ => None,
         }
     }
@@ -133,7 +140,27 @@ impl Client {
     /// The connection dropped without a `closed` frame.
     pub fn disconnected(&mut self) {
         self.dropped = true;
+        self.asking = None;
         self.replica.disconnected();
+    }
+
+    /// The host sent a frame that could not be read. It may have been an event,
+    /// so the next attach starts from nothing. The connection has to be dropped.
+    pub fn unreadable(&mut self) {
+        self.asking = None;
+        self.replica.unreadable();
+    }
+
+    fn ask(&mut self) -> ClientFrame {
+        let attach = self.replica.attach();
+        self.asking = Some(attach.attach);
+        ClientFrame::Attach(attach)
+    }
+
+    /// The attach to send when events were lost or the state cannot be
+    /// continued. Call it after taking frames; it answers once for each cause.
+    pub fn recover(&mut self) -> Option<ClientFrame> {
+        matches!(self.sync(), Sync::Gap { .. } | Sync::Resync { .. }).then(|| self.ask())
     }
 
     pub fn receive(&mut self, frame: HostFrame) -> Reaction {
@@ -142,15 +169,20 @@ impl Client {
             HostFrame::Welcome(welcome) => {
                 self.actor = Some(welcome.actor.clone());
                 self.resend = true;
-                self.asked_for = None;
-                out.send.push(ClientFrame::Attach(self.replica.attach()));
+                out.send.push(self.ask());
                 return out;
             }
             HostFrame::Attached(attached) if attached.session == *self.session() => {
                 let incarnation = attached.incarnation.clone();
                 let diverged = attached.next == Next::Diverged;
+                let expected = self.asking == Some(attached.attach);
                 self.replica.receive(frame.clone());
-                self.asked_for = None;
+                // An answer to an earlier attach, or one the replica could not
+                // use, says nothing about what became of our commands.
+                if !expected || matches!(self.sync(), Sync::Resync { .. }) {
+                    return out;
+                }
+                self.asking = None;
                 // Without the record of the first attempt a repeat could run twice.
                 let before = self.outbox.len();
                 self.outbox
@@ -172,6 +204,7 @@ impl Client {
                 return out;
             }
             HostFrame::Closed(closed) => {
+                self.asking = None;
                 let last = matches!(
                     closed.reason,
                     CloseReason::Revoked
@@ -186,17 +219,6 @@ impl Client {
             _ => {}
         }
         self.replica.receive(frame);
-        match *self.sync() {
-            Sync::Gap { missing } if self.asked_for != Some(missing) => {
-                self.asked_for = Some(missing);
-                out.send.push(ClientFrame::Attach(self.replica.attach()));
-            }
-            Sync::Resync { .. } if self.asked_for != Some(0) => {
-                self.asked_for = Some(0);
-                out.send.push(ClientFrame::Attach(self.replica.attach()));
-            }
-            _ => {}
-        }
         out
     }
 

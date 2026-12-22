@@ -16,10 +16,10 @@ in directory:
 
 
 
-
 == approval needed 1/1 rev 1 ‹req-3› ==
   Answering is off: it would or might widen the provider's
   access.
+* Events were lost on the way, so they were asked for again.
 > (sending is off: a turn is active)
 Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
 --- offered ---

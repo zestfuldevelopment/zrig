@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 9 · ‹ses_1›
+! unsupported event ×1 · actions off ‹future.rule›
+! unsupported event ×2 ‹future.note›
+item ‹future_kind›:
+│ Shown as text
+notice:
+│ Still shown
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

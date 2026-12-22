@@ -125,6 +125,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::Busy => "a turn is active",
         Reason::Unsupported => "not supported by this provider",
         Reason::UnknownTurn => "no such turn",
+        Reason::Interrupted => "the turn was interrupted",
         Reason::TurnEnded => "the turn has ended",
         Reason::AlreadyRequested => "already requested",
         Reason::UnknownRequest => "no such request",
@@ -211,6 +212,9 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
         Sync::Resync {
             reason: ResyncReason::Incarnation,
         } => "! OUT OF SYNC: the session history changed. Loading again.",
+        Sync::Resync {
+            reason: ResyncReason::Invalid,
+        } => "! OUT OF SYNC: the host sent something that does not fit. Loading again.",
         Sync::Closed { reason } => match reason {
             CloseReason::Disconnected => {
                 "! DISCONNECTED: this is the last state received. Nothing can be sent."
@@ -218,7 +222,7 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
             CloseReason::Revoked => {
                 "! REVOKED: this client's access was removed. Nothing can be sent."
             }
-            CloseReason::Unauthorized => "! REFUSED: the host did not accept the credential.",
+            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
             CloseReason::UnsupportedSchema => {
                 "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
             }
@@ -252,6 +256,12 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
                 }
             }
         }
+        if run.status != RunStatus::Ended {
+            if let Some(words) = sandbox_words(run.sandbox.as_ref()) {
+                page.say(out, Style::Alert, words);
+            }
+            untested_rows(page, out, run.provider.as_ref());
+        }
     }
     let Some(turn) = state.turns.last() else {
         return;
@@ -270,7 +280,7 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
     {
         page.quote(out, "  ", &text::lines(detail), true);
     }
-    let Some(interrupt) = &turn.interrupt else {
+    let Some((interrupt, earlier)) = turn.interrupts.split_last() else {
         return;
     };
     let after = match turn.outcome {
@@ -281,7 +291,7 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
         Some(TurnOutcome::Lost) => "the turn was lost",
     };
     let words = match interrupt.dispatch.as_ref().map(|d| d.status) {
-        None | Some(DispatchStatus::Pending | DispatchStatus::Sent) => {
+        None | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => {
             format!("! Interrupt requested, not acknowledged; {after}.")
         }
         Some(DispatchStatus::Acknowledged) => format!("! Interrupt acknowledged; {after}."),
@@ -293,6 +303,58 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
         }
     };
     page.say(out, Style::Alert, &words);
+    if !earlier.is_empty() {
+        let count = |status| {
+            let with = |i: &&InterruptState| i.dispatch.as_ref().map(|d| d.status) == Some(status);
+            earlier.iter().filter(with).count()
+        };
+        page.say(
+            out,
+            Style::Alert,
+            &format!(
+                "  Earlier attempts: {} refused, {} unresolved.",
+                count(DispatchStatus::Refused),
+                count(DispatchStatus::Unresolved)
+            ),
+        );
+    }
+}
+
+/// Said wherever something could be allowed while nothing confines it.
+fn sandbox_words(sandbox: Option<&Sandbox>) -> Option<&'static str> {
+    match sandbox {
+        None | Some(Sandbox::Active) => None,
+        Some(Sandbox::Inactive) => {
+            Some("! NO SANDBOX: whatever is allowed runs with your own access.")
+        }
+        Some(Sandbox::Other(_)) => Some("! The sandbox state is not one this version knows."),
+    }
+}
+
+fn untested_rows(page: Page, out: &mut Vec<Row>, provider: Option<&RunProvider>) {
+    let Some(provider) = provider else {
+        return;
+    };
+    let Some(version) = &provider.version else {
+        page.say(
+            out,
+            Style::Alert,
+            "! The provider has not said its version, so it is not known to be tested.",
+        );
+        return;
+    };
+    let tested = |t: &Tested| t.version == *version && t.host == provider.host;
+    if !provider.tested.iter().any(tested) {
+        page.line(
+            out,
+            Style::Alert,
+            &format!(
+                "! UNTESTED provider version {} on {}",
+                text::quoted(version, 24),
+                text::quoted(&provider.host, 24)
+            ),
+        );
+    }
 }
 
 /// Dispatches nobody knows the outcome of, wherever they are in the timeline.
@@ -389,6 +451,10 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
                     &format!("file change {}:", text::quoted(&change.change, 16)),
                 );
                 show(out, &change.path);
+                if let Some(to) = &change.moved_to {
+                    page.say(out, Style::Chrome, "moved to:");
+                    show(out, to);
+                }
                 page.say(out, Style::Chrome, "diff:");
                 show(out, &change.diff);
             }
@@ -405,7 +471,7 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
 }
 
 /// The parts of a request a person needs to read before answering it.
-pub(crate) fn request_rows(page: Page, request: &Request) -> Vec<Row> {
+pub(crate) fn request_rows(page: Page, request: &Request, run: Option<&Run>) -> Vec<Row> {
     let mut out = Vec::new();
     let kind = match request.ask {
         Ask::Approval { .. } => "approval",
@@ -432,6 +498,11 @@ pub(crate) fn request_rows(page: Page, request: &Request) -> Vec<Row> {
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
             operation_rows(page, &mut out, operation, true);
+            if request.status == RequestStatus::Pending
+                && let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref()))
+            {
+                page.say(&mut out, Style::Alert, words);
+            }
             grant_rows(page, &mut out, &request.ask, *expands_access, options.len());
         }
         Ask::Question { questions } => {
@@ -549,6 +620,9 @@ fn dispatch_words(dispatch: Option<&Dispatch>) -> &'static str {
         None => "not yet handed to the provider",
         Some(DispatchStatus::Pending) => "the provider has not confirmed it",
         Some(DispatchStatus::Sent) => "sent; the provider does not confirm receipt",
+        Some(DispatchStatus::Closed) => {
+            "the provider closed the request; that does not show it used the answer"
+        }
         Some(DispatchStatus::Acknowledged) => "the provider has it",
         Some(DispatchStatus::Refused) => "THE PROVIDER REFUSED IT",
         Some(DispatchStatus::Unresolved) => {
@@ -695,6 +769,7 @@ pub(crate) fn message_dispatch(item: &Item) -> Option<&'static str> {
         DispatchStatus::Acknowledged => None,
         DispatchStatus::Pending => Some("the provider has not confirmed this message"),
         DispatchStatus::Sent => Some("sent; the provider does not confirm receipt"),
+        DispatchStatus::Closed => Some("closed by the provider; receipt is not confirmed"),
         DispatchStatus::Refused => Some("THE PROVIDER REFUSED THIS MESSAGE"),
         DispatchStatus::Unresolved => Some("unresolved whether the provider got this message"),
     }
@@ -741,6 +816,17 @@ fn item_rows(
             };
             let first = clip(&text::lines(first)[0], page.width.saturating_sub(8));
             page.quote(&mut out, "  ", &[first], false);
+            if let Some(Operation::FileChange { changes }) = &item.operation {
+                if let Some(to) = changes.first().and_then(|c| c.moved_to.as_ref()) {
+                    let to = clip(&text::lines(to)[0], page.width.saturating_sub(8));
+                    page.say(&mut out, Style::Chrome, "moved to:");
+                    page.quote(&mut out, "  ", &[to], false);
+                }
+                if changes.len() > 1 {
+                    let words = format!("  (files changed: {})", changes.len());
+                    page.say(&mut out, Style::Chrome, &words);
+                }
+            }
             let count = if empty(&output) { 0 } else { output.len() };
             page.say(
                 &mut out,
@@ -815,7 +901,7 @@ pub(crate) fn transcript(
             Entry::Item(item) => rows.extend(item_rows(page, state, me, item, details)),
             Entry::Request(request) => {
                 let start = rows.len();
-                rows.extend(request_rows(page, request));
+                rows.extend(request_rows(page, request, state.run.as_ref()));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }

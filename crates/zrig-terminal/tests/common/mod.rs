@@ -46,6 +46,7 @@ pub fn welcome() -> HostFrame {
 pub fn attached(head: u64, next: Next) -> HostFrame {
     HostFrame::Attached(Attached {
         session: session(),
+        attach: 1,
         incarnation: id("inc-1"),
         head,
         next,
@@ -56,10 +57,21 @@ pub fn snapshot(sequence: u64, state: State) -> HostFrame {
     HostFrame::Snapshot(Snapshot {
         schema: SCHEMA,
         session: session(),
+        attach: 1,
         cursor: cursor(sequence),
-        event: Some(id("e-last")),
+        event: id("e-last"),
         state,
     })
+}
+
+/// The same answer, to a later attach than the first.
+pub fn on(attach: u64, mut frame: HostFrame) -> HostFrame {
+    match &mut frame {
+        HostFrame::Attached(attached) => attached.attach = attach,
+        HostFrame::Snapshot(snapshot) => snapshot.attach = attach,
+        other => panic!("answers no attach: {other:?}"),
+    }
+    frame
 }
 
 /// Everything that brings a new client to `state`.
@@ -85,13 +97,15 @@ pub fn sent(frame: &ClientFrame) -> &Command {
 
 /// An event after `sequence`, for making gaps.
 pub fn event(sequence: u64) -> HostFrame {
-    HostFrame::Event(Event::new(
+    let mut event = Event::new(
         session(),
         cursor(sequence),
         id(&format!("e-{sequence}")),
         0,
         &SessionRestarted {}.into(),
-    ))
+    );
+    event.ends_commit = true;
+    HostFrame::Event(event)
 }
 
 pub fn ready() -> State {
@@ -112,6 +126,8 @@ pub fn ready() -> State {
             label: "Fake provider".into(),
             status: RunStatus::Ready,
             capabilities: [("interrupt".to_string(), Support::Supported)].into(),
+            sandbox: None,
+            provider: None,
             reason: None,
             exit_code: None,
             detail: None,
@@ -126,7 +142,7 @@ pub fn turn() -> Turn {
         run: 1,
         outcome: None,
         detail: None,
-        interrupt: None,
+        interrupts: Vec::new(),
     }
 }
 
