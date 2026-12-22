@@ -27,9 +27,15 @@ pub struct Event {
     /// Whether a reader that does not support this kind may go on offering
     /// actions. When it is left out, it is false.
     pub skippable: bool,
+    /// Whether this is the last event of its commit. A client shows nothing of a
+    /// commit before it has this event. When it is left out, it is false.
+    pub ends_commit: bool,
     body: Box<RawValue>,
-    unknown: BTreeMap<String, Box<RawValue>>,
+    unknown: Members,
+    unknown_in_cursor: Members,
 }
+
+type Members = BTreeMap<String, Box<RawValue>>;
 
 /// A valid envelope around a body that this version cannot use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +46,7 @@ pub enum Undecodable {
 }
 
 impl Event {
+    /// An event that does not end its commit. Set `ends_commit` on the last one.
     pub fn new(session: SessionId, cursor: Cursor, id: EventId, at: u64, body: &EventBody) -> Self {
         Self {
             schema: SCHEMA,
@@ -49,8 +56,10 @@ impl Event {
             at,
             kind: body.kind().to_owned(),
             skippable: body.skippable(),
+            ends_commit: false,
             body: body.to_raw(),
-            unknown: BTreeMap::new(),
+            unknown: Members::new(),
+            unknown_in_cursor: Members::new(),
         }
     }
 
@@ -71,18 +80,9 @@ impl Event {
     }
 }
 
-/// Compares bodies by their bytes. The host repeats an event with the bytes it
-/// stored, so a difference means that the content differs.
+/// Compares decoded values. Whitespace, member order and escapes do not matter.
 impl PartialEq for Event {
     fn eq(&self, other: &Self) -> bool {
-        let same_unknown = || {
-            self.unknown.len() == other.unknown.len()
-                && self
-                    .unknown
-                    .iter()
-                    .zip(&other.unknown)
-                    .all(|(a, b)| a.0 == b.0 && a.1.get() == b.1.get())
-        };
         self.schema == other.schema
             && self.session == other.session
             && self.cursor == other.cursor
@@ -90,23 +90,51 @@ impl PartialEq for Event {
             && self.at == other.at
             && self.kind == other.kind
             && self.skippable == other.skippable
-            && self.body.get() == other.body.get()
-            && same_unknown()
+            && self.ends_commit == other.ends_commit
+            && same_value(&self.body, &other.body)
+            && same_members(&self.unknown, &other.unknown)
+            && same_members(&self.unknown_in_cursor, &other.unknown_in_cursor)
     }
+}
+
+fn same_members(a: &Members, b: &Members) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.0 == b.0 && same_value(a.1, b.1))
+}
+
+fn same_value(a: &RawValue, b: &RawValue) -> bool {
+    let value = |raw: &RawValue| serde_json::from_str::<serde_json::Value>(raw.get());
+    a.get() == b.get() || matches!((value(a), value(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 impl Eq for Event {}
 
 impl Serialize for Event {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct FullCursor<'a> {
+            #[serde(flatten)]
+            known: &'a Cursor,
+            #[serde(flatten)]
+            unknown: &'a Members,
+        }
+
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schema", &self.schema)?;
         map.serialize_entry("session", &self.session)?;
-        map.serialize_entry("cursor", &self.cursor)?;
+        if self.unknown_in_cursor.is_empty() {
+            map.serialize_entry("cursor", &self.cursor)?;
+        } else {
+            let (known, unknown) = (&self.cursor, &self.unknown_in_cursor);
+            map.serialize_entry("cursor", &FullCursor { known, unknown })?;
+        }
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("at", &self.at)?;
         map.serialize_entry("kind", &self.kind)?;
         map.serialize_entry("skippable", &self.skippable)?;
+        map.serialize_entry("ends_commit", &self.ends_commit)?;
         map.serialize_entry("body", &self.body)?;
         for (name, value) in &self.unknown {
             map.serialize_entry(name, value)?;
@@ -115,41 +143,45 @@ impl Serialize for Event {
     }
 }
 
+fn optional<T: DeserializeOwned, E: serde::de::Error>(
+    members: &mut Members,
+    name: &'static str,
+) -> Result<Option<T>, E> {
+    members
+        .remove(name)
+        .map(|raw| serde_json::from_str(raw.get()))
+        .transpose()
+        .map_err(|error| E::custom(format_args!("{name}: {error}")))
+}
+
+fn required<T: DeserializeOwned, E: serde::de::Error>(
+    members: &mut Members,
+    name: &'static str,
+) -> Result<T, E> {
+    optional(members, name)?.ok_or_else(|| E::missing_field(name))
+}
+
 impl<'de> Deserialize<'de> for Event {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        type Members = BTreeMap<String, Box<RawValue>>;
-
-        fn optional<T: DeserializeOwned, E: serde::de::Error>(
-            members: &mut Members,
-            name: &'static str,
-        ) -> Result<Option<T>, E> {
-            members
-                .remove(name)
-                .map(|raw| serde_json::from_str(raw.get()))
-                .transpose()
-                .map_err(|error| E::custom(format_args!("{name}: {error}")))
-        }
-
-        fn required<T: DeserializeOwned, E: serde::de::Error>(
-            members: &mut Members,
-            name: &'static str,
-        ) -> Result<T, E> {
-            optional(members, name)?.ok_or_else(|| E::missing_field(name))
-        }
-
         let mut members = Members::deserialize(deserializer)?;
+        let mut cursor: Members = required(&mut members, "cursor")?;
         Ok(Self {
             schema: required(&mut members, "schema")?,
             session: required(&mut members, "session")?,
-            cursor: required(&mut members, "cursor")?,
+            cursor: Cursor {
+                incarnation: required(&mut cursor, "incarnation")?,
+                sequence: required(&mut cursor, "sequence")?,
+            },
             id: required(&mut members, "id")?,
             at: required(&mut members, "at")?,
             kind: required(&mut members, "kind")?,
             skippable: optional(&mut members, "skippable")?.unwrap_or(false),
+            ends_commit: optional(&mut members, "ends_commit")?.unwrap_or(false),
             body: members
                 .remove("body")
                 .ok_or_else(|| D::Error::missing_field("body"))?,
             unknown: members,
+            unknown_in_cursor: cursor,
         })
     }
 }

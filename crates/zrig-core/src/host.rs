@@ -288,9 +288,6 @@ pub struct Session {
     id: SessionId,
     cursor: Cursor,
     last: EventId,
-    /// The last sequence before the current incarnation. Later events can be
-    /// sent to a client one by one. Earlier ones cannot.
-    base: u64,
     state: State,
     commands: BTreeMap<CommandId, Recorded>,
     /// Dispatches of the current run whose outcome is not final.
@@ -310,13 +307,14 @@ impl Session {
             incarnation,
             sequence: 1,
         };
-        let event = Event::new(
+        let mut event = Event::new(
             id,
             cursor,
             make_id("evt", stamp.nonce, 0, EventId::new),
             stamp.at,
             &SessionCreated { title }.into(),
         );
+        event.ends_commit = true;
         let session = Self::start(&event);
         let step = Step {
             needs: 1,
@@ -332,7 +330,6 @@ impl Session {
             id: first.session.clone(),
             cursor: first.cursor.clone(),
             last: first.id.clone(),
-            base: 0,
             state: State::default(),
             commands: BTreeMap::new(),
             dispatches: BTreeMap::new(),
@@ -396,48 +393,16 @@ impl Session {
         project::is_frozen(&self.state)
     }
 
-    /// Canonical state for a client. Send it only once its sequence is durable.
-    pub fn snapshot(&self) -> Snapshot {
+    /// Canonical state for a client, in answer to its attach number `attach`. Send
+    /// it only once its sequence is durable.
+    pub fn snapshot(&self, attach: u64) -> Snapshot {
         Snapshot {
             schema: SCHEMA,
             session: self.id.clone(),
+            attach,
             cursor: self.cursor.clone(),
-            event: Some(self.last.clone()),
+            event: self.last.clone(),
             state: self.state.clone(),
-        }
-    }
-
-    /// How to answer a client that attaches. `head` is the latest durable
-    /// sequence. `id_at` looks up the event stored at a sequence, or nothing if
-    /// it has been compacted away. A host may send a snapshot where this says
-    /// events, but never the reverse.
-    pub fn attached(
-        &self,
-        after: Option<&Position>,
-        head: u64,
-        id_at: impl Fn(u64) -> Option<EventId>,
-    ) -> Attached {
-        let next = match after {
-            None if self.base == 0 && id_at(1).is_some() => Next::Events,
-            None => Next::Snapshot,
-            Some(after) => {
-                let sequence = after.cursor.sequence;
-                if after.cursor.incarnation != self.cursor.incarnation || sequence > head {
-                    Next::Diverged
-                } else {
-                    match id_at(sequence) {
-                        Some(id) if id == after.event => Next::Events,
-                        Some(_) => Next::Diverged,
-                        None => Next::Snapshot,
-                    }
-                }
-            }
-        };
-        Attached {
-            session: self.id.clone(),
-            incarnation: self.cursor.incarnation.clone(),
-            head,
-            next,
         }
     }
 
@@ -464,11 +429,14 @@ impl Session {
             Input::Restart { incarnation } => work.restart(incarnation),
         }
         let Work {
-            events,
+            mut events,
             revoked,
             effects,
             ..
         } = work;
+        if let Some(last) = events.last_mut() {
+            last.ends_commit = true;
+        }
         Step {
             needs: self.cursor.sequence,
             events,
@@ -505,12 +473,9 @@ impl Session {
             }
             // Nothing can reconcile a dispatch once its run is gone.
             Some(EventBody::RunEnded(_)) => self.dispatches.clear(),
-            Some(EventBody::HistoryLost(_)) => {
-                self.base = event.cursor.sequence - 1;
-                // Commands from the old incarnation are refused, so their
-                // results are not needed.
-                self.commands.clear();
-            }
+            // Commands from the old incarnation are refused, so their results are
+            // not needed.
+            Some(EventBody::HistoryLost(_)) => self.commands.clear(),
             _ => {}
         }
         self.cursor = event.cursor.clone();

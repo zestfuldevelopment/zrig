@@ -189,6 +189,8 @@ open_enum! {
         Unsupported = "unsupported",
         UnknownTurn = "unknown_turn",
         TurnEnded = "turn_ended",
+        /// An interrupt of the turn was committed first.
+        Interrupted = "interrupted",
         /// An interrupt of this turn is already requested or acknowledged.
         AlreadyRequested = "already_requested",
         UnknownRequest = "unknown_request",

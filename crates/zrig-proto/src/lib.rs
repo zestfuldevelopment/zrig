@@ -34,3 +34,7 @@ pub const SCHEMA: u32 = 0;
 
 /// The largest integer that survives every JSON implementation.
 pub const MAX_INTEGER: u64 = (1 << 53) - 1;
+
+/// The most events that one commit may have. A client stops waiting for the end
+/// of a longer one.
+pub const MAX_COMMIT: usize = 256;
