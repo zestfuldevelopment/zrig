@@ -382,9 +382,20 @@ impl<L: Logic, D: Disk> Host<L, D> {
         &self.ledger.session
     }
 
-    /// The key of a device, also of a revoked one.
-    pub fn key(&self, device: &str) -> Option<Key> {
-        self.ledger.keys.get(&ActorId::new(device).ok()?).copied()
+    /// The keys of all devices, also of revoked ones.
+    pub fn keys(&self) -> &BTreeMap<ActorId, Key> {
+        &self.ledger.keys
+    }
+
+    /// Whether this actor was ever admitted, even if it has been revoked since.
+    pub fn knows(&self, actor: &ActorId) -> bool {
+        let mut actors = self.logic.state().actors.iter();
+        actors.any(|known| known.id == *actor)
+    }
+
+    /// Whether `closed` was the last frame of this connection.
+    pub fn has_closed(&self, conn: ConnId) -> bool {
+        self.conns.get(&conn).is_none_or(|conn| conn.closed)
     }
 
     /// Stages one input. Nothing it causes is visible before [`commit`](Self::commit).

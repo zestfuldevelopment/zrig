@@ -382,10 +382,14 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zrig-client"
 version = "0.0.0"
 dependencies = [
+ "getrandom",
  "hmac",
  "serde",
  "serde_json",
  "sha2",
+ "tokio",
+ "zrig-core",
+ "zrig-proto",
 ]
 
 [[package]]

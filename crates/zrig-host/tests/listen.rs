@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
 use zrig_host::listen::{Local, Loopback};
+use zrig_proto::SessionId;
 
 const KEY: Key = Key(Bytes32([5; 32]));
 const NONCE: Bytes32 = Bytes32([6; 32]);
@@ -147,7 +148,7 @@ async fn a_local_client_is_admitted_by_its_user() {
     let root = tempfile::tempdir().unwrap();
     // Left behind by a host that was killed.
     drop(std::os::unix::net::UnixListener::bind(root.path().join("sock")).unwrap());
-    let mut listener = Local::bind(root.path()).unwrap();
+    let mut listener = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
     let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
         .await
         .unwrap();
@@ -177,7 +178,7 @@ async fn a_local_client_is_admitted_by_its_user() {
 async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {
     use tokio::net::windows::named_pipe::ClientOptions;
     let root = tempfile::tempdir().unwrap();
-    let mut listener = Local::bind(root.path()).unwrap();
+    let mut listener = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
     let text = std::fs::read_to_string(root.path().join("endpoint.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let name = json["pipe"].as_str().unwrap().to_owned();
