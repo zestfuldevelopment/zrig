@@ -74,7 +74,10 @@ jobs:
           tar -xzf codex.tgz
           bin=$(echo package/vendor/*/bin)
           test -d "$bin"
-          echo "$PWD/$bin" >> "$GITHUB_PATH"
+          bin="$PWD/$bin"
+          # Git Bash prints /d/a/..., which other programs on Windows cannot use.
+          if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin"); fi
+          echo "$bin" >> "$GITHUB_PATH"
 
       - name: Build the tests
         run: cargo test --locked -p zrig-provider-codex --test schema --test sandbox --no-run
