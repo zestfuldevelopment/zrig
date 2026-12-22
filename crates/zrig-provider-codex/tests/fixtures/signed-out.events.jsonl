@@ -1,5 +1,5 @@
 {"run":1,"type":"sign_in","state":"signed_out"}
-{"run":1,"type":"session_ready","session":"thread-1","resumed":false,"provider_version":"0.179.0","sandbox":"active"}
+{"run":1,"type":"session_ready","session":"thread-1","resumed":false,"provider_version":"0.179.0","sandbox":"active","approver":"user"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"turn-1"}
 {"run":1,"type":"turn_started","turn":"turn-1"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-1","kind":"user_message"}

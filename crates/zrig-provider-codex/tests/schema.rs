@@ -24,7 +24,14 @@ const USED: &[(&str, &str, &[&str])] = &[
     (
         "ClientRequest",
         "thread/resume",
-        &["threadId", "excludeTurns", "cwd", "config", "sandbox"],
+        &[
+            "threadId",
+            "excludeTurns",
+            "cwd",
+            "config",
+            "sandbox",
+            "approvalsReviewer",
+        ],
     ),
     ("ClientRequest", "turn/start", &["threadId", "input"]),
     ("ClientRequest", "turn/interrupt", &["threadId", "turnId"]),
