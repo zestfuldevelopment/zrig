@@ -1,0 +1,10 @@
+/target/
+.zc-project
+
+# Xcode and SwiftPM
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+.DS_Store
