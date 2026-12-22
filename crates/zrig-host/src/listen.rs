@@ -1,0 +1,285 @@
+//! Local endpoints and the authentication of whoever connects to them.
+//!
+//! There is deliberately no way to listen on any address but 127.0.0.1.
+
+use std::io;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
+#[cfg(unix)]
+use zrig_client::auth::negotiate;
+use zrig_client::auth::{Bytes32, Endpoint, FromClient, FromHost, HostAuth, Key};
+use zrig_client::frame::{Decoder, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
+
+/// How long a peer may take to authenticate.
+pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The device ID of a client on this machine that runs as the same user.
+pub const LOCAL_DEVICE: &str = "local";
+
+pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+/// How a peer has to prove who it is.
+#[derive(Debug, Clone)]
+enum Trust {
+    /// The operating system reported that the peer runs as the same user.
+    #[cfg(unix)]
+    SameUser,
+    /// The peer must hold a device key.
+    Key(Endpoint),
+}
+
+/// A connection that has not proved anything yet.
+pub struct Pending {
+    stream: Box<dyn Stream>,
+    trust: Trust,
+}
+
+/// A connection from a known device. Whether that device is still allowed in is
+/// for the host to decide, and nothing has been sent to it that says so.
+pub struct Authenticated {
+    pub device_id: String,
+    pub version: u32,
+    pub stream: Box<dyn Stream>,
+    /// Holds any bytes that arrived behind the last frame.
+    pub decoder: Decoder,
+}
+
+/// Random bytes from the operating system.
+pub fn random() -> io::Result<Bytes32> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(Bytes32(bytes))
+}
+
+/// The opt-in listener for the iPhone simulator, on a port chosen by the
+/// operating system.
+#[derive(Debug)]
+pub struct Loopback(TcpListener);
+
+impl Loopback {
+    pub async fn bind() -> io::Result<Self> {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map(Self)
+    }
+
+    pub fn port(&self) -> io::Result<u16> {
+        Ok(self.0.local_addr()?.port())
+    }
+
+    pub async fn accept(&self) -> io::Result<Pending> {
+        let (stream, _) = self.0.accept().await?;
+        stream.set_nodelay(true)?;
+        let trust = Trust::Key(Endpoint::Loopback(self.port()?));
+        Ok(Pending {
+            stream: Box::new(stream),
+            trust,
+        })
+    }
+}
+
+#[cfg(unix)]
+pub use unix::Local;
+
+#[cfg(unix)]
+mod unix {
+    use super::{Path, PathBuf, Pending, Trust, io};
+    use tokio::net::UnixListener;
+
+    /// The endpoint for clients of the same user on this machine.
+    #[derive(Debug)]
+    pub struct Local {
+        listener: UnixListener,
+        path: PathBuf,
+    }
+
+    impl Local {
+        /// Listens in the session directory, which must be private and locked by
+        /// this process. The lock is what makes removing an old socket safe.
+        pub fn bind(session: &Path) -> io::Result<Self> {
+            let path = session.join("sock");
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            let listener = UnixListener::bind(&path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot listen on {}: {error}", path.display()),
+                )
+            })?;
+            Ok(Self { listener, path })
+        }
+
+        /// The next connection from the same user. Others are dropped.
+        pub async fn accept(&mut self) -> io::Result<Pending> {
+            loop {
+                let (stream, _) = self.listener.accept().await?;
+                let same = stream
+                    .peer_cred()
+                    .is_ok_and(|peer| peer.uid() == rustix::process::geteuid().as_raw());
+                if same {
+                    return Ok(Pending {
+                        stream: Box::new(stream),
+                        trust: Trust::SameUser,
+                    });
+                }
+            }
+        }
+    }
+
+    impl Drop for Local {
+        fn drop(&mut self) {
+            // A leftover socket is harmless. The next host removes it.
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows::Local;
+
+#[cfg(windows)]
+mod windows {
+    use super::{Endpoint, Key, Path, PathBuf, Pending, Trust, io, random};
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+    /// The endpoint for clients of the same user on this machine.
+    #[derive(Debug)]
+    pub struct Local {
+        /// Always one instance waiting, so that a client never finds none.
+        next: NamedPipeServer,
+        name: String,
+        key: Key,
+        file: PathBuf,
+    }
+
+    impl Local {
+        /// Listens on a new pipe and describes it in the session directory,
+        /// which must be private and locked by this process.
+        pub fn bind(session: &Path) -> io::Result<Self> {
+            let id = String::from(random()?);
+            let name = format!(r"\\.\pipe\zrig-{}", &id[..32]);
+            let key = Key(random()?);
+            // Fails if anyone else has already created this name.
+            let next = ServerOptions::new()
+                .first_pipe_instance(true)
+                .reject_remote_clients(true)
+                .create(&name)?;
+            let file = session.join("endpoint.json");
+            let json = serde_json::json!({ "pipe": name, "key": key });
+            std::fs::write(&file, json.to_string())?;
+            Ok(Self {
+                next,
+                name,
+                key,
+                file,
+            })
+        }
+
+        /// The key that the device `local` proves it holds.
+        pub fn key(&self) -> Key {
+            self.key
+        }
+
+        pub async fn accept(&mut self) -> io::Result<Pending> {
+            self.next.connect().await?;
+            let next = ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&self.name)?;
+            let stream = std::mem::replace(&mut self.next, next);
+            let trust = Trust::Key(Endpoint::Pipe(self.name.clone()));
+            Ok(Pending {
+                stream: Box::new(stream),
+                trust,
+            })
+        }
+    }
+
+    impl Drop for Local {
+        fn drop(&mut self) {
+            // A leftover file names a pipe that no longer exists.
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
+impl Pending {
+    /// Runs the exchange. `find` returns a device's key, also for a revoked
+    /// device. A peer that fails is told why where the protocol allows it, and
+    /// is disconnected.
+    pub async fn authenticate(
+        self,
+        find: impl FnOnce(&str) -> Option<Key>,
+    ) -> io::Result<Authenticated> {
+        timeout(AUTH_TIMEOUT, self.exchange(find))
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    }
+
+    async fn exchange(
+        mut self,
+        find: impl FnOnce(&str) -> Option<Key>,
+    ) -> io::Result<Authenticated> {
+        let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
+        let hello = receive(&mut self.stream, &mut decoder).await?;
+        let outcome = match self.trust {
+            #[cfg(unix)]
+            Trust::SameUser => negotiate(&hello).map(|version| (LOCAL_DEVICE.to_owned(), version)),
+            Trust::Key(endpoint) => {
+                let random = [random()?, random()?];
+                match HostAuth::challenge(&hello, endpoint, random, find) {
+                    Ok((auth, challenge)) => {
+                        send(&mut self.stream, &challenge).await?;
+                        auth.verify(&receive(&mut self.stream, &mut decoder).await?)
+                    }
+                    Err(code) => Err(code),
+                }
+            }
+        };
+        match outcome {
+            Ok((device_id, version)) => {
+                decoder.set_limit(MAX_TO_HOST);
+                Ok(Authenticated {
+                    device_id,
+                    version,
+                    stream: self.stream,
+                    decoder,
+                })
+            }
+            Err(code) => {
+                let refusal = format!("refused: {code:?}");
+                send(&mut self.stream, &FromHost::Close(code)).await?;
+                self.stream.shutdown().await?;
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal))
+            }
+        }
+    }
+}
+
+/// Reads one frame. Anything malformed ends the connection without an answer,
+/// because the peer may not be a zrig client at all.
+async fn receive(stream: &mut Box<dyn Stream>, decoder: &mut Decoder) -> io::Result<FromClient> {
+    let invalid = |error: String| io::Error::new(io::ErrorKind::InvalidData, error);
+    let mut buffer = [0; 1024];
+    loop {
+        if let Some(frame) = decoder.next().map_err(|error| invalid(error.to_string()))? {
+            return serde_json::from_slice(&frame).map_err(|error| invalid(error.to_string()));
+        }
+        match stream.read(&mut buffer).await? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            read => decoder.push(&buffer[..read]),
+        }
+    }
+}
+
+async fn send(stream: &mut Box<dyn Stream>, message: &FromHost) -> io::Result<()> {
+    let body = serde_json::to_vec(message)?;
+    let frame = encode(&body, MAX_UNAUTHENTICATED).map_err(io::Error::other)?;
+    stream.write_all(&frame).await?;
+    stream.flush().await
+}
