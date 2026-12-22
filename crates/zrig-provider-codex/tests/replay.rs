@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Checker, ChoiceId, Connection, Event, Exit, Input, OpId,
-    OpenSession, Operation, Output, Provider, ProviderSessionId, Rejection, RequestClose, RunId,
-    Sandbox, Subject, Support,
+    Access, Answer, ApprovalPosture, Approver, Basis, Body, Checker, ChoiceId, Connection, Event,
+    Exit, Input, OpId, OpenSession, Operation, Output, Probed, Provider, ProviderSessionId,
+    Rejection, RequestClose, RunId, Sandbox, Subject, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
@@ -308,11 +308,19 @@ fn opened(policy: &str, sandbox: &str) -> Value {
         "sandbox": {"type": sandbox}, "approvalsReviewer": "user", "cwd": "/work"}})
 }
 
+/// What the adapter says when it knows that a request stays in the sandbox.
+fn within() -> Access {
+    Access::Within(Basis::ProbedCase(Probed {
+        provider_version: TESTED_VERSION.into(),
+        host: TESTED_HOST.into(),
+    }))
+}
+
 /// What the adapter says about one command request.
-fn access(connection: &mut dyn Connection, extra: Value) -> Option<bool> {
+fn access(connection: &mut dyn Connection, extra: Value) -> Access {
     let (events, _) = feed(connection, &[approval(json!(0), extra)]);
     match events.last() {
-        Some(Body::RequestOpened(request)) => request.approval().expect("approval").expands_access,
+        Some(Body::RequestOpened(request)) => request.approval().expect("approval").access.clone(),
         other => panic!("{other:?}"),
     }
 }
@@ -661,13 +669,13 @@ fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
     let writable = "workspaceWrite";
     assert_eq!(
         ask(TESTED_VERSION, AskFirst, "untrusted", writable, plain()),
-        Some(false)
+        within()
     );
 
     // Each of these differs from the known case in one way.
     assert_eq!(
         ask("0.180.0", AskFirst, "untrusted", writable, plain()),
-        None
+        Access::Unknown
     );
     assert_eq!(
         ask(
@@ -677,12 +685,12 @@ fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
             writable,
             plain()
         ),
-        None
+        Access::Unknown
     );
     let full = "dangerFullAccess";
     assert_eq!(
         ask(TESTED_VERSION, ProviderDefault, "untrusted", full, plain()),
-        None
+        Access::Unknown
     );
     for extra in [
         json!({"reason": "May I run this outside the sandbox?"}),
@@ -692,14 +700,14 @@ fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
         let label = extra.to_string();
         assert_eq!(
             ask(TESTED_VERSION, AskFirst, "untrusted", writable, extra),
-            None,
+            Access::Unknown,
             "{label}"
         );
     }
     let network = json!({"networkApprovalContext": {"host": "example.com"}});
     assert_eq!(
         ask(TESTED_VERSION, AskFirst, "untrusted", writable, network),
-        Some(true)
+        Access::Expands
     );
 }
 
@@ -710,7 +718,7 @@ fn a_sandbox_retry_without_its_marker_is_never_called_safe() {
     let mut connection = running(1, TESTED_VERSION);
     assert_eq!(
         access(&mut *connection, retry(json!("sandbox-retry:synthetic"))),
-        Some(true)
+        Access::Expands
     );
     // Codex renames the prefix, drops the ID, or drops the reason as well.
     for changed in [
@@ -721,7 +729,7 @@ fn a_sandbox_retry_without_its_marker_is_never_called_safe() {
         let label = changed.to_string();
         assert_eq!(
             access(&mut *running(1, TESTED_VERSION), changed),
-            None,
+            Access::Unknown,
             "{label}"
         );
     }
@@ -730,12 +738,12 @@ fn a_sandbox_retry_without_its_marker_is_never_called_safe() {
 #[test]
 fn a_file_change_outside_the_workspace_is_unknown() {
     for (path, expected) in [
-        ("/work/src/main.rs", Some(false)),
-        ("/elsewhere/main.rs", None),
-        ("/work/../elsewhere", None),
-        ("/workspace/main.rs", None),
-        ("/work/.git/config", None),
-        ("relative.rs", None),
+        ("/work/src/main.rs", within()),
+        ("/elsewhere/main.rs", Access::Unknown),
+        ("/work/../elsewhere", Access::Unknown),
+        ("/workspace/main.rs", Access::Unknown),
+        ("/work/.git/config", Access::Unknown),
+        ("relative.rs", Access::Unknown),
     ] {
         let mut connection = running(1, TESTED_VERSION);
         let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
@@ -748,7 +756,7 @@ fn a_file_change_outside_the_workspace_is_unknown() {
             panic!("{events:?}")
         };
         assert_eq!(
-            request.approval().expect("approval").expands_access,
+            request.approval().expect("approval").access,
             expected,
             "{path}"
         );
@@ -910,12 +918,9 @@ fn rig_auth_003_a_move_shows_and_checks_both_paths() {
     };
     let (b, c) = (ask("/work/b"), ask("/work/c"));
     assert_ne!(b.subject, c.subject);
-    assert_eq!(
-        (b.expands_access, c.expands_access),
-        (Some(false), Some(false))
-    );
-    assert_eq!(ask("/elsewhere/b").expands_access, None);
-    assert_eq!(ask("/work/.git/hooks/b").expands_access, None);
+    assert_eq!((b.access, c.access), (within(), within()));
+    assert_eq!(ask("/elsewhere/b").access, Access::Unknown);
+    assert_eq!(ask("/work/.git/hooks/b").access, Access::Unknown);
 }
 
 #[test]
@@ -1289,10 +1294,7 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
             let Some(Body::RequestOpened(request)) = events.last() else {
                 panic!("{events:?}")
             };
-            assert_eq!(
-                request.approval().expect("approval").expands_access,
-                Some(false)
-            );
+            assert_eq!(request.approval().expect("approval").access, within());
             // The same settings again change nothing.
             assert_eq!(receive(&updated("cwd", json!("/work"))), []);
 
@@ -1349,5 +1351,33 @@ fn rig_auth_003_a_session_where_codex_reviews_for_the_user_does_not_open() {
         open["result"]["approvalsReviewer"] = reviewer;
         let (events, _) = feed(&mut *connection, &[open]);
         assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+    }
+}
+
+#[test]
+fn the_user_is_named_as_approver_only_when_codex_says_so() {
+    for (version, reviewer, expected) in [
+        (TESTED_VERSION, json!("user"), Approver::User),
+        (TESTED_VERSION, json!("auto_review"), Approver::Provider),
+        (
+            TESTED_VERSION,
+            json!("guardian_subagent"),
+            Approver::Provider,
+        ),
+        (TESTED_VERSION, json!("someone"), Approver::Unknown),
+        (TESTED_VERSION, Value::Null, Approver::Unknown),
+        // Not probed.
+        ("0.180.0", json!("user"), Approver::Unknown),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+        let mut open = opened("on-request", "workspaceWrite");
+        open["result"]["approvalsReviewer"] = reviewer.clone();
+        let (events, _) = feed(&mut *connection, &[agent, open]);
+        let Some(Body::SessionReady { approver, .. }) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*approver, expected, "{version} {reviewer}");
     }
 }

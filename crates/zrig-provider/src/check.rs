@@ -1,4 +1,4 @@
-use crate::{Ask, Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, TurnId};
+use crate::{Access, Ask, Basis, Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, TurnId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -14,11 +14,16 @@ pub struct Checker {
     turns: BTreeMap<TurnId, bool>,
     items: BTreeMap<ItemId, bool>,
     requests: BTreeMap<RequestId, bool>,
+    approvals: BTreeSet<RequestId>,
     /// Every choice and field ID a request has used.
     answers: BTreeMap<RequestId, BTreeSet<String>>,
     /// The value says whether the operation is still unsettled.
     operations: BTreeMap<OpId, bool>,
+    /// Set once the session is ready.
     sandbox: Option<Sandbox>,
+    version: Option<String>,
+    /// Open approvals that were judged by limits that have changed.
+    stale: BTreeSet<RequestId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,8 +49,35 @@ impl Checker {
             return fail(format!("event from another run: {:?}", event.run));
         }
         match &event.body {
-            Body::SessionReady { sandbox, .. } => {
+            Body::RequestOpened(crate::Request { id, .. })
+            | Body::RequestClosed { request: id, .. }
+                if self.stale.remove(id) => {}
+            Body::RunEnded { .. } => {}
+            body if !self.stale.is_empty() => {
+                return fail(format!(
+                    "{:?} still open after the limits changed: {body:?}",
+                    self.stale
+                ));
+            }
+            _ => {}
+        }
+        match &event.body {
+            Body::SessionReady {
+                sandbox,
+                provider_version,
+                ..
+            } => {
                 self.sandbox = Some(*sandbox);
+                self.version.clone_from(provider_version);
+                Ok(())
+            }
+            Body::LimitsChanged { sandbox, .. } => {
+                if self.sandbox.replace(*sandbox).is_none() {
+                    return fail("limits changed before the session was ready".into());
+                }
+                let open = self.requests.iter().filter(|(_, open)| **open);
+                let approvals = open.filter(|(id, _)| self.approvals.contains(*id));
+                self.stale = approvals.map(|(id, _)| id.clone()).collect();
                 Ok(())
             }
             Body::Usage { turn, .. } if !self.turns.contains_key(turn) => {
@@ -64,16 +96,27 @@ impl Checker {
             }
             Body::ItemEnded { item, .. } => close(&mut self.items, item),
             Body::RequestOpened(request) => {
-                let access = request.approval().map(|approval| approval.expands_access);
-                match (access.flatten(), self.sandbox) {
-                    (Some(false), None | Some(Sandbox::Unknown))
-                    | (Some(true), Some(Sandbox::Inactive)) => {
+                if let Some(approval) = request.approval() {
+                    let probed_here = |version| self.version.as_ref() == Some(version);
+                    let fits = match (&approval.access, self.sandbox) {
+                        (Access::Unknown, _) => true,
+                        (Access::Expands, sandbox) => sandbox != Some(Sandbox::Inactive),
+                        (Access::Within(_), None) => false,
+                        (Access::Within(basis), Some(sandbox)) => match basis {
+                            Basis::NoSandbox => sandbox == Sandbox::Inactive,
+                            Basis::NoMarker => sandbox != Sandbox::Inactive,
+                            Basis::ProbedCase(probed) => {
+                                sandbox == Sandbox::Active && probed_here(&probed.provider_version)
+                            }
+                        },
+                    };
+                    if !fits {
                         return fail(format!(
-                            "access does not fit the sandbox: {} {:?}",
-                            request.id, self.sandbox
+                            "access does not fit the sandbox: {} {:?} {:?}",
+                            request.id, approval.access, self.sandbox
                         ));
                     }
-                    _ => {}
+                    self.approvals.insert(request.id.clone());
                 }
                 // Opening it again while it is open replaces it.
                 if self.requests.get(&request.id) != Some(&true) {
@@ -255,7 +298,7 @@ mod tests {
                         command: "make".into(),
                         cwd: None,
                     },
-                    expands_access: None,
+                    access: Access::Unknown,
                     choices: vec![crate::Choice {
                         id: choice.into(),
                         label: "Allow once".into(),
@@ -283,52 +326,110 @@ mod tests {
         }
     }
 
-    #[test]
-    fn access_must_fit_the_reported_sandbox() {
-        let events = |sandbox: Option<Sandbox>, expands_access| {
-            let ready = sandbox.map(|sandbox| Body::SessionReady {
-                session: None,
-                resumed: false,
-                provider_version: None,
-                sandbox,
-            });
-            let request = Body::RequestOpened(crate::Request {
-                id: "r".into(),
-                turn: None,
-                item: None,
-                reason: None,
-                ask: Ask::Approval(crate::Approval {
-                    subject: crate::Subject::Command {
-                        command: "make".into(),
-                        cwd: None,
-                    },
-                    expands_access,
-                    choices: Vec::new(),
-                }),
-            });
-            check(ready.into_iter().chain([request]).collect()).is_ok()
-        };
-        for (sandbox, no, yes) in [
-            (None, false, true),
-            (Some(Sandbox::Unknown), false, true),
-            (Some(Sandbox::Active), true, true),
-            (Some(Sandbox::Inactive), true, false),
-        ] {
-            assert_eq!(events(sandbox, Some(false)), no, "{sandbox:?}");
-            assert_eq!(events(sandbox, Some(true)), yes, "{sandbox:?}");
-            assert!(events(sandbox, None), "{sandbox:?}");
+    fn ready(sandbox: Sandbox) -> Body {
+        Body::SessionReady {
+            session: None,
+            resumed: false,
+            provider_version: Some("2".into()),
+            sandbox,
+            approver: crate::Approver::User,
         }
+    }
+
+    fn asking(access: Access) -> Body {
+        Body::RequestOpened(crate::Request {
+            id: "r".into(),
+            turn: None,
+            item: None,
+            reason: None,
+            ask: Ask::Approval(crate::Approval {
+                subject: crate::Subject::Command {
+                    command: "make".into(),
+                    cwd: None,
+                },
+                access,
+                choices: Vec::new(),
+            }),
+        })
+    }
+
+    #[test]
+    fn a_basis_must_fit_the_reported_sandbox() {
+        let probed = |version: &str| {
+            Access::Within(Basis::ProbedCase(crate::Probed {
+                provider_version: version.into(),
+                host: "h".into(),
+            }))
+        };
+        let (unknown, active, inactive) = (Sandbox::Unknown, Sandbox::Active, Sandbox::Inactive);
+        // Which of: not ready, unknown, active and inactive.
+        for (access, allowed) in [
+            (Access::Unknown, [true, true, true, true]),
+            (Access::Expands, [true, true, true, false]),
+            (
+                Access::Within(Basis::NoSandbox),
+                [false, false, false, true],
+            ),
+            (Access::Within(Basis::NoMarker), [false, true, true, false]),
+            (probed("2"), [false, false, true, false]),
+            // Probed on another version than the one that is running.
+            (probed("1"), [false, false, false, false]),
+        ] {
+            let states = [None, Some(unknown), Some(active), Some(inactive)];
+            for (sandbox, expected) in states.into_iter().zip(allowed) {
+                let events = sandbox
+                    .map(ready)
+                    .into_iter()
+                    .chain([asking(access.clone())]);
+                let fits = check(events.collect()).is_ok();
+                assert_eq!(fits, expected, "{access:?} {sandbox:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn open_approvals_are_replaced_or_closed_when_the_limits_change() {
+        let within = || asking(Access::Within(Basis::NoSandbox));
+        let changed = || Body::LimitsChanged {
+            sandbox: Sandbox::Unknown,
+            approver: crate::Approver::Unknown,
+        };
+        let close = || Body::RequestClosed {
+            request: "r".into(),
+            close: crate::RequestClose::WithoutAnswer,
+        };
+        let turn = || Body::TurnStarted { turn: "t".into() };
+        let start = || vec![ready(Sandbox::Inactive), within(), changed()];
+        let run = |more: Vec<Body>| check(start().into_iter().chain(more).collect());
+
+        assert!(run(vec![asking(Access::Unknown), turn()]).is_ok());
+        assert!(run(vec![close(), turn()]).is_ok());
+        for wrong in [
+            // Left open.
+            vec![turn()],
+            // Replaced on a basis that no longer holds.
+            vec![within()],
+        ] {
+            assert!(run(wrong.clone()).is_err(), "{wrong:?}");
+        }
+        assert!(
+            check(vec![changed()]).is_err(),
+            "before the session is ready"
+        );
+        // One that had closed before needs nothing.
+        let closed = vec![
+            ready(Sandbox::Inactive),
+            within(),
+            close(),
+            changed(),
+            turn(),
+        ];
+        assert!(check(closed).is_ok());
     }
 
     #[test]
     fn a_question_may_be_open_whatever_the_sandbox_state() {
         for sandbox in [Sandbox::Unknown, Sandbox::Active, Sandbox::Inactive] {
-            let ready = Body::SessionReady {
-                session: None,
-                resumed: false,
-                provider_version: None,
-                sandbox,
-            };
             let question = crate::Request {
                 id: "q".into(),
                 turn: None,
@@ -347,7 +448,7 @@ mod tests {
             };
             // There is no access to judge, so a host has no reason to refuse.
             assert_eq!(question.approval(), None);
-            let events = vec![ready, Body::RequestOpened(question)];
+            let events = vec![ready(sandbox), Body::RequestOpened(question)];
             assert!(check(events).is_ok(), "{sandbox:?}");
         }
     }
