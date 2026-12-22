@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use zrig_client::auth::{Bytes32, ClientAuth, CloseCode, Endpoint, FromHost, Key};
+use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
 use zrig_host::listen::{Local, Loopback};
 
@@ -47,19 +47,24 @@ async fn loopback_admits_only_a_device_that_holds_its_key() {
         let client = async {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             let at = Endpoint::Loopback(port);
-            let (auth, hello) = ClientAuth::hello(device.into(), client_key, NONCE, at);
-            stream.write_all(&frame(&hello)).await.unwrap();
+            let (auth, opening) = ClientAuth::open(device.into(), client_key, NONCE, at);
+            stream.write_all(&frame(&opening)).await.unwrap();
             let challenge = receive(&mut stream).await.unwrap();
             let answer = auth.answer(&challenge);
             assert_eq!(answer.is_ok(), admitted, "{device}");
             // A client that ignores the bad proof is still refused.
-            let proof = answer.unwrap_or(zrig_client::auth::FromClient::Proof(NONCE));
+            let proof = answer.unwrap_or(zrig_client::auth::FromClient::Proof { proof: NONCE });
             let mut last = frame(&proof);
             last.extend(encode(b"{\"early\":true}", 100).unwrap());
             stream.write_all(&last).await.unwrap();
             if !admitted {
                 let refusal = receive(&mut stream).await;
-                assert_eq!(refusal, Some(FromHost::Close(CloseCode::Unauthorized)));
+                assert_eq!(
+                    refusal,
+                    Some(FromHost::Closed {
+                        reason: "unauthorized".into()
+                    })
+                );
                 assert_eq!(receive(&mut stream).await, None);
             }
             stream
@@ -69,7 +74,7 @@ async fn loopback_admits_only_a_device_that_holds_its_key() {
         match host {
             Ok(mut peer) => {
                 assert!(admitted);
-                assert_eq!((&peer.device_id[..], peer.version), ("phone", 0));
+                assert_eq!(peer.device_id, "phone");
                 // What the client sent behind its proof is not lost.
                 while peer.decoder.next().unwrap().as_deref() != Some(b"{\"early\":true}") {
                     let mut buffer = [0; 64];
@@ -138,7 +143,7 @@ async fn a_silent_connection_is_dropped() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_local_client_is_admitted_by_its_user_and_not_by_its_claim() {
+async fn a_local_client_is_admitted_by_its_user() {
     let root = tempfile::tempdir().unwrap();
     // Left behind by a host that was killed.
     drop(std::os::unix::net::UnixListener::bind(root.path().join("sock")).unwrap());
@@ -146,9 +151,11 @@ async fn a_local_client_is_admitted_by_its_user_and_not_by_its_claim() {
     let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
         .await
         .unwrap();
-    let (_, hello) = ClientAuth::hello("phone".into(), KEY, NONCE, Endpoint::Loopback(0));
-    stream.write_all(&frame(&hello)).await.unwrap();
-    let peer = listener
+    stream
+        .write_all(&encode(b"{}", 100).unwrap())
+        .await
+        .unwrap();
+    let mut peer = listener
         .accept()
         .await
         .unwrap()
@@ -156,6 +163,11 @@ async fn a_local_client_is_admitted_by_its_user_and_not_by_its_claim() {
         .await
         .unwrap();
     assert_eq!(peer.device_id, "local");
+    // There is no exchange. What the client sends is the session protocol.
+    let mut buffer = [0; 64];
+    let read = peer.stream.read(&mut buffer).await.unwrap();
+    peer.decoder.push(&buffer[..read]);
+    assert_eq!(peer.decoder.next().unwrap().as_deref(), Some(&b"{}"[..]));
     drop(listener);
     assert!(!root.path().join("sock").exists());
 }
@@ -176,8 +188,8 @@ async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {
         let client = async {
             let mut stream = ClientOptions::new().open(&name).unwrap();
             let at = Endpoint::Pipe(name.clone());
-            let (auth, hello) = ClientAuth::hello("local".into(), key, NONCE, at);
-            stream.write_all(&frame(&hello)).await.unwrap();
+            let (auth, opening) = ClientAuth::open("local".into(), key, NONCE, at);
+            stream.write_all(&frame(&opening)).await.unwrap();
             let challenge = receive(&mut stream).await.unwrap();
             stream
                 .write_all(&frame(&auth.answer(&challenge).unwrap()))
