@@ -3,6 +3,8 @@
 // Each test binary uses a part of this.
 #![allow(dead_code)]
 
+pub mod running;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -120,7 +122,7 @@ impl StandIn {
         let checked = match &command.body {
             CommandBody::Submit(_) => check_submit(&self.state, &actor),
             CommandBody::Decide(d) => check_decide(&self.state, &actor, &d.request, d.revision),
-            CommandBody::Interrupt(_) => Err(Reason::Unsupported),
+            CommandBody::Interrupt(_) | CommandBody::Other(_) => Err(Reason::Unsupported),
         };
         let outcome = match checked {
             Err(reason) => Outcome::Rejected { reason },
@@ -153,7 +155,7 @@ impl StandIn {
                         decision.events.push(added.into());
                         Target::Item(item)
                     }
-                    CommandBody::Interrupt(_) => unreachable!(),
+                    CommandBody::Interrupt(_) | CommandBody::Other(_) => unreachable!(),
                 };
                 let dispatch = DispatchId::new(ids.text()).unwrap();
                 decision.effects.push(Task::Dispatch(dispatch.clone()));
@@ -412,7 +414,7 @@ pub fn approval() -> Vec<EventBody> {
             directory: None,
         },
         reason: None,
-        expands_access: None,
+        expands_access: Some(false),
         options: vec![
             option("yes", zrig_proto::Effect::Allow),
             option("no", zrig_proto::Effect::Deny),
