@@ -66,6 +66,35 @@ Bugs are planted in the stand-in host and the simulated client only, never in a 
 
 Each seed uses its own mix of faults. Faults stop before the end so that recovery can be judged. The fixed seeds must hit every fault in this table.
 
+## The fake behind the provider interface
+
+`zrig-provider-fake` holds two fakes. The session simulator still uses the first, which has its own small API. `process` and `adapter` put a second one behind the `zrig-provider` interface. The process has a clock and speaks JSON lines. The adapter has none and knows only the bytes it is given.
+
+`cargo test -p zrig-sim --test provider` plays 3,000 random runs with random operations, stream boundaries and kills. It checks that:
+
+- the events follow the rules of `zrig_provider::Checker`, and every operation settles
+- a command that was asked about runs only if that exact command was allowed
+- the process gets each operation at most once, and never one that was rejected
+- the process gets no answer to a request once the adapter has reported the end of its turn or item
+- every receipt for an answer or an interrupt names the turn it was sent for
+- a turn goes on once the process was told how its request ends
+- the adapter writes nothing after it closes the input
+
+These faults can be scripted, and each has its own test:
+
+- **Requests:** one replaced while it is open, one asked again in other words after a refusal, one that stays open after its turn or item has ended, one for an item that had already ended, and an operation altered after it was shown.
+- **Settings** that change while a request is open, to a given sandbox state and approver. This adapter then closes an approval at once and keeps a question. Later requests are judged by the new state. An adapter may also end the run, which is not covered.
+- **Receipts:** none at all, or one with nothing but the ID.
+- **Sessions:** no ID, a resume that is refused, one that returns another session, and a shutdown before the session is ready.
+- **Output:** commands that finish after an interrupt, repeated lines and token totals, malformed lines, and request numbers that start at 0 again in the next run.
+- **A capability** lost during the run, also while a request that needs it is open. The adapter then withdraws the request, and shows no more of that kind.
+
+An answer can cross the end of its turn or item on the way. The adapter then sends it, because it has not read of the end yet, and this process still acts on it. A test shows this for both. Only the provider itself can prevent it.
+
+Not covered: callbacks, secret fields, and questions with several fields or options.
+
+This is evidence for the fake and its adapter only. No host drives it yet, and it says nothing about a real provider.
+
 ## Storage assumptions
 
 - **A record that can be read is not necessarily durable.** After a process kill the last records may exist only in the page cache.
