@@ -18,7 +18,7 @@
 {"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
 {"run":1,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
-{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","reason":null,"ask":{"approval":{"subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"access":{"within":{"probed_case":{"provider_version":"0.179.0","host":"linux-aarch64"}}},"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","reason":null,"ask":{"approval":{"subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"access":"unknown","choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
 {"run":1,"type":"item_ended","item":"item-3","end":"declined","exit_code":null,"text":null}

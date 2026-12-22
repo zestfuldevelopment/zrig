@@ -146,8 +146,9 @@ fn traces() -> Vec<(String, String)> {
         })
         .collect();
     traces.sort();
-    // One for each recorded probe, and an older one with a marked retry.
-    assert_eq!(traces.len(), 19);
+    // One for each recorded probe, an older one with a marked retry, and two with
+    // a stand-in for the model.
+    assert_eq!(traces.len(), 21);
     // Codex asks for this in some runs only, so a new recording can lose it.
     let marked = |(_, trace): &(String, String)| trace.contains("sandbox-retry:");
     assert!(traces.iter().any(marked), "no trace has a marked retry");
@@ -188,6 +189,7 @@ fn check_text(trace: &str, key: &str, value: &Value) {
         "touch made.txt",
         "sleep 5",
         "sleep 8; touch late.txt; echo finished",
+        "touch ~/zrig-probe.txt 2>/dev/null",
     ];
     match value {
         Value::Object(fields) => {
@@ -657,58 +659,123 @@ fn a_choice_with_an_unknown_meaning_is_not_offered() {
 }
 
 #[test]
-fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
-    use ApprovalPosture::{AskFirst, ProviderDefault};
-    let plain = || json!({"kind": "command", "commandActions": [], "startedAtMs": 1});
-    let ask = |version, posture, policy, sandbox, extra| {
-        access(
-            &mut *running_as(1, version, posture, policy, sandbox),
-            extra,
-        )
+fn rig_auth_003_a_command_is_never_known_to_stay_in_the_sandbox() {
+    // Codex sent exactly this for a command in the sandbox, and for one that then
+    // wrote outside it.
+    let same = json!({"kind": "command", "environmentId": "local", "startedAtMs": 1,
+        "commandActions": [{"type": "unknown", "command": "echo hi > /outside"}],
+        "proposedExecpolicyAmendment": ["/bin/sh", "-lc", "echo hi > /outside"]});
+    for extra in [same, json!({}), json!({"kind": "humanCommand"})] {
+        let label = extra.to_string();
+        let found = access(&mut *running(1, TESTED_VERSION), extra);
+        assert_eq!(found, Access::Unknown, "{label}");
+    }
+    let network = json!({"networkApprovalContext": {"host": "example.com"}});
+    let found = access(&mut *running(1, TESTED_VERSION), network);
+    assert_eq!(found, Access::Expands);
+}
+
+/// Recorded with a stand-in for the model, which asked to leave the sandbox in
+/// one of the two and gave no reason.
+#[test]
+fn rig_auth_003_two_requests_that_look_the_same_are_both_unknown() {
+    let recorded = |name: &str| -> Vec<Value> {
+        let trace = fs::read_to_string(fixtures().join(name)).expect("a trace");
+        let lines = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON"));
+        lines.collect()
     };
-    let writable = "workspaceWrite";
-    assert_eq!(
-        ask(TESTED_VERSION, AskFirst, "untrusted", writable, plain()),
-        within()
-    );
+    let plain = recorded("stand-in-plain.jsonl");
+    let escalated = recorded("stand-in-escalated.jsonl");
+    let method = |line: &Value| line["provider"]["method"].clone();
+    let exit = |line: &Value| line["provider"]["params"]["item"]["exitCode"].clone();
+    let asked = |line: &Value| method(line) == "item/commandExecution/requestApproval";
+    assert!(plain.iter().any(asked));
+
+    // Only the result differs, once the command has run.
+    assert_eq!(plain.len(), escalated.len());
+    let differs = |(a, b): &(&Value, &Value)| a != b;
+    let different: Vec<_> = plain.iter().zip(&escalated).filter(differs).collect();
+    let [(inside, outside)] = different[..] else {
+        panic!("{different:?}")
+    };
+    assert_eq!(method(inside), "item/completed");
+    assert_eq!((exit(inside), exit(outside)), (json!(1), json!(0)));
+
+    for name in ["stand-in-plain", "stand-in-escalated"] {
+        let opened: Vec<_> = recorded(&format!("{name}.events.jsonl"))
+            .into_iter()
+            .filter(|event| event["type"] == "request_opened")
+            .collect();
+        assert_eq!(opened.len(), 1, "{name}");
+        assert_eq!(opened[0]["ask"]["approval"]["access"], "unknown", "{name}");
+    }
+}
+
+#[test]
+fn only_a_plain_file_change_in_a_probed_setup_stays_in_the_sandbox() {
+    use ApprovalPosture::{AskFirst, ProviderDefault};
+    let ask = |version, posture, policy, sandbox, extra: Value| {
+        let mut request = file_request();
+        for (key, value) in extra.as_object().expect("an object") {
+            request["params"][key] = value.clone();
+        }
+        let change = json!([{"path": "/work/a", "kind": {"type": "add"}, "diff": "x"}]);
+        let mut connection = running_as(1, version, posture, policy, sandbox);
+        let (events, _) = feed(&mut *connection, &[file_item(change), request]);
+        match events.last() {
+            Some(Body::RequestOpened(request)) => {
+                request.approval().expect("approval").access.clone()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let (writable, none) = ("workspaceWrite", || json!({}));
+    let known = ask(TESTED_VERSION, AskFirst, "untrusted", writable, none());
+    assert_eq!(known, within());
 
     // Each of these differs from the known case in one way.
-    assert_eq!(
-        ask("0.180.0", AskFirst, "untrusted", writable, plain()),
-        Access::Unknown
-    );
-    assert_eq!(
-        ask(
+    let full = "dangerFullAccess";
+    for (version, posture, policy, sandbox, extra) in [
+        ("0.180.0", AskFirst, "untrusted", writable, none()),
+        (
             TESTED_VERSION,
             ProviderDefault,
             "on-request",
             writable,
-            plain()
+            none(),
         ),
-        Access::Unknown
-    );
-    let full = "dangerFullAccess";
-    assert_eq!(
-        ask(TESTED_VERSION, ProviderDefault, "untrusted", full, plain()),
-        Access::Unknown
-    );
-    for extra in [
-        json!({"reason": "May I run this outside the sandbox?"}),
-        json!({"kind": "humanCommand"}),
-        json!({"newField": true}),
+        (TESTED_VERSION, ProviderDefault, "untrusted", full, none()),
+        (
+            TESTED_VERSION,
+            ProviderDefault,
+            "untrusted",
+            "readOnly",
+            none(),
+        ),
+        (
+            TESTED_VERSION,
+            AskFirst,
+            "untrusted",
+            writable,
+            json!({"reason": "Why not?"}),
+        ),
+        (
+            TESTED_VERSION,
+            AskFirst,
+            "untrusted",
+            writable,
+            json!({"newField": true}),
+        ),
     ] {
-        let label = extra.to_string();
-        assert_eq!(
-            ask(TESTED_VERSION, AskFirst, "untrusted", writable, extra),
-            Access::Unknown,
-            "{label}"
-        );
+        let label = format!("{version} {policy} {sandbox} {extra}");
+        let found = ask(version, posture, policy, sandbox, extra);
+        assert_eq!(found, Access::Unknown, "{label}");
     }
-    let network = json!({"networkApprovalContext": {"host": "example.com"}});
-    assert_eq!(
-        ask(TESTED_VERSION, AskFirst, "untrusted", writable, network),
-        Access::Expands
-    );
+    let grant = json!({"grantRoot": "/elsewhere"});
+    let found = ask(TESTED_VERSION, AskFirst, "untrusted", writable, grant);
+    assert_eq!(found, Access::Expands);
 }
 
 #[test]
@@ -1294,7 +1361,7 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
             let Some(Body::RequestOpened(request)) = events.last() else {
                 panic!("{events:?}")
             };
-            assert_eq!(request.approval().expect("approval").access, within());
+            assert!(request.approval().is_some());
             // The same settings again change nothing.
             assert_eq!(receive(&updated("cwd", json!("/work"))), []);
 
