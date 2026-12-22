@@ -14,6 +14,7 @@ pub struct Checker {
     turns: BTreeMap<TurnId, bool>,
     items: BTreeMap<ItemId, bool>,
     requests: BTreeMap<RequestId, bool>,
+    /// The requests that are approvals as last opened.
     approvals: BTreeSet<RequestId>,
     /// Every choice and field ID a request has used.
     answers: BTreeMap<RequestId, BTreeSet<String>>,
@@ -67,7 +68,9 @@ impl Checker {
                 provider_version,
                 ..
             } => {
-                self.sandbox = Some(*sandbox);
+                if self.sandbox.replace(*sandbox).is_some() {
+                    return fail("the session was ready twice".into());
+                }
                 self.version.clone_from(provider_version);
                 Ok(())
             }
@@ -121,6 +124,9 @@ impl Checker {
                         ));
                     }
                     self.approvals.insert(request.id.clone());
+                } else {
+                    // It may have replaced an approval.
+                    self.approvals.remove(&request.id);
                 }
                 // Opening it again while it is open replaces it.
                 if self.requests.get(&request.id) != Some(&true) {
@@ -439,6 +445,60 @@ mod tests {
             turn(),
         ];
         assert!(check(closed).is_ok());
+    }
+
+    #[test]
+    fn a_session_is_ready_only_once_in_a_run() {
+        let within = asking(Access::Within(Basis::NoSandbox));
+        let again = vec![ready(Sandbox::Inactive), within, ready(Sandbox::Active)];
+        assert!(check(again).is_err());
+        let same = vec![ready(Sandbox::Inactive), ready(Sandbox::Inactive)];
+        assert!(check(same).is_err());
+    }
+
+    #[test]
+    fn a_replaced_request_counts_as_what_it_is_now() {
+        let approval = || asking(Access::Unknown);
+        let question = |field: &str| {
+            Body::RequestOpened(crate::Request {
+                id: "r".into(),
+                turn: None,
+                item: None,
+                reason: None,
+                ask: Ask::Question {
+                    fields: vec![crate::Field {
+                        id: field.into(),
+                        prompt: "Which colour?".into(),
+                        options: Vec::new(),
+                        allows_other: true,
+                        multiple: false,
+                        secret: false,
+                    }],
+                },
+            })
+        };
+        let changed = || Body::LimitsChanged {
+            sandbox: Sandbox::Active,
+            approver: crate::Approver::User,
+        };
+        let turn = || Body::TurnStarted { turn: "t".into() };
+        let run = |requests: Vec<Body>| {
+            let events = std::iter::once(ready(Sandbox::Inactive)).chain(requests);
+            check(events.chain([changed(), turn()]).collect()).is_ok()
+        };
+        assert!(run(vec![approval(), question("f")]));
+        assert!(!run(vec![question("f"), approval()]));
+        assert!(!run(vec![approval(), question("f"), approval()]));
+
+        // The question that takes an approval's place may also come afterwards.
+        let after = vec![
+            ready(Sandbox::Inactive),
+            approval(),
+            changed(),
+            question("f"),
+            turn(),
+        ];
+        assert!(check(after).is_ok());
     }
 
     #[test]

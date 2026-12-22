@@ -90,6 +90,8 @@ pub struct Event {
 pub enum Body {
     /// The provider takes input. The host has its own session ID and records
     /// this one for the run. `session` is absent when the provider has none.
+    /// Sent at most once in a run. [`Body::LimitsChanged`] and
+    /// [`Body::CapabilitiesChanged`] report later changes.
     SessionReady {
         session: Option<ProviderSessionId>,
         resumed: bool,
