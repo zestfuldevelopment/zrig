@@ -13,6 +13,9 @@ use zrig_provider::{
 /// Bounds one message. A tool result can hold a whole file.
 const LINE_LIMIT: usize = 32 * 1024 * 1024;
 
+/// How much of a command or path a notice quotes.
+const SHOWN_IN_A_NOTICE: usize = 200;
+
 const ALLOW: &str = "allow";
 const DENY: &str = "deny";
 
@@ -538,6 +541,37 @@ impl ClaudeConnection {
         }
     }
 
+    /// The user's own rules and hooks can let a call through that expands
+    /// what the session may do. Nobody is asked, so the user is told.
+    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId) {
+        if self.asked.contains(&item.0) {
+            return;
+        }
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        let Some((tool, input)) = call else {
+            return;
+        };
+        if !matches!(self.judge.reach(tool, input), Reach::More) {
+            return;
+        }
+        let (what, which) = match self.judge.path(tool, input) {
+            Some(path) => ("a change to its own configuration", path),
+            None => (
+                "a command that asked to leave the sandbox",
+                input["command"].as_str().unwrap_or_default(),
+            ),
+        };
+        // The model writes it, so it is kept short and to one line.
+        let which: String = one_line(which).chars().take(SHOWN_IN_A_NOTICE).collect();
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: format!(
+                "Claude Code did not ask you about {what}. If it ran, your own rules or \
+                 hooks allowed it: {which}"
+            ),
+        });
+    }
+
     /// Whether a call that is running or has run could have changed the policy.
     fn could_have_widened(&self, item: &ItemId) -> bool {
         let call = self.items.get(item).and_then(|item| item.call.as_ref());
@@ -768,6 +802,7 @@ impl ClaudeConnection {
             return sink.malformed("tool result for no open call");
         }
         let failed = block["is_error"] == json!(true);
+        self.say_if_unasked(sink, &item);
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
         let declined = self.denied.remove(tool_use) && failed;
@@ -967,6 +1002,8 @@ impl ClaudeConnection {
     }
 
     fn permission_call(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
+        // Noted even when refused here, as Claude Code did ask.
+        let first = self.asked.insert(ask.tool_use_id.clone());
         if self.closing {
             return sink.reply(
                 callback,
@@ -990,7 +1027,7 @@ impl ClaudeConnection {
             return sink.unrecognized("permission request before the session began");
         }
         // One call is asked about once. A second may be forged.
-        if !self.asked.insert(ask.tool_use_id.clone()) {
+        if !first {
             sink.reply(
                 callback,
                 mcp::deny(&rpc_id, "This call was already asked about."),
@@ -1021,15 +1058,40 @@ impl ClaudeConnection {
                 }
                 Some(false) => {
                     let waiting = self.waiting.remove(at);
-                    sink.reply(
-                        waiting.callback,
-                        mcp::deny(&waiting.rpc_id, "The request does not match the call."),
-                    );
-                    sink.unrecognized("permission request that differs from its call");
+                    self.refuse_mismatch(sink, waiting);
                 }
                 None => at += 1,
             }
         }
+    }
+
+    /// Refuses a request that is not for the call as the stream has it, and
+    /// says so, since nobody is shown it.
+    fn refuse_mismatch(&mut self, sink: &mut Sink, waiting: Waiting) {
+        let item = ItemId(waiting.ask.tool_use_id.clone());
+        let sent = self.items.get(&item).and_then(|item| item.call.as_ref());
+        let paths = sent.and_then(|(tool, input)| {
+            let sent = self.judge.path(tool, input)?;
+            let asked = self.judge.path(&waiting.ask.tool, &waiting.ask.input)?;
+            (sent != asked).then(|| (one_line(sent), one_line(asked)))
+        });
+        let why = match paths {
+            Some((sent, asked)) => format!(
+                "zrig refused this edit without showing it: Claude Code asked about \
+                 `{asked}`, but the call says `{sent}`. Give the full path, with no `~`, \
+                 `.`, `..` or surrounding space."
+            ),
+            None => "zrig refused this without showing it: what Claude Code asked about \
+                     differs from the call."
+                .to_owned(),
+        };
+        self.denied.insert(waiting.ask.tool_use_id);
+        sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, &why));
+        sink.unrecognized("permission request that differs from its call");
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: why,
+        });
     }
 
     fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {

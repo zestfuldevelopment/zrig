@@ -67,6 +67,12 @@ impl Judge {
         EDITS.iter().any(|(name, _)| *name == tool)
     }
 
+    /// The path a file tool was given.
+    pub(crate) fn path<'a>(&self, tool: &str, input: &'a Value) -> Option<&'a str> {
+        let (_, field) = EDITS.iter().find(|(name, _)| *name == tool)?;
+        input[*field].as_str()
+    }
+
     /// What to tell the user about where a file tool writes, when that is not
     /// plainly the path it was given. `None` for any other tool.
     pub(crate) fn destination(&self, tool: &str, input: &Value) -> Option<String> {

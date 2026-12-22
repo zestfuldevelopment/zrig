@@ -692,6 +692,62 @@ fn rig_prv_003_the_description_cannot_pass_for_the_adapters_words() {
     );
 }
 
+fn notices(run: &Run) -> Vec<&str> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Notice { message, .. } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rig_prv_003_the_user_is_told_of_an_expansion_nobody_asked_about() {
+    let marked = json!({"command": "touch x", "dangerouslyDisableSandbox": true});
+    let edit = write_to(&absolute("p/.claude/settings.json"));
+    for (tool, input, said) in [
+        ("Bash", &marked, "leave the sandbox"),
+        ("Write", &edit, "its own configuration"),
+    ] {
+        // Succeeded or not: a command that ran can fail.
+        for failed in [false, true] {
+            let mut run = Run::start(TESTED_VERSION);
+            run.calls_tool("t", tool, input);
+            run.says(&result_of("t", failed));
+            let quoted = input["command"].as_str().or(input["file_path"].as_str());
+            let quoted = quoted.expect("a command or a path");
+            assert!(matches!(notices(&run)[..],
+                [one] if one.contains(said) && one.ends_with(quoted)));
+        }
+    }
+
+    // Nothing to say about one that was put to the user, or that expands nothing.
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t", &marked);
+    run.answer(&request.id, "deny");
+    run.says(&result_of("t", true));
+    run.calls("u", &touch());
+    run.says(&result_of("u", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+#[test]
+fn rig_prv_003_a_refused_rewritten_path_is_explained() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("t", "Write", &write_to("~/a.txt"));
+    let callback = run.asks_tool("t", "Write", &write_to(&absolute("home/a.txt")));
+    assert!(run.denied(callback));
+    assert_eq!(run.requests(), []);
+    let said = notices(&run);
+    assert!(
+        matches!(said[..], [one] if one.contains("`~/a.txt`") && one.contains("a.txt`, but")),
+        "{said:?}"
+    );
+    run.says(&result_of("t", true));
+    assert_eq!(ended(&run), [ItemEnd::Declined]);
+}
+
 #[test]
 fn rig_prv_003_nothing_being_approved_is_left_out() {
     let mut run = Run::start(TESTED_VERSION);
