@@ -24,11 +24,11 @@ Every header and record carries a CRC-32 and the log's incarnation. A record als
 2. Any storage error poisons the store. Nothing is retried, because after a failed sync a second one can succeed without writing the data.
 3. Everything `open` returns is durable. Records not known to be synced are written to a new file first, because syncing the old file again may not write them.
 4. A tail that was never synced is dropped and the incarnation is kept.
-5. If synced data is missing or damaged, the incarnation changes and the loss is reported on every open until the host appends a record. That record must fence old commands and grants.
+5. If synced data is missing or damaged, the incarnation changes and the loss is reported on every open until the host appends a record. That record must fence old commands and grants. Until then `snapshot` fails, because a snapshot would stand in for the segment that carries the loss.
 6. If nothing committed is readable, `open` refuses. It never starts over silently.
-7. A storage format from a newer version is refused and left unchanged. If the checksum shows that only the version byte is damaged, the file is read as usual. A later format must keep the version under its checksum.
+7. A storage format from a newer version is refused and left unchanged. If the checksum shows that only the version byte is damaged, the file is read as usual. A later format must keep the version under its checksum. `mark` is overwritten in place and can be torn anywhere, so only a slot with a valid checksum counts as newer. A later format that changes the layout of `mark` must therefore also change the version of the log.
 
-**Telling a torn tail from a loss.** After each sync, and before anything is published, the store notes the synced index in `mark`. That note is not synced itself. Damage at or below it is a loss. An intact batch after the damage also proves a loss, because a batch is written only after the one before it was synced.
+**Telling a torn tail from a loss.** After each sync, the store notes the synced index in `mark` and syncs that too, before `append` returns. Damage at or below it is a loss, also after a power cut. The first open makes `mark` durable before anything can be appended, so a damaged tail without a readable `mark` is a loss as well. An intact batch after the damage also proves a loss, because a batch is written only after the one before it was synced.
 
 ## Crash table
 
@@ -44,7 +44,7 @@ The last two rows state what the store guarantees. How the session reports them 
 
 ## Not covered
 
-- Two faults together: power loss that drops `mark`, and corruption of a last batch that had been synced. This looks like a torn tail, so nothing is fenced, even if that batch held a revocation. Closing it would cost a second sync per commit.
+- Damage to both files at once: the newest slot of `mark` is damaged or `mark` is gone, and the end of the log is missing or damaged too. If the older slot is intact, a damaged last batch looks like a torn tail. If `mark` is gone, a log that ends exactly after a batch looks complete. Then nothing is fenced.
 - A whole directory restored from an older copy. Nothing inside it shows this, so access that was revoked after the copy was made comes back. The host has to notice it from a client that names an event this log does not have.
 - Network file systems, which may not honour the lock.
 - Windows has no directory sync, so the time at which a rename becomes durable is not known there.

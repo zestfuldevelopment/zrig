@@ -19,6 +19,9 @@ pub enum StoreError {
     Unrecoverable(String),
     /// A record is larger than [`MAX_RECORD`].
     TooLarge(usize),
+    /// A snapshot was asked for after a loss and before the first append. The
+    /// store is still usable.
+    LossPending,
     /// The storage failed. The process must stop using this session.
     Io {
         op: &'static str,
@@ -45,6 +48,9 @@ impl fmt::Display for StoreError {
                 f,
                 "record of {len} bytes exceeds the {MAX_RECORD} byte limit"
             ),
+            Self::LossPending => {
+                f.write_str("a loss has to be recorded before a snapshot can be stored")
+            }
             Self::Io { op, file, source } => write!(f, "cannot {op} {file}: {source}"),
             Self::Poisoned => f.write_str("the store failed earlier and must be reopened"),
         }
@@ -181,7 +187,16 @@ impl Found {
     fn read<D: Disk>(disk: &mut D) -> Result<Self, StoreError> {
         let names = disk.list().map_err(io("list", "session"))?;
         let mark = if names.iter().any(|name| name == MARK) {
-            Mark::decode(&disk.read(MARK).map_err(io("read", MARK))?)
+            match Mark::decode(&disk.read(MARK).map_err(io("read", MARK))?) {
+                Ok(mark) => Some(mark),
+                Err(Bad::Damaged) => None,
+                Err(Bad::Version(version)) => {
+                    return Err(StoreError::UnsupportedVersion {
+                        file: MARK.into(),
+                        version,
+                    });
+                }
+            }
         } else {
             None
         };
@@ -259,6 +274,10 @@ impl Found {
         if let Some(mark) = mark {
             found.lost |= mark.synced >= found.next;
             found.proven_synced = mark.synced + 1 >= found.next;
+        } else {
+            // The first open makes the mark durable before anything can be
+            // appended. Without it nothing shows that this tail was never synced.
+            found.lost |= found.torn.is_some();
         }
         if found.lost && found.snapshot.is_none() && found.records.is_empty() {
             return Err(StoreError::Unrecoverable(
@@ -399,6 +418,7 @@ impl<D: Disk> Store<D> {
         }
         store.sync(&name)?;
         store.sync_dir()?;
+        store.write_mark()?;
         // Only now that the new segment is durable. Until then these files are
         // the evidence of the loss.
         for name in found.stale {
@@ -410,8 +430,6 @@ impl<D: Disk> Store<D> {
             set_aside.push(kept);
         }
         store.sync_dir()?;
-        store.write_mark()?;
-        store.sync(MARK)?;
 
         let Found {
             snapshot, records, ..
@@ -436,7 +454,7 @@ impl<D: Disk> Store<D> {
         self.last
     }
 
-    /// Appends a batch and syncs it once. Returns the index of the last record.
+    /// Appends a batch, syncs it and then syncs the mark that says so. Returns the index of the last record.
     ///
     /// After an error, nothing in the batch may be published or acted on, and
     /// every later call fails. Reopening decides whether the batch survived.
@@ -473,11 +491,17 @@ impl<D: Disk> Store<D> {
     /// Stores a state that covers every record appended so far and starts a new
     /// segment. The previous snapshot and the segment after it are kept, so one
     /// unreadable snapshot loses nothing.
+    ///
+    /// Fails after a loss until something was appended. The snapshot would stand
+    /// in for the segment that says that the loss has not been recorded yet.
     pub fn snapshot(&mut self, payload: &[u8]) -> Result<(), StoreError> {
         self.guard()?;
         let index = self.last;
         if self.snapshot == Some(index) || index == 0 {
             return Ok(());
+        }
+        if self.loss_pending() {
+            return Err(StoreError::LossPending);
         }
         self.poisoned = true;
         self.replace(
@@ -487,11 +511,15 @@ impl<D: Disk> Store<D> {
         self.segment = index + 1;
         self.create_segment()?;
         self.sync_dir()?;
-        self.sync(MARK)?;
         self.snapshot = Some(index);
         self.prune()?;
         self.poisoned = false;
         Ok(())
+    }
+
+    /// Whether nothing was appended since the loss that `lost_at` names.
+    fn loss_pending(&self) -> bool {
+        self.lost_at > self.last
     }
 
     fn guard(&self) -> Result<(), StoreError> {
@@ -522,11 +550,7 @@ impl<D: Disk> Store<D> {
         LogHeader {
             incarnation: self.incarnation,
             first: self.segment,
-            lost_at: if self.lost_at > self.last {
-                self.lost_at
-            } else {
-                0
-            },
+            lost_at: if self.loss_pending() { self.lost_at } else { 0 },
         }
     }
 
@@ -537,9 +561,9 @@ impl<D: Disk> Store<D> {
         Ok(())
     }
 
-    /// Records that everything up to `last` was synced. Not synced itself: a
-    /// process kill keeps it, and losing it to a power loss only weakens the
-    /// detection of a second fault.
+    /// Records that everything up to `last` was synced. It is synced too, before
+    /// anyone hears of the batch. So if the batch is damaged later, that is known
+    /// to be a loss, also after a power cut.
     fn write_mark(&mut self) -> Result<(), StoreError> {
         self.marks += 1;
         let mark = Mark {
@@ -550,7 +574,8 @@ impl<D: Disk> Store<D> {
         let slot = (self.marks % 2) * MARK_SLOT as u64;
         self.disk
             .write(MARK, slot, &mark.encode())
-            .map_err(io("write", MARK))
+            .map_err(io("write", MARK))?;
+        self.sync(MARK)
     }
 
     fn prune(&mut self) -> Result<(), StoreError> {

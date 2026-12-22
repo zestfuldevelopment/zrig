@@ -376,7 +376,7 @@ fn damage_before_the_last_batch_is_reported_without_the_mark() {
     }
     let log = "log-00000000000000000001";
     disk.delete("mark");
-    for at in 44..ends[3] {
+    for at in 44..ends[4] {
         let bad = disk.fork();
         bad.corrupt(log, |content| content[at] ^= 1);
         match Store::open(bad, inc(2)) {
@@ -388,11 +388,50 @@ fn damage_before_the_last_batch_is_reported_without_the_mark() {
             other => panic!("byte {at}: {other:?}"),
         }
     }
-    // The documented hole: two faults, no mark and damage in the last batch.
+    // The documented hole: no mark, and a log that ends exactly after a batch.
     let bad = disk.fork();
-    bad.corrupt(log, |content| content[ends[3] + 3] ^= 1);
+    bad.corrupt(log, |content| content.truncate(ends[3]));
     let (_, recovery) = Store::open(bad, inc(2)).unwrap();
-    assert!(matches!(recovery.status, Status::Torn { .. }));
+    assert_eq!(recovery.status, Status::Clean);
+}
+
+/// An older mark says too little. A later batch or segment still proves that the
+/// damaged one was synced.
+/// RIG-EVT-005.
+#[test]
+fn an_older_mark_does_not_hide_a_loss() {
+    let disk = MemDisk::default();
+    let (mut store, _) = Store::open(disk.clone(), inc(1)).unwrap();
+    store.append(&["one"]).unwrap();
+    store.snapshot(b"one").unwrap();
+    let mark = disk.content("mark");
+    store.append(&["two"]).unwrap();
+    store.append(&["three"]).unwrap();
+    let second = "log-00000000000000000002";
+    let (_, len) = disk
+        .files()
+        .into_iter()
+        .find(|(name, _)| name == second)
+        .unwrap();
+    store.append(&["four"]).unwrap();
+    let restore = |disk: &MemDisk| disk.corrupt("mark", |content| content.clone_from(&mark));
+
+    let batch = disk.fork();
+    restore(&batch);
+    batch.corrupt(second, |content| content[len - 1] ^= 1);
+    let (_, recovery) = Store::open(batch, inc(2)).unwrap();
+    assert_eq!(recovery.status, Status::Lost { first_lost: 3 });
+
+    // Now the damage is at the end of a segment that has a successor.
+    store.snapshot(b"four").unwrap();
+    store.append(&["five"]).unwrap();
+    restore(&disk);
+    disk.delete("snap-00000000000000000004");
+    disk.corrupt(second, |content| {
+        content.pop();
+    });
+    let (_, recovery) = Store::open(disk, inc(2)).unwrap();
+    assert_eq!(recovery.status, Status::Lost { first_lost: 4 });
 }
 
 /// RIG-EVT-005.
@@ -522,12 +561,105 @@ fn any_storage_error_poisons_the_store() {
     assert_eq!(disk.ops(), before + 2);
 }
 
+type Change = dyn Fn(&mut Vec<u8>);
+
+fn contents(disk: &MemDisk) -> Vec<(String, Vec<u8>)> {
+    let names = disk.files().into_iter().map(|(name, _)| name);
+    names
+        .map(|name| (name.clone(), disk.content(&name)))
+        .collect()
+}
+
+/// A power cut may keep any part of what was not synced. Whatever it keeps, damage
+/// to a batch that was acknowledged is never taken for a torn write.
+/// Found in review. RIG-EVT-005.
+#[test]
+fn damage_to_the_last_batch_is_a_loss_even_after_a_power_cut() {
+    for seed in 0..200 {
+        let disk = MemDisk::default();
+        let (mut store, _) = Store::open(disk.clone(), inc(1)).unwrap();
+        for batch in 1..=2 + seed % 4 {
+            store.append(&[format!("batch {batch}")]).unwrap();
+        }
+        let last = store.last_index();
+        drop(store);
+        let disk = disk.after_power_loss(&mut Rng(seed));
+        let intact = Store::open(disk.fork(), inc(2)).unwrap().1;
+        assert_eq!(intact.status, Status::Clean, "seed {seed}");
+        disk.corrupt("log-00000000000000000001", |content| {
+            content.pop();
+        });
+        // The mark itself may be gone as well.
+        let unmarked = disk.fork();
+        unmarked.delete("mark");
+        for damaged in [disk, unmarked] {
+            let (_, recovery) = Store::open(damaged, inc(2)).unwrap();
+            let lost = Status::Lost { first_lost: last };
+            assert_eq!(recovery.status, lost, "seed {seed}");
+        }
+    }
+}
+
+/// A snapshot stands in for the segment that says a loss is not recorded yet.
+/// Found in review. RIG-EVT-005.
+#[test]
+fn a_snapshot_cannot_hide_a_loss_that_is_not_recorded_yet() {
+    let disk = MemDisk::default();
+    let (mut store, _) = Store::open(disk.clone(), inc(1)).unwrap();
+    store.append(&["one"]).unwrap();
+    store.append(&["two"]).unwrap();
+    drop(store);
+    disk.corrupt("log-00000000000000000001", |content| {
+        content.pop();
+    });
+    let lost = Status::Lost { first_lost: 2 };
+    let (mut store, recovery) = Store::open(disk.clone(), inc(2)).unwrap();
+    assert_eq!(recovery.status, lost);
+    let before = contents(&disk);
+    let early = store.snapshot(b"one");
+    assert!(matches!(early, Err(StoreError::LossPending)));
+    assert_eq!(contents(&disk), before);
+    let again = Store::open(disk.after_kill(), inc(3)).unwrap().1;
+    assert_eq!(again.status, lost);
+
+    // The store is still usable, and a snapshot is fine after the fence.
+    store.append(&["fence"]).unwrap();
+    let begin = disk.ops();
+    let probe = disk.fork();
+    store.snapshot(b"one, fence").unwrap();
+    let end = disk.ops();
+    drop(store);
+    let (_, recovery) = Store::open(disk, inc(3)).unwrap();
+    assert_eq!(recovery.status, Status::Clean);
+    assert_eq!(recovery.snapshot.unwrap().payload, b"one, fence");
+    // No crash on the way brings the loss back, or loses the fence.
+    for op in 0..end - begin {
+        let crashed = probe.fork();
+        let (mut store, _) = Store::open(crashed.clone(), inc(3)).unwrap();
+        crashed.crash_at(crashed.ops() + op, 0);
+        store.snapshot(b"one, fence").unwrap_err();
+        for next in [
+            crashed.after_kill(),
+            crashed.after_power_loss(&mut Rng(op as u64)),
+        ] {
+            let (store, recovery) = Store::open(next, inc(4)).unwrap();
+            assert_eq!(recovery.status, Status::Clean, "crash at {op}");
+            assert_eq!(store.incarnation(), inc(2), "crash at {op}");
+            assert_eq!(store.last_index(), 2, "crash at {op}");
+        }
+    }
+}
+
 #[test]
 fn a_newer_format_is_refused_and_left_alone() {
     let disk = MemDisk::default();
     workload(disk.clone(), &mut Model::default(), 5).unwrap();
     // Files that recovery reads. The first segment is covered by a snapshot.
-    for name in ["snap-00000000000000000007", "log-00000000000000000008"] {
+    for name in [
+        "snap-00000000000000000007",
+        "log-00000000000000000008",
+        "mark",
+    ] {
         // One as a newer build would write it, and one with another layout.
         let resealed = |content: &mut Vec<u8>| {
             content[7] = 9;
@@ -541,20 +673,31 @@ fn a_newer_format_is_refused_and_left_alone() {
             sum.update(&content[44..covered]);
             content[40..44].copy_from_slice(&sum.finalize().to_le_bytes());
         };
+        // For the mark this changes one slot. The other one stays valid.
         let relaid = |content: &mut Vec<u8>| {
             content[7] = 9;
             content.insert(8, 0);
         };
-        for change in [&resealed as &dyn Fn(&mut Vec<u8>), &relaid] {
+        let changes: &[&Change] = match name {
+            // It is overwritten in place, so another layout looks like a torn
+            // write. A format that changes it has to change the others too.
+            "mark" => &[&resealed],
+            _ => &[&resealed, &relaid],
+        };
+        for change in changes {
             let newer = disk.fork();
             newer.corrupt(name, change);
-            let files = newer.files();
+            let files = contents(&newer);
+            assert!(matches!(
+                zrig_store::read(&mut newer.clone()),
+                Err(StoreError::UnsupportedVersion { version: 9, .. })
+            ));
             let error = Store::open(newer.clone(), inc(2)).unwrap_err();
             assert!(
                 matches!(error, StoreError::UnsupportedVersion { version: 9, .. }),
                 "{name}: {error}"
             );
-            assert_eq!(newer.files(), files);
+            assert_eq!(contents(&newer), files);
         }
     }
 }

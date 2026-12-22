@@ -143,20 +143,31 @@ impl Mark {
         encode_header(MARK_MAGIC, self.incarnation, self.count, self.synced, &[])
     }
 
-    /// The newer of the two slots that is intact.
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        bytes
-            .as_chunks::<MARK_SLOT>()
-            .0
-            .iter()
-            .take(2)
-            .filter_map(|slot| decode_header(MARK_MAGIC, slot, &[]).ok())
-            .map(|(incarnation, count, synced)| Self {
-                incarnation,
-                count,
-                synced,
-            })
-            .max_by_key(|mark| mark.count)
+    /// The newer of the two slots that is intact. Slots are overwritten in place,
+    /// so one can be torn anywhere, also in its version. Only a slot whose own
+    /// checksum is right is from a newer format.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Bad> {
+        let mut newest: Option<Self> = None;
+        for slot in bytes.as_chunks::<MARK_SLOT>().0.iter().take(2) {
+            match decode_header(MARK_MAGIC, slot, &[]) {
+                Ok((incarnation, count, synced)) => {
+                    if newest.is_none_or(|mark| mark.count < count) {
+                        newest = Some(Self {
+                            incarnation,
+                            count,
+                            synced,
+                        });
+                    }
+                }
+                Err(Bad::Version(version))
+                    if crc(&[&slot[..MARK_SLOT - 4]]) == slot[MARK_SLOT - 4..] =>
+                {
+                    return Err(Bad::Version(version));
+                }
+                Err(_) => {}
+            }
+        }
+        newest.ok_or(Bad::Damaged)
     }
 }
 
