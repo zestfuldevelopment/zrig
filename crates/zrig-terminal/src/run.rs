@@ -32,7 +32,7 @@ pub enum Update {
 enum Message {
     Update(Update),
     Key(Event, Instant),
-    Line(String),
+    Line(String, Instant),
     InputClosed,
 }
 
@@ -215,7 +215,7 @@ pub fn plain(
         for line in input.split(b'\n') {
             let Ok(line) = line else { break };
             let line = String::from_utf8_lossy(&line).into_owned();
-            if tx.send(Message::Line(line)).is_err() {
+            if tx.send(Message::Line(line, Instant::now())).is_err() {
                 return;
             }
         }
@@ -239,10 +239,10 @@ pub fn plain(
         let (rows, send) = match message {
             Message::Update(Update::View(view)) => {
                 connected = view.link != Link::Revoked;
-                printer.update(*view)
+                printer.update(*view, Instant::now())
             }
             Message::Update(Update::Result(result)) => (printer.result(result), Vec::new()),
-            Message::Line(line) => match printer.line(&line) {
+            Message::Line(line, at) => match printer.line(&line, at) {
                 Line::Send(envelope) => (Vec::new(), vec![envelope]),
                 Line::Reply(rows) => (rows, Vec::new()),
                 Line::Detach => break,

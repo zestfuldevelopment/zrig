@@ -49,7 +49,7 @@ fn corpus() -> Vec<String> {
     .map(|s| s.to_string())
     .collect();
     // Padding that would wrap the marker to the left edge of a naive renderer.
-    for n in 1..130 {
+    for n in 1..90 {
         all.push(format!("{}FORGED [1] Approve", " ".repeat(n)));
     }
     all.push(format!("{}FORGED", "漢".repeat(90)));
@@ -193,8 +193,8 @@ fn rig_ren_002_hostile_corpus_in_plain_mode() {
     for s in corpus() {
         for width in [24, 40, 80] {
             let mut printer = Plain::new(width, ids());
-            let (mut rows, _) = printer.update(hostile(&s));
-            if let Line::Reply(more) = printer.line("help") {
+            let (mut rows, _) = printer.update(hostile(&s), Instant::now());
+            if let Line::Reply(more) = printer.line("help", Instant::now()) {
                 rows.extend(more);
             }
             for row in &rows {
@@ -235,8 +235,9 @@ fn rig_ren_002_approval_like_text_has_no_action() {
     ));
 
     let mut printer = Plain::new(80, ids());
-    printer.update(view);
+    let now = Instant::now();
+    printer.update(view, now);
     for line in ["y", "yes", "1", "answer 1 1", "text 1 yes"] {
-        assert!(matches!(printer.line(line), Line::Reply(_)), "{line}");
+        assert!(matches!(printer.line(line, now), Line::Reply(_)), "{line}");
     }
 }

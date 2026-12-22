@@ -70,6 +70,26 @@ fn enter_alone_chooses_nothing_and_paste_cannot_choose() {
 }
 
 #[test]
+fn text_to_approve_is_never_cut_by_a_wide_terminal() {
+    // These draw one or two columns wide depending on the terminal.
+    let mut view = waiting();
+    view.requests[0].operation = Some(text(&"±".repeat(100)));
+    let mut app = App::new(view, (40, 40), ids());
+    let screen = app.frame(Instant::now());
+    let rows: Vec<&str> = screen
+        .rows
+        .iter()
+        .map(|r| r.text.as_str())
+        .filter(|r| r.contains('±'))
+        .collect();
+    assert_eq!(rows.concat().matches('±').count(), 100);
+    assert!(
+        rows.iter().all(|r| r.matches('±').count() <= 19),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn an_operation_must_be_read_to_the_end_before_approval() {
     let mut view = waiting();
     let long: Vec<String> = (0..60).map(|i| format!("step {i}")).collect();
@@ -240,9 +260,15 @@ fn a_rejected_message_returns_to_the_composer() {
 #[test]
 fn plain_answers_name_a_printed_request() {
     let mut printer = Plain::new(80, ids());
+    let printed = Instant::now();
+    let read = printed + REQUEST_DWELL;
     // Nothing printed yet: input prepared in advance has nothing to answer.
-    assert!(matches!(printer.line("answer 1 1"), Line::Reply(_)));
-    printer.update(waiting());
+    assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+    printer.update(waiting(), printed);
+    // The right line, sent before the request could have been read.
+    for early in [printed, printed + REQUEST_DWELL / 2] {
+        assert!(matches!(printer.line("answer 1 1", early), Line::Reply(_)));
+    }
     for wrong in [
         "answer 1 3",
         "answer 1 0",
@@ -252,25 +278,28 @@ fn plain_answers_name_a_printed_request() {
         "approve",
         "y",
     ] {
-        assert!(matches!(printer.line(wrong), Line::Reply(_)), "{wrong}");
+        assert!(
+            matches!(printer.line(wrong, read), Line::Reply(_)),
+            "{wrong}"
+        );
     }
 
     // A new revision is a new number; the old line no longer applies.
     let mut changed = waiting();
     changed.requests[0].revision = 2;
-    printer.update(changed.clone());
-    assert!(matches!(printer.line("answer 1 1"), Line::Reply(_)));
-    let Line::Send(envelope) = printer.line("answer 2 2\r\n") else {
+    printer.update(changed.clone(), printed);
+    assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+    let Line::Send(envelope) = printer.line("answer 2 2\r\n", read) else {
         panic!("not sent");
     };
     assert!(matches!(
         &envelope.command,
         Command::Decide { revision: 2, option, .. } if option.as_wire() == "no"
     ));
-    assert!(matches!(printer.line("answer 2 1"), Line::Reply(_)));
+    assert!(matches!(printer.line("answer 2 1", read), Line::Reply(_)));
 
     changed.requests[0].state = decided("Approve once", "phone", Receipt::Waiting);
-    printer.update(changed);
+    printer.update(changed, read);
     let rows = printer
         .result(CommandResult {
             command_id: envelope.command_id,
@@ -290,10 +319,10 @@ fn plain_streaming_text_appends_without_repeating() {
     let mut all = Vec::new();
     for (end, _) in whole.char_indices().skip(1) {
         view.items = vec![message("m", Author::Assistant, &whole[..end], false)];
-        all.extend(printer.update(view.clone()).0);
+        all.extend(printer.update(view.clone(), Instant::now()).0);
     }
     view.items = vec![message("m", Author::Assistant, whole, true)];
-    all.extend(printer.update(view).0);
+    all.extend(printer.update(view, Instant::now()).0);
     assert!(!all.iter().any(|r| r.contains("changed")), "{all:#?}");
     let joined: String = all.iter().filter_map(|r| r.strip_prefix("│ ")).collect();
     assert_eq!(

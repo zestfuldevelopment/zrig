@@ -2,8 +2,9 @@
 //! that answer it. No escape sequences are written and nothing is redrawn.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
-use crate::app::{Action, Carried, Outbox, actions, lost_rows, rejection_rows};
+use crate::app::{Action, Carried, Outbox, REQUEST_DWELL, actions, lost_rows, rejection_rows};
 use crate::layout::{
     Page, Row, Style, author_name, banners, option_rows, request_rows, resolution_rows, tool_status,
 };
@@ -33,6 +34,8 @@ struct Printed {
 struct Listed {
     number: u64,
     revision: u64,
+    /// When this revision was printed.
+    since: Instant,
     state: RequestState,
 }
 
@@ -79,7 +82,7 @@ impl Plain {
     }
 
     /// Takes a newer view: rows to append and commands to send again.
-    pub fn update(&mut self, view: View) -> (Vec<String>, Vec<Envelope>) {
+    pub fn update(&mut self, view: View, now: Instant) -> (Vec<String>, Vec<Envelope>) {
         let mut out = Vec::new();
         let mut resend = Vec::new();
         let page = self.page;
@@ -112,27 +115,27 @@ impl Plain {
         }
         self.view = view;
 
-        let now = banners(page, &self.view);
-        if now != self.banners {
-            if now.is_empty() {
+        let banners = banners(page, &self.view);
+        if banners != self.banners {
+            if banners.is_empty() {
                 page.say(&mut out, Style::Chrome, "* State is current again.");
             } else {
-                out.extend(now.iter().cloned());
+                out.extend(banners.iter().cloned());
             }
-            self.banners = now;
+            self.banners = banners;
         }
 
         let mut out = texts(out);
         for i in 0..self.view.items.len() {
             let item = self.view.items[i].clone();
             match &item.body {
-                Body::Request(id) => self.request(id, &mut out),
+                Body::Request(id) => self.request(id, now, &mut out),
                 _ => self.item(&item, &mut out),
             }
         }
         let ids: Vec<Id> = self.view.requests.iter().map(|r| r.id.clone()).collect();
         for id in ids {
-            self.request(&id, &mut out);
+            self.request(&id, now, &mut out);
         }
         self.offer(&mut out);
         (out, resend)
@@ -252,7 +255,7 @@ impl Plain {
         self.last_item = Some(item.id.clone());
     }
 
-    fn request(&mut self, id: &Id, out: &mut Vec<String>) {
+    fn request(&mut self, id: &Id, now: Instant, out: &mut Vec<String>) {
         let Some(request) = self.view.request(id) else {
             return;
         };
@@ -260,6 +263,7 @@ impl Plain {
         let pending = matches!(request.state, RequestState::Pending { .. });
         let known = self.requests.get(id);
         let mut number = known.map(|k| k.number);
+        let mut since = known.map_or(now, |k| k.since);
         let mut rows = Vec::new();
         if known.is_none_or(|k| k.revision != request.revision) {
             if known.is_some() {
@@ -271,6 +275,7 @@ impl Plain {
             }
             self.listed += 1;
             number = Some(self.listed);
+            since = now;
             let tag = self.listed;
             page.say(&mut rows, Style::Alert, &format!("== request {tag} =="));
             rows.extend(request_rows(page, request));
@@ -303,6 +308,7 @@ impl Plain {
         let listed = Listed {
             number: number.unwrap_or_default(),
             revision: request.revision,
+            since,
             state: request.state.clone(),
         };
         self.requests.insert(id.clone(), listed);
@@ -368,9 +374,10 @@ impl Plain {
         out
     }
 
-    /// Reads one typed line. An answer must name a printed request by number,
-    /// so a stray "y" or a repeated one decides nothing.
-    pub fn line(&mut self, line: &str) -> Line {
+    /// Reads one line that arrived at `at`. An answer must name a printed
+    /// request by number and arrive after it could have been read, so a stray
+    /// "y" or input prepared in advance decides nothing.
+    pub fn line(&mut self, line: &str, at: Instant) -> Line {
         let page = self.page;
         let reply = |text: &str| {
             let mut rows = Vec::new();
@@ -400,7 +407,7 @@ impl Plain {
                     text: rest.to_string(),
                 }
             }
-            "answer" | "text" => match self.decision(word, rest) {
+            "answer" | "text" => match self.decision(word, rest, at) {
                 Ok(command) => command,
                 Err(why) => return reply(why),
             },
@@ -409,7 +416,7 @@ impl Plain {
         Line::Send(self.outbox.send(command))
     }
 
-    fn decision(&self, word: &str, rest: &str) -> Result<Command, &'static str> {
+    fn decision(&self, word: &str, rest: &str, at: Instant) -> Result<Command, &'static str> {
         let (Some((number, value)), true) = (rest.split_once(' '), !rest.is_empty()) else {
             return Err("* Not sent: give the request number and the answer.");
         };
@@ -425,6 +432,10 @@ impl Plain {
                     .is_some_and(|l| l.number == number && l.revision == r.revision)
             })
             .ok_or("* Not sent: no waiting request has that number.")?;
+        let since = self.requests.get(&request.id).map(|l| l.since);
+        if since.is_none_or(|since| at.saturating_duration_since(since) < REQUEST_DWELL) {
+            return Err("* Not sent: that came before the request could be read. Send it again.");
+        }
         let command = if word == "answer" {
             let option = value
                 .trim()

@@ -167,13 +167,19 @@ pub(crate) fn request_rows(page: Page, request: &Request) -> Vec<Row> {
         ),
     );
     page.quote(&mut out, "", &request.prompt.lines(), true);
+    // Wrapped cautiously: with wrapping off, a terminal that draws some
+    // characters wider than expected would otherwise cut off the end.
+    let exact = Page {
+        measure: Measure::Cautious,
+        ..page
+    };
     if let Some(operation) = &request.operation {
         page.say(&mut out, Style::Chrome, "operation (exact):");
-        page.quote(&mut out, "", &operation.exact_lines(), false);
+        exact.quote(&mut out, "", &operation.exact_lines(), false);
     }
     if let Some(scope) = &request.scope {
         page.say(&mut out, Style::Chrome, "scope:");
-        page.quote(&mut out, "", &scope.exact_lines(), false);
+        exact.quote(&mut out, "", &scope.exact_lines(), false);
     }
     out
 }

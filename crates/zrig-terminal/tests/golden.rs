@@ -41,7 +41,7 @@ fn rig_ren_001_plain_output_over_the_whole_turn() {
     let mut printer = Plain::new(64, ids());
     let mut log = String::new();
     for (name, view) in checkpoints() {
-        let (rows, sent) = printer.update(view);
+        let (rows, sent) = printer.update(view, Instant::now());
         assert!(sent.is_empty());
         log.push_str(&format!("=== {name}\n"));
         for row in rows {
