@@ -2,6 +2,7 @@
 //! sent. Session state is core's, held by the [`Client`].
 
 use std::collections::{BTreeSet, HashSet};
+use std::io;
 use std::time::{Duration, Instant};
 
 use zrig_core::offered;
@@ -21,6 +22,9 @@ pub const REQUEST_DWELL: Duration = Duration::from_millis(500);
 pub const SELECTION_DWELL: Duration = Duration::from_millis(100);
 
 const MIN_TRANSCRIPT: usize = 3;
+
+pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
+pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -168,11 +172,20 @@ impl App {
         self.client.disconnected();
     }
 
-    /// A frame could not be handed over. Commands stay pending for a resend.
-    pub fn send_failed(&mut self) {
-        self.notice = Some(Notice::Say(
-            "Could not send. It will be retried on reconnect.",
-        ));
+    /// A frame could not be handed over.
+    pub fn send_failed(&mut self, frame: &ClientFrame, error: &io::Error) {
+        let words = match self.client.unsent(frame, error) {
+            None => RETRY,
+            Some(returned) => {
+                if let Some(text) = returned
+                    && self.draft.is_empty()
+                {
+                    self.draft = text;
+                }
+                NEVER
+            }
+        };
+        self.notice = Some(Notice::Say(words));
     }
 
     fn react(&mut self, reaction: Reaction) -> Effect {

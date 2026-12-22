@@ -89,7 +89,7 @@ pub trait Session {
 }
 ```
 
-The implementation owns the socket. It says `hello`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. What to attach and what to resend is decided in this crate. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
+The implementation owns the socket. It says `hello`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again unless the host closed for good. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure an unanswered command is sent again. The client library in `crates/zrig-client` (ZRIG-13) is to implement this, and `zrig-cli` to wire it in.
 
 ## Limitations
 

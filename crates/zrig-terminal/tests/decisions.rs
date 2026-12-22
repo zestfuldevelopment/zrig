@@ -555,3 +555,61 @@ fn rig_ren_001_the_terminal_shows_every_row_of_a_screen() {
         assert_eq!(painted, wanted, "{width}x{height}");
     }
 }
+
+#[test]
+fn a_frame_that_can_never_be_sent_is_dropped_and_said_so() {
+    let too_large = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let offline = || std::io::Error::from(std::io::ErrorKind::NotConnected);
+
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    app.send_failed(&out[0], &offline());
+    assert_eq!(app.client().awaiting().len(), 1);
+    assert!(shown(&mut app, person.now).contains("retried on reconnect"));
+
+    app.send_failed(&out[0], &too_large());
+    assert!(app.client().awaiting().is_empty());
+    assert_eq!(app.draft(), "h");
+    let screen = shown(&mut app, person.now);
+    assert!(
+        screen.contains("Too large to send; nothing happened."),
+        "{screen}"
+    );
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        printer.receive(frame, now);
+    }
+    let Line::Send(frame) = printer.line("say hello", now) else {
+        panic!("not sent");
+    };
+    let rows = printer.send_failed(&frame, &too_large()).join("\n");
+    assert!(rows.contains("nothing happened"), "{rows}");
+    assert!(printer.client().awaiting().is_empty());
+}
+
+/// A host that closes for a passing reason sends no disconnect. The next
+/// welcome must be enough to go on, and to repeat what is unanswered.
+#[test]
+fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
+    for reason in [
+        CloseReason::TooSlow,
+        CloseReason::HostStopping,
+        CloseReason::ProtocolError,
+    ] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        app.receive(HostFrame::Closed(Closed { reason }));
+        assert!(app.client().offered().is_empty());
+
+        assert!(matches!(
+            app.receive(welcome()).send.as_slice(),
+            [ClientFrame::Attach(_)]
+        ));
+        assert_eq!(app.receive(attached(20, Next::Events)).send, out);
+        assert_eq!(*app.client().sync(), Sync::Live);
+    }
+}

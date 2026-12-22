@@ -1,6 +1,8 @@
 //! One client's side of a session: the core replica, and the commands sent
 //! and not yet answered. No session state is derived here.
 
+use std::io;
+
 use zrig_core::proto::*;
 use zrig_core::{Replica, Sync, check_decide};
 
@@ -196,6 +198,23 @@ impl Client {
             _ => {}
         }
         out
+    }
+
+    /// What to do about a frame that could not be handed over. `None` leaves it
+    /// to be sent again. A command that can never be sent is forgotten, and the
+    /// text of a message is returned for its author.
+    pub fn unsent(&mut self, frame: &ClientFrame, error: &io::Error) -> Option<Option<String>> {
+        let ClientFrame::Command(command) = frame else {
+            return None;
+        };
+        if error.kind() != io::ErrorKind::InvalidInput {
+            return None;
+        }
+        let at = self.outbox.iter().position(|c| c.id == command.id)?;
+        match self.outbox.remove(at).body {
+            CommandBody::Submit(submit) => Some(Some(submit.text)),
+            _ => Some(None),
+        }
     }
 
     fn settle(&mut self, result: CommandResult, out: &mut Reaction) {

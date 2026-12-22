@@ -24,7 +24,9 @@ pub trait Session {
     /// Starts connecting and delivering.
     fn connect(&mut self, deliver: Deliver) -> io::Result<()>;
 
-    /// Hands over an `attach` or a `command`.
+    /// Hands over an `attach` or a `command`. `InvalidInput` means the frame can
+    /// never be sent: it is forgotten and the person told. After any other error
+    /// an unanswered command is sent again on the next connection.
     fn send(&mut self, frame: &ClientFrame) -> io::Result<()>;
 }
 
@@ -183,8 +185,8 @@ pub fn interactive(
                     _ => Effect::default(),
                 };
                 for frame in &effect.send {
-                    if session.send(frame).is_err() {
-                        app.send_failed();
+                    if let Err(error) = session.send(frame) {
+                        app.send_failed(frame, &error);
                     }
                 }
                 if effect.detach {
@@ -265,8 +267,10 @@ pub fn plain(
             writeln!(output, "{row}")?;
         }
         for frame in &send {
-            if session.send(frame).is_err() {
-                writeln!(output, "* Could not send. It will be retried on reconnect.")?;
+            if let Err(error) = session.send(frame) {
+                for row in printer.send_failed(frame, &error) {
+                    writeln!(output, "{row}")?;
+                }
             }
         }
         output.flush()?;

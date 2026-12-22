@@ -2,12 +2,13 @@
 //! that answer it. No escape sequences are written and nothing is redrawn.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::time::Instant;
 
 use zrig_core::proto::*;
 use zrig_core::{Sync, offered};
 
-use crate::app::{REQUEST_DWELL, note_rows};
+use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Reaction};
 use crate::layout::{
     Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
@@ -116,6 +117,19 @@ impl Plain {
     pub fn disconnected(&mut self, now: Instant) -> Vec<String> {
         self.client.disconnected();
         self.react(Reaction::default(), now).0
+    }
+
+    /// A frame could not be handed over.
+    pub fn send_failed(&mut self, frame: &ClientFrame, error: &io::Error) -> Vec<String> {
+        let words = match self.client.unsent(frame, error) {
+            None => RETRY,
+            Some(_) => NEVER,
+        };
+        let mut rows = Vec::new();
+        self.page
+            .say(&mut rows, Style::Alert, &format!("* {words}"));
+        self.last_item = None;
+        texts(rows)
     }
 
     fn react(&mut self, reaction: Reaction, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
