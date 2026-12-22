@@ -453,8 +453,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zrig-provider-fake"
+version = "0.0.0"
+
+[[package]]
 name = "zrig-scaffold"
 version = "0.0.0"
+
+[[package]]
+name = "zrig-sim"
+version = "0.0.0"
+dependencies = [
+ "zrig-provider-fake",
+]
 
 [[package]]
 name = "zrig-store"
