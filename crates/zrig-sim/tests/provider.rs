@@ -37,7 +37,7 @@ fn act(rng: &mut Rng, names: &mut u64) -> Act {
                         2 | 3 => During::Alter(name("ask")),
                         4 => During::EndItem,
                         5 if rng.chance(30) => During::Lose(lost(rng)),
-                        _ => During::Settings,
+                        _ => During::Settings(sandbox(rng), approver(rng)),
                     };
                     (rng.range(0, 1_500), what)
                 })
@@ -51,6 +51,14 @@ fn act(rng: &mut Rng, names: &mut u64) -> Act {
         18 => Act::Garbage(vec![0xff, b'{']),
         _ => Act::Exit(1),
     }
+}
+
+fn sandbox(rng: &mut Rng) -> Sandbox {
+    [Sandbox::Active, Sandbox::Inactive, Sandbox::Unknown][rng.range(0, 3) as usize]
+}
+
+fn approver(rng: &mut Rng) -> Approver {
+    [Approver::User, Approver::Provider, Approver::Unknown][rng.range(0, 3) as usize]
 }
 
 fn lost(rng: &mut Rng) -> Capability {
@@ -72,7 +80,6 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
         can_interrupt: rng.chance(80),
         can_resume: rng.chance(80),
     };
-    let sandbox = [Sandbox::Active, Sandbox::Inactive, Sandbox::Unknown];
     let ack = OnInterrupt::Ack {
         after: rng.range(0, 900),
         late: rng.range(0, 3) as u8,
@@ -80,7 +87,8 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
     let session: Option<ProviderSessionId> = rng.chance(80).then(|| "s".into());
     let plan = Plan {
         session: session.as_ref().map(|s| s.0.clone()),
-        sandbox: sandbox[rng.range(0, 3) as usize],
+        sandbox: sandbox(&mut rng),
+        approver: approver(&mut rng),
         confirms,
         on_interrupt: if rng.chance(25) {
             OnInterrupt::Ignore
@@ -305,6 +313,7 @@ fn every_run_keeps_the_rules_and_every_event_occurs() {
     eprintln!("{all:#?}");
     for kind in [
         "SessionReady",
+        "LimitsChanged",
         "CapabilitiesChanged",
         "OpAcknowledged",
         "OpSent",

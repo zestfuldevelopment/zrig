@@ -83,7 +83,7 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 These faults can be scripted, and each has its own test:
 
 - **Requests:** one replaced while it is open, one asked again in other words after a refusal, one that stays open after its turn or item has ended, one for an item that had already ended, and an operation altered after it was shown.
-- **Settings** that change while a request is open. This adapter then withdraws an approval, keeps a question, and reports access as unknown. It could also end the run, which is not covered.
+- **Settings** that change while a request is open, to a given sandbox state and approver. This adapter then closes an approval at once and keeps a question. Later requests are judged by the new state. An adapter may also end the run, which is not covered.
 - **Receipts:** none at all, or one with nothing but the ID.
 - **Sessions:** no ID, a resume that is refused, one that returns another session, and a shutdown before the session is ready.
 - **Output:** commands that finish after an interrupt, repeated lines and token totals, malformed lines, and request numbers that start at 0 again in the next run.
