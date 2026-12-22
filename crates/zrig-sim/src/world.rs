@@ -189,6 +189,8 @@ impl<H: Host> Io<H> {
     }
 
     fn lose_power(&mut self) {
+        let unsynced = self.disk.read() != self.disk.durable();
+        self.checker.on_power_cut(unsynced);
         if self.disk.power_loss(&mut self.rng) {
             self.hit(Fault::UnsyncedDataLost);
         }
@@ -721,6 +723,7 @@ impl<H: Host> World<H> {
                     let unanswered = match rng.range(0, 10) {
                         0..3 => Some(Unanswered::Revise),
                         3 => Some(Unanswered::EndTurn),
+                        4 => Some(Unanswered::Exit),
                         _ => None,
                     };
                     let unanswered = unanswered.map(|what| (rng.range(MS, 20 * MS), what));
@@ -842,8 +845,10 @@ impl<H: Host> World<H> {
             .put("client-reads", &(client.device, &message));
         match message {
             ToClient::Reset => client.view.clear(),
-            ToClient::Result { cmd, .. } => {
-                client.unanswered.remove(&cmd);
+            ToClient::Result { cmd, outcome } => {
+                if client.unanswered.remove(&cmd).is_some() {
+                    self.io.checker.on_answer(client.device, cmd, outcome);
+                }
             }
             ToClient::Event { seq, id, fact } => {
                 let have = client.view.len() as u64;

@@ -27,7 +27,7 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 | Invariant | Rule | Requirement |
 | --- | --- | --- |
 | `Converges` | A client always holds a prefix of the durable log. An unrevoked one ends with all of it. | RIG-EVT-002 |
-| `OneDispatch` | Each command is dispatched at most once, as it was accepted, to the run it was accepted for. | RIG-CMD-001 |
+| `OneDispatch` | Each command is dispatched at most once, as it was accepted, to the run it was accepted for. It is recorded as delivered only if a running host was told so. | RIG-CMD-001, RIG-CMD-004 |
 | `Settled` | A command accepted by a host that survives is dispatched. Every dispatched command ends as delivered, or as unresolved if its run is over. | RIG-CMD-001, RIG-CMD-002, RIG-CMD-004 |
 | `OneStart` | A provider starts once for each recorded run, after the run is durable. | None yet |
 | `OneResult` | Each command has one durable result. Retries return it. A device that uses another device's command ID gets no answer about that command. | RIG-CMD-001, RIG-CMD-005 |
@@ -59,10 +59,10 @@ The verification matrix asks for these situations by name. The simulator counts 
 
 | Requirement | Situations | Planted bugs |
 | --- | --- | --- |
-| RIG-EVT-004 | The host stops right after a client got the newest event | `PublishBeforeSync`, `SkipRecoverySync`, `SyncWithoutRewrite`, `IgnoreSyncFailure`, `LoseLastRecord` |
-| RIG-CMD-004 | The host stops with an intent recorded and not sent, and with one sent and not confirmed | `DispatchBeforeSync`, `ForgetIntents`, `AssumeDelivered`, `Redispatch` |
-| RIG-CMD-005 | The sender gets the first answer only from a restarted host | `ForgetCommands`, `SilentRetry` |
-| RIG-CMD-006 | A decision before and after the end of the turn, an interrupt, and the exit of the provider | `LeaveRequestsOpen`, `InterruptKeepsRequests`, `ExitKeepsRequests`, `AcceptStaleDecision` |
+| RIG-EVT-004 | The power is cut with a write not synced, with a synced event sent to nobody, and with the newest event at a client. An event counts for one cut of each kind at most. | `PublishBeforeSync`, `SkipRecoverySync`, `SyncWithoutRewrite`, `IgnoreSyncFailure`, `LoseLastRecord` |
+| RIG-CMD-004 | The host stops with an intent recorded and not sent, and with one sent and not confirmed. This is counted when the host stops, whatever it records later. | `DispatchBeforeSync`, `ForgetIntents`, `AssumeDelivered`, `Redispatch` |
+| RIG-CMD-005 | The sender of a dispatched command got no answer before a restart, sends it again and reads the original result | `ForgetCommands`, `SilentRetry` |
+| RIG-CMD-006 | A decision before and after the end of the turn, an interrupt, and an exit that the provider makes while the host is running | `LeaveRequestsOpen`, `InterruptKeepsRequests`, `ExitKeepsRequests`, `AcceptStaleDecision` |
 
 This shows that the checks work, not that the product meets the requirements. The same rules have to run against the real host for that.
 
@@ -76,7 +76,7 @@ The stand-in cannot cover RIG-EVT-005 and RIG-EVT-006. It never loses committed 
 | Storage | Write fails part way. Sync fails. |
 | Host process | Killed before, during or after a write, and before or after a sync, a send, a provider start and a dispatch |
 | Power | Lost at a kill, or later while the host is down. Any part of the unsynced data may survive, with zeros in the gaps. |
-| Provider | Repeated or malformed output, exit during a turn, interrupt ignored or acknowledged late, output after an interrupt, request replaced by a new revision, turn that ends while its request is open, output from a dead run |
+| Provider | Repeated or malformed output, exit during a turn, interrupt ignored or acknowledged late, output after an interrupt, request replaced by a new revision, turn or process that ends while a request is open, output from a dead run |
 | Clients | Revocation sent, device durably revoked, revoked device returns, command retried, command ID reused by another device, decision on a request that has ended |
 
 Each seed uses its own mix of faults. Faults stop before the end so that recovery can be judged. The fixed seeds must hit every fault in this table.
