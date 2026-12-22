@@ -684,6 +684,8 @@ const KEEP: &[&str] = &[
     "summary",
     "text",
     "thread",
+    "total",
+    "totalTokens",
     "threadId",
     "title",
     "tokenUsage",
@@ -780,6 +782,15 @@ impl Reducer {
                 .iter()
                 .map(|item| self.value(parent, key, item))
                 .collect(),
+            // Totals stay distinct, because a repeated one means a repeated update.
+            Value::Number(total) if (parent, key) == ("total", "totalTokens") => {
+                let name = self.id("total", &total.to_string());
+                let index = name
+                    .rsplit('-')
+                    .next()
+                    .and_then(|index| index.parse::<u64>().ok());
+                json!(index.map(|index| index * 200))
+            }
             Value::Number(_) if key.ends_with("Tokens") => json!(100),
             Value::String(text) => json!(self.string(parent, key, text)),
             other => other.clone(),

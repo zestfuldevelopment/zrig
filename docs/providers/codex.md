@@ -38,8 +38,9 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 9. **Lasting approvals are not offered.** Codex offers "always allow" for a command prefix, and its schema has one for a session cache. Both cover later commands that are not shown, and the interface cannot say which, so the adapter leaves them out.
 10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
 
-11. **The model may ask again after a refusal.** After one refused retry it asked for the same command in other words (1 of 2 runs). A host that refuses by default must expect repeats.
+11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
 12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
+13. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -65,6 +66,8 @@ Yes, but it cannot be used with asking first. OpenAI documents `approval_policy 
 App Server also accepts `granular` only with the experimental opt-in. The adapter therefore keeps asking first, and relies on the check below. A host that does not need to approve each command could use `granular` instead.
 
 ### How the adapter decides
+
+The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host. Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
 `expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
 

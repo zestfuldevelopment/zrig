@@ -31,8 +31,8 @@
 {"op":"op-3","operation":{"interrupt":{"turn":"turn-1"}}}
 {"host":{"id":5,"method":"turn/interrupt","params":{"threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"serverRequest/resolved","params":{"requestId":0,"threadId":"thread-1"}}}
-{"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"failed","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
-{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"declined","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":100},"total":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":200}},"turnId":"turn-1"}}}
 {"provider":{"id":5,"result":{}}}
 {"provider":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"error":null,"id":"turn-1","status":"interrupted"}}}}
 {"op":"op-4","operation":"shutdown"}

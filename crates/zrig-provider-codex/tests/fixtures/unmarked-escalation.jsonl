@@ -43,14 +43,14 @@
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"inProgress","type":"commandExecution"},"threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":"Command denied by sandbox","command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":1,"id":"item-3","status":"failed","type":"commandExecution"},"threadId":"thread-2","turnId":"turn-1"}}}
-{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":100},"total":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":200}},"turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-4","status":"inProgress","type":"commandExecution"},"threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"],"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","itemId":"item-4","kind":"command","reason":"synthetic reason","threadId":"thread-2","turnId":"turn-1"}}}
 {"op":"op-2","operation":{"answer":{"answer":{"choice":"c0"},"request":"2-1"}}}
 {"host":{"id":0,"result":{"decision":"accept"}}}
 {"provider":{"method":"serverRequest/resolved","params":{"requestId":0,"threadId":"thread-2"}}}
 {"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":0,"id":"item-4","status":"completed","type":"commandExecution"},"threadId":"thread-2","turnId":"turn-1"}}}
-{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":100},"total":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":400}},"turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"id":"item-5","text":"synthetic text","type":"agentMessage"},"threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
@@ -72,10 +72,8 @@
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
-{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
-{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-5","threadId":"thread-2","turnId":"turn-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-5","text":"synthetic text","type":"agentMessage"},"threadId":"thread-2","turnId":"turn-1"}}}
-{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-2","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":100},"total":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":600}},"turnId":"turn-1"}}}
 {"provider":{"method":"turn/completed","params":{"threadId":"thread-2","turn":{"error":null,"id":"turn-1","status":"completed"}}}}
 {"op":"op-3","operation":"shutdown"}
 {"exit":{"code":0}}

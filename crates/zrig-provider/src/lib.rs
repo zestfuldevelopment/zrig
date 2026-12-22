@@ -23,6 +23,8 @@
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
 //! - Events describe this run only. History that a provider replays on resume is
 //!   not emitted, because the host already has it in its own log.
+//! - A request says `expands_access: Some(false)` only when the run reported its
+//!   sandbox as active or inactive, and never `Some(true)` when it is inactive.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
 //! - [`Operation::Withdraw`] ends a request without a decision. The adapter knows
@@ -173,12 +175,23 @@ pub enum Output {
     Write(Vec<u8>),
     /// Close the provider's input. The provider should then exit.
     CloseInput,
-    /// Answer the held callback request. `None` means refuse it.
+    /// Answer the held callback request.
     CallbackReply {
         id: u64,
-        body: Option<Vec<u8>>,
+        reply: CallbackReply,
     },
     Event(Event),
+}
+
+/// What the host sends back for one callback request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallbackReply {
+    /// Status 200 with this JSON.
+    Json(Vec<u8>),
+    /// Status 202 with no body. The message was taken and needs no answer.
+    Accepted,
+    /// Status 400 with no body. Nothing was done.
+    Refused,
 }
 
 /// What reached the host from the provider.

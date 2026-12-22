@@ -265,6 +265,7 @@ impl Connection for FakeConnection {
             session: self.full.then(|| "provider-session".into()),
             resumed: self.resume.is_some(),
             provider_version: None,
+            sandbox: Sandbox::Unknown,
         };
         self.emit(out, ready);
     }
