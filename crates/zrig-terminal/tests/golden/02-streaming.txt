@@ -1,4 +1,4 @@
-zrig · connected · turn running · cursor 3 · ‹session-1›
+zrig · live · turn running · cursor 21 · ‹ses-1›
 you:
 │ Clean the build directory.
 assistant (streaming):
@@ -20,8 +20,9 @@ assistant (streaming):
 
 
 
-> _
+> (sending is off: a turn is active)
 Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
---- actions ---
-submit
-interrupt
+--- offered ---
+{"kind":"interrupt","turn":"turn-1"}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

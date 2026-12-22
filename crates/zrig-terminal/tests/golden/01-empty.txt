@@ -1,4 +1,4 @@
-zrig · connected · idle · cursor 0 · ‹session-1›
+zrig · live · idle · cursor 20 · ‹ses-1›
 
 
 
@@ -22,5 +22,6 @@ zrig · connected · idle · cursor 0 · ‹session-1›
 
 > _
 Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
---- actions ---
-submit
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

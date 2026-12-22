@@ -1,26 +1,27 @@
-zrig · connected · idle · cursor 9 · ‹session-1›
-you:
-│ Clean the build directory.
-assistant:
-│ I will remove it.
-approval request rev 1 ‹req-1›
-│ Run this command?
-operation (exact):
-│ rm -rf ./build
-scope:
-│ this one command
-  answered by ‹phone›:
-  │ Approve once
-  the provider has not confirmed it
-tool [outcome unresolved] ‹shell›
-  │ cargo test --workspace
-  (input lines: 1, output lines: 1; Ctrl-O shows them)
-! unsupported event ‹example.new-event›
-  Controls it may affect are off.
+zrig · live · idle · cursor 28 · ‹ses-1›
+! unsupported event ×3 · actions off ‹example.new-event›
 
 
 
-> (sending is off)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: an event this version cannot read)
 Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
---- actions ---
-
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

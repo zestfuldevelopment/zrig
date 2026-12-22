@@ -1,202 +1,256 @@
-//! A synthetic session, built one checkpoint at a time.
+//! A synthetic host: canonical states and the frames that carry them.
 #![allow(dead_code)]
 
 use std::time::{Duration, Instant};
 
-use zrig_terminal::view::*;
-use zrig_terminal::{Action, App, Key, Screen, Untrusted};
+use zrig_terminal::zrig_core::proto::*;
+use zrig_terminal::{App, Client, Key, Screen};
 
-pub fn text(s: &str) -> Untrusted {
-    Untrusted::new(s)
+pub fn id<T: std::str::FromStr>(s: &str) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    s.parse().unwrap()
 }
 
-pub fn ids() -> impl FnMut() -> String + 'static {
+pub fn ids() -> impl FnMut() -> CommandId + 'static {
     let mut n = 0;
     move || {
         n += 1;
-        format!("cmd-{n}")
+        id(&format!("cmd-{n}"))
     }
 }
 
-pub fn choice(id: &str, label: &str) -> Choice {
-    Choice {
-        id: Id::new(id),
-        label: text(label),
+pub fn session() -> SessionId {
+    id("ses-1")
+}
+
+pub fn client() -> Client {
+    Client::new(session(), ids())
+}
+
+pub fn cursor(sequence: u64) -> Cursor {
+    Cursor {
+        incarnation: id("inc-1"),
+        sequence,
     }
 }
 
-pub fn item(id: &str, body: Body) -> Item {
+pub fn welcome() -> HostFrame {
+    HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: id("me"),
+    })
+}
+
+pub fn attached(head: u64, next: Next) -> HostFrame {
+    HostFrame::Attached(Attached {
+        session: session(),
+        incarnation: id("inc-1"),
+        head,
+        next,
+    })
+}
+
+pub fn snapshot(sequence: u64, state: State) -> HostFrame {
+    HostFrame::Snapshot(Snapshot {
+        schema: SCHEMA,
+        session: session(),
+        cursor: cursor(sequence),
+        event: Some(id("e-last")),
+        state,
+    })
+}
+
+/// Everything that brings a new client to `state`.
+pub fn join(state: State) -> Vec<HostFrame> {
+    vec![welcome(), attached(20, Next::Snapshot), snapshot(20, state)]
+}
+
+pub fn result(command: &ClientFrame, outcome: Outcome) -> HostFrame {
+    HostFrame::Result(CommandResult {
+        session: session(),
+        command: sent(command).id.clone(),
+        outcome,
+        sequence: Some(20),
+    })
+}
+
+pub fn sent(frame: &ClientFrame) -> &Command {
+    match frame {
+        ClientFrame::Command(command) => command,
+        other => panic!("not a command: {other:?}"),
+    }
+}
+
+/// An event after `sequence`, for making gaps.
+pub fn event(sequence: u64) -> HostFrame {
+    HostFrame::Event(Event::new(
+        session(),
+        cursor(sequence),
+        id(&format!("e-{sequence}")),
+        0,
+        &SessionRestarted {}.into(),
+    ))
+}
+
+pub fn ready() -> State {
+    let actor = |name: &str, label: &str| Actor {
+        id: id(name),
+        label: label.into(),
+        can: vec![
+            CommandKind::Submit,
+            CommandKind::Decide,
+            CommandKind::Interrupt,
+        ],
+        revoked: false,
+    };
+    State {
+        actors: vec![actor("me", "Terminal"), actor("phone", "Phone")],
+        run: Some(Run {
+            id: 1,
+            label: "Fake provider".into(),
+            status: RunStatus::Ready,
+            capabilities: [("interrupt".to_string(), Support::Supported)].into(),
+            reason: None,
+            exit_code: None,
+        }),
+        ..State::default()
+    }
+}
+
+pub fn turn() -> Turn {
+    Turn {
+        id: id("turn-1"),
+        run: 1,
+        outcome: None,
+        detail: None,
+        interrupt: None,
+    }
+}
+
+pub fn item(name: &str, sequence: u64, kind: ItemKind, text: &str) -> Item {
     Item {
-        id: Id::new(id),
-        body,
+        id: id(name),
+        sequence,
+        turn: Some(id("turn-1")),
+        kind,
+        text: text.into(),
+        operation: None,
+        outcome: Some(ItemOutcome::Completed),
+        exit_code: None,
+        by: None,
+        command: None,
+        dispatch: None,
     }
 }
 
-pub fn message(id: &str, author: Author, s: &str, complete: bool) -> Item {
-    item(
-        id,
-        Body::Message {
-            author,
-            text: text(s),
-            complete,
-        },
-    )
+pub fn said(name: &str, sequence: u64, text: &str) -> Item {
+    item(name, sequence, ItemKind::AgentMessage, text)
 }
 
-pub fn tool(status: ToolStatus, output: &str) -> Item {
-    item(
-        "tool-1",
-        Body::Tool {
-            name: text("shell"),
-            input: text("cargo test --workspace"),
-            output: text(output),
-            status,
-        },
-    )
-}
-
-pub fn pending() -> RequestState {
-    RequestState::Pending {
-        answerable: Availability::Available,
+pub fn command(line: &str) -> Operation {
+    Operation::Command {
+        command: line.into(),
+        directory: Some("/work/demo".into()),
     }
 }
 
-pub fn decided(answer: &str, actor: &str, receipt: Receipt) -> RequestState {
-    RequestState::Decided {
-        answer: text(answer),
-        actor: text(actor),
-        receipt,
+pub fn option(name: &str, label: &str, effect: Effect, scope: Scope) -> ApprovalOption {
+    ApprovalOption {
+        id: id(name),
+        label: label.into(),
+        effect,
+        scope,
+        ends_turn: false,
+    }
+}
+
+pub fn request(name: &str, sequence: u64, ask: Ask) -> Request {
+    Request {
+        id: id(name),
+        revision: 1,
+        sequence,
+        turn: Some(id("turn-1")),
+        item: None,
+        ask,
+        digest: format!("digest-{name}-1"),
+        status: RequestStatus::Pending,
+        decision: None,
+        reason: None,
+    }
+}
+
+pub fn approval_of(operation: Operation) -> Ask {
+    Ask::Approval {
+        operation,
+        reason: Some("The command deletes files".into()),
+        expands_access: Some(false),
+        options: vec![
+            option("once", "Allow once", Effect::Allow, Scope::Once),
+            option("no", "Deny", Effect::Deny, Scope::Once),
+        ],
     }
 }
 
 pub fn approval() -> Request {
-    Request {
-        id: Id::new("req-1"),
-        revision: 1,
-        kind: RequestKind::Approval,
-        prompt: text("Run this command?"),
-        operation: Some(text("rm -rf ./build")),
-        scope: Some(text("this one command")),
-        options: vec![choice("once", "Approve once"), choice("no", "Decline")],
-        free_text: false,
-        state: pending(),
-    }
+    request("req-1", 7, approval_of(command("rm -r build")))
 }
 
-pub fn question() -> Request {
-    Request {
-        id: Id::new("req-2"),
-        revision: 1,
-        kind: RequestKind::Question,
-        prompt: text("Which branch should I use?"),
-        operation: None,
-        scope: None,
-        options: vec![choice("main", "main")],
-        free_text: true,
-        state: pending(),
-    }
-}
-
-/// The view while `approval()` waits.
-pub fn waiting() -> View {
-    let mut v = View::new("session-1");
-    v.cursor = 7;
-    v.turn = Turn::Running;
-    v.items = vec![
-        message("m1", Author::User, "Clean the build directory.", true),
-        message("m2", Author::Assistant, "I will remove it.", true),
-        item("r1", Body::Request(Id::new("req-1"))),
-    ];
-    v.requests = vec![approval()];
-    v
-}
-
-/// Named checkpoints of one turn, including every unhappy state.
-pub fn checkpoints() -> Vec<(&'static str, View)> {
-    let mut out = Vec::new();
-    let mut v = View::new("session-1");
-    out.push(("01-empty", v.clone()));
-
-    v.cursor = 3;
-    v.turn = Turn::Running;
-    v.items = vec![
-        message("m1", Author::User, "Clean the build directory.", true),
-        message("m2", Author::Assistant, "I will remo", false),
-    ];
-    out.push(("02-streaming", v.clone()));
-
-    let mut v = waiting();
-    out.push(("03-approval", v.clone()));
-
-    v.sync = Sync::Gap;
-    out.push(("04-gap", v.clone()));
-    v.sync = Sync::Stale;
-    out.push(("05-stale", v.clone()));
-    v.sync = Sync::Current;
-    v.link = Link::Disconnected;
-    out.push(("06-disconnected", v.clone()));
-    v.link = Link::Revoked;
-    out.push(("07-revoked", v.clone()));
-    v.link = Link::Connected;
-
-    v.cursor = 9;
-    v.requests[0].state = decided("Approve once", "phone", Receipt::Waiting);
-    v.items.push(tool(ToolStatus::Running, "running 3 tests\n"));
-    out.push(("08-decided", v.clone()));
-
-    v.interrupt = Interrupt::Requested;
-    out.push(("09-interrupt-requested", v.clone()));
-    v.interrupt = Interrupt::Acknowledged;
-    out.push(("10-interrupt-acknowledged", v.clone()));
-    v.interrupt = Interrupt::Unresolved;
-    v.unresolved = vec![text("cargo test --workspace")];
-    v.items[3] = tool(ToolStatus::Unresolved, "running 3 tests\n");
-    out.push(("11-unresolved", v.clone()));
-
-    v.interrupt = Interrupt::None;
-    v.unresolved.clear();
-    v.turn = Turn::Idle;
-    v.can_interrupt = Availability::NotNow;
-    v.items.push(item(
-        "u1",
-        Body::Unsupported {
-            kind: text("example.new-event"),
-            disables_controls: true,
+pub fn questions() -> Request {
+    let question = |name: &str, prompt: &str, free_text: bool, multiple: bool| Question {
+        id: name.into(),
+        prompt: prompt.into(),
+        options: vec!["main".into(), "release".into()],
+        free_text,
+        multiple,
+        secret: false,
+    };
+    request(
+        "req-2",
+        12,
+        Ask::Question {
+            questions: vec![
+                question("branch", "Which branch?", true, false),
+                question("targets", "Which targets?", false, true),
+            ],
         },
-    ));
-    v.can_submit = Availability::UnknownEvent;
-    out.push(("12-unsupported", v.clone()));
-
-    let mut v = View::new("session-1");
-    v.cursor = 12;
-    v.turn = Turn::Running;
-    v.items = vec![item("r2", Body::Request(Id::new("req-2")))];
-    v.requests = vec![question()];
-    out.push(("13-question", v));
-    out
+    )
 }
 
-pub fn describe(actions: &[Action]) -> String {
-    actions
-        .iter()
-        .map(|a| match a {
-            Action::Decide {
-                request,
-                revision,
-                option,
-            } => format!(
-                "decide {} rev {revision} {}",
-                request.as_wire(),
-                option.as_wire()
-            ),
-            Action::AnswerText { request, revision } => {
-                format!("answer-text {} rev {revision}", request.as_wire())
-            }
-            Action::Submit => "submit".to_string(),
-            Action::Interrupt => "interrupt".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+/// The state while `approval()` waits.
+pub fn waiting() -> State {
+    let mut state = ready();
+    state.turns = vec![turn()];
+    let mut ask = item("m1", 5, ItemKind::UserMessage, "Clean the build directory.");
+    ask.by = Some(id("me"));
+    state.items = vec![ask, said("m2", 6, "I will remove it.")];
+    state.requests = vec![approval()];
+    state
+}
+
+pub fn decided(mut state: State, option: &str, by: &str, status: DispatchStatus) -> State {
+    let request = &mut state.requests[0];
+    request.status = RequestStatus::Decided;
+    request.decision = Some(Decision {
+        answer: Answer::Option { option: id(option) },
+        by: id(by),
+        command: id("cmd-other"),
+        dispatch: Some(Dispatch {
+            id: id("d-1"),
+            status,
+            detail: None,
+        }),
+    });
+    state
+}
+
+pub fn app(state: State, size: (u16, u16)) -> App {
+    let mut app = App::new(client(), size);
+    for frame in join(state) {
+        app.receive(frame);
+    }
+    app
 }
 
 pub fn screen_text(screen: &Screen) -> String {
@@ -220,7 +274,7 @@ impl Person {
         Self { now }
     }
 
-    pub fn press(&mut self, app: &mut App, keys: &[Key]) -> Vec<Envelope> {
+    pub fn press(&mut self, app: &mut App, keys: &[Key]) -> Vec<ClientFrame> {
         let mut sent = Vec::new();
         for key in keys {
             self.now += Duration::from_secs(1);

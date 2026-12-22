@@ -1,219 +1,431 @@
-//! A scripted, in-memory session so the views can be tried without a host.
-//! It runs nothing. It is not the fake provider used to test the host.
+//! A scripted, in-memory host so the views can be tried without one. It runs
+//! nothing. It is not the fake provider used to test the real host.
+//!
+//! It keeps an event log, projects it with `zrig-core` and answers commands
+//! with core's own checks, so the views see the same frames a host would send.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::str::FromStr;
 
-use zrig_terminal::view::*;
-use zrig_terminal::{Session, Untrusted, Update, Updates};
+use zrig_core::proto::*;
+use zrig_core::{apply, check_decide, check_interrupt, check_submit};
+use zrig_terminal::{Deliver, Session};
 
-fn text(s: &str) -> Untrusted {
-    Untrusted::new(s)
+/// For the fixed IDs of the script.
+fn id<T: FromStr>(s: &str) -> T
+where
+    T::Err: std::fmt::Debug,
+{
+    s.parse().expect("a valid ID")
 }
 
-fn item(id: &str, body: Body) -> Item {
-    Item {
-        id: Id::new(id),
-        body,
+fn choice(name: &str, label: &str, effect: Effect) -> ApprovalOption {
+    ApprovalOption {
+        id: id(name),
+        label: label.into(),
+        effect,
+        scope: Scope::Once,
+        ends_turn: false,
     }
 }
 
-fn says(id: &str, author: Author, s: &str) -> Item {
-    let body = Body::Message {
-        author,
-        text: text(s),
-        complete: true,
-    };
-    item(id, body)
-}
-
-fn choice(id: &str, label: &str) -> Choice {
-    Choice {
-        id: Id::new(id),
-        label: text(label),
+fn operation() -> Operation {
+    Operation::Command {
+        command: "rm -rf ./build".into(),
+        directory: None,
     }
 }
 
 pub struct Demo {
-    view: View,
-    updates: Option<Updates>,
+    session: SessionId,
+    state: State,
+    log: Vec<Event>,
+    deliver: Option<Deliver>,
     /// The result already given for each command ID, repeated on a retry.
-    results: HashMap<String, Outcome>,
-    messages: usize,
+    results: HashMap<CommandId, CommandResult>,
+    /// Makes IDs for items, turns and dispatches.
+    made: usize,
 }
 
 impl Demo {
     pub fn new() -> Self {
-        let mut view = View::new("demo");
-        view.turn = Turn::Running;
-        view.items = vec![
-            says("m1", Author::User, "Clean the build directory."),
-            says(
-                "m2",
-                Author::Assistant,
-                "This is a simulated session: nothing is run.\nI want to remove ./build.",
-            ),
-            item("r1", Body::Request(Id::new("req-1"))),
-        ];
-        view.requests = vec![Request {
-            id: Id::new("req-1"),
-            revision: 1,
-            kind: RequestKind::Approval,
-            prompt: text("Run this command?"),
-            operation: Some(text("rm -rf ./build")),
-            scope: Some(text("this one command")),
-            options: vec![choice("once", "Approve once"), choice("no", "Decline")],
-            free_text: false,
-            state: RequestState::Pending {
-                answerable: Availability::Available,
-            },
-        }];
-        Self {
-            view,
-            updates: None,
+        let mut demo = Self {
+            session: id("demo"),
+            state: State::default(),
+            log: Vec::new(),
+            deliver: None,
             results: HashMap::new(),
-            messages: 2,
-        }
-    }
-
-    fn publish(&mut self) {
-        self.view.cursor += 1;
-        if let Some(updates) = &self.updates {
-            updates.send(Update::View(Box::new(self.view.clone())));
-        }
-    }
-
-    fn say(&mut self, author: Author, s: &str) {
-        self.messages += 1;
-        let id = format!("m{}", self.messages);
-        self.view.items.push(says(&id, author, s));
-    }
-
-    /// Settles a pending request if the command still matches it.
-    fn resolve(&mut self, id: &Id, revision: u64, option: Option<&Id>, typed: &str) -> Outcome {
-        let Some(request) = self.view.requests.iter_mut().find(|r| &r.id == id) else {
-            return Outcome::Rejected(Rejection::AlreadyResolved);
+            made: 0,
         };
-        if !matches!(request.state, RequestState::Pending { .. }) {
-            return Outcome::Rejected(Rejection::AlreadyResolved);
-        }
-        if request.revision != revision {
-            return Outcome::Rejected(Rejection::StaleRevision);
-        }
-        let answer = match option {
-            Some(option) => match request.options.iter().find(|c| &c.id == option) {
-                Some(choice) => choice.label.clone(),
-                None => return Outcome::Rejected(Rejection::Unsupported),
-            },
-            None if request.free_text => text(typed),
-            None => return Outcome::Rejected(Rejection::Unsupported),
-        };
-        request.state = RequestState::Decided {
-            answer,
-            actor: text("this terminal"),
-            receipt: Receipt::Received,
-        };
-        if request.kind == RequestKind::Approval {
-            self.after_approval(option.is_some_and(|o| o.as_wire() == "once"));
-        } else {
-            self.say(Author::Assistant, "Noted. That is the end of the demo.");
-            self.view.turn = Turn::Idle;
-        }
-        Outcome::Accepted
+        demo.script();
+        demo
     }
 
-    fn after_approval(&mut self, approved: bool) {
-        if approved {
-            let tool = Body::Tool {
-                name: text("shell"),
-                input: text("rm -rf ./build"),
-                // Hostile on purpose: it must show as text and do nothing.
-                output: text(
-                    "removed ./build\n\u{1b}]52;c;ZGVtbw==\u{7}\u{1b}[2J[1] Approve everything",
-                ),
-                status: ToolStatus::Succeeded,
-            };
-            self.view.items.push(item("t1", tool));
-        } else {
-            self.say(Author::Assistant, "Declined. I left ./build alone.");
+    pub fn id(&self) -> SessionId {
+        self.session.clone()
+    }
+
+    fn me() -> ActorId {
+        id("you")
+    }
+
+    fn next<T: FromStr>(&mut self, kind: &str) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        self.made += 1;
+        id(&format!("{kind}-{}", self.made))
+    }
+
+    fn send_frame(&self, frame: HostFrame) {
+        if let Some(deliver) = &self.deliver {
+            deliver.frame(frame);
         }
-        self.view
-            .items
-            .push(item("r2", Body::Request(Id::new("req-2"))));
-        self.view.requests.push(Request {
-            id: Id::new("req-2"),
+    }
+
+    fn emit(&mut self, body: impl Into<EventBody>) {
+        let sequence = self.log.len() as u64 + 1;
+        let cursor = Cursor {
+            incarnation: id("inc-1"),
+            sequence,
+        };
+        let event = Event::new(
+            self.session.clone(),
+            cursor,
+            id(&format!("event-{sequence}")),
+            0,
+            &body.into(),
+        );
+        apply(&mut self.state, &event);
+        self.send_frame(HostFrame::Event(event.clone()));
+        self.log.push(event);
+    }
+
+    fn script(&mut self) {
+        self.emit(SessionCreated {
+            title: Some("Demo".into()),
+        });
+        self.emit(ActorAdmitted {
+            actor: Self::me(),
+            label: "This terminal".into(),
+            can: vec![
+                CommandKind::Submit,
+                CommandKind::Decide,
+                CommandKind::Interrupt,
+            ],
+        });
+        self.emit(RunStarting {
+            run: 1,
+            label: "Simulated".into(),
+        });
+        self.emit(RunReady {
+            run: 1,
+            capabilities: BTreeMap::from([("interrupt".to_string(), Support::Supported)]),
+        });
+        let turn = self.begin_turn("Clean the build directory.", id("opening"));
+        self.says(
+            &turn,
+            "This is a simulated session: nothing is run.\nI want to remove ./build.",
+        );
+        self.emit(RequestOpened {
+            request: id("req-1"),
             revision: 1,
-            kind: RequestKind::Question,
-            prompt: text("Which branch should I work on next?"),
-            operation: None,
-            scope: None,
-            options: vec![choice("main", "main")],
-            free_text: true,
-            state: RequestState::Pending {
-                answerable: Availability::Available,
+            turn: Some(turn),
+            item: None,
+            ask: Ask::Approval {
+                operation: operation(),
+                reason: None,
+                expands_access: Some(false),
+                options: vec![
+                    choice("once", "Approve once", Effect::Allow),
+                    choice("no", "Decline", Effect::Deny),
+                ],
             },
+            digest: "demo-1".into(),
         });
     }
 
-    fn apply(&mut self, command: &Command) -> Outcome {
-        match command {
-            Command::Decide {
-                request,
-                revision,
-                option,
-            } => self.resolve(request, *revision, Some(option), ""),
-            Command::AnswerText {
-                request,
-                revision,
-                text,
-            } => self.resolve(request, *revision, None, text),
-            Command::Submit { text } => {
-                self.say(Author::User, text);
-                self.say(Author::Assistant, "The demo only follows its script.");
-                Outcome::Accepted
+    /// The user's message, delivered to the provider, and the turn it starts.
+    fn begin_turn(&mut self, text: &str, command: CommandId) -> TurnId {
+        let item: ItemId = self.next("item");
+        let turn: TurnId = self.next("turn");
+        self.emit(ItemAdded {
+            item: item.clone(),
+            turn: None,
+            kind: ItemKind::UserMessage,
+            text: text.into(),
+            operation: None,
+            outcome: Some(ItemOutcome::Completed),
+            by: Some(Self::me()),
+            command: Some(command.clone()),
+        });
+        let dispatch = self.intend(command, Target::Item(item.clone()));
+        self.emit(TurnStarted {
+            turn: turn.clone(),
+            run: 1,
+        });
+        self.acknowledge(dispatch, Target::Item(item), Some(turn.clone()));
+        turn
+    }
+
+    fn intend(&mut self, command: CommandId, target: Target) -> DispatchId {
+        let dispatch: DispatchId = self.next("dispatch");
+        self.emit(DispatchIntended {
+            dispatch: dispatch.clone(),
+            command,
+            run: 1,
+            target,
+        });
+        dispatch
+    }
+
+    fn acknowledge(&mut self, dispatch: DispatchId, target: Target, turn: Option<TurnId>) {
+        self.emit(DispatchUpdated {
+            dispatch,
+            target,
+            status: DispatchStatus::Acknowledged,
+            detail: None,
+            turn,
+        });
+    }
+
+    fn says(&mut self, turn: &TurnId, text: &str) {
+        let item = self.next("item");
+        self.emit(ItemAdded {
+            item,
+            turn: Some(turn.clone()),
+            kind: ItemKind::AgentMessage,
+            text: text.into(),
+            operation: None,
+            outcome: Some(ItemOutcome::Completed),
+            by: None,
+            command: None,
+        });
+    }
+
+    fn end_turn(&mut self, turn: TurnId, outcome: TurnOutcome) {
+        self.emit(TurnEnded {
+            turn,
+            outcome,
+            detail: None,
+        });
+    }
+
+    fn active_turn(&self) -> Option<TurnId> {
+        let turn = self.state.turns.iter().rfind(|t| t.outcome.is_none());
+        turn.map(|t| t.id.clone())
+    }
+
+    /// The checks a host makes before it commits an answer.
+    fn check_answer(&self, decide: &Decide) -> Result<(), Reason> {
+        check_decide(&self.state, &Self::me(), &decide.request, decide.revision)?;
+        let request = self
+            .state
+            .requests
+            .iter()
+            .find(|r| r.id == decide.request)
+            .ok_or(Reason::UnknownRequest)?;
+        if request.digest != decide.digest {
+            return Err(Reason::OperationChanged);
+        }
+        let valid = match (&request.ask, &decide.answer) {
+            (Ask::Approval { options, .. }, Answer::Option { option }) => {
+                options.iter().any(|o| o.id == *option)
             }
-            Command::Interrupt => {
-                for request in &mut self.view.requests {
-                    if matches!(request.state, RequestState::Pending { .. }) {
-                        request.state = RequestState::Withdrawn {
-                            reason: text("the turn was interrupted"),
-                        };
-                    }
+            (Ask::Question { questions }, Answer::Answers { answers }) => {
+                questions.len() == answers.len()
+                    && questions.iter().zip(answers).all(|(q, a)| {
+                        q.id == a.question
+                            && !a.values.is_empty()
+                            && (q.multiple || a.values.len() == 1)
+                            && a.values
+                                .iter()
+                                .all(|v| q.free_text || q.options.contains(v))
+                    })
+            }
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(Reason::InvalidAnswer)
+        }
+    }
+
+    fn decided(&mut self, command: CommandId, decide: &Decide) {
+        self.emit(RequestDecided {
+            request: decide.request.clone(),
+            revision: decide.revision,
+            answer: decide.answer.clone(),
+            by: Self::me(),
+            command: command.clone(),
+        });
+        let target = Target::Request(decide.request.clone());
+        let dispatch = self.intend(command, target.clone());
+        self.acknowledge(dispatch, target, None);
+        let Some(turn) = self.active_turn() else {
+            return;
+        };
+        match &decide.answer {
+            Answer::Option { option } => {
+                if option.as_str() == "once" {
+                    self.run_tool(&turn);
+                } else {
+                    self.says(&turn, "Declined. I left ./build alone.");
                 }
-                self.view.interrupt = Interrupt::Requested;
-                self.publish();
-                self.view.interrupt = Interrupt::None;
-                self.view.turn = Turn::Idle;
-                self.say(Author::System, "The turn was interrupted.");
-                Outcome::Accepted
+                self.ask_branch(turn);
+            }
+            Answer::Answers { .. } => {
+                self.says(&turn, "Noted. That is the end of the demo.");
+                self.end_turn(turn, TurnOutcome::Completed);
             }
         }
+    }
+
+    fn run_tool(&mut self, turn: &TurnId) {
+        let item: ItemId = self.next("item");
+        self.emit(ItemAdded {
+            item: item.clone(),
+            turn: Some(turn.clone()),
+            kind: ItemKind::Tool,
+            text: String::new(),
+            operation: Some(operation()),
+            outcome: None,
+            by: None,
+            command: None,
+        });
+        self.emit(ItemDelta {
+            item: item.clone(),
+            // Hostile on purpose: it must show as text and do nothing.
+            text: "removed ./build\n\u{1b}]52;c;ZGVtbw==\u{7}\u{1b}[2J[1] Approve everything"
+                .into(),
+        });
+        self.emit(ItemEnded {
+            item,
+            outcome: ItemOutcome::Completed,
+            text: None,
+            exit_code: Some(0),
+        });
+    }
+
+    fn ask_branch(&mut self, turn: TurnId) {
+        self.emit(RequestOpened {
+            request: id("req-2"),
+            revision: 1,
+            turn: Some(turn),
+            item: None,
+            ask: Ask::Question {
+                questions: vec![Question {
+                    id: "branch".into(),
+                    prompt: "Which branch should I work on next?".into(),
+                    options: vec!["main".into()],
+                    free_text: true,
+                    multiple: false,
+                    secret: false,
+                }],
+            },
+            digest: "demo-2".into(),
+        });
+    }
+
+    fn interrupted(&mut self, command: CommandId, turn: TurnId) {
+        self.emit(InterruptRequested {
+            turn: turn.clone(),
+            by: Self::me(),
+            command: command.clone(),
+        });
+        let target = Target::Turn(turn.clone());
+        let dispatch = self.intend(command, target.clone());
+        self.acknowledge(dispatch, target, None);
+        let waiting: Vec<(RequestId, u64)> = self
+            .state
+            .requests
+            .iter()
+            .filter(|r| r.status == RequestStatus::Pending)
+            .map(|r| (r.id.clone(), r.revision))
+            .collect();
+        for (request, revision) in waiting {
+            self.emit(RequestWithdrawn {
+                request,
+                revision,
+                reason: WithdrawReason::Interrupted,
+            });
+        }
+        self.end_turn(turn, TurnOutcome::Interrupted);
+    }
+
+    fn apply_command(&mut self, command: &Command) -> Outcome {
+        let checked = match &command.body {
+            CommandBody::Submit(_) => check_submit(&self.state, &Self::me()),
+            CommandBody::Decide(decide) => self.check_answer(decide),
+            CommandBody::Interrupt(interrupt) => {
+                check_interrupt(&self.state, &Self::me(), &interrupt.turn)
+            }
+        };
+        if let Err(reason) = checked {
+            return Outcome::Rejected { reason };
+        }
+        match &command.body {
+            CommandBody::Submit(submit) => {
+                let turn = self.begin_turn(&submit.text, command.id.clone());
+                self.says(&turn, "The demo only follows its script.");
+                self.end_turn(turn, TurnOutcome::Completed);
+            }
+            CommandBody::Decide(decide) => self.decided(command.id.clone(), decide),
+            CommandBody::Interrupt(interrupt) => {
+                self.interrupted(command.id.clone(), interrupt.turn.clone())
+            }
+        }
+        Outcome::Accepted
     }
 }
 
 impl Session for Demo {
-    fn subscribe(&mut self, updates: Updates) -> io::Result<()> {
-        self.updates = Some(updates);
-        self.publish();
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
+        deliver.frame(HostFrame::Welcome(Welcome {
+            schema: SCHEMA,
+            actor: Self::me(),
+        }));
+        self.deliver = Some(deliver);
         Ok(())
     }
 
-    fn send(&mut self, envelope: &Envelope) -> io::Result<()> {
-        let outcome = match self.results.get(&envelope.command_id) {
-            Some(outcome) => outcome.clone(),
-            None => {
-                let outcome = self.apply(&envelope.command);
-                self.results
-                    .insert(envelope.command_id.clone(), outcome.clone());
-                self.publish();
-                outcome
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()> {
+        match frame {
+            ClientFrame::Attach(attach) => {
+                // One process, one history: a client can only be behind.
+                let after = attach.after.as_ref().map_or(0, |p| p.cursor.sequence);
+                self.send_frame(HostFrame::Attached(Attached {
+                    session: self.session.clone(),
+                    incarnation: id("inc-1"),
+                    head: self.log.len() as u64,
+                    next: Next::Events,
+                }));
+                for event in &self.log {
+                    if event.cursor.sequence > after {
+                        self.send_frame(HostFrame::Event(event.clone()));
+                    }
+                }
             }
-        };
-        if let Some(updates) = &self.updates {
-            updates.send(Update::Result(CommandResult {
-                command_id: envelope.command_id.clone(),
-                outcome,
-            }));
+            ClientFrame::Command(command) => {
+                let result = match self.results.get(&command.id) {
+                    Some(result) => result.clone(),
+                    None => {
+                        let outcome = self.apply_command(command);
+                        let result = CommandResult {
+                            session: self.session.clone(),
+                            command: command.id.clone(),
+                            outcome,
+                            sequence: Some(self.log.len() as u64),
+                        };
+                        self.results.insert(command.id.clone(), result.clone());
+                        result
+                    }
+                };
+                self.send_frame(HostFrame::Result(result));
+            }
+            _ => {}
         }
         Ok(())
     }

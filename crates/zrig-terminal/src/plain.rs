@@ -1,23 +1,28 @@
 //! Append-only output for pipes, files and screen readers, and the typed lines
 //! that answer it. No escape sequences are written and nothing is redrawn.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::app::{Action, Carried, Outbox, REQUEST_DWELL, actions, lost_rows, rejection_rows};
-use crate::layout::{
-    Page, Row, Style, author_name, banners, option_rows, request_rows, resolution_rows, tool_status,
-};
-use crate::text::{Measure, clip};
-use crate::view::*;
+use zrig_core::Sync;
+use zrig_core::proto::*;
 
-pub const HELP: &str = "commands: say <text> · answer <request> <choice> · \
+use crate::app::{REQUEST_DWELL, note_rows};
+use crate::client::{Client, Reaction};
+use crate::layout::{
+    Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
+    option_rows, pending, receipt_words, request_rows, resolution_rows, state_banners, timeline,
+    tool_name, tool_status, unsupported_rows,
+};
+use crate::text::{self, Measure};
+
+pub const HELP: &str = "commands: say <text> · answer <request> <choices> [; <choices>] · \
 text <request> <answer> · interrupt · detach";
 
 /// What a typed line asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Line {
-    Send(Envelope),
+    Send(ClientFrame),
     Detach,
     /// Nothing to send; these rows explain why.
     Reply(Vec<String>),
@@ -26,7 +31,9 @@ pub enum Line {
 #[derive(Default)]
 struct Printed {
     rows: Vec<String>,
-    finished: bool,
+    /// What the rows were built from, to skip items that have not changed.
+    built_from: Option<(usize, Option<ItemOutcome>)>,
+    dispatch: Option<&'static str>,
 }
 
 /// A request as last printed. Its number is what the person types; a new
@@ -34,238 +41,259 @@ struct Printed {
 struct Listed {
     number: u64,
     revision: u64,
+    digest: String,
     /// When this revision was printed.
     since: Instant,
-    state: RequestState,
+    status: RequestStatus,
+    receipt: &'static str,
 }
 
 pub struct Plain {
     page: Page,
-    view: View,
-    outbox: Outbox,
-    items: HashMap<Id, Printed>,
-    requests: HashMap<Id, Listed>,
+    client: Client,
+    items: HashMap<ItemId, Printed>,
+    requests: HashMap<RequestId, Listed>,
     listed: u64,
     /// The item whose rows were printed last, so a switch gets a new header.
-    last_item: Option<Id>,
+    last_item: Option<ItemId>,
     banners: Vec<Row>,
+    unsupported: HashSet<(String, bool)>,
     offered: String,
-    started: bool,
+    /// The state has been current at least once.
+    been_live: bool,
+    said_loading: bool,
 }
 
 fn texts(rows: Vec<Row>) -> Vec<String> {
-    rows.into_iter().map(|r| r.text).collect()
+    rows.into_iter()
+        .map(|r| text::scrub(&r.text).into_owned())
+        .collect()
 }
 
 impl Plain {
-    pub fn new(width: u16, new_id: impl FnMut() -> String + 'static) -> Self {
+    pub fn new(client: Client, width: u16) -> Self {
         Self {
             page: Page::new(width.into(), Measure::Cautious),
-            view: View::new(""),
-            outbox: Outbox::new(new_id),
+            client,
             items: HashMap::new(),
             requests: HashMap::new(),
             listed: 0,
             last_item: None,
             banners: Vec::new(),
+            unsupported: HashSet::new(),
             offered: String::new(),
-            started: false,
+            been_live: false,
+            said_loading: false,
         }
     }
 
-    pub fn view(&self) -> &View {
-        &self.view
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
-    pub fn actions(&self) -> Vec<Action> {
-        actions(&self.view, self.outbox.pending())
-    }
-
-    /// Takes a newer view: rows to append and commands to send again.
-    pub fn update(&mut self, view: View, now: Instant) -> (Vec<String>, Vec<Envelope>) {
+    /// The first rows of a run.
+    pub fn greeting(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let mut resend = Vec::new();
-        let page = self.page;
-        let carried = if self.started {
-            self.outbox.carry(&self.view, &view)
-        } else {
-            Carried::Switched
-        };
-        match carried {
-            Carried::Keep => {}
-            Carried::Resend(envelopes) => resend = envelopes,
-            Carried::Dropped => page.say(
-                &mut out,
-                Style::Alert,
-                "* Commands without a result were dropped.",
+        self.page.line(
+            &mut out,
+            Style::Chrome,
+            &format!(
+                "zrig · session {}",
+                text::quoted(self.client.session().as_str(), 48)
             ),
-            Carried::Switched => {
-                self.items.clear();
-                self.requests.clear();
-                self.last_item = None;
-                self.offered.clear();
-                page.line(
-                    &mut out,
-                    Style::Chrome,
-                    &format!("zrig · session ‹{}›", clip(&view.session.shown(), 48)),
-                );
-                page.say(&mut out, Style::Chrome, HELP);
-                self.started = true;
-            }
-        }
-        self.view = view;
+        );
+        self.page.say(&mut out, Style::Chrome, HELP);
+        texts(out)
+    }
 
-        let banners = banners(page, &self.view);
-        if banners != self.banners {
-            if banners.is_empty() {
-                page.say(&mut out, Style::Chrome, "* State is current again.");
+    /// Takes a frame from the host: rows to append and frames to send.
+    pub fn receive(&mut self, frame: HostFrame, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
+        let reaction = self.client.receive(frame);
+        self.react(reaction, now)
+    }
+
+    /// The connection dropped.
+    pub fn disconnected(&mut self, now: Instant) -> Vec<String> {
+        self.client.disconnected();
+        self.react(Reaction::default(), now).0
+    }
+
+    fn react(&mut self, reaction: Reaction, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
+        if self.client.connecting() {
+            return (Vec::new(), reaction.send);
+        }
+        let page = self.page;
+        let mut head = Vec::new();
+        // While the history first loads, what it passes through is not news.
+        self.been_live |= *self.client.sync() == Sync::Live;
+        let loading = !self.been_live && matches!(self.client.sync(), Sync::CatchingUp { .. });
+        if loading && !self.said_loading {
+            self.said_loading = true;
+            page.say(
+                &mut head,
+                Style::Chrome,
+                "* Loading the session; actions are off.",
+            );
+        }
+        let state_now = if loading {
+            Vec::new()
+        } else {
+            state_banners(page, self.client.state(), self.client.sync())
+        };
+        if !loading && state_now != self.banners {
+            if state_now.is_empty() {
+                page.say(&mut head, Style::Chrome, "* State is current again.");
             } else {
-                out.extend(banners.iter().cloned());
+                head.extend(state_now.iter().cloned());
             }
-            self.banners = banners;
+            self.banners = state_now;
+        }
+        // Once per kind: a flood of one kind must not flood the output.
+        for event in &self.client.state().unsupported {
+            if self
+                .unsupported
+                .insert((event.kind.clone(), event.skippable))
+            {
+                unsupported_rows(page, &mut head, event);
+            }
+        }
+        if !head.is_empty() {
+            self.last_item = None;
+        }
+        let mut out = texts(head);
+
+        let state = self.client.state().clone();
+        for entry in timeline(&state) {
+            match entry {
+                Entry::Item(item) => self.item(&state, item, &mut out),
+                Entry::Request(request) => self.request(&state, request, now, &mut out),
+            }
         }
 
-        let mut out = texts(out);
-        for i in 0..self.view.items.len() {
-            let item = self.view.items[i].clone();
-            match &item.body {
-                Body::Request(id) => self.request(id, now, &mut out),
-                _ => self.item(&item, &mut out),
-            }
+        let mut notes = Vec::new();
+        for note in &reaction.notes {
+            note_rows(page, &self.client, note, &mut notes);
         }
-        let ids: Vec<Id> = self.view.requests.iter().map(|r| r.id.clone()).collect();
-        for id in ids {
-            self.request(&id, now, &mut out);
+        if !notes.is_empty() {
+            self.last_item = None;
+            out.extend(texts(notes));
         }
-        self.offer(&mut out);
-        (out, resend)
+        if !loading {
+            self.offer(&mut out);
+        }
+        (out, reaction.send)
     }
 
     /// Rows of an item that can no longer change.
-    fn settled(&self, item: &Item) -> (Vec<Row>, bool) {
+    fn settled(&self, state: &State, item: &Item) -> Vec<Row> {
         let page = self.page;
+        let finished = item.outcome.is_some();
         let mut rows = Vec::new();
-        let mut finished = true;
-        match &item.body {
-            Body::Message {
-                author,
-                text,
-                complete,
-            } => {
-                page.say(
-                    &mut rows,
-                    Style::Chrome,
-                    &format!("{}:", author_name(*author)),
-                );
-                if *complete {
-                    page.quote(&mut rows, "", &text.lines(), true);
-                } else {
-                    let (lines, open) = text.streaming_lines();
-                    page.quote(&mut rows, "", &lines, true);
-                    if open {
-                        rows.pop();
-                    }
-                    finished = false;
-                }
-            }
-            Body::Tool {
-                name,
-                input,
-                output,
-                status,
-            } => {
-                page.line(
-                    &mut rows,
-                    Style::Chrome,
-                    &format!("tool {}", name.quoted(48)),
-                );
-                page.say(&mut rows, Style::Chrome, " input:");
-                page.quote(&mut rows, "  ", &input.lines(), false);
-                finished = *status != ToolStatus::Running;
-                let (lines, open_line) = if finished {
-                    (output.lines(), false)
-                } else {
-                    output.streaming_lines()
-                };
-                if lines.iter().any(|l| !l.is_empty()) {
-                    let mut body = Vec::new();
-                    page.quote(&mut body, "  ", &lines, false);
-                    if open_line {
-                        body.pop();
-                    }
-                    if !body.is_empty() {
-                        page.say(&mut rows, Style::Chrome, " output:");
-                        rows.extend(body);
-                    }
-                }
-                if finished {
-                    page.line(
-                        &mut rows,
-                        Style::Chrome,
-                        &format!("tool [{}] {}", tool_status(*status), name.quoted(48)),
-                    );
-                }
-            }
-            Body::Artifact { label } => {
-                page.say(&mut rows, Style::Chrome, "file or diff reference:");
-                page.quote(&mut rows, "", &label.lines(), true);
-            }
-            Body::Unsupported {
-                kind,
-                disables_controls,
-            } => {
-                page.line(
-                    &mut rows,
-                    Style::Alert,
-                    &format!("! unsupported event {}", kind.quoted(48)),
-                );
-                if *disables_controls {
-                    page.say(&mut rows, Style::Alert, "  Controls it may affect are off.");
-                }
-            }
-            Body::Request(_) => {}
-        }
-        (rows, finished)
-    }
-
-    fn item(&mut self, item: &Item, out: &mut Vec<String>) {
-        let (rows, finished) = self.settled(item);
-        let rows = texts(rows);
-        let printed = self.items.entry(item.id.clone()).or_default();
-        if printed.rows == rows {
-            printed.finished = finished;
-            return;
-        }
-        if rows.starts_with(&printed.rows) {
-            // Hold a bare header until there is something under it.
-            if printed.rows.is_empty() && rows.len() == 1 && !finished {
-                return;
-            }
-            let fresh = &rows[printed.rows.len()..];
-            if !printed.rows.is_empty() && self.last_item.as_ref() != Some(&item.id) {
-                out.push(format!("{} (continued)", rows[0]));
-            }
-            out.extend_from_slice(fresh);
+        let (lines, open) = if finished {
+            (text::lines(&item.text), false)
         } else {
-            // Append-only output cannot take rows back.
-            out.push("* Earlier text changed; showing it again:".to_string());
-            out.extend_from_slice(&rows);
+            text::streaming_lines(&item.text)
+        };
+        let mut body = Vec::new();
+        if lines.iter().any(|l| !l.is_empty()) {
+            let tool = item.kind == ItemKind::Tool;
+            page.quote(&mut body, if tool { "  " } else { "" }, &lines, !tool);
+            if open {
+                body.pop();
+            }
         }
-        *printed = Printed { rows, finished };
-        self.last_item = Some(item.id.clone());
+        let heading = item_heading(state, self.client.actor(), item);
+        if item.kind == ItemKind::Tool {
+            page.line(&mut rows, Style::Chrome, &heading);
+            if let Some(operation) = &item.operation {
+                operation_rows(page, &mut rows, operation, false);
+            }
+            if !body.is_empty() {
+                page.say(&mut rows, Style::Chrome, "output:");
+                rows.extend(body);
+            }
+            if finished {
+                page.line(
+                    &mut rows,
+                    Style::Chrome,
+                    &format!("tool [{}] {}", tool_status(state, item), tool_name(item)),
+                );
+            }
+        } else {
+            page.line(&mut rows, Style::Chrome, &format!("{heading}:"));
+            rows.extend(body);
+            let cut = match item.outcome {
+                Some(ItemOutcome::Failed) => Some("(failed)"),
+                Some(ItemOutcome::Declined) => Some("(declined)"),
+                Some(ItemOutcome::Unresolved) => Some("(cut off)"),
+                _ => None,
+            };
+            if let Some(words) = cut {
+                page.say(&mut rows, Style::Chrome, words);
+            }
+        }
+        rows
     }
 
-    fn request(&mut self, id: &Id, now: Instant, out: &mut Vec<String>) {
-        let Some(request) = self.view.request(id) else {
-            return;
-        };
+    fn item(&mut self, state: &State, item: &Item, out: &mut Vec<String>) {
+        let built_from = Some((item.text.len(), item.outcome));
+        let changed = self
+            .items
+            .get(&item.id)
+            .is_none_or(|p| p.built_from != built_from);
+        if changed {
+            let rows = texts(self.settled(state, item));
+            let finished = item.outcome.is_some();
+            let printed = self.items.entry(item.id.clone()).or_default();
+            // Hold a bare heading until there is something under it.
+            let bare = printed.rows.is_empty() && rows.len() == 1 && !finished;
+            if !bare && printed.rows != rows {
+                if rows.starts_with(&printed.rows) {
+                    if !printed.rows.is_empty() && self.last_item.as_ref() != Some(&item.id) {
+                        out.push(format!("{} (continued)", rows[0]));
+                    }
+                    out.extend_from_slice(&rows[printed.rows.len()..]);
+                } else {
+                    // Append-only output cannot take rows back.
+                    out.push("* Earlier text changed; showing it again:".to_string());
+                    out.extend_from_slice(&rows);
+                }
+                printed.rows = rows;
+                self.last_item = Some(item.id.clone());
+            }
+            if !bare {
+                printed.built_from = built_from;
+            }
+        }
+        // Delivery changes on its own, so it is reported on its own.
+        let dispatch = message_dispatch(item).filter(|_| {
+            !item
+                .dispatch
+                .as_ref()
+                .is_some_and(|d| d.status == DispatchStatus::Pending)
+        });
+        let printed = self.items.entry(item.id.clone()).or_default();
+        if printed.dispatch != dispatch {
+            printed.dispatch = dispatch;
+            if let Some(words) = dispatch {
+                let mut rows = Vec::new();
+                self.page
+                    .say(&mut rows, Style::Alert, &format!("* {words}"));
+                out.extend(texts(rows));
+                self.last_item = None;
+            }
+        }
+    }
+
+    fn request(&mut self, state: &State, request: &Request, now: Instant, out: &mut Vec<String>) {
         let page = self.page;
-        let pending = matches!(request.state, RequestState::Pending { .. });
-        let known = self.requests.get(id);
-        let mut number = known.map(|k| k.number);
+        let waiting = request.status == RequestStatus::Pending;
+        let receipt = receipt_words(request);
+        let known = self.requests.get(&request.id);
+        let mut number = known.map_or(0, |k| k.number);
         let mut since = known.map_or(now, |k| k.since);
         let mut rows = Vec::new();
-        if known.is_none_or(|k| k.revision != request.revision) {
+        if known.is_none_or(|k| k.revision != request.revision || k.digest != request.digest) {
             if known.is_some() {
                 page.say(
                     &mut rows,
@@ -274,63 +302,113 @@ impl Plain {
                 );
             }
             self.listed += 1;
-            number = Some(self.listed);
+            number = self.listed;
             since = now;
-            let tag = self.listed;
-            page.say(&mut rows, Style::Alert, &format!("== request {tag} =="));
+            page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
             rows.extend(request_rows(page, request));
-            if pending {
-                for (i, option) in request.options.iter().enumerate() {
-                    option_rows(page, &mut rows, i + 1, &option.label, false);
-                }
-                if !request.options.is_empty() {
-                    page.say(
-                        &mut rows,
-                        Style::Chrome,
-                        &format!("  to answer: answer {tag} <choice>"),
-                    );
-                }
-                if request.free_text {
-                    page.say(
-                        &mut rows,
-                        Style::Chrome,
-                        &format!("  to type: text {tag} <answer>"),
-                    );
-                }
+            if waiting {
+                self.how_to_answer(request, number, &mut rows);
             } else {
-                rows.extend(resolution_rows(page, request));
+                rows.extend(resolution_rows(page, state, self.client.actor(), request));
             }
-        } else if !pending && known.is_some_and(|k| k.state != request.state) {
-            let tag = number.unwrap_or_default();
-            page.say(&mut rows, Style::Chrome, &format!("request {tag}:"));
-            rows.extend(resolution_rows(page, request));
+        } else if let Some(k) = known {
+            if k.status != request.status {
+                page.say(&mut rows, Style::Chrome, &format!("request {number}:"));
+                rows.extend(resolution_rows(page, state, self.client.actor(), request));
+            } else if !waiting && k.receipt != receipt {
+                page.say(
+                    &mut rows,
+                    Style::Chrome,
+                    &format!("request {number}: {receipt}"),
+                );
+            }
         }
-        let listed = Listed {
-            number: number.unwrap_or_default(),
-            revision: request.revision,
-            since,
-            state: request.state.clone(),
-        };
-        self.requests.insert(id.clone(), listed);
+        self.requests.insert(
+            request.id.clone(),
+            Listed {
+                number,
+                revision: request.revision,
+                digest: request.digest.clone(),
+                since,
+                status: request.status,
+                receipt,
+            },
+        );
         if !rows.is_empty() {
             self.last_item = None;
             out.extend(texts(rows));
         }
     }
 
-    fn number(&self, id: &Id) -> u64 {
+    fn how_to_answer(&self, request: &Request, number: u64, rows: &mut Vec<Row>) {
+        let page = self.page;
+        match &request.ask {
+            Ask::Approval { options, .. } => {
+                for (i, option) in options.iter().enumerate() {
+                    let ours = effect_words(option);
+                    option_rows(page, rows, i + 1, &ours, &option.label, false);
+                }
+                if !options.is_empty() {
+                    page.say(
+                        rows,
+                        Style::Chrome,
+                        &format!("  to answer: answer {number} <choice>"),
+                    );
+                }
+            }
+            Ask::Question { questions } => {
+                if questions.iter().any(|q| q.secret) {
+                    return;
+                }
+                let mut parts = Vec::new();
+                for (i, question) in questions.iter().enumerate() {
+                    if questions.len() > 1 {
+                        page.say(rows, Style::Chrome, &format!("  for question {}:", i + 1));
+                    }
+                    for (n, option) in question.options.iter().enumerate() {
+                        option_rows(page, rows, n + 1, "", option, false);
+                    }
+                    let choice = if question.multiple {
+                        "<choice,choice>"
+                    } else {
+                        "<choice>"
+                    };
+                    parts.push(match (question.options.is_empty(), question.free_text) {
+                        (true, _) => "=<words>".to_string(),
+                        (false, true) => format!("{choice}|=<words>"),
+                        (false, false) => choice.to_string(),
+                    });
+                }
+                page.say(
+                    rows,
+                    Style::Chrome,
+                    &format!("  to answer: answer {number} {}", parts.join(" ; ")),
+                );
+                if let [only] = questions.as_slice()
+                    && only.free_text
+                {
+                    page.say(
+                        rows,
+                        Style::Chrome,
+                        &format!("  to type: text {number} <answer>"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn number(&self, id: &RequestId) -> u64 {
         self.requests.get(id).map_or(0, |r| r.number)
     }
 
     /// Says what can be done, whenever that changes.
     fn offer(&mut self, out: &mut Vec<String>) {
         let mut can = Vec::new();
-        for action in self.actions() {
+        for action in self.client.offered() {
             let word = match action {
                 Action::Decide { request, .. } => format!("answer {}", self.number(&request)),
-                Action::AnswerText { request, .. } => format!("text {}", self.number(&request)),
                 Action::Submit => "say".to_string(),
-                Action::Interrupt => "interrupt".to_string(),
+                Action::Interrupt { .. } => "interrupt".to_string(),
             };
             if !can.contains(&word) {
                 can.push(word);
@@ -354,117 +432,140 @@ impl Plain {
         }
     }
 
-    pub fn result(&mut self, result: CommandResult) -> Vec<String> {
-        let mut out = Vec::new();
-        let Some(command) = self.outbox.settle(&result) else {
-            return Vec::new();
-        };
-        match (&result.outcome, command.request()) {
-            (Outcome::Accepted, _) => {}
-            (Outcome::Rejected(Rejection::AlreadyResolved), Some(id)) => {
-                lost_rows(self.page, &self.view, id, &mut out)
-            }
-            (Outcome::Rejected(why), _) => rejection_rows(self.page, why, &mut out),
-        }
-        let mut out = texts(out);
-        self.offer(&mut out);
-        if !out.is_empty() {
-            self.last_item = None;
-        }
-        out
-    }
-
     /// Reads one line that arrived at `at`. An answer must name a printed
     /// request by number and arrive after it could have been read, so a stray
     /// "y" or input prepared in advance decides nothing.
     pub fn line(&mut self, line: &str, at: Instant) -> Line {
         let page = self.page;
-        let reply = |text: &str| {
+        let reply = |words: &str| {
             let mut rows = Vec::new();
-            page.say(&mut rows, Style::Chrome, text);
+            page.say(&mut rows, Style::Chrome, words);
             Line::Reply(texts(rows))
         };
         let line = line.trim_end_matches(['\r', '\n']);
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let command = match word {
+        let frame = match word {
             "" => return Line::Reply(Vec::new()),
             "help" => return reply(HELP),
             "detach" | "quit" => return Line::Detach,
-            "interrupt" => {
-                if !self.actions().contains(&Action::Interrupt) {
-                    return reply("* Not sent: nothing can be interrupted now.");
-                }
-                Command::Interrupt
-            }
+            "interrupt" => match self.client.interrupt() {
+                Some(frame) => frame,
+                None => return reply("* Not sent: nothing can be interrupted now."),
+            },
             "say" => {
                 if rest.trim().is_empty() {
                     return reply("* Not sent: say what?");
                 }
-                if !self.actions().contains(&Action::Submit) {
-                    return reply("* Not sent: sending is off.");
-                }
-                Command::Submit {
-                    text: rest.to_string(),
+                match self.client.submit(rest.to_string()) {
+                    Some(frame) => frame,
+                    None => return reply("* Not sent: sending is off."),
                 }
             }
             "answer" | "text" => match self.decision(word, rest, at) {
-                Ok(command) => command,
+                Ok(frame) => frame,
                 Err(why) => return reply(why),
             },
             _ => return reply("* Unknown command. Type help."),
         };
-        Line::Send(self.outbox.send(command))
+        Line::Send(frame)
     }
 
-    fn decision(&self, word: &str, rest: &str, at: Instant) -> Result<Command, &'static str> {
-        let (Some((number, value)), true) = (rest.split_once(' '), !rest.is_empty()) else {
-            return Err("* Not sent: give the request number and the answer.");
-        };
-        let number: u64 = number
-            .parse()
-            .map_err(|_| "* Not sent: give the request number and the answer.")?;
-        let request = self
-            .view
-            .pending()
-            .find(|r| {
+    fn decision(
+        &mut self,
+        word: &str,
+        rest: &str,
+        at: Instant,
+    ) -> Result<ClientFrame, &'static str> {
+        const USAGE: &str = "* Not sent: give the request number and the answer.";
+        let (number, value) = rest.split_once(' ').ok_or(USAGE)?;
+        let number: u64 = number.parse().map_err(|_| USAGE)?;
+        let (request, listed) = pending(self.client.state())
+            .into_iter()
+            .find_map(|r| {
                 self.requests
                     .get(&r.id)
-                    .is_some_and(|l| l.number == number && l.revision == r.revision)
+                    .filter(|l| {
+                        l.number == number && l.revision == r.revision && l.digest == r.digest
+                    })
+                    .map(|l| (r.clone(), (l.since, l.revision, l.digest.clone())))
             })
             .ok_or("* Not sent: no waiting request has that number.")?;
-        let since = self.requests.get(&request.id).map(|l| l.since);
-        if since.is_none_or(|since| at.saturating_duration_since(since) < REQUEST_DWELL) {
+        let (since, revision, digest) = listed;
+        if at.saturating_duration_since(since) < REQUEST_DWELL {
             return Err("* Not sent: that came before the request could be read. Send it again.");
         }
-        let command = if word == "answer" {
-            let option = value
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|n| n.checked_sub(1))
-                .and_then(|n| request.options.get(n))
-                .ok_or("* Not sent: no such number.")?;
-            Command::Decide {
-                request: request.id.clone(),
-                revision: request.revision,
-                option: option.id.clone(),
-            }
-        } else {
-            Command::AnswerText {
-                request: request.id.clone(),
-                revision: request.revision,
-                text: value.to_string(),
-            }
+        let answer = match word {
+            "answer" => answer_from(&request, value)?,
+            _ => typed_answer(&request, value)?,
         };
-        let offered = self.actions().iter().any(|a| match (a, &command) {
-            (Action::Decide { request, .. }, Command::Decide { request: r, .. }) => request == r,
-            (Action::AnswerText { request, .. }, Command::AnswerText { request: r, .. }) => {
-                request == r
-            }
-            _ => false,
-        });
-        offered
-            .then_some(command)
+        self.client
+            .decide(request.id, revision, digest, answer)
             .ok_or("* Not sent: answering that is off.")
+    }
+}
+
+/// Numbers as printed, or `= words` for a typed answer, one part per question.
+fn answer_from(request: &Request, value: &str) -> Result<Answer, &'static str> {
+    const NO_SUCH: &str = "* Not sent: no such number.";
+    let index = |n: &str| {
+        n.trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or(NO_SUCH)
+    };
+    match &request.ask {
+        Ask::Approval { options, .. } => {
+            let option = options.get(index(value)?).ok_or(NO_SUCH)?;
+            Ok(Answer::Option {
+                option: option.id.clone(),
+            })
+        }
+        Ask::Question { questions } => {
+            let parts: Vec<&str> = value.split(';').map(str::trim).collect();
+            if parts.len() != questions.len() {
+                return Err("* Not sent: answer every question, separated by ;");
+            }
+            let mut answers = Vec::new();
+            for (question, part) in questions.iter().zip(parts) {
+                let values = match part.strip_prefix('=') {
+                    Some(words) if question.free_text && !words.trim().is_empty() => {
+                        vec![words.trim().to_string()]
+                    }
+                    Some(_) => return Err("* Not sent: that question takes no typed answer."),
+                    None => {
+                        let chosen: Vec<&str> = part.split(',').collect();
+                        if chosen.len() > 1 && !question.multiple {
+                            return Err("* Not sent: that question takes one choice.");
+                        }
+                        chosen
+                            .into_iter()
+                            .map(|n| question.options.get(index(n)?).cloned().ok_or(NO_SUCH))
+                            .collect::<Result<_, _>>()?
+                    }
+                };
+                answers.push(QuestionAnswer {
+                    question: question.id.clone(),
+                    values,
+                });
+            }
+            Ok(Answer::Answers { answers })
+        }
+    }
+}
+
+/// The rest of the line, verbatim, to a single question.
+fn typed_answer(request: &Request, value: &str) -> Result<Answer, &'static str> {
+    match &request.ask {
+        Ask::Question { questions } => match questions.as_slice() {
+            [only] if only.free_text && !value.trim().is_empty() => Ok(Answer::Answers {
+                answers: vec![QuestionAnswer {
+                    question: only.id.clone(),
+                    values: vec![value.to_string()],
+                }],
+            }),
+            _ => Err("* Not sent: that request takes no typed answer."),
+        },
+        Ask::Approval { .. } => Err("* Not sent: that request takes no typed answer."),
     }
 }

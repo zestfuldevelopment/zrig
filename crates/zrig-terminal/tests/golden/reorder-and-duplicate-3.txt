@@ -1,0 +1,35 @@
+zrig · gap · idle · cursor 1 · ‹ses_1›
+! GAP: events are missing. Actions are off until they arrive.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: events are missing)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"gap"}

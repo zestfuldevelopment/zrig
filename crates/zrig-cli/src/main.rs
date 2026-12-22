@@ -6,6 +6,8 @@ use std::io::{self, BufReader, IsTerminal, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use zrig_core::proto::CommandId;
+
 const USAGE: &str = "usage: zrig demo [--plain]
 
   demo     drive a simulated session: no provider, no network, nothing run
@@ -40,14 +42,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn command_id() -> String {
-    uuid::Uuid::new_v4().to_string()
+fn command_id() -> CommandId {
+    let id = uuid::Uuid::new_v4().to_string();
+    id.parse().expect("a hyphenated UUID is a valid ID")
 }
 
 fn run(force_plain: bool) -> io::Result<()> {
     let mut session = demo::Demo::new();
+    let id = session.id();
     if !force_plain && zrig_terminal::can_be_interactive() {
-        return zrig_terminal::interactive(&mut session, command_id);
+        return zrig_terminal::interactive(&mut session, id, command_id);
     }
     // Wrap to the window if there is one; a file gets a fixed width.
     let width = match crossterm::terminal::size() {
@@ -56,6 +60,7 @@ fn run(force_plain: bool) -> io::Result<()> {
     };
     zrig_terminal::plain(
         &mut session,
+        id,
         BufReader::new(io::stdin()),
         &mut io::stdout().lock(),
         width,

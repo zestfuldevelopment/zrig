@@ -7,30 +7,36 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use zrig_core::Sync;
+use zrig_core::proto::{ClientFrame, CloseReason, CommandId, HostFrame, SessionId};
 
 use crate::app::{App, Effect, Key};
+use crate::client::Client;
 use crate::paint::paint;
 use crate::plain::{Line, Plain};
-use crate::view::{CommandResult, Envelope, Link, View};
 
-/// The connection to a session host.
+/// A connection to a session host, carrying protocol frames.
+///
+/// The implementation owns the socket: it says `hello`, delivers the `welcome`
+/// and every later frame in order, reports a drop, and connects again unless
+/// the host closed for good. What to attach and what to resend is decided here.
 pub trait Session {
-    /// Starts delivering the current view, then each newer one and each command
-    /// result. Reconnecting and resuming from the cursor are its job.
-    fn subscribe(&mut self, updates: Updates) -> io::Result<()>;
+    /// Starts connecting and delivering.
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()>;
 
-    /// Hands a command over. The result arrives as an update.
-    fn send(&mut self, envelope: &Envelope) -> io::Result<()>;
+    /// Hands over an `attach` or a `command`.
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()>;
 }
 
 #[derive(Debug)]
-pub enum Update {
-    View(Box<View>),
-    Result(CommandResult),
+pub enum Incoming {
+    Frame(Box<HostFrame>),
+    /// The connection dropped without a `closed` frame.
+    Disconnected,
 }
 
 enum Message {
-    Update(Update),
+    Host(Incoming),
     Key(Event, Instant),
     Line(String, Instant),
     InputClosed,
@@ -38,12 +44,16 @@ enum Message {
 
 /// Where a [`Session`] delivers.
 #[derive(Clone)]
-pub struct Updates(Sender<Message>);
+pub struct Deliver(Sender<Message>);
 
-impl Updates {
+impl Deliver {
     /// False once nobody is listening.
-    pub fn send(&self, update: Update) -> bool {
-        self.0.send(Message::Update(update)).is_ok()
+    pub fn frame(&self, frame: HostFrame) -> bool {
+        self.send(Incoming::Frame(Box::new(frame)))
+    }
+
+    pub fn send(&self, incoming: Incoming) -> bool {
+        self.0.send(Message::Host(incoming)).is_ok()
     }
 }
 
@@ -105,25 +115,15 @@ impl Drop for Restore {
     }
 }
 
-fn first_view(rx: &mpsc::Receiver<Message>) -> io::Result<View> {
-    loop {
-        match rx.recv() {
-            Ok(Message::Update(Update::View(view))) => return Ok(*view),
-            Ok(_) => {}
-            Err(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
-        }
-    }
-}
-
 /// Full-screen mode. Returns when the person detaches.
 pub fn interactive(
     session: &mut dyn Session,
-    new_id: impl FnMut() -> String + 'static,
+    id: SessionId,
+    new_id: impl FnMut() -> CommandId + 'static,
 ) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
-    session.subscribe(Updates(tx.clone()))?;
-    let view = first_view(&rx)?;
-    let mut app = App::new(view, crossterm::terminal::size()?, new_id);
+    session.connect(Deliver(tx.clone()))?;
+    let mut app = App::new(Client::new(id, new_id), crossterm::terminal::size()?);
     let color = std::env::var_os("NO_COLOR").is_none();
 
     crossterm::terminal::enable_raw_mode()?;
@@ -164,9 +164,9 @@ pub fn interactive(
             }
             while let Some(message) = next {
                 let effect = match message {
-                    Message::Update(Update::View(view)) => app.set_view(*view),
-                    Message::Update(Update::Result(result)) => {
-                        app.result(result);
+                    Message::Host(Incoming::Frame(frame)) => app.receive(*frame),
+                    Message::Host(Incoming::Disconnected) => {
+                        app.disconnected();
                         Effect::default()
                     }
                     Message::Key(Event::Key(k), at) => {
@@ -182,8 +182,8 @@ pub fn interactive(
                     }
                     _ => Effect::default(),
                 };
-                for envelope in &effect.send {
-                    if session.send(envelope).is_err() {
+                for frame in &effect.send {
+                    if session.send(frame).is_err() {
                         app.send_failed();
                     }
                 }
@@ -199,18 +199,7 @@ pub fn interactive(
     result
 }
 
-/// Append-only mode. Returns when the person detaches, when output is closed,
-/// or when input has ended and nothing has arrived for `idle_exit`.
-pub fn plain(
-    session: &mut dyn Session,
-    input: impl BufRead + Send + 'static,
-    output: &mut dyn Write,
-    width: u16,
-    idle_exit: Option<Duration>,
-    new_id: impl FnMut() -> String + 'static,
-) -> io::Result<()> {
-    let (tx, rx) = mpsc::channel();
-    session.subscribe(Updates(tx.clone()))?;
+fn read_lines(input: impl BufRead + Send + 'static, tx: Sender<Message>) {
     std::thread::spawn(move || {
         for line in input.split(b'\n') {
             let Ok(line) = line else { break };
@@ -221,10 +210,30 @@ pub fn plain(
         }
         let _ = tx.send(Message::InputClosed);
     });
+}
 
-    let mut printer = Plain::new(width, new_id);
+/// Append-only mode. Returns when the person detaches, when output is closed,
+/// when the host closes for good, or when input has ended and nothing has
+/// arrived for `idle_exit`.
+pub fn plain(
+    session: &mut dyn Session,
+    id: SessionId,
+    input: impl BufRead + Send + 'static,
+    output: &mut dyn Write,
+    width: u16,
+    idle_exit: Option<Duration>,
+    new_id: impl FnMut() -> CommandId + 'static,
+) -> io::Result<()> {
+    let mut printer = Plain::new(Client::new(id, new_id), width);
+    for row in printer.greeting() {
+        writeln!(output, "{row}")?;
+    }
+    let (tx, rx) = mpsc::channel();
+    session.connect(Deliver(tx.clone()))?;
+    // Input is read once there is a state for it to apply to, so that a line
+    // written in advance is not turned down merely for being early.
+    let mut input = Some(input);
     let mut closed = false;
-    let mut connected = true;
     loop {
         let message = match idle_exit {
             Some(idle) if closed => match rx.recv_timeout(idle) {
@@ -237,13 +246,12 @@ pub fn plain(
             },
         };
         let (rows, send) = match message {
-            Message::Update(Update::View(view)) => {
-                connected = view.link != Link::Revoked;
-                printer.update(*view, Instant::now())
+            Message::Host(Incoming::Frame(frame)) => printer.receive(*frame, Instant::now()),
+            Message::Host(Incoming::Disconnected) => {
+                (printer.disconnected(Instant::now()), Vec::new())
             }
-            Message::Update(Update::Result(result)) => (printer.result(result), Vec::new()),
             Message::Line(line, at) => match printer.line(&line, at) {
-                Line::Send(envelope) => (Vec::new(), vec![envelope]),
+                Line::Send(frame) => (Vec::new(), vec![frame]),
                 Line::Reply(rows) => (rows, Vec::new()),
                 Line::Detach => break,
             },
@@ -256,18 +264,39 @@ pub fn plain(
         for row in rows {
             writeln!(output, "{row}")?;
         }
-        for envelope in &send {
-            if session.send(envelope).is_err() {
+        for frame in &send {
+            if session.send(frame).is_err() {
                 writeln!(output, "* Could not send. It will be retried on reconnect.")?;
             }
         }
         output.flush()?;
-        // Nothing more will ever be sent to a revoked client.
-        if !connected {
+        let ready = match printer.client().sync() {
+            Sync::Live => true,
+            Sync::Closed { .. } => !printer.client().connecting(),
+            _ => false,
+        };
+        if ready && let Some(input) = input.take() {
+            read_lines(input, tx.clone());
+        }
+        // Nothing more will come once the host has closed for good.
+        if matches!(
+            printer.client().sync(),
+            Sync::Closed {
+                reason: CloseReason::Revoked
+                    | CloseReason::Unauthorized
+                    | CloseReason::UnsupportedSchema
+            }
+        ) {
             break;
         }
     }
-    if printer.view().pending().next().is_some() {
+    if printer
+        .client()
+        .state()
+        .requests
+        .iter()
+        .any(|r| r.status == zrig_core::proto::RequestStatus::Pending)
+    {
         writeln!(output, "* Detached with a request still waiting.")?;
     }
     output.flush()

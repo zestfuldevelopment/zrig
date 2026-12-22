@@ -10,6 +10,7 @@ use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchron
 
 use crate::app::Screen;
 use crate::layout::Style;
+use crate::text::scrub;
 
 /// The only escape sequences written here are ours. Row text is already free of
 /// control characters.
@@ -37,7 +38,9 @@ pub fn paint(out: &mut impl Write, screen: &Screen, color: bool) -> io::Result<(
                 SetForegroundColor(Color::Yellow).write_ansi(f)
             })?;
         }
-        frame.write_str(&row.text).map_err(io::Error::other)?;
+        frame
+            .write_str(&scrub(&row.text))
+            .map_err(io::Error::other)?;
         put(&mut frame, &|f| {
             SetAttribute(Attribute::Reset).write_ansi(f)
         })?;

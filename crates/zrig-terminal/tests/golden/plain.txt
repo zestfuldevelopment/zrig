@@ -1,74 +1,89 @@
 === 01-empty
-zrig · session ‹session-1›
-commands: say <text> · answer <request> <choice> · text
-  <request> <answer> · interrupt · detach
 > you can now: say
 === 02-streaming
 you:
 │ Clean the build directory.
-> you can now: say · interrupt
+> you can now: interrupt
 === 03-approval
 assistant:
 │ I will remove it.
 == request 1 ==
 approval request rev 1 ‹req-1›
-│ Run this command?
-operation (exact):
-│ rm -rf ./build
-scope:
-│ this one command
-  [1] ‹Approve once›
-  [2] ‹Decline›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
   to answer: answer 1 <choice>
-> you can now: answer 1 · say · interrupt
+> you can now: interrupt · answer 1
 === 04-gap
-! GAP: events are missing. Decisions are off until they are
-  replayed.
-> you can now: interrupt
-=== 05-stale
-! STALE: newer state has not arrived. Decisions are off.
+! GAP: events are missing. Actions are off until they arrive.
+> you can now: nothing
+=== 05-catching-up
+! CATCHING UP: newer state has not arrived. Actions are off.
 === 06-disconnected
 ! DISCONNECTED: this is the last state received. Nothing can
   be sent.
-> you can now: nothing
-=== 07-revoked
-! REVOKED: this client's access was removed. Nothing can be
-  sent.
-=== 08-decided
+=== 07-decided
+! CATCHING UP: newer state has not arrived. Actions are off.
 * State is current again.
 request 1:
-  answered by ‹phone›:
-  │ Approve once
+  answered by ‹Phone›:
+  (allow once)
+  │ Allow once
   the provider has not confirmed it
-tool ‹shell›
- input:
+tool command
+command:
   │ cargo test --workspace
- output:
+in directory:
+  │ /work/demo
+output:
   │ running 3 tests
-> you can now: say · interrupt
-=== 09-interrupt-requested
-! Interrupt requested; not yet acknowledged.
-> you can now: say
-=== 10-interrupt-acknowledged
+> you can now: interrupt
+=== 08-interrupt-requested
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+> you can now: nothing
+=== 09-interrupt-acknowledged
 ! Interrupt acknowledged; the turn has not ended.
-=== 11-unresolved
+=== 10-unresolved
 ! Interrupt unresolved: it is not known whether the provider
-  stopped.
-! Dispatch unresolved (not retried automatically):
-  │ cargo test --workspace
-tool ‹shell› (continued)
-tool [outcome unresolved] ‹shell›
-> you can now: say · interrupt
+  got it; the turn has not ended.
+! Dispatches unresolved: 1. They are not sent again.
+request 1: unresolved whether the provider has it; it is not
+  sent again
+> you can now: interrupt
+=== 11-provider-lost
+! The provider was lost; it may still be running.
+! The turn was lost: what it did last is unknown.
+! Interrupt unresolved: it is not known whether the provider
+  got it; the turn was lost.
+request 1: the provider has not confirmed it
+tool command (continued)
+tool [outcome unresolved] command
+> you can now: nothing
 === 12-unsupported
 * State is current again.
-! unsupported event ‹example.new-event›
-  Controls it may affect are off.
-> you can now: nothing
-=== 13-question
+! unsupported event ×3 · actions off ‹example.new-event›
+=== 13-questions
 == request 2 ==
 question request rev 1 ‹req-2›
-│ Which branch should I use?
+question 1 of 2:
+│ Which branch?
+question 2 of 2, choose any:
+│ Which targets?
+  for question 1:
   [1] ‹main›
-  to answer: answer 2 <choice>
-  to type: text 2 <answer>
-> you can now: answer 2 · text 2 · say · interrupt
+  [2] ‹release›
+  for question 2:
+  [1] ‹main›
+  [2] ‹release›
+  to answer: answer 2 <choice>|=<words> ; <choice,choice>
+> you can now: interrupt · answer 2
+=== 14-revoked
+! REVOKED: this client's access was removed. Nothing can be
+  sent.
+> you can now: nothing

@@ -1,0 +1,265 @@
+//! One client's side of a session: the core replica, and the commands sent
+//! and not yet answered. No session state is derived here.
+
+use zrig_core::proto::*;
+use zrig_core::{Replica, Sync};
+
+/// Something that happened to our commands, for the person to hear about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// Our answer to this request was not the one committed.
+    Lost(RequestId),
+    Rejected(Reason),
+    /// Not evaluated: nothing happened.
+    Refused(Reason),
+    /// This many commands will never get a result.
+    Unknown(usize),
+}
+
+/// What a frame from the host leads to.
+#[derive(Debug, Default)]
+pub struct Reaction {
+    pub send: Vec<ClientFrame>,
+    pub notes: Vec<Note>,
+    /// Text of a message the host turned down, to give back to its author.
+    pub returned: Option<String>,
+}
+
+pub struct Client {
+    replica: Replica,
+    actor: Option<ActorId>,
+    outbox: Vec<Command>,
+    /// A new connection has to repeat what is still unanswered.
+    resend: bool,
+    /// The gap already asked about, so one gap means one new attach.
+    asked_for: Option<u64>,
+    dropped: bool,
+    new_id: Box<dyn FnMut() -> CommandId>,
+}
+
+impl Client {
+    /// `new_id` must return an ID never used before in this session.
+    pub fn new(session: SessionId, new_id: impl FnMut() -> CommandId + 'static) -> Self {
+        Self {
+            replica: Replica::new(session),
+            actor: None,
+            outbox: Vec::new(),
+            resend: false,
+            asked_for: None,
+            dropped: false,
+            new_id: Box::new(new_id),
+        }
+    }
+
+    pub fn session(&self) -> &SessionId {
+        self.replica.session()
+    }
+
+    pub fn state(&self) -> &State {
+        self.replica.state()
+    }
+
+    pub fn sync(&self) -> &Sync {
+        self.replica.sync()
+    }
+
+    pub fn cursor(&self) -> Option<&Cursor> {
+        self.replica.cursor()
+    }
+
+    /// Who the host takes this connection to be.
+    pub fn actor(&self) -> Option<&ActorId> {
+        self.actor.as_ref()
+    }
+
+    pub fn awaiting(&self) -> &[Command] {
+        &self.outbox
+    }
+
+    pub fn awaiting_decision(&self, request: &RequestId) -> bool {
+        self.outbox
+            .iter()
+            .any(|c| matches!(&c.body, CommandBody::Decide(d) if d.request == *request))
+    }
+
+    /// What the core says is allowed and why not.
+    pub fn controls(&self) -> Controls {
+        match &self.actor {
+            Some(actor) => self.replica.controls(actor),
+            None => Controls::default(),
+        }
+    }
+
+    /// The only source of offered actions, for both modes: what the core
+    /// allows, less what is already on its way. Never built from text.
+    pub fn offered(&self) -> Vec<Action> {
+        let mut actions = self.controls().actions;
+        actions.retain(|action| match action {
+            Action::Submit => true,
+            Action::Interrupt { turn } => !self
+                .outbox
+                .iter()
+                .any(|c| matches!(&c.body, CommandBody::Interrupt(i) if i.turn == *turn)),
+            Action::Decide { request, .. } => !self.awaiting_decision(request),
+        });
+        actions
+    }
+
+    /// Nothing has arrived yet and nothing has gone wrong.
+    pub fn connecting(&self) -> bool {
+        !self.dropped
+            && self.cursor().is_none()
+            && matches!(
+                self.sync(),
+                Sync::CatchingUp { .. }
+                    | Sync::Closed {
+                        reason: CloseReason::Disconnected
+                    }
+            )
+    }
+
+    /// The connection dropped without a `closed` frame.
+    pub fn disconnected(&mut self) {
+        self.dropped = true;
+        self.replica.disconnected();
+    }
+
+    pub fn receive(&mut self, frame: HostFrame) -> Reaction {
+        let mut out = Reaction::default();
+        match &frame {
+            HostFrame::Welcome(welcome) => {
+                self.actor = Some(welcome.actor.clone());
+                self.resend = true;
+                self.asked_for = None;
+                out.send.push(ClientFrame::Attach(self.replica.attach()));
+                return out;
+            }
+            HostFrame::Attached(attached) if attached.session == *self.session() => {
+                let incarnation = attached.incarnation.clone();
+                let diverged = attached.next == Next::Diverged;
+                self.replica.receive(frame.clone());
+                self.asked_for = None;
+                // Without the record of the first attempt a repeat could run twice.
+                let before = self.outbox.len();
+                self.outbox
+                    .retain(|c| !diverged && c.incarnation == incarnation);
+                let dropped = before - self.outbox.len();
+                if dropped > 0 {
+                    out.notes.push(Note::Unknown(dropped));
+                }
+                if std::mem::take(&mut self.resend) {
+                    out.send
+                        .extend(self.outbox.iter().cloned().map(ClientFrame::Command));
+                }
+                return out;
+            }
+            HostFrame::Result(result) if result.session == *self.session() => {
+                let result = result.clone();
+                self.replica.receive(frame);
+                self.settle(result, &mut out);
+                return out;
+            }
+            HostFrame::Closed(closed) => {
+                let last = matches!(
+                    closed.reason,
+                    CloseReason::Revoked
+                        | CloseReason::Unauthorized
+                        | CloseReason::UnsupportedSchema
+                );
+                if last && !self.outbox.is_empty() {
+                    out.notes.push(Note::Unknown(self.outbox.len()));
+                    self.outbox.clear();
+                }
+            }
+            _ => {}
+        }
+        self.replica.receive(frame);
+        match *self.sync() {
+            Sync::Gap { missing } if self.asked_for != Some(missing) => {
+                self.asked_for = Some(missing);
+                out.send.push(ClientFrame::Attach(self.replica.attach()));
+            }
+            Sync::Resync { .. } if self.asked_for != Some(0) => {
+                self.asked_for = Some(0);
+                out.send.push(ClientFrame::Attach(self.replica.attach()));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    fn settle(&mut self, result: CommandResult, out: &mut Reaction) {
+        let Some(at) = self.outbox.iter().position(|c| c.id == result.command) else {
+            return;
+        };
+        let command = self.outbox.remove(at);
+        let note = match result.outcome {
+            Outcome::Accepted => return,
+            Outcome::Rejected { reason } => match (&reason, &command.body) {
+                (Reason::AlreadyDecided, CommandBody::Decide(d)) => Note::Lost(d.request.clone()),
+                _ => Note::Rejected(reason),
+            },
+            Outcome::Refused { reason } => Note::Refused(reason),
+        };
+        if let CommandBody::Submit(submit) = command.body {
+            out.returned = Some(submit.text);
+        }
+        out.notes.push(note);
+    }
+
+    fn command(&mut self, body: CommandBody) -> Option<ClientFrame> {
+        let command = Command {
+            schema: SCHEMA,
+            session: self.session().clone(),
+            incarnation: self.cursor()?.incarnation.clone(),
+            id: (self.new_id)(),
+            body,
+        };
+        self.outbox.push(command.clone());
+        Some(ClientFrame::Command(command))
+    }
+
+    /// `None` when the action is not offered now.
+    pub fn submit(&mut self, text: String) -> Option<ClientFrame> {
+        if !self.offered().contains(&Action::Submit) {
+            return None;
+        }
+        self.command(CommandBody::Submit(Submit { text }))
+    }
+
+    /// `revision` and `digest` are those of the request as it was shown.
+    pub fn decide(
+        &mut self,
+        request: RequestId,
+        revision: u64,
+        digest: String,
+        answer: Answer,
+    ) -> Option<ClientFrame> {
+        let wanted = Action::Decide {
+            request: request.clone(),
+            revision,
+        };
+        if !self.offered().contains(&wanted) {
+            return None;
+        }
+        self.command(CommandBody::Decide(Decide {
+            request,
+            revision,
+            digest,
+            answer,
+        }))
+    }
+
+    /// Interrupts the latest turn that can be interrupted.
+    pub fn interrupt(&mut self) -> Option<ClientFrame> {
+        let turn = self
+            .offered()
+            .into_iter()
+            .rev()
+            .find_map(|action| match action {
+                Action::Interrupt { turn } => Some(turn),
+                _ => None,
+            })?;
+        self.command(CommandBody::Interrupt(Interrupt { turn }))
+    }
+}

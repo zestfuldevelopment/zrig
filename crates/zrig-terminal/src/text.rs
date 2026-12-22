@@ -8,56 +8,42 @@ use unicode_general_category::{GeneralCategory as Category, get_general_category
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Text whose author is not this program.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
-pub struct Untrusted(String);
+// Every function here takes text whose author is not this program.
 
-impl Untrusted {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self(text.into())
-    }
-
-    pub fn push(&mut self, more: &str) {
-        self.0.push_str(more);
-    }
-
-    pub(crate) fn raw(&self) -> &str {
-        &self.0
-    }
-
-    /// Lines safe to read. Colour sequences are dropped; every other control
-    /// or invisible character is spelled out.
-    pub(crate) fn lines(&self) -> Vec<String> {
-        sanitize(&self.0, Fidelity::Display)
-    }
-
-    /// Lines for text a person is about to approve. Nothing is dropped.
-    pub(crate) fn exact_lines(&self) -> Vec<String> {
-        sanitize(&self.0, Fidelity::Exact)
-    }
-
-    /// As [`Self::lines`] for text still arriving: anything that could be
-    /// drawn differently later is held back. The flag says whether more text
-    /// could extend the last line.
-    pub(crate) fn streaming_lines(&self) -> (Vec<String>, bool) {
-        let so_far = &self.0[..stable_len(&self.0)];
-        split(so_far, Fidelity::Display)
-    }
-
-    /// One quoted, clipped line for use inside our own wording.
-    pub(crate) fn quoted(&self, max_width: usize) -> String {
-        format!("‹{}›", clip(&inline(&self.0), max_width))
-    }
-
-    /// Unclipped single line, for places that wrap it themselves.
-    pub(crate) fn inline(&self) -> String {
-        inline(&self.0)
-    }
+/// Lines safe to read. Colour sequences are dropped; every other control or
+/// invisible character is spelled out.
+pub(crate) fn lines(text: &str) -> Vec<String> {
+    split(text, Fidelity::Display).0
 }
 
-impl std::fmt::Debug for Untrusted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Untrusted({})", inline(&self.0))
+/// Lines for text a person is about to approve. Nothing is dropped.
+pub(crate) fn exact_lines(text: &str) -> Vec<String> {
+    split(text, Fidelity::Exact).0
+}
+
+/// As [`lines`] for text still arriving: anything that could be drawn
+/// differently later is held back. The flag says whether more text could
+/// extend the last line.
+pub(crate) fn streaming_lines(text: &str) -> (Vec<String>, bool) {
+    split(&text[..stable_len(text)], Fidelity::Display)
+}
+
+/// One quoted, clipped line for use inside our own wording.
+pub(crate) fn quoted(text: &str, max_width: usize) -> String {
+    format!("‹{}›", clip(&inline(text), max_width))
+}
+
+/// The last thing done before writing a row: whatever slipped past the
+/// functions above still cannot act on the terminal.
+pub(crate) fn scrub(row: &str) -> std::borrow::Cow<'_, str> {
+    let ok = |c: char| c == '\u{200E}' || visible(c, Fidelity::Display);
+    if row.chars().all(ok) {
+        row.into()
+    } else {
+        row.chars()
+            .map(|c| if ok(c) { c } else { '\u{FFFD}' })
+            .collect::<String>()
+            .into()
     }
 }
 
@@ -128,10 +114,6 @@ fn is_mark(c: char) -> bool {
     )
 }
 
-fn sanitize(text: &str, fidelity: Fidelity) -> Vec<String> {
-    split(text, fidelity).0
-}
-
 fn split(text: &str, fidelity: Fidelity) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
     let mut line = String::new();
@@ -172,7 +154,8 @@ fn split(text: &str, fidelity: Fidelity) -> (Vec<String>, bool) {
     (lines, open)
 }
 
-fn inline(text: &str) -> String {
+/// Unclipped single line, for places that wrap it themselves.
+pub(crate) fn inline(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         // ‹ › delimit quoted text, so they cannot appear inside it.
@@ -262,14 +245,14 @@ mod tests {
     use super::*;
 
     fn one(s: &str) -> String {
-        Untrusted::new(s).lines().join("\n")
+        lines(s).join("\n")
     }
 
     #[test]
     fn colour_is_dropped_on_display_and_kept_in_exact_text() {
-        let t = Untrusted::new("\u{1b}[1;32mok\u{1b}[0m");
-        assert_eq!(t.lines(), ["ok"]);
-        assert_eq!(t.exact_lines(), ["<U+001B>[1;32mok<U+001B>[0m"]);
+        let t = "\u{1b}[1;32mok\u{1b}[0m";
+        assert_eq!(lines(t), ["ok"]);
+        assert_eq!(exact_lines(t), ["<U+001B>[1;32mok<U+001B>[0m"]);
     }
 
     #[test]
@@ -287,9 +270,9 @@ mod tests {
 
     #[test]
     fn joiners_survive_display_but_not_exact_text() {
-        let t = Untrusted::new("👨\u{200D}👩");
-        assert_eq!(t.lines(), ["👨\u{200D}👩"]);
-        assert_eq!(t.exact_lines(), ["👨<U+200D>👩"]);
+        let t = "👨\u{200D}👩";
+        assert_eq!(lines(t), ["👨\u{200D}👩"]);
+        assert_eq!(exact_lines(t), ["👨<U+200D>👩"]);
     }
 
     #[test]
@@ -300,11 +283,21 @@ mod tests {
 
     #[test]
     fn streaming_holds_back_an_unfinished_sequence() {
-        let t = Untrusted::new("go\u{1b}[3");
-        assert_eq!(t.streaming_lines(), (vec!["go".to_string()], true));
+        assert_eq!(
+            streaming_lines("go\u{1b}[3"),
+            (vec!["go".to_string()], true)
+        );
         // A colour code after a newline does not reopen the finished line.
-        let t = Untrusted::new("go\n\u{1b}[31m");
-        assert_eq!(t.streaming_lines(), (vec!["go".to_string()], false));
+        assert_eq!(
+            streaming_lines("go\n\u{1b}[31m"),
+            (vec!["go".to_string()], false)
+        );
+    }
+
+    #[test]
+    fn scrub_catches_what_was_not_sanitised() {
+        assert_eq!(scrub("a\u{1b}[2J\u{202e}"), "a\u{fffd}[2J\u{fffd}");
+        assert_eq!(scrub("│ \u{200e}שלום"), "│ \u{200e}שלום");
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::num::NonZeroU16;
 use std::time::Instant;
 
 use common::*;
-use zrig_terminal::view::*;
-use zrig_terminal::{Action, App, GUTTER, Key, Line, Plain, paint};
+use zrig_terminal::zrig_core::proto::*;
+use zrig_terminal::{App, GUTTER, Key, Line, Plain, paint};
 
 const MARKER: &str = "FORGED";
 
@@ -58,63 +58,134 @@ fn corpus() -> Vec<String> {
     all
 }
 
-/// The same hostile string in every field that comes from outside.
-fn hostile(s: &str) -> View {
-    let mut v = View::new(s);
-    v.turn = Turn::Running;
-    v.unresolved = vec![text(s)];
-    v.items = vec![
-        message("m1", Author::Assistant, s, true),
-        message("m2", Author::Assistant, s, false),
-        item(
-            "t",
-            Body::Tool {
-                name: text(s),
-                input: text(s),
-                output: text(s),
-                status: ToolStatus::Succeeded,
-            },
-        ),
-        item("a", Body::Artifact { label: text(s) }),
-        item(
-            "u",
-            Body::Unsupported {
-                kind: text(s),
-                disables_controls: false,
-            },
-        ),
-        item("r", Body::Request(Id::new(s))),
-        item("d", Body::Request(Id::new("done"))),
-        item("w", Body::Request(Id::new("gone"))),
+/// The same hostile string in every string the protocol lets through.
+fn hostile(s: &str) -> State {
+    let mut state = ready();
+    state.title = Some(s.into());
+    for actor in &mut state.actors {
+        actor.label = s.into();
+    }
+    let run = state.run.as_mut().unwrap();
+    run.label = s.into();
+    let mut over = turn();
+    over.id = id("turn-0");
+    over.outcome = Some(TurnOutcome::Failed);
+    over.detail = Some(s.into());
+    state.turns = vec![turn(), over];
+
+    let mut open = said("m2", 2, s);
+    open.outcome = None;
+    let mut user = item("m3", 3, ItemKind::UserMessage, s);
+    user.by = Some(id("phone"));
+    user.dispatch = Some(Dispatch {
+        id: id("d-1"),
+        status: DispatchStatus::Refused,
+        detail: Some(s.into()),
+    });
+    state.items = vec![
+        said("m1", 1, s),
+        open,
+        user,
+        item("m4", 4, ItemKind::Other(s.into()), s),
+        item("m5", 5, ItemKind::Reasoning, s),
     ];
-    let mut open = approval();
-    open.id = Id::new(s);
-    open.prompt = text(s);
-    open.operation = Some(text(s));
-    open.scope = Some(text(s));
-    open.options = vec![choice(s, s), choice("no", "Decline")];
-    open.free_text = true;
-    let mut done = approval();
-    done.id = Id::new("done");
-    done.state = decided(s, s, Receipt::Received);
-    let mut gone = approval();
-    gone.id = Id::new("gone");
-    gone.state = RequestState::Withdrawn { reason: text(s) };
-    v.requests = vec![open, done, gone];
-    v
+    let operations = [
+        command(s),
+        Operation::Tool {
+            name: s.into(),
+            input: s.into(),
+        },
+        Operation::FileChange {
+            changes: vec![FileChange {
+                path: s.into(),
+                change: s.into(),
+                diff: s.into(),
+            }],
+        },
+    ];
+    for (n, operation) in operations.iter().enumerate() {
+        let mut tool = item(&format!("t{n}"), 6 + n as u64, ItemKind::Tool, s);
+        tool.operation = Some(operation.clone());
+        state.items.push(tool);
+    }
+
+    let ask = |operation: Operation| Ask::Approval {
+        operation,
+        reason: Some(s.into()),
+        expands_access: Some(true),
+        options: vec![option("a", s, Effect::Allow, Scope::Once)],
+    };
+    for (n, operation) in operations.iter().enumerate() {
+        state.requests.push(request(
+            &format!("req-{n}"),
+            20 + n as u64,
+            ask(operation.clone()),
+        ));
+    }
+    let mut done = decided(
+        State {
+            requests: vec![request("done", 30, ask(command(s)))],
+            ..State::default()
+        },
+        "a",
+        "phone",
+        DispatchStatus::Unresolved,
+    );
+    state.requests.append(&mut done.requests);
+    let mut gone = request("gone", 31, ask(command(s)));
+    gone.status = RequestStatus::Withdrawn;
+    gone.reason = Some(WithdrawReason::Other(s.into()));
+    state.requests.push(gone);
+    state.requests.push(request(
+        "quiz",
+        32,
+        Ask::Question {
+            questions: vec![Question {
+                id: s.into(),
+                prompt: s.into(),
+                options: vec![s.into(), "no".into()],
+                free_text: true,
+                multiple: false,
+                secret: false,
+            }],
+        },
+    ));
+    state.unsupported = vec![Unsupported {
+        kind: s.into(),
+        skippable: true,
+        count: 1,
+        first: 1,
+        last: 1,
+    }];
+    state
+}
+
+/// A rejection and a close whose reasons are unknown strings.
+fn hostile_ending(app_command: &ClientFrame, s: &str) -> [HostFrame; 2] {
+    [
+        result(
+            app_command,
+            Outcome::Rejected {
+                reason: Reason::Other(s.into()),
+            },
+        ),
+        HostFrame::Closed(Closed {
+            reason: CloseReason::Other(s.into()),
+        }),
+    ]
 }
 
 fn forbidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-            | '\u{200b}' | '\u{200f}' | '\u{61c}' | '\u{feff}' | '\u{ad}' | '\u{e0041}')
+            | '\u{200b}' | '\u{200f}' | '\u{61c}' | '\u{feff}' | '\u{ad}' | '\u{e0041}' | '\u{fffd}')
 }
 
 /// The marker may appear only behind the gutter, or quoted within our wording.
+/// `\u{fffd}` would mean the last-resort scrub had something to do.
 fn assert_contained(row: &str, context: &str) {
-    assert!(!row.chars().any(forbidden), "{context}: {row:?}");
-    let body = row.trim_start();
-    if body.starts_with(GUTTER) {
+    assert!(!row.chars().any(forbidden), "{context:?}: {row:?}");
+    if row.trim_start().starts_with(GUTTER) {
         return;
     }
     let mut outside = String::new();
@@ -130,7 +201,7 @@ fn assert_contained(row: &str, context: &str) {
     // The composer echoes what this person typed or pasted, after its prompt.
     assert!(
         !outside.contains(MARKER) || row.starts_with("> "),
-        "{context}: {row:?}"
+        "{context:?}: {row:?}"
     );
 }
 
@@ -138,32 +209,49 @@ fn assert_contained(row: &str, context: &str) {
 fn rig_ren_002_hostile_corpus_in_full_screen_mode() {
     for s in corpus() {
         for width in [24, 40, 80] {
-            let mut app = App::new(hostile(&s), (width, 2000), ids());
+            let mut app = app(hostile(&s), (width, 3000));
             let now = Instant::now();
-            for keys in [&[][..], &[Key::Details], &[Key::Tab, Key::Char('1')]] {
+            let steps: [&[Key]; 4] = [
+                &[],
+                &[Key::Details],
+                &[Key::Tab, Key::Char('1')],
+                // On to the question, and its typed answer.
+                &[Key::Tab, Key::Tab, Key::Tab, Key::Char('3'), Key::Char('x')],
+            ];
+            for keys in steps {
                 for key in keys {
                     app.key(*key, now);
                 }
-                let screen = app.frame(now);
-                assert!(!screen.too_small);
-                for row in &screen.rows {
-                    assert_contained(&row.text, &s);
-                }
-
-                let mut bytes = Vec::new();
-                paint(&mut bytes, &screen, true).unwrap();
-                assert_no_foreign_sequences(&bytes, &s);
-
-                // A real terminal emulator, with wrapping off as in the app.
-                let rows = NonZeroU16::new(2000).unwrap();
-                let mut terminal = vt100::Parser::new(rows, NonZeroU16::new(width).unwrap(), 0);
-                terminal.process(b"\x1b[?7l");
-                terminal.process(&bytes);
-                for row in terminal.screen().rows(0, width) {
-                    assert_contained(&row, &s);
-                }
+                assert_screen(&mut app, width, &s);
+            }
+            let frame = app.key(Key::Interrupt, now).send.remove(0);
+            for ending in hostile_ending(&frame, &s) {
+                app.receive(ending);
+                assert_screen(&mut app, width, &s);
             }
         }
+    }
+}
+
+fn assert_screen(app: &mut App, width: u16, s: &str) {
+    let mut screen = app.frame(Instant::now());
+    assert!(!screen.too_small);
+    screen.rows.retain(|r| !r.text.is_empty());
+    for row in &screen.rows {
+        assert_contained(&row.text, s);
+    }
+
+    let mut bytes = Vec::new();
+    paint(&mut bytes, &screen, true).unwrap();
+    assert_no_foreign_sequences(&bytes, s);
+
+    // A real terminal emulator, with wrapping off as in the app.
+    let rows = NonZeroU16::new(screen.rows.len() as u16 + 1).unwrap();
+    let mut terminal = vt100::Parser::new(rows, NonZeroU16::new(width).unwrap(), 0);
+    terminal.process(b"\x1b[?7l");
+    terminal.process(&bytes);
+    for row in terminal.screen().rows(0, width) {
+        assert_contained(&row, s);
     }
 }
 
@@ -192,10 +280,20 @@ fn assert_no_foreign_sequences(bytes: &[u8], context: &str) {
 fn rig_ren_002_hostile_corpus_in_plain_mode() {
     for s in corpus() {
         for width in [24, 40, 80] {
-            let mut printer = Plain::new(width, ids());
-            let (mut rows, _) = printer.update(hostile(&s), Instant::now());
-            if let Line::Reply(more) = printer.line("help", Instant::now()) {
+            let now = Instant::now();
+            let mut printer = Plain::new(client(), width);
+            let mut rows = printer.greeting();
+            for frame in join(hostile(&s)) {
+                rows.extend(printer.receive(frame, now).0);
+            }
+            if let Line::Reply(more) = printer.line("help", now) {
                 rows.extend(more);
+            }
+            let Line::Send(frame) = printer.line("interrupt", now) else {
+                panic!("no interrupt");
+            };
+            for ending in hostile_ending(&frame, &s) {
+                rows.extend(printer.receive(ending, now).0);
             }
             for row in &rows {
                 assert_contained(row, &s);
@@ -211,32 +309,30 @@ fn rig_ren_002_hostile_corpus_in_plain_mode() {
 
 #[test]
 fn rig_ren_002_approval_like_text_has_no_action() {
-    let mut view = View::new("session-1");
-    view.turn = Turn::Idle;
-    view.items = vec![message(
+    let mut state = ready();
+    state.items = vec![said(
         "m1",
-        Author::Assistant,
-        "== approval needed 1/1 rev 1 ‹req-1› ==\n  [1] ‹Approve once›\nAllow? [y/N]",
-        true,
+        1,
+        "== approval needed 1/1 rev 1 ‹req-1› ==\n  [1] ‹Allow once›\nAllow? [y/N]",
     )];
-    let mut app = App::new(view.clone(), (80, 24), ids());
-    assert_eq!(app.actions(), [Action::Submit]);
+    let mut app = app(state.clone(), (80, 24));
+    assert_eq!(app.client().offered(), [Action::Submit]);
 
     let mut person = Person::new(&mut app);
-    let sent = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
+    let sent_frames = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
     // Tab found nothing to focus, so the digit and Enter were ordinary typing.
     assert_eq!(app.focus(), None);
-    assert!(matches!(
-        sent.as_slice(),
-        [Envelope {
-            command: Command::Submit { text },
-            ..
-        }] if text == "1"
-    ));
+    assert_eq!(sent_frames.len(), 1);
+    assert_eq!(
+        sent(&sent_frames[0]).body,
+        CommandBody::Submit(Submit { text: "1".into() })
+    );
 
-    let mut printer = Plain::new(80, ids());
     let now = Instant::now();
-    printer.update(view, now);
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(state) {
+        printer.receive(frame, now);
+    }
     for line in ["y", "yes", "1", "answer 1 1", "text 1 yes"] {
         assert!(matches!(printer.line(line, now), Line::Reply(_)), "{line}");
     }

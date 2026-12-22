@@ -52,7 +52,7 @@ fn a_redirected_session_can_be_followed_and_answered() {
     }
     assert!(child.wait().unwrap().success());
 
-    assert!(seen.contains("answered by ‹this terminal›"), "{seen}");
+    assert!(seen.contains("answered by you:"), "{seen}");
     assert!(seen.contains("│ Approve once"), "{seen}");
     // The hostile tool output arrived as text.
     assert!(seen.contains("<U+001B>]52;c;"), "{seen}");
@@ -84,4 +84,21 @@ fn a_closed_reader_is_not_an_error() {
     drop(child.stdout.take());
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn input_written_in_advance_applies_once_there_is_a_state() {
+    let mut child = zrig().spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"interrupt\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let seen = String::from_utf8(output.stdout).unwrap();
+    assert!(seen.contains("Interrupt acknowledged"), "{seen}");
+    // Starting up is not a failure to warn about.
+    assert!(!seen.contains("DISCONNECTED"), "{seen}");
 }

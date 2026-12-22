@@ -1,0 +1,29 @@
+zrig · revoked · turn running · cursor 29 · ‹ses-1›
+! REVOKED: this client's access was removed. Nothing can be
+  sent.
+question request rev 1 ‹req-2›
+question 1 of 2:
+│ Which branch?
+question 2 of 2, choose any:
+│ Which targets?
+  waiting for an answer
+
+
+
+
+
+
+
+== question 1/1 rev 1 ‹req-2› ==
+  for question 1 of 2:
+  [1] ‹main›
+  [2] ‹release›
+  [3] type an answer
+  Answering is off: not connected.
+> (sending is off: not connected)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"closed"}
+{"kind":"interrupt","turn":"turn-1","reason":"closed"}
+{"kind":"decide","request":"req-2","revision":1,"reason":"closed"}
