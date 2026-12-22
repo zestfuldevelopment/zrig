@@ -14,7 +14,7 @@ OpenAI's App Server page, read 2026-12-22, says App Server authentication "has n
 
 ## Rejected
 
-- **Using Sign in with ChatGPT now.** zrig would handle user tokens itself, which adds security work and could delay M1. It was also understood to need a waitlist. OpenAI's [page for open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source), read 2026-12-22 and showing no date, instead describes registering at first sign-in, and sends paid or remotely hosted apps to an interest form. Sign in with ChatGPT is also the route OpenAI names for commercial use, so it is what a later review would look at.
+- **Using Sign in with ChatGPT now.** zrig would handle user tokens itself, which adds security work and could delay M1. It was also understood to need a waitlist. OpenAI's [page for open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source), read 2026-12-22 and showing no date, instead describes registering at first sign-in, and sends paid or remotely hosted apps to an interest form. [Another OpenAI page](https://developers.openai.com/siwc/request-client-id) says the sign-in is "currently offered to a select group of commercial partners", so whether zrig qualifies is **unconfirmed**. Sign in with ChatGPT is also the route OpenAI names for commercial use, so it is what a later review would look at.
 - **Holding live Codex work until OpenAI clarifies.** Lowest risk, but M1 would wait or another provider would have to go first.
 
 ## Revisit when
