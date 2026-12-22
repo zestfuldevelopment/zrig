@@ -3,7 +3,7 @@
 //! The host thread is the only one that touches the store, so a slow disk
 //! never blocks the sockets, and a slow socket never blocks the host.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::Path;
 use std::sync::mpsc as std_mpsc;
@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use zrig_client::auth::Key;
@@ -22,9 +22,10 @@ use zrig_store::Disk;
 use crate::host::{ConnId, Host, HostError, Input, Logic};
 use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending};
 
-/// Peers of one listener that may be authenticating at once.
+/// Clients of one listener that may wait for a place or have yet to prove
+/// themselves.
 const AUTHENTICATING: usize = 16;
-/// Connections that one listener keeps open. Further ones wait to be accepted.
+/// Places for clients that have proved themselves, for each listener.
 const CONNECTIONS: usize = 64;
 /// Inputs from the rest of the process that may wait for the host.
 const WAITING: usize = 1024;
@@ -364,26 +365,21 @@ fn now() -> u64 {
     })
 }
 
-/// The limits of one listener.
-struct Slots {
-    authenticating: Arc<Semaphore>,
-    open: Arc<Semaphore>,
-}
+/// The clients of one listener that have no place yet, oldest first. A newer one
+/// pushes out the oldest, so silent ones cannot keep the others out.
+#[derive(Default)]
+struct Newcomers(VecDeque<oneshot::Sender<()>>);
 
-type Slot = (Option<OwnedSemaphorePermit>, Option<OwnedSemaphorePermit>);
-
-impl Slots {
-    fn new() -> Self {
-        Self {
-            authenticating: Arc::new(Semaphore::new(AUTHENTICATING)),
-            open: Arc::new(Semaphore::new(CONNECTIONS)),
+impl Newcomers {
+    /// The result ends when the client has to go. Dropping it leaves the line.
+    fn join(&mut self) -> oneshot::Receiver<()> {
+        self.0.retain(|client| !client.is_closed());
+        if self.0.len() >= AUTHENTICATING {
+            self.0.pop_front();
         }
-    }
-
-    async fn take(&self) -> Slot {
-        let open = self.open.clone().acquire_owned().await.ok();
-        let authenticating = self.authenticating.clone().acquire_owned().await.ok();
-        (authenticating, open)
+        let (stay, go) = oneshot::channel();
+        self.0.push_back(stay);
+        go
     }
 }
 
@@ -408,24 +404,24 @@ impl<P> Clone for Door<P> {
 
 impl<P: Send + 'static> Door<P> {
     async fn admit_local(self, mut local: Local) {
-        let slots = Slots::new();
+        // Each listener has its own places, so devices on the loopback port
+        // cannot keep a local client out.
+        let places = Arc::new(Semaphore::new(CONNECTIONS));
+        let mut newcomers = Newcomers::default();
         loop {
-            // Each listener has its own slots, so strangers on the loopback
-            // port cannot keep a local client out.
-            let slot = slots.take().await;
             match local.accept().await {
-                Ok(pending) => self.admit(pending, slot, self.local_key),
+                Ok(pending) => self.admit(pending, newcomers.join(), &places, self.local_key),
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
     }
 
     async fn admit_loopback(self, loopback: Loopback) {
-        let slots = Slots::new();
+        let places = Arc::new(Semaphore::new(CONNECTIONS));
+        let mut newcomers = Newcomers::default();
         loop {
-            let slot = slots.take().await;
             match loopback.accept().await {
-                Ok(pending) => self.admit(pending, slot, None),
+                Ok(pending) => self.admit(pending, newcomers.join(), &places, None),
                 Err(_) => sleep(Duration::from_millis(100)).await,
             }
         }
@@ -433,8 +429,15 @@ impl<P: Send + 'static> Door<P> {
 
     /// `local_key` is what the device `local` proves on this listener. Without
     /// one, a peer that claims to be `local` is a stranger.
-    fn admit(&self, pending: Pending, slot: Slot, local_key: Option<Key>) {
+    fn admit(
+        &self,
+        pending: Pending,
+        mut go: oneshot::Receiver<()>,
+        places: &Arc<Semaphore>,
+        local_key: Option<Key>,
+    ) {
         let door = self.clone();
+        let places = places.clone();
         tokio::spawn(async move {
             let keys = door.keys.clone();
             let find = move |id: &str| match local_key {
@@ -445,12 +448,19 @@ impl<P: Send + 'static> Door<P> {
                     .get(&ActorId::new(id).ok()?)
                     .copied(),
             };
-            let Ok(peer) = pending.authenticate(find).await else {
+            let proved = async {
+                let peer = pending.authenticate(find).await.ok()?;
+                Some((peer, places.acquire_owned().await.ok()?))
+            };
+            let proved = tokio::select! {
+                proved = proved => proved,
+                _ = &mut go => None,
+            };
+            // The place is held until the connection has ended.
+            let Some((peer, _place)) = proved else {
                 return;
             };
-            // The other permit is held until the connection has ended.
-            let (authenticating, _open) = slot;
-            drop(authenticating);
+            drop(go);
             let Ok(actor) = ActorId::new(peer.device_id) else {
                 return;
             };
@@ -592,6 +602,23 @@ mod tests {
         let mut body = vec![0; len as usize];
         from.read_exact(&mut body).await.unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    /// RIG-AUTH-004.
+    #[test]
+    fn only_clients_that_still_wait_are_counted() {
+        let mut newcomers = Newcomers::default();
+        let mut slow = newcomers.join();
+        for _ in 0..40 {
+            drop(newcomers.join());
+        }
+        let empty = Err(oneshot::error::TryRecvError::Empty);
+        assert_eq!(slow.try_recv(), empty);
+        let mut others: Vec<_> = (1..AUTHENTICATING).map(|_| newcomers.join()).collect();
+        assert_eq!(slow.try_recv(), empty);
+        let _newest = newcomers.join();
+        assert_ne!(slow.try_recv(), empty);
+        assert_eq!(others[0].try_recv(), empty);
     }
 
     /// RIG-SES-002: a client that vanished without a word does not hold its

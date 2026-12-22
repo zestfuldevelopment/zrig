@@ -66,7 +66,8 @@ The lost part may have held a decision or a revocation. So the host:
 | Log before compaction | 5,000 records or 64 MiB | The host writes a snapshot |
 | Answers waiting for one client | 64 | The host stops reading from that client |
 | Frames from one client waiting for the host | 1 | The same |
-| Connections per listener | 64, of which 16 authenticating | Further ones wait to be accepted |
+| Clients per listener that have proved themselves | 64 | Further ones wait with those below |
+| Clients per listener that have not, or that wait | 16 | A newer one pushes out the oldest |
 | Provider events waiting for the host | 1,024 | The provider's reader blocks |
 | Time to take one frame | 45 seconds | The connection is dropped |
 
@@ -171,9 +172,11 @@ A proof is `HMAC-SHA256(key, label 00 device_id 00 client_nonce host_nonce endpo
 
 An unknown device gets a challenge like any other and is refused after it answers. A device that was revoked, or that lost its access with lost history, completes the exchange and is told so in answer to `hello`. That is why its key is kept.
 
-The exchange must finish within 5 seconds. At most 16 connections may be in it at once.
+The exchange must finish within 5 seconds. At most 16 connections may be in it at once. When one more arrives, the oldest has to go, so clients that say nothing do not keep others out.
 
-A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write. **Known limit:** each of these takes one of the 16 places for clients that have not proved themselves, for up to 5 seconds. A user who keeps opening the pipe can therefore delay new local clients on Windows. Clients that are already connected are not affected. Preventing it needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls.
+A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write. They cannot add an instance of the pipe either, so they get none of its clients. If the name were taken before the host starts, the host would refuse to start. A client that is sent to someone else's pipe by the file of a crashed host sends only its own challenge, because it demands the host's proof first.
+
+**Known limit on Windows, accepted for M0:** a user who opens the pipe for reading very often can push out new local clients before they have proved themselves, or keep the pipe busy, and so delay them. Clients that are already connected are not affected. This was worked out from the code. A sustained attack has not been tried. It has to be closed before the first Windows release. That needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls. The crate [interprocess](https://github.com/kotauskas/interprocess) 2.4.11 looks like a candidate: a safe function reads an access list from text, a listener option applies it, and it supports tokio. It has not been reviewed or tried.
 
 ### Closing
 

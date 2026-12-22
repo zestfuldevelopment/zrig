@@ -180,6 +180,10 @@ mod windows {
         pub fn bind(directory: &Path, session: &SessionId) -> io::Result<Self> {
             let id = String::from(random()?);
             let name = format!(r"\\.\pipe\zrig-{}", &id[..32]);
+            Self::bind_to(name, directory, session)
+        }
+
+        fn bind_to(name: String, directory: &Path, session: &SessionId) -> io::Result<Self> {
             let key = Key(random()?);
             // Fails if anyone else has already created this name.
             let next = ServerOptions::new()
@@ -219,6 +223,26 @@ mod windows {
         fn drop(&mut self) {
             // A leftover file names a pipe that no longer exists.
             let _ = std::fs::remove_file(&self.file);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// RIG-AUTH-004: the host does not share a pipe with whoever made it.
+        #[tokio::test]
+        async fn a_pipe_that_someone_else_made_is_refused() {
+            let root = tempfile::tempdir().unwrap();
+            let session = SessionId::new("s").unwrap();
+            let name = format!(r"\\.\pipe\zrig-test-{}", std::process::id());
+            let theirs = ServerOptions::new().create(&name).unwrap();
+            let refused = Local::bind_to(name.clone(), root.path(), &session);
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            // No client is sent there either.
+            assert!(!root.path().join("endpoint.json").exists());
+            drop(theirs);
+            Local::bind_to(name, root.path(), &session).unwrap();
         }
     }
 }

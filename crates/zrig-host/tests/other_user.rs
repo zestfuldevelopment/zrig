@@ -111,6 +111,14 @@ mod system {
         let pipe = hints.pipe.as_ref().unwrap();
         let both = fs::OpenOptions::new().read(true).write(true).open(pipe);
         refused("connect", both);
+        // Another instance would get some of the owner's clients.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let instance = tokio::net::windows::named_pipe::ServerOptions::new().create(pipe);
+        refused("add an instance of the pipe", instance);
         // By default Windows lets everyone read from a pipe. The host sends
         // nothing to a client that has not spoken.
         const PIPE_BUSY: i32 = 231;

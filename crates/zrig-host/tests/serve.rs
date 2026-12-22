@@ -9,11 +9,15 @@ use std::time::Duration;
 use support::running::*;
 use support::*;
 use tokio::io::AsyncReadExt;
+#[cfg(windows)]
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::{sleep, timeout};
 use zrig_client::auth::{Bytes32, FromClient, FromHost};
 use zrig_client::connect::{Connection, Incoming, Target};
+#[cfg(windows)]
+use zrig_client::frame::{Decoder, MAX_UNAUTHENTICATED, encode};
 use zrig_core::{Replica, Sync, check_submit};
 use zrig_host::host::Input;
 use zrig_proto::*;
@@ -236,20 +240,112 @@ async fn strangers_who_say_nothing_do_not_keep_a_local_client_out() {
     let running = start(&directory).await;
     let port = running.server.port().unwrap();
     let mut strangers = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..40 {
         strangers.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     }
-    sleep(A_WHILE).await;
+    // The newest ones are still waiting and the older ones had to go.
+    let mut end = [0];
+    for stranger in &mut strangers[..24] {
+        let end = timeout(A_WHILE, stranger.read(&mut end)).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "{end:?}");
+    }
+    for stranger in &mut strangers[24..] {
+        let end = timeout(Duration::from_millis(1), stranger.read(&mut end)).await;
+        assert!(end.is_err(), "{end:?}");
+    }
     let mut phone = running.phone();
     let mut terminal = running.terminal();
     running.provider(turn_with_tool());
     running.provider(output("x"));
     terminal.until_text("x").await;
-    // The phone waits its turn on the listener that they occupy.
-    assert!(timeout(A_WHILE, phone.until_text("x")).await.is_err());
+    // On the listener that they occupy, the phone pushes one out. That is long
+    // before their time is up.
+    timeout(Duration::from_secs(3), phone.until_text("x"))
+        .await
+        .unwrap();
     drop(strangers);
-    phone.until_text("x").await;
     running.server.stop().await.unwrap();
+}
+
+/// Windows lets everyone open a pipe for reading. RIG-AUTH-004.
+#[cfg(windows)]
+#[tokio::test]
+async fn silent_readers_of_the_pipe_do_not_keep_a_local_client_out() {
+    use tokio::net::windows::named_pipe::ClientOptions;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("s");
+    let running = start(&directory).await;
+    let endpoint = std::fs::read(directory.join("endpoint.json")).unwrap();
+    let endpoint: serde_json::Value = serde_json::from_slice(&endpoint).unwrap();
+    let name = endpoint["pipe"].as_str().unwrap();
+    let mut readers = Vec::new();
+    let begin = std::time::Instant::now();
+    while readers.len() < 40 {
+        match ClientOptions::new().write(false).open(name) {
+            Ok(reader) => readers.push(reader),
+            // Between two instances of the pipe.
+            Err(error) if error.raw_os_error() == Some(231) => {
+                sleep(Duration::from_millis(1)).await;
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let mut terminal = running.terminal();
+    running.provider(turn_with_tool());
+    running.provider(output("x"));
+    terminal.until_text("x").await;
+    // Otherwise the first ones may have left by themselves.
+    assert!(begin.elapsed() < Duration::from_secs(4));
+    drop(readers);
+    running.server.stop().await.unwrap();
+}
+
+/// The file of a host that has crashed names a pipe that anyone can make now.
+/// RIG-AUTH-004.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_impostor_on_the_pipe_gets_no_proof() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("s");
+    std::fs::create_dir(&directory).unwrap();
+    let name = format!(r"\\.\pipe\zrig-impostor-{}", std::process::id());
+    let session = SessionId::new("s1").unwrap();
+    let endpoint = serde_json::json!({ "session": session, "pipe": name, "key": KEY });
+    std::fs::write(directory.join("endpoint.json"), endpoint.to_string()).unwrap();
+    let mut pipe = ServerOptions::new().create(&name).unwrap();
+    let target = Target::Directory {
+        directory,
+        session: session.clone(),
+    };
+    let terminal = Remote::attach(target, session);
+    for _ in 0..2 {
+        pipe.connect().await.unwrap();
+        let next = ServerOptions::new().create(&name).unwrap();
+        let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
+        let mut buffer = [0; 1024];
+        let opening = loop {
+            if let Some(body) = decoder.next().unwrap() {
+                break serde_json::from_slice(&body).unwrap();
+            }
+            let read = pipe.read(&mut buffer).await.unwrap();
+            decoder.push(&buffer[..read]);
+        };
+        assert!(matches!(opening, FromClient::Auth { .. }));
+        let guess = Bytes32([1; 32]);
+        let challenge = FromHost::Challenge {
+            nonce: guess,
+            proof: guess,
+        };
+        let body = serde_json::to_vec(&challenge).unwrap();
+        let frame = encode(&body, MAX_UNAUTHENTICATED).unwrap();
+        pipe.write_all(&frame).await.unwrap();
+        let mut more = Vec::new();
+        let _ = pipe.read_to_end(&mut more).await;
+        assert!(more.is_empty(), "{more:?}");
+        pipe = next;
+    }
+    assert!(!terminal.end.is_finished());
 }
 
 #[tokio::test]
