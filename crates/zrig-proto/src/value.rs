@@ -170,6 +170,8 @@ open_enum! {
 
 open_enum! {
     RunEnd {
+        /// The provider could not be started.
+        NotStarted = "not_started",
         /// The host saw the provider exit.
         Exited = "exited",
         /// The host lost the provider, for example because the host restarted.
