@@ -140,3 +140,77 @@ fn only_the_owner_can_read_a_session() {
         assert!(text.contains("OWNER RIGHTS"), "{text}");
     }
 }
+
+/// RIG-PRIV-004. This needs a second account. `ZRIG_TEST_AS_OTHER` is the start
+/// of a command that runs the rest of it as that user, such as
+/// `sudo -n -u nobody`.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a second user in ZRIG_TEST_AS_OTHER"]
+fn another_user_can_neither_read_nor_change_a_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let prefix = std::env::var("ZRIG_TEST_AS_OTHER").expect("ZRIG_TEST_AS_OTHER is not set");
+    let as_other = |script: &str, path: &std::path::Path| {
+        let mut words = prefix.split_whitespace();
+        let output = Command::new(words.next().unwrap())
+            .args(words)
+            .args(["sh", "-c", script, "sh"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        output.status.success()
+    };
+    // A place that the other user can reach, unlike some temporary directories.
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let dir = root.path().join("session");
+    let (mut store, _) = Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap();
+    store.append(&["one", "two"]).unwrap();
+    store.snapshot(b"state at two").unwrap();
+    store.append(&["private"]).unwrap();
+    drop(store);
+
+    // Without these, a broken prefix would look like a refusal.
+    let open = root.path().join("open");
+    std::fs::write(&open, "for everyone").unwrap();
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(as_other(r#"cat "$1" && echo more >> "$1""#, &open));
+    let me = std::fs::metadata(&open).unwrap();
+    let theirs = root.path().join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(as_other(r#": > "$1""#, &theirs.join("file")));
+    let other = std::fs::metadata(theirs.join("file")).unwrap();
+    let uid = std::os::unix::fs::MetadataExt::uid;
+    assert_ne!(uid(&me), uid(&other), "the command ran as the same user");
+
+    let content = || {
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = content();
+    assert!(before.len() >= 4, "log, snapshot, mark and lock");
+    assert!(!as_other(r#"ls "$1""#, &dir), "listed the session");
+    assert!(!as_other(r#": > "$1/new""#, &dir), "added a file");
+    for (_, path) in &before {
+        for script in [
+            r#"cat "$1""#,
+            r#"echo x >> "$1""#,
+            r#"rm -f "$1""#,
+            r#"mv "$1" "$1.gone""#,
+            r#"chmod 666 "$1""#,
+        ] {
+            assert!(!as_other(script, path), "{script}: {}", path.display());
+        }
+    }
+    assert!(!as_other(r#"mv "$1" "$1.gone""#, &dir), "moved the session");
+    assert_eq!(content(), before);
+    let (_, recovery) = Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap();
+    assert_eq!(recovery.records.last().unwrap().payload, b"private");
+}
