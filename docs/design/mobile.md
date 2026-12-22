@@ -11,7 +11,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 | Part | State |
 | --- | --- |
 | Replay ordering, command outbox | Implemented and unit tested. Rules to be reconciled with the session protocol contract |
-| View state and app shell | Provisional field names. Type-checked, not yet run on a simulator |
+| View state and app shell | Provisional field names. Two UI tests on sample data passed on a hosted iOS 26.5 simulator ([run](https://github.com/zestfuldevelopment/zrig/actions/runs/51161293246), 2026-12-22); never run against a host |
 | Wire types, projection, golden fixtures | Not started: waiting on the contract draft |
 | Connection to a host | Not started: waiting on the host and its local transport |
 
@@ -51,6 +51,8 @@ From another machine, `ZRIG_MAC=<ssh destination> ios/scripts/mac.sh
 ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
 `ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
 does not replace running the app and its UI tests on one.
+
+CI's single entry point is `ios/ci.sh`, which runs both.
 
 Debug builds launched with `--sample` show fixed, labelled data for layout work.
 It is not evidence for any requirement.
