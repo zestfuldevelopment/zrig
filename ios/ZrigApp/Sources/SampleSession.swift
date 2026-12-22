@@ -22,6 +22,10 @@ actor SampleSession: SessionSource {
     private var continuation: AsyncStream<SessionViewState>.Continuation?
     private var submitted = 0
 
+    init(connection: ConnectionStatus = .live) {
+        state.connection = connection
+    }
+
     nonisolated func states() -> AsyncStream<SessionViewState> {
         AsyncStream { continuation in
             Task { await self.attach(continuation) }

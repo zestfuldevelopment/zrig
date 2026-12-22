@@ -16,8 +16,12 @@ struct ZrigApp: App {
     /// transport. Debug builds can show labelled sample data instead.
     private static func source() -> (any SessionSource)? {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--sample") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--sample") {
             return SampleSession()
+        }
+        if arguments.contains("--sample-revoked") {
+            return SampleSession(connection: .revoked)
         }
         #endif
         return nil
