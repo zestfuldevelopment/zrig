@@ -182,8 +182,19 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     state.requests = vec![questions()];
     out.push(("13-questions", vec![snapshot(29, state)], false));
 
+    let mut state = ready();
+    state.turns = vec![turn()];
+    let mut ask = approval();
+    ask.id = id("req-3");
+    ask.digest = "digest-req-3-1".into();
+    if let Ask::Approval { expands_access, .. } = &mut ask.ask {
+        *expands_access = None;
+    }
+    state.requests = vec![ask];
+    out.push(("14-grant-withheld", vec![snapshot(30, state)], false));
+
     out.push((
-        "14-revoked",
+        "15-revoked",
         vec![HostFrame::Closed(Closed {
             reason: CloseReason::Revoked,
         })],

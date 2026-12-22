@@ -2,7 +2,7 @@
 //! and not yet answered. No session state is derived here.
 
 use zrig_core::proto::*;
-use zrig_core::{Replica, Sync};
+use zrig_core::{Replica, Sync, check_decide};
 
 /// Something that happened to our commands, for the person to hear about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +87,16 @@ impl Client {
         match &self.actor {
             Some(actor) => self.replica.controls(actor),
             None => Controls::default(),
+        }
+    }
+
+    /// Why core would take no answer to this request from anyone, whatever the
+    /// state of the connection.
+    pub fn unanswerable(&self, request: &Request) -> Option<Reason> {
+        let actor = self.actor.as_ref()?;
+        match check_decide(self.state(), actor, &request.id, request.revision) {
+            Err(reason @ (Reason::ExpandsAccess | Reason::NotAnswerable)) => Some(reason),
+            _ => None,
         }
     }
 

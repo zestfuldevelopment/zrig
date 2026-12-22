@@ -9,7 +9,7 @@ use std::io;
 use std::str::FromStr;
 
 use zrig_core::proto::*;
-use zrig_core::{apply, check_decide, check_interrupt, check_submit};
+use zrig_core::{apply, check_decide, check_interrupt, check_submit, digest, offered};
 use zrig_terminal::{Deliver, Session};
 
 /// For the fixed IDs of the script.
@@ -128,21 +128,22 @@ impl Demo {
             &turn,
             "This is a simulated session: nothing is run.\nI want to remove ./build.",
         );
+        let ask = Ask::Approval {
+            operation: operation(),
+            reason: None,
+            expands_access: Some(false),
+            options: vec![
+                choice("once", "Approve once", Effect::Allow),
+                choice("no", "Decline", Effect::Deny),
+            ],
+        };
         self.emit(RequestOpened {
             request: id("req-1"),
             revision: 1,
             turn: Some(turn),
             item: None,
-            ask: Ask::Approval {
-                operation: operation(),
-                reason: None,
-                expands_access: Some(false),
-                options: vec![
-                    choice("once", "Approve once", Effect::Allow),
-                    choice("no", "Decline", Effect::Deny),
-                ],
-            },
-            digest: "demo-1".into(),
+            digest: digest(&ask),
+            ask,
         });
     }
 
@@ -230,8 +231,8 @@ impl Demo {
             return Err(Reason::OperationChanged);
         }
         let valid = match (&request.ask, &decide.answer) {
-            (Ask::Approval { options, .. }, Answer::Option { option }) => {
-                options.iter().any(|o| o.id == *option)
+            (Ask::Approval { .. }, Answer::Option { option }) => {
+                offered(&request.ask).iter().any(|o| o.id == *option)
             }
             (Ask::Question { questions }, Answer::Answers { answers }) => {
                 questions.len() == answers.len()
@@ -310,22 +311,23 @@ impl Demo {
     }
 
     fn ask_branch(&mut self, turn: TurnId) {
+        let ask = Ask::Question {
+            questions: vec![Question {
+                id: "branch".into(),
+                prompt: "Which branch should I work on next?".into(),
+                options: vec!["main".into()],
+                free_text: true,
+                multiple: false,
+                secret: false,
+            }],
+        };
         self.emit(RequestOpened {
             request: id("req-2"),
             revision: 1,
             turn: Some(turn),
             item: None,
-            ask: Ask::Question {
-                questions: vec![Question {
-                    id: "branch".into(),
-                    prompt: "Which branch should I work on next?".into(),
-                    options: vec!["main".into()],
-                    free_text: true,
-                    multiple: false,
-                    secret: false,
-                }],
-            },
-            digest: "demo-2".into(),
+            digest: digest(&ask),
+            ask,
         });
     }
 
@@ -362,6 +364,7 @@ impl Demo {
             CommandBody::Interrupt(interrupt) => {
                 check_interrupt(&self.state, &Self::me(), &interrupt.turn)
             }
+            CommandBody::Other(_) => Err(Reason::UnknownCommand),
         };
         if let Err(reason) = checked {
             return Outcome::Rejected { reason };
@@ -376,6 +379,7 @@ impl Demo {
             CommandBody::Interrupt(interrupt) => {
                 self.interrupted(command.id.clone(), interrupt.turn.clone())
             }
+            CommandBody::Other(_) => {}
         }
         Outcome::Accepted
     }

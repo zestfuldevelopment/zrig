@@ -13,11 +13,11 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-The provider does not say whether this widens its access.
   answered by you:
   (allow once)
   │ Allow once
   the provider has it
+
 
 
 

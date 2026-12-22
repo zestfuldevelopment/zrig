@@ -7,7 +7,7 @@
 //! cannot wrap. We wrap it ourselves and never leave that to the terminal.
 
 use zrig_core::proto::*;
-use zrig_core::{ResyncReason, Sync};
+use zrig_core::{ResyncReason, Sync, offered};
 
 use crate::text::{self, Measure, clip, width, wrap};
 
@@ -119,6 +119,8 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::Malformed => "the host could not read it",
         Reason::Overloaded => "the host has too much queued",
         Reason::UnsupportedEvent => "an event this version cannot read",
+        Reason::UnknownCommand => "the host does not know that command",
+        Reason::ExpandsAccess => "it would or might widen the provider's access",
         Reason::NotReady => "the provider is not ready",
         Reason::Busy => "a turn is active",
         Reason::Unsupported => "not supported by this provider",
@@ -241,9 +243,13 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
                     (Some(RunEnd::Exited), Some(code)) => format!("exited with code {code}"),
                     (Some(RunEnd::Exited), None) => "exited".to_string(),
                     (Some(RunEnd::Lost), _) => "was lost; it may still be running".to_string(),
+                    (Some(RunEnd::NotStarted), _) => "could not be started".to_string(),
                     _ => "ended".to_string(),
                 };
                 page.say(out, Style::Alert, &format!("! The provider {how}."));
+                if let Some(detail) = &run.detail {
+                    page.quote(out, "  ", &text::lines(detail), true);
+                }
             }
         }
     }
@@ -426,22 +432,7 @@ pub(crate) fn request_rows(page: Page, request: &Request) -> Vec<Row> {
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
             operation_rows(page, &mut out, operation, true);
-            match expands_access {
-                Some(true) => page.say(
-                    &mut out,
-                    Style::Alert,
-                    "! Allowing this gives the provider MORE ACCESS than it has now.",
-                ),
-                Some(false) => {}
-                None => page.say(
-                    &mut out,
-                    Style::Chrome,
-                    "The provider does not say whether this widens its access.",
-                ),
-            }
-            if options.is_empty() {
-                page.say(&mut out, Style::Alert, "! It cannot be answered here.");
-            }
+            grant_rows(page, &mut out, &request.ask, *expands_access, options.len());
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
@@ -467,6 +458,45 @@ pub(crate) fn request_rows(page: Page, request: &Request) -> Vec<Row> {
         }
     }
     out
+}
+
+/// Why a grant the provider asked for is not on offer. What is on offer is
+/// core's decision; this only says why.
+fn grant_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    ask: &Ask,
+    expands_access: Option<bool>,
+    asked: usize,
+) {
+    let offered = offered(ask);
+    match expands_access {
+        Some(true) => page.say(
+            out,
+            Style::Alert,
+            "! It would give the provider MORE ACCESS than it has now, so it cannot be \
+             allowed. The host declines it.",
+        ),
+        None => page.say(
+            out,
+            Style::Alert,
+            "! The provider does not say whether this widens its access, so it cannot be \
+             allowed. The host declines it.",
+        ),
+        Some(false) => {
+            if offered.len() < asked {
+                page.say(
+                    out,
+                    Style::Chrome,
+                    "Not every choice the provider gave is offered: a grant may not outlast \
+                     the session.",
+                );
+            }
+            if !offered.iter().any(|o| o.effect == Effect::Allow) {
+                page.say(out, Style::Alert, "! It cannot be allowed here.");
+            }
+        }
+    }
 }
 
 /// What an option does, in our words, so that its label cannot mislead.
@@ -580,19 +610,32 @@ pub(crate) fn resolution_rows(
             }
         }
         RequestStatus::Withdrawn => {
+            let refused = matches!(
+                request.reason,
+                Some(WithdrawReason::ExpandsAccess | WithdrawReason::NotAnswerable)
+            );
+            let what = if refused {
+                "refused by the host"
+            } else {
+                "withdrawn without an answer"
+            };
             let why = match &request.reason {
                 Some(WithdrawReason::Interrupted) => "the turn was interrupted".to_string(),
                 Some(WithdrawReason::TurnEnded) => "the turn ended".to_string(),
                 Some(WithdrawReason::Provider) => "the provider closed it".to_string(),
                 Some(WithdrawReason::RunEnded) => "the provider run ended".to_string(),
+                Some(WithdrawReason::ExpandsAccess) => "it might widen access".to_string(),
+                Some(WithdrawReason::NotAnswerable) => "no answer can be given".to_string(),
                 Some(WithdrawReason::Other(other)) => text::quoted(other, NAME_WIDTH),
                 None => "no reason given".to_string(),
             };
-            page.line(
-                &mut out,
-                Style::Chrome,
-                &format!("  withdrawn without an answer: {why}"),
-            );
+            let words = format!("  {what}: {why}");
+            // Someone else's words are clipped to one row, never wrapped.
+            if matches!(request.reason, Some(WithdrawReason::Other(_))) {
+                page.line(&mut out, Style::Chrome, &words);
+            } else {
+                page.say(&mut out, Style::Chrome, &words);
+            }
         }
     }
     out

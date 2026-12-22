@@ -39,7 +39,8 @@ An approval is hard to take back, so it takes deliberate input.
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
 - The request must have been on screen for 500 ms and the choice for 100 ms, so type-ahead and pasted keystrokes decide nothing. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
-- Each option is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant. A request that widens access says so.
+- The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
+- A request that widens access, or does not say whether it does, cannot be allowed: the view says why and offers no choice, and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
@@ -92,7 +93,8 @@ The implementation owns the socket. It says `hello`, delivers the `welcome` and 
 
 ## Limitations
 
-- The draft projection offers an approval that does not say whether it widens access. Unknown is to be refused by default; the change belongs to core (ZRIG-12), and the view will follow it and show why a grant is not offered.
+- Known faults in the draft replica are still to be fixed under ZRIG-12.
+- Whether a run has a sandbox is not yet reported, so an approval cannot say when an action runs without one.
 - The full-screen input loop has no automated test; it is checked by hand.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.

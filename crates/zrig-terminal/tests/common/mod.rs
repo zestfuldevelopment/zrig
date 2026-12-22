@@ -114,6 +114,7 @@ pub fn ready() -> State {
             capabilities: [("interrupt".to_string(), Support::Supported)].into(),
             reason: None,
             exit_code: None,
+            detail: None,
         }),
         ..State::default()
     }

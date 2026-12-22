@@ -83,7 +83,19 @@ question 2 of 2, choose any:
   [2] ‹release›
   to answer: answer 2 <choice>|=<words> ; <choice,choice>
 > you can now: interrupt · answer 2
-=== 14-revoked
+=== 14-grant-withheld
+== request 3 ==
+approval request rev 1 ‹req-3›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+! The provider does not say whether this widens its access, so
+   it cannot be allowed. The host declines it.
+> you can now: interrupt
+=== 15-revoked
 ! REVOKED: this client's access was removed. Nothing can be
   sent.
 > you can now: nothing

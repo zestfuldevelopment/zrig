@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use zrig_core::Sync;
 use zrig_core::proto::*;
+use zrig_core::{Sync, offered};
 
 use crate::app::{REQUEST_DWELL, note_rows};
 use crate::client::{Client, Reaction};
@@ -343,7 +343,11 @@ impl Plain {
     fn how_to_answer(&self, request: &Request, number: u64, rows: &mut Vec<Row>) {
         let page = self.page;
         match &request.ask {
-            Ask::Approval { options, .. } => {
+            Ask::Approval { .. } => {
+                if self.client.unanswerable(request).is_some() {
+                    return;
+                }
+                let options = offered(&request.ask);
                 for (i, option) in options.iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, rows, i + 1, &ours, &option.label, false);
@@ -515,8 +519,8 @@ fn answer_from(request: &Request, value: &str) -> Result<Answer, &'static str> {
             .ok_or(NO_SUCH)
     };
     match &request.ask {
-        Ask::Approval { options, .. } => {
-            let option = options.get(index(value)?).ok_or(NO_SUCH)?;
+        Ask::Approval { .. } => {
+            let option = *offered(&request.ask).get(index(value)?).ok_or(NO_SUCH)?;
             Ok(Answer::Option {
                 option: option.id.clone(),
             })

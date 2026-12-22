@@ -114,8 +114,8 @@ fn text_to_approve_is_never_cut_by_a_wide_terminal() {
     );
 }
 
-#[test]
-fn a_label_cannot_disguise_what_an_option_does() {
+/// The waiting state with its approval changed.
+fn asking(expands: Option<bool>, choices: Vec<ApprovalOption>) -> State {
     let mut state = waiting();
     let Ask::Approval {
         options,
@@ -125,15 +125,109 @@ fn a_label_cannot_disguise_what_an_option_does() {
     else {
         unreachable!()
     };
-    *expands_access = Some(true);
-    *options = vec![option("a", "Deny", Effect::Allow, Scope::Persistent)];
-    let mut app = app(state, (80, 30));
+    *expands_access = expands;
+    *options = choices;
+    state
+}
+
+#[test]
+fn a_label_cannot_disguise_what_an_option_does() {
+    let choice = option("a", "Deny", Effect::Allow, Scope::Session);
+    let mut app = app(asking(Some(false), vec![choice]), (80, 30));
     let screen = shown(&mut app, Instant::now());
     assert!(
-        screen.contains("[1] (allow and REMEMBER) ‹Deny›"),
+        screen.contains("[1] (allow for the SESSION) ‹Deny›"),
         "{screen}"
     );
-    assert!(screen.contains("MORE ACCESS"), "{screen}");
+}
+
+fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut rows = Vec::new();
+    for frame in join(state) {
+        rows.extend(printer.receive(frame, printed).0);
+    }
+    let mut frames = Vec::new();
+    for line in lines {
+        match printer.line(line, printed + REQUEST_DWELL) {
+            Line::Send(frame) => frames.push(frame),
+            Line::Reply(more) => rows.extend(more),
+            Line::Detach => {}
+        }
+    }
+    (rows.join("\n"), frames)
+}
+
+#[test]
+fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
+    let choices = || {
+        vec![
+            option("once", "Allow once", Effect::Allow, Scope::Once),
+            option("no", "Deny", Effect::Deny, Scope::Once),
+        ]
+    };
+    for expands in [Some(true), None] {
+        let state = asking(expands, choices());
+        let mut app = app(state.clone(), (80, 40));
+        assert!(!can_decide(&app));
+        let mut person = Person::new(&mut app);
+        assert!(person.press(&mut app, &APPROVE).is_empty());
+        let screen = shown(&mut app, person.now);
+        assert!(screen.contains("so it cannot be"), "{screen}");
+        assert!(screen.contains("Answering is off"), "{screen}");
+        assert!(!screen.contains("[1]"), "{screen}");
+
+        let (out, frames) = plain_after(state, &["answer 1 1", "answer 1 2"]);
+        assert!(frames.is_empty());
+        assert!(out.contains("so it cannot be"), "{out}");
+        assert!(!out.contains("to answer"), "{out}");
+    }
+}
+
+#[test]
+fn rig_auth_003_only_what_core_offers_is_numbered() {
+    let state = asking(
+        Some(false),
+        vec![
+            option("always", "Always", Effect::Allow, Scope::Persistent),
+            option("once", "Allow once", Effect::Allow, Scope::Once),
+            option("no", "Deny", Effect::Deny, Scope::Once),
+        ],
+    );
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("[1] (allow once)"), "{screen}");
+    assert!(!screen.contains("REMEMBER"), "{screen}");
+    assert!(
+        screen.contains("Not every choice the provider gave"),
+        "{screen}"
+    );
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    let once = Answer::Option { option: id("once") };
+    assert_eq!(decision(&out[0]).answer, once);
+
+    let (_, frames) = plain_after(state, &["answer 1 3", "answer 1 1"]);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(decision(&frames[0]).answer, once);
+}
+
+#[test]
+fn a_refusal_by_the_host_says_why_the_grant_was_not_offered() {
+    let mut state = asking(
+        None,
+        vec![option("once", "Allow once", Effect::Allow, Scope::Once)],
+    );
+    state.requests[0].status = RequestStatus::Withdrawn;
+    state.requests[0].reason = Some(WithdrawReason::ExpandsAccess);
+    let mut app = app(state, (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("does not say whether"), "{screen}");
+    assert!(
+        screen.contains("refused by the host: it might widen access"),
+        "{screen}"
+    );
 }
 
 #[test]

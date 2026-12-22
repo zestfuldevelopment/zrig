@@ -112,7 +112,7 @@ fn hostile(s: &str) -> State {
     let ask = |operation: Operation| Ask::Approval {
         operation,
         reason: Some(s.into()),
-        expands_access: Some(true),
+        expands_access: Some(false),
         options: vec![option("a", s, Effect::Allow, Scope::Once)],
     };
     for (n, operation) in operations.iter().enumerate() {
@@ -122,6 +122,12 @@ fn hostile(s: &str) -> State {
             ask(operation.clone()),
         ));
     }
+    // One that core will not let anyone answer.
+    let mut unknown = ask(command(s));
+    if let Ask::Approval { expands_access, .. } = &mut unknown {
+        *expands_access = None;
+    }
+    state.requests.push(request("unknown", 29, unknown));
     let mut done = decided(
         State {
             requests: vec![request("done", 30, ask(command(s)))],

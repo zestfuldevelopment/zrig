@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
+use zrig_core::offered;
 use zrig_core::proto::*;
 
 use crate::client::{Client, Note, Reaction};
@@ -114,7 +115,7 @@ fn question(request: &Request, step: usize) -> Option<&Question> {
 /// How many numbers can be chosen at this step.
 fn choices(request: &Request, step: usize) -> usize {
     match &request.ask {
-        Ask::Approval { options, .. } => options.len(),
+        Ask::Approval { .. } => offered(&request.ask).len(),
         Ask::Question { .. } => {
             question(request, step).map_or(0, |q| q.options.len() + usize::from(q.free_text))
         }
@@ -406,7 +407,8 @@ impl App {
         let (revision, digest) = (shown.revision, shown.digest.clone());
 
         let answer = match &request.ask {
-            Ask::Approval { options, .. } => {
+            Ask::Approval { .. } => {
+                let options = offered(&request.ask);
                 let chosen = self.picking.selected.iter().next();
                 let Some(option) = chosen.and_then(|&n| options.get(n)) else {
                     return self.refuse("Choose a number first.");
@@ -478,7 +480,7 @@ impl App {
             .as_ref()
             .and_then(|id| waiting.iter().position(|r| r.id == *id))
             .unwrap_or(0);
-        let offered = self.client.offered();
+        let actions = self.client.offered();
         let blocked = self.client.controls().blocked;
         if let Some(request) = waiting.get(shown) {
             let focused = self.focus.as_ref() == Some(&request.id);
@@ -497,9 +499,12 @@ impl App {
                     clip(request.id.as_str(), 32)
                 ),
             );
-            self.choice_rows(page, request, focused, &mut out);
+            let unanswerable = self.client.unanswerable(request);
+            if unanswerable.is_none() {
+                self.choice_rows(page, request, focused, &mut out);
+            }
 
-            let decidable = offered
+            let decidable = actions
                 .iter()
                 .any(|a| matches!(a, Action::Decide { request: r, .. } if *r == request.id));
             let why = blocked.iter().find_map(|b| match &b.action {
@@ -509,7 +514,7 @@ impl App {
             let hint = if self.client.awaiting_decision(&request.id) {
                 "Answer sent; waiting for the host.".to_string()
             } else if !decidable {
-                match why {
+                match unanswerable.as_ref().or(why) {
                     Some(reason) => format!("Answering is off: {}.", reason_words(reason)),
                     None => "Answering is off.".to_string(),
                 }
@@ -530,7 +535,7 @@ impl App {
             .map_or_else(String::new, |b| format!(": {}", reason_words(&b.reason)));
         let composer = if self.focus.is_some() {
             "> (answering a request)".to_string()
-        } else if offered.contains(&Action::Submit) {
+        } else if actions.contains(&Action::Submit) {
             format!("> {}_", tail(&self.draft, page.width - 4))
         } else if self.draft.is_empty() {
             format!("> (sending is off{why_not_send})")
@@ -538,7 +543,7 @@ impl App {
             format!("> (sending is off) {}", tail(&self.draft, page.width - 22))
         };
         page.line(&mut out, Style::Chrome, &composer);
-        let leave = if offered
+        let leave = if actions
             .iter()
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
@@ -559,8 +564,8 @@ impl App {
         let step = if focused { self.picking.step } else { 0 };
         let marked = |n| focused && self.picking.selected.contains(&n);
         match &request.ask {
-            Ask::Approval { options, .. } => {
-                for (i, option) in options.iter().enumerate() {
+            Ask::Approval { .. } => {
+                for (i, option) in offered(&request.ask).into_iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, out, i + 1, &ours, &option.label, marked(i));
                 }
