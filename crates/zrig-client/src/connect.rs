@@ -1,47 +1,135 @@
-//! Keeps one client attached to one session.
+//! A connection to a session host that comes back when it is lost.
+//!
+//! This carries frames. What to attach to and what to send again is decided by
+//! whoever holds the replica.
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{sleep, timeout};
-use zrig_core::{Replica, Sync};
-use zrig_proto::{
-    ActorId, ClientFrame, CloseReason, Command, CommandResult, Hello, HostFrame, SCHEMA, SessionId,
-};
+use zrig_proto::{ActorId, ClientFrame, CloseReason, Hello, HostFrame, SCHEMA, SessionId};
 
 use crate::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
 use crate::frame::{Decoder, MAX_TO_CLIENT, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long frames that were handed over may still take when leaving.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(2);
 
-/// Where the session is, and as whom to attach.
+/// Where the host is, and as whom to connect.
 #[derive(Debug, Clone)]
 pub enum Target {
-    /// The session directory of a host of the same user on this machine.
-    Directory(PathBuf),
+    /// The session directory of a host of the same user on this machine. A host
+    /// of another session in that directory is not connected to.
+    Directory {
+        directory: PathBuf,
+        session: SessionId,
+    },
     /// The host's loopback listener.
     Loopback {
         port: u16,
-        session: SessionId,
         device: ActorId,
         key: Key,
     },
 }
 
+impl Target {
+    /// The session of the host that runs in this directory. Fails while there
+    /// is none.
+    pub fn local(directory: &Path) -> io::Result<Self> {
+        Ok(Self::Directory {
+            directory: directory.to_owned(),
+            session: describe(directory)?.session,
+        })
+    }
+}
+
 #[derive(Debug)]
-pub enum Update<'a> {
-    /// The replica changed, or its connection did. See [`Replica::sync`].
-    Changed(&'a Replica),
-    /// The answer to a command, after the events that explain it.
-    Result(&'a CommandResult),
+pub enum Incoming {
+    /// `welcome` is the first one of every connection.
+    Frame(Box<HostFrame>),
+    /// The connection was lost without a `closed` frame.
+    Disconnected,
+}
+
+/// A connection with its own thread. Dropping it leaves, after what was handed
+/// over has been written.
+#[derive(Debug)]
+pub struct Connection {
+    frames: Option<UnboundedSender<Vec<u8>>>,
+    open: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Connection {
+    /// Starts connecting and returns at once, also when there is no host yet.
+    /// `hello` is sent for every connection. After a loss it connects again,
+    /// unless the host closed with a reason that would be the same next time.
+    ///
+    /// `deliver` runs on the connection's thread, in order. It ends the
+    /// connection by returning false.
+    pub fn start(
+        target: Target,
+        deliver: impl FnMut(Incoming) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (frames, to_send) = unbounded_channel();
+        let open = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            target,
+            deliver,
+            frames: to_send,
+            open: open.clone(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("zrig-client".into())
+            .spawn(move || runtime.block_on(worker.run()))?;
+        Ok(Self {
+            frames: Some(frames),
+            open,
+            thread: Some(thread),
+        })
+    }
+
+    /// Hands over one frame. An error means that it was not sent. No error means
+    /// only that it was handed over, because the connection can still be lost.
+    /// A frame is never carried over to the next connection.
+    pub fn send(&self, frame: &ClientFrame) -> io::Result<()> {
+        let body = serde_json::to_vec(frame)?;
+        let bytes = encode(&body, MAX_TO_HOST)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
+        let frames = self
+            .frames
+            .as_ref()
+            .filter(|_| self.open.load(Ordering::SeqCst));
+        frames
+            .and_then(|frames| frames.send(bytes).ok())
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.frames = None;
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != std::thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The contents of `endpoint.json`.
@@ -54,74 +142,128 @@ struct Local {
     key: Key,
 }
 
+fn describe(directory: &Path) -> io::Result<Local> {
+    let described = std::fs::read(directory.join("endpoint.json"))?;
+    serde_json::from_slice(&described).map_err(invalid)
+}
+
 trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 /// How a connection ended.
 enum End {
-    /// The host said so. Trying again would give the same answer.
-    Refused(CloseReason),
-    /// Nobody sends commands any more.
-    Detached,
-    /// Anything else. Try again.
+    /// Nobody wants it any more, or trying again would give the same answer.
+    Finished,
+    /// The host said that it closes, and has not refused this client for good.
+    Closed,
     Lost,
 }
 
-/// Attaches, and attaches again from the same position whenever the connection
-/// is lost. A command without an answer is sent again with the same ID, which
-/// the host performs at most once.
-///
-/// Returns `None` once every sender of `commands` is dropped, or the reason if
-/// the host refuses this client for good.
-pub async fn run(
-    target: &Target,
-    mut commands: UnboundedReceiver<Command>,
-    mut update: impl FnMut(Update<'_>),
-) -> Option<CloseReason> {
-    let mut replica: Option<Replica> = None;
-    let mut unanswered: Vec<Command> = Vec::new();
-    let mut wait = FIRST_RETRY;
-    loop {
-        if let Ok(Ok((stream, decoder, session))) = timeout(CONNECT_TIMEOUT, open(target)).await {
-            // Another session in the same directory is not a continuation.
-            if replica.as_ref().is_none_or(|old| *old.session() != session) {
-                replica = Some(Replica::new(session));
-                unanswered.clear();
-            }
-            let replica = replica.as_mut().expect("set above");
-            let mut connection = Connection {
-                replica,
-                unanswered: &mut unanswered,
-                update: &mut update,
-                out: Vec::new(),
-                attaching: false,
-                greeted: false,
+struct Worker<F> {
+    target: Target,
+    deliver: F,
+    frames: UnboundedReceiver<Vec<u8>>,
+    open: Arc<AtomicBool>,
+}
+
+impl<F: FnMut(Incoming) -> bool> Worker<F> {
+    async fn run(mut self) {
+        let mut wait = FIRST_RETRY;
+        loop {
+            let opened = tokio::select! {
+                opened = timeout(CONNECT_TIMEOUT, open(&self.target)) => opened,
+                () = left(&mut self.frames) => return,
             };
-            let end = connection.run(stream, decoder, &mut commands).await;
-            if connection.greeted {
-                wait = FIRST_RETRY;
+            if let Ok(Ok((stream, decoder))) = opened {
+                let since = Instant::now();
+                self.open.store(true, Ordering::SeqCst);
+                let end = self.connection(stream, decoder).await;
+                self.open.store(false, Ordering::SeqCst);
+                match end {
+                    End::Finished => return,
+                    End::Lost if !(self.deliver)(Incoming::Disconnected) => return,
+                    End::Lost | End::Closed => {}
+                }
+                // A host that closes at once each time is not asked faster.
+                if since.elapsed() > LAST_RETRY {
+                    wait = FIRST_RETRY;
+                }
             }
-            replica.disconnected();
-            update(Update::Changed(replica));
-            match end {
-                End::Refused(reason) => return Some(reason),
-                End::Detached => return None,
-                End::Lost => {}
+            tokio::select! {
+                () = sleep(wait) => {}
+                () = left(&mut self.frames) => return,
             }
+            wait = (wait * 2).min(LAST_RETRY);
         }
-        let retry = sleep(wait);
-        tokio::pin!(retry);
+    }
+
+    async fn connection(&mut self, stream: Box<dyn Stream>, mut decoder: Decoder) -> End {
+        let hello = ClientFrame::Hello(Hello {
+            schemas: vec![SCHEMA],
+            client: concat!("zrig ", env!("CARGO_PKG_VERSION")).into(),
+            credential: None,
+        });
+        let body = serde_json::to_vec(&hello).expect("a frame has string keys");
+        // Never waited for on its own, because the host may stop reading until
+        // this client has read.
+        let mut out = encode(&body, MAX_TO_HOST).expect("a hello is small");
+        let (mut from, mut to) = split(stream);
+        let mut buffer = vec![0; 64 * 1024];
         loop {
             tokio::select! {
-                () = &mut retry => break,
-                command = commands.recv() => match command {
-                    Some(command) => unanswered.push(command),
-                    None => return None,
+                read = from.read(&mut buffer) => {
+                    match read {
+                        Ok(read) if read > 0 => decoder.push(&buffer[..read]),
+                        _ => return End::Lost,
+                    }
+                    loop {
+                        let frame = match decoder.next() {
+                            Ok(Some(body)) => serde_json::from_slice::<HostFrame>(&body),
+                            Ok(None) => break,
+                            Err(_) => return End::Lost,
+                        };
+                        let Ok(frame) = frame else { return End::Lost };
+                        let end = match &frame {
+                            HostFrame::Closed(closed) => Some(match closed.reason {
+                                CloseReason::Revoked
+                                | CloseReason::Unauthorized
+                                | CloseReason::UnsupportedSchema => End::Finished,
+                                _ => End::Closed,
+                            }),
+                            _ => None,
+                        };
+                        // No answer can be sent for a connection that is over.
+                        if end.is_some() {
+                            self.open.store(false, Ordering::SeqCst);
+                        }
+                        if !(self.deliver)(Incoming::Frame(Box::new(frame))) {
+                            return End::Finished;
+                        }
+                        if let Some(end) = end {
+                            return end;
+                        }
+                    }
+                }
+                written = to.write(&out), if !out.is_empty() => match written {
+                    Ok(written) if written > 0 => drop(out.drain(..written)),
+                    _ => return End::Lost,
+                },
+                frame = self.frames.recv() => match frame {
+                    Some(frame) => out.extend(frame),
+                    None => {
+                        let _ = timeout(LEAVE_TIMEOUT, to.write_all(&out)).await;
+                        return End::Finished;
+                    }
                 },
             }
         }
-        wait = (wait * 2).min(LAST_RETRY);
     }
+}
+
+/// Returns once the [`Connection`] is dropped. Runs whenever there is no
+/// connection, and discards what was still waiting for the last one.
+async fn left(frames: &mut UnboundedReceiver<Vec<u8>>) {
+    while frames.recv().await.is_some() {}
 }
 
 fn invalid(error: impl ToString) -> io::Error {
@@ -129,16 +271,18 @@ fn invalid(error: impl ToString) -> io::Error {
 }
 
 /// Connects and proves both sides to each other where the transport needs it.
-async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder, SessionId)> {
+async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
     match target {
-        Target::Directory(directory) => {
-            let described = std::fs::read(directory.join("endpoint.json"))?;
-            let local: Local = serde_json::from_slice(&described).map_err(invalid)?;
+        Target::Directory { directory, session } => {
+            let local = describe(directory)?;
+            if local.session != *session {
+                return Err(invalid("another session runs in this directory"));
+            }
             #[cfg(unix)]
             {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
                 let decoder = Decoder::new(MAX_TO_CLIENT);
-                Ok((Box::new(stream), decoder, local.session))
+                Ok((Box::new(stream), decoder))
             }
             #[cfg(windows)]
             {
@@ -146,21 +290,16 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder, SessionI
                 let mut stream: Box<dyn Stream> = Box::new(options.open(&local.pipe)?);
                 let at = Endpoint::Pipe(local.pipe);
                 let decoder = prove(&mut stream, "local", local.key, at).await?;
-                Ok((stream, decoder, local.session))
+                Ok((stream, decoder))
             }
         }
-        Target::Loopback {
-            port,
-            session,
-            device,
-            key,
-        } => {
+        Target::Loopback { port, device, key } => {
             let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).await?;
             stream.set_nodelay(true)?;
             let mut stream: Box<dyn Stream> = Box::new(stream);
             let at = Endpoint::Loopback(*port);
             let decoder = prove(&mut stream, device.as_str(), *key, at).await?;
-            Ok((stream, decoder, session.clone()))
+            Ok((stream, decoder))
         }
     }
 }
@@ -197,128 +336,4 @@ async fn prove(
     stream.write_all(&frame(proof)?).await?;
     decoder.set_limit(MAX_TO_CLIENT);
     Ok(decoder)
-}
-
-struct Connection<'a, F> {
-    replica: &'a mut Replica,
-    unanswered: &'a mut Vec<Command>,
-    update: &'a mut F,
-    /// Still to be written. Never waited for on its own, because the host may
-    /// stop reading until this client has read.
-    out: Vec<u8>,
-    /// An attach is on its way.
-    attaching: bool,
-    greeted: bool,
-}
-
-impl<F: FnMut(Update<'_>)> Connection<'_, F> {
-    async fn run(
-        &mut self,
-        stream: Box<dyn Stream>,
-        mut decoder: Decoder,
-        commands: &mut UnboundedReceiver<Command>,
-    ) -> End {
-        let hello = Hello {
-            schemas: vec![SCHEMA],
-            client: concat!("zrig ", env!("CARGO_PKG_VERSION")).into(),
-            credential: None,
-        };
-        self.queue(&ClientFrame::Hello(hello));
-        self.attach();
-        for command in std::mem::take(self.unanswered) {
-            self.command(command);
-        }
-        let (mut from, mut to) = split(stream);
-        let mut buffer = vec![0; 64 * 1024];
-        loop {
-            tokio::select! {
-                read = from.read(&mut buffer) => {
-                    match read {
-                        Ok(read) if read > 0 => decoder.push(&buffer[..read]),
-                        _ => return End::Lost,
-                    }
-                    loop {
-                        match decoder.next() {
-                            Ok(Some(body)) => {
-                                let Ok(frame) = serde_json::from_slice(&body) else {
-                                    return End::Lost;
-                                };
-                                if let Some(end) = self.receive(frame) {
-                                    return end;
-                                }
-                            }
-                            Ok(None) => break,
-                            Err(_) => return End::Lost,
-                        }
-                    }
-                    (self.update)(Update::Changed(self.replica));
-                }
-                written = to.write(&self.out), if !self.out.is_empty() => match written {
-                    Ok(written) if written > 0 => drop(self.out.drain(..written)),
-                    _ => return End::Lost,
-                },
-                command = commands.recv() => match command {
-                    Some(command) => self.command(command),
-                    None => {
-                        // What was already handed over still goes out.
-                        let _ = timeout(CONNECT_TIMEOUT, to.write_all(&self.out)).await;
-                        return End::Detached;
-                    }
-                },
-            }
-        }
-    }
-
-    fn queue(&mut self, frame: &ClientFrame) -> bool {
-        let body = serde_json::to_vec(frame).expect("a frame has string keys");
-        let Ok(bytes) = encode(&body, MAX_TO_HOST) else {
-            return false;
-        };
-        self.out.extend(bytes);
-        true
-    }
-
-    fn attach(&mut self) {
-        self.attaching = true;
-        self.queue(&ClientFrame::Attach(self.replica.attach()));
-    }
-
-    fn command(&mut self, command: Command) {
-        // One that is too large to send would only be lost again and again.
-        if self.queue(&ClientFrame::Command(command.clone())) {
-            self.unanswered.push(command);
-        }
-    }
-
-    fn receive(&mut self, frame: HostFrame) -> Option<End> {
-        self.greeted = true;
-        match &frame {
-            HostFrame::Attached(_) => self.attaching = false,
-            HostFrame::Result(result) => {
-                self.unanswered
-                    .retain(|command| command.id != result.command);
-                self.replica.receive(frame.clone());
-                (self.update)(Update::Changed(self.replica));
-                (self.update)(Update::Result(result));
-                return None;
-            }
-            HostFrame::Closed(closed) => {
-                let reason = closed.reason.clone();
-                self.replica.receive(frame);
-                return Some(match reason {
-                    CloseReason::Revoked
-                    | CloseReason::Unauthorized
-                    | CloseReason::UnsupportedSchema => End::Refused(reason),
-                    _ => End::Lost,
-                });
-            }
-            _ => {}
-        }
-        self.replica.receive(frame);
-        if !self.attaching && matches!(self.replica.sync(), Sync::Gap { .. } | Sync::Resync { .. })
-        {
-            self.attach();
-        }
-        None
-    }
 }

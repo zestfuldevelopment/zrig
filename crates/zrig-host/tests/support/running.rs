@@ -1,6 +1,6 @@
 //! A running host and remote clients, over real sockets.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{StandIn, Task, actor};
@@ -9,7 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, HostAuth, Key};
-use zrig_client::connect::{Target, Update, run};
+use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
 use zrig_core::{Replica, Sync};
 use zrig_host::host::{Host, Ids, Input, Limits};
@@ -25,6 +25,8 @@ pub enum Seen {
     Result(CommandResult),
 }
 
+/// A replica on a real connection. It attaches and sends again what was not
+/// answered, as a view has to.
 pub struct Remote {
     pub commands: UnboundedSender<Command>,
     pub seen: UnboundedReceiver<Seen>,
@@ -34,17 +36,50 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn attach(target: Target) -> Self {
-        let (commands, to_send) = unbounded_channel();
+    pub fn attach(target: Target, session: SessionId) -> Self {
+        let (commands, mut to_send) = unbounded_channel::<Command>();
         let (tell, seen) = unbounded_channel();
+        let (deliver, mut incoming) = unbounded_channel();
+        let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok());
+        let connection = connection.unwrap();
         let end = tokio::spawn(async move {
-            let update = |update: Update<'_>| {
-                let _ = tell.send(match update {
-                    Update::Changed(replica) => Seen::Changed(Box::new(replica.clone())),
-                    Update::Result(result) => Seen::Result(result.clone()),
-                });
-            };
-            run(&target, to_send, update).await
+            let mut replica = Replica::new(session);
+            let mut unanswered: Vec<Command> = Vec::new();
+            loop {
+                let frame = tokio::select! {
+                    command = to_send.recv() => {
+                        let command = command?;
+                        let _ = connection.send(&ClientFrame::Command(command.clone()));
+                        unanswered.push(command);
+                        continue;
+                    }
+                    frame = incoming.recv() => match frame {
+                        Some(Incoming::Frame(frame)) => *frame,
+                        Some(Incoming::Disconnected) => {
+                            replica.disconnected();
+                            let _ = tell.send(Seen::Changed(Box::new(replica.clone())));
+                            continue;
+                        }
+                        // The connection has ended for good.
+                        None => match replica.sync() {
+                            Sync::Closed { reason } => return Some(reason.clone()),
+                            sync => panic!("ended while {sync:?}"),
+                        },
+                    },
+                };
+                if let HostFrame::Welcome(_) = frame {
+                    let _ = connection.send(&ClientFrame::Attach(replica.attach()));
+                    for command in &unanswered {
+                        let _ = connection.send(&ClientFrame::Command(command.clone()));
+                    }
+                }
+                replica.receive(frame.clone());
+                let _ = tell.send(Seen::Changed(Box::new(replica.clone())));
+                if let HostFrame::Result(result) = frame {
+                    unanswered.retain(|command| command.id != result.command);
+                    let _ = tell.send(Seen::Result(result));
+                }
+            }
         });
         Self {
             commands,
@@ -116,6 +151,7 @@ pub fn random_ids() -> Ids {
 pub struct Running {
     pub server: Server<Vec<EventBody>>,
     pub session: SessionId,
+    directory: PathBuf,
     pub effects: std::sync::mpsc::Receiver<Task>,
 }
 
@@ -153,6 +189,7 @@ pub async fn start_with(
     Running {
         server,
         session,
+        directory: directory.to_owned(),
         effects,
     }
 }
@@ -162,11 +199,27 @@ impl Running {
         assert!(self.server.inputs().send(Input::Provider(events)));
     }
 
-    pub fn phone(&self) -> Target {
+    /// A client of the same user on this machine.
+    pub fn terminal(&self) -> Remote {
+        Remote::attach(self.terminal_target(), self.session.clone())
+    }
+
+    pub fn terminal_target(&self) -> Target {
+        Target::local(&self.directory).unwrap()
+    }
+
+    pub fn phone(&self) -> Remote {
+        self.device("phone")
+    }
+
+    pub fn device(&self, name: &str) -> Remote {
+        Remote::attach(self.loopback(name), self.session.clone())
+    }
+
+    pub fn loopback(&self, name: &str) -> Target {
         Target::Loopback {
             port: self.server.port().unwrap(),
-            session: self.session.clone(),
-            device: actor("phone"),
+            device: actor(name),
             key: KEY,
         }
     }

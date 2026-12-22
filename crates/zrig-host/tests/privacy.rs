@@ -7,9 +7,8 @@
 
 mod support;
 
-use support::running::{Remote, start_with};
+use support::running::start_with;
 use support::{output, ready, submit, turn_with_tool};
-use zrig_client::connect::Target;
 
 /// Every internet socket of this process, one line each.
 #[cfg(target_os = "linux")]
@@ -104,7 +103,7 @@ async fn a_running_host_opens_no_internet_socket_unless_asked() {
                 .collect()
         };
         let mut seen = vec![new()];
-        let mut terminal = Remote::attach(Target::Directory(directory));
+        let mut terminal = running.terminal();
         running.provider(ready());
         terminal
             .until("the run", |replica, _| replica.state().run.is_some())
