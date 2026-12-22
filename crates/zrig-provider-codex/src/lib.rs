@@ -1,0 +1,77 @@
+//! Drives Codex through `codex app-server` over standard input and output.
+//!
+//! The wire format is JSON-RPC without the `jsonrpc` field, one message per
+//! line. Observed behavior and its limits are in `docs/providers/codex.md`.
+
+mod capabilities;
+mod connection;
+
+pub use capabilities::{TESTED_HOST, TESTED_VERSION};
+
+use std::ffi::OsString;
+use zrig_provider::{
+    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId, current_host,
+};
+
+#[derive(Clone, Debug)]
+pub struct Codex {
+    /// The `codex` executable. Found on `PATH` when it is a bare name.
+    pub program: OsString,
+    /// Where it runs, as [`current_host`] writes it.
+    pub host: String,
+}
+
+impl Default for Codex {
+    fn default() -> Self {
+        Self {
+            program: "codex".into(),
+            host: current_host(),
+        }
+    }
+}
+
+impl Provider for Codex {
+    fn capabilities(&self) -> CapabilityRecord {
+        capabilities::record()
+    }
+
+    // Codex applies its own trust list to a directory's hooks and settings, so
+    // `trusted_workspace` needs nothing here.
+    fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> LaunchSpec {
+        LaunchSpec {
+            program: self.program.clone(),
+            args: ["app-server", "--listen", "stdio://"]
+                .map(OsString::from)
+                .to_vec(),
+            cwd: open.cwd.clone(),
+            // The last six are for Windows, which has not been probed.
+            pass_env: [
+                "PATH",
+                "HOME",
+                "USER",
+                "SHELL",
+                "LANG",
+                "TMPDIR",
+                "CODEX_HOME",
+                "USERPROFILE",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "SystemRoot",
+                "PATHEXT",
+                "TEMP",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            set_env: Vec::new(),
+        }
+    }
+
+    fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection> {
+        Box::new(connection::CodexConnection::new(
+            run,
+            open.clone(),
+            capabilities::record(),
+            self.host.clone(),
+        ))
+    }
+}

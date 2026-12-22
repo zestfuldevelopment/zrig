@@ -162,6 +162,9 @@ pub enum Body {
 
     RunEnded {
         exit: Exit,
+        /// Open this to continue in a new run. Absent when there is nothing to
+        /// resume.
+        resumable: Option<ProviderSessionId>,
     },
 }
 

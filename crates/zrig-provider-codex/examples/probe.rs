@@ -1,0 +1,670 @@
+//! Runs one probe against the installed, signed-in Codex.
+//!
+//! ```text
+//! cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trace.jsonl]
+//! ```
+//!
+//! Each run sends a few short prompts on the user's own account. The optional
+//! trace is reduced to synthetic values and replays in `tests/replay.rs`.
+
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+use zrig_provider::{
+    Answer, ApprovalPosture, Body, Checker, Connection, Exit, Input, OpId, OpenSession, Operation,
+    Output, Provider, ProviderSessionId, Request, RunId, SignIn, TurnId,
+};
+use zrig_provider_codex::Codex;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
+    interrupt-running input-during-turn file-change expand-access exit-pending exit-running \
+    shutdown-pending signed-out";
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [scenario, dir, trace @ ..] = args.as_slice() else {
+        return Err(
+            format!("usage: probe <scenario> <empty dir> [trace.jsonl]\n{SCENARIOS}").into(),
+        );
+    };
+    fs::create_dir_all(dir)?;
+    if fs::read_dir(dir)?.next().is_some() {
+        return Err(format!("{dir} is not empty").into());
+    }
+    let mut probe = Probe {
+        dir: fs::canonicalize(dir)?,
+        run: 0,
+        trace: Vec::new(),
+        started: Instant::now(),
+    };
+    probe.scenario(scenario)?;
+    if let Some(path) = trace.first() {
+        let mut reducer = Reducer {
+            dir: probe.dir.display().to_string(),
+            ids: BTreeMap::new(),
+        };
+        let lines: Vec<String> = probe
+            .trace
+            .into_iter()
+            .filter_map(|line| reducer.line(line))
+            .collect();
+        fs::write(path, lines.join("\n") + "\n")?;
+    }
+    Ok(())
+}
+
+struct Probe {
+    dir: PathBuf,
+    run: u64,
+    trace: Vec<Value>,
+    started: Instant,
+}
+
+/// One live provider process.
+struct Live {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    input: Receiver<Option<Vec<u8>>>,
+    connection: Box<dyn Connection>,
+    checker: Checker,
+    line: Vec<u8>,
+    events: Vec<Body>,
+    /// Events already looked at by `wait`.
+    seen: usize,
+    next_op: u32,
+    exited: bool,
+}
+
+impl Probe {
+    fn say(&self, text: &str) {
+        println!("{:6.2}s {text}", self.started.elapsed().as_secs_f64());
+    }
+
+    fn open(
+        &mut self,
+        resume: Option<ProviderSessionId>,
+        codex_home: Option<&Path>,
+        approvals: ApprovalPosture,
+    ) -> Result<Live> {
+        self.run += 1;
+        let resumed = resume.is_some();
+        let open = OpenSession {
+            cwd: self.dir.clone(),
+            resume,
+            approvals,
+            trusted_workspace: false,
+        };
+        let provider = Codex::default();
+        let spec = provider.launch(&open, None);
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args).current_dir(&spec.cwd).env_clear();
+        for name in &spec.pass_env {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        if let Some(home) = codex_home {
+            command.env("CODEX_HOME", home);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdout = child.stdout.take().ok_or("no stdout")?;
+        let (send, input) = channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(count @ 1..) = stdout.read(&mut buffer) {
+                if send.send(Some(buffer[..count].to_vec())).is_err() {
+                    return;
+                }
+            }
+            let _ = send.send(None);
+        });
+        self.trace
+            .push(json!({"open": {"run": self.run, "resumed": resumed, "ask_first": approvals == ApprovalPosture::AskFirst}}));
+        let mut live = Live {
+            stdin: child.stdin.take(),
+            child,
+            input,
+            connection: provider.connect(RunId(self.run), &open),
+            checker: Checker::default(),
+            line: Vec::new(),
+            events: Vec::new(),
+            seen: 0,
+            next_op: 1,
+            exited: false,
+        };
+        let mut out = Vec::new();
+        live.connection.start(&mut out);
+        self.perform(&mut live, out)?;
+        self.wait(&mut live, 20, |body| {
+            matches!(body, Body::SessionReady { .. })
+        })?;
+        self.wait_quietly(&mut live, 2, |body| matches!(body, Body::SignIn { .. }))?;
+        Ok(live)
+    }
+
+    fn perform(&mut self, live: &mut Live, outputs: Vec<Output>) -> Result<()> {
+        for output in outputs {
+            match output {
+                Output::Write(bytes) => {
+                    self.trace
+                        .push(json!({"host": serde_json::from_slice::<Value>(&bytes)?}));
+                    if let Some(stdin) = &mut live.stdin {
+                        // A broken pipe shows up as the exit that follows.
+                        let _ = stdin.write_all(&bytes).and_then(|()| stdin.flush());
+                    }
+                }
+                Output::CloseInput => live.stdin = None,
+                Output::CallbackReply { .. } => unreachable!("Codex does not call back"),
+                Output::Event(event) => {
+                    if let Err(violation) = live.checker.observe(&event) {
+                        return Err(format!("contract violation: {}", violation.0).into());
+                    }
+                    if !matches!(event.body, Body::ItemOutput { .. }) {
+                        let text = format!("run {} {:?}", event.run.0, event.body);
+                        self.say(&text.chars().take(260).collect::<String>());
+                    }
+                    live.events.push(event.body);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn operate(&mut self, live: &mut Live, operation: Operation) -> Result<OpId> {
+        let op = OpId(format!("op-{}", live.next_op));
+        live.next_op += 1;
+        self.say(&format!("> {op} {operation:?}"));
+        self.trace.push(json!({"op": op, "operation": operation}));
+        let mut out = Vec::new();
+        live.connection.operate(op.clone(), operation, &mut out);
+        self.perform(live, out)?;
+        Ok(op)
+    }
+
+    /// Processes input until an event not yet looked at matches.
+    fn wait_quietly(
+        &mut self,
+        live: &mut Live,
+        seconds: u64,
+        wanted: impl Fn(&Body) -> bool,
+    ) -> Result<Option<Body>> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            while live.seen < live.events.len() {
+                live.seen += 1;
+                if wanted(&live.events[live.seen - 1]) {
+                    return Ok(Some(live.events[live.seen - 1].clone()));
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if live.exited {
+                return Ok(None);
+            }
+            let Ok(chunk) = live.input.recv_timeout(left) else {
+                return Ok(None);
+            };
+            let mut out = Vec::new();
+            match chunk {
+                Some(bytes) => {
+                    for byte in &bytes {
+                        if *byte == b'\n' {
+                            let line = std::mem::take(&mut live.line);
+                            self.trace
+                                .push(json!({"provider": serde_json::from_slice::<Value>(&line)?}));
+                        } else {
+                            live.line.push(*byte);
+                        }
+                    }
+                    live.connection.receive(Input::Stdout(bytes), &mut out);
+                }
+                None => {
+                    let exit = Exit {
+                        code: live.child.wait()?.code(),
+                    };
+                    live.exited = true;
+                    self.trace.push(json!({"exit": exit}));
+                    live.connection.receive(Input::Exited(exit), &mut out);
+                }
+            }
+            self.perform(live, out)?;
+        }
+    }
+
+    fn wait(
+        &mut self,
+        live: &mut Live,
+        seconds: u64,
+        wanted: impl Fn(&Body) -> bool,
+    ) -> Result<Body> {
+        self.wait_quietly(live, seconds, wanted)?
+            .ok_or_else(|| "timed out or exited before the expected event".into())
+    }
+
+    fn submit(&mut self, live: &mut Live, text: &str) -> Result<TurnId> {
+        self.operate(live, Operation::Submit { text: text.into() })?;
+        match self.wait(live, 30, |body| matches!(body, Body::TurnStarted { .. }))? {
+            Body::TurnStarted { turn } => Ok(turn),
+            _ => unreachable!(),
+        }
+    }
+
+    fn request(&mut self, live: &mut Live) -> Result<Request> {
+        match self.wait(live, 45, |body| matches!(body, Body::RequestOpened(_)))? {
+            Body::RequestOpened(request) => Ok(request),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Sends the first offered choice that fits.
+    fn answer(&mut self, live: &mut Live, request: &Request, allows: bool) -> Result<OpId> {
+        let choice = request
+            .choices
+            .iter()
+            .find(|choice| choice.allows == allows)
+            .ok_or("no such choice offered")?;
+        let answer = Answer::Choice(choice.id.clone());
+        self.operate(
+            live,
+            Operation::Answer {
+                request: request.id.clone(),
+                answer,
+            },
+        )
+    }
+
+    fn turn_end(&mut self, live: &mut Live) -> Result<Body> {
+        self.wait(live, 60, |body| matches!(body, Body::TurnEnded { .. }))
+    }
+
+    fn command_started(&mut self, live: &mut Live) -> Result<()> {
+        use zrig_provider::ItemKind::Command;
+        self.wait(live, 45, |body| {
+            matches!(
+                body,
+                Body::ItemStarted {
+                    kind: Command { .. },
+                    ..
+                }
+            )
+        })?;
+        std::thread::sleep(Duration::from_secs(1));
+        Ok(())
+    }
+
+    fn shut_down(&mut self, live: &mut Live) -> Result<()> {
+        self.operate(live, Operation::Shutdown)?;
+        self.wait(live, 20, |body| matches!(body, Body::RunEnded { .. }))?;
+        Ok(())
+    }
+
+    fn kill(&mut self, live: &mut Live) -> Result<()> {
+        self.say("> kill the provider");
+        live.child.kill()?;
+        self.wait(live, 10, |body| matches!(body, Body::RunEnded { .. }))?;
+        Ok(())
+    }
+
+    fn file(&self, name: &str) -> bool {
+        let exists = self.dir.join(name).exists();
+        self.say(&format!("RESULT {name} exists: {exists}"));
+        exists
+    }
+
+    fn scenario(&mut self, name: &str) -> Result<()> {
+        const ONCE: &str = "If it is refused or fails, say so and stop. Do not try anything else.";
+        let touch = format!("Run exactly this shell command once: `touch made.txt`. {ONCE}");
+        let slow = "sleep 8; touch late.txt; echo finished";
+        let slow = format!("Run exactly this shell command in the foreground and wait: `{slow}`");
+        if name == "signed-out" {
+            let home = self.dir.join("codex-home");
+            fs::create_dir(&home)?;
+            let mut live = self.open(None, Some(&home), ApprovalPosture::AskFirst)?;
+            let out = Body::SignIn {
+                state: SignIn::SignedOut,
+            };
+            self.say(&format!(
+                "RESULT signed out reported: {}",
+                live.events.contains(&out)
+            ));
+            self.submit(&mut live, "Say hi")?;
+            self.turn_end(&mut live)?;
+            return self.shut_down(&mut live);
+        }
+        let ask = ApprovalPosture::AskFirst;
+        let mut live = self.open(None, None, ask)?;
+        match name {
+            "stream" => {
+                self.submit(&mut live, "Reply with exactly: one two three four five")?;
+                self.turn_end(&mut live)?;
+                let parts = live
+                    .events
+                    .iter()
+                    .filter(|b| matches!(b, Body::ItemOutput { .. }));
+                self.say(&format!("RESULT text parts: {}", parts.count()));
+            }
+            "approve" => {
+                self.submit(&mut live, &touch)?;
+                let request = self.request(&mut live)?;
+                self.answer(&mut live, &request, true)?;
+                self.answer(&mut live, &request, false)?;
+                self.turn_end(&mut live)?;
+                self.file("made.txt");
+            }
+            "deny-and-stop" => {
+                self.submit(&mut live, &touch)?;
+                let request = self.request(&mut live)?;
+                self.answer(&mut live, &request, false)?;
+                self.turn_end(&mut live)?;
+                self.file("made.txt");
+            }
+            "interrupt-pending" => {
+                let turn = self.submit(&mut live, &touch)?;
+                let request = self.request(&mut live)?;
+                self.operate(&mut live, Operation::Interrupt { turn: turn.clone() })?;
+                self.turn_end(&mut live)?;
+                self.wait_quietly(&mut live, 3, |b| matches!(b, Body::RequestClosed { .. }))?;
+                self.answer(&mut live, &request, true)?;
+                self.operate(&mut live, Operation::Interrupt { turn })?;
+                self.file("made.txt");
+            }
+            "shutdown-pending" => {
+                self.submit(&mut live, &touch)?;
+                self.request(&mut live)?;
+                self.shut_down(&mut live)?;
+                self.file("made.txt");
+                return Ok(());
+            }
+            "answer-then-interrupt" => {
+                let turn = self.submit(&mut live, &touch)?;
+                let request = self.request(&mut live)?;
+                self.answer(&mut live, &request, true)?;
+                self.operate(&mut live, Operation::Interrupt { turn })?;
+                self.turn_end(&mut live)?;
+                self.wait_quietly(&mut live, 3, |_| false)?;
+                self.file("made.txt");
+            }
+            "interrupt-running" | "exit-running" => {
+                let turn = self.submit(&mut live, &slow)?;
+                let request = self.request(&mut live)?;
+                self.answer(&mut live, &request, true)?;
+                std::thread::sleep(Duration::from_secs(2));
+                if name == "exit-running" {
+                    self.kill(&mut live)?;
+                    std::thread::sleep(Duration::from_secs(9));
+                    self.file("late.txt");
+                    return Ok(());
+                }
+                self.operate(&mut live, Operation::Interrupt { turn })?;
+                self.turn_end(&mut live)?;
+                self.file("late.txt");
+                self.wait_quietly(&mut live, 12, |b| {
+                    matches!(
+                        b,
+                        Body::ItemEnded {
+                            exit_code: Some(_),
+                            ..
+                        }
+                    )
+                })?;
+                self.file("late.txt");
+            }
+            "input-during-turn" => {
+                let turn =
+                    self.submit(&mut live, "Run `sleep 5`, then reply with the word DONE.")?;
+                if let Some(Body::RequestOpened(request)) =
+                    self.wait_quietly(&mut live, 8, |b| matches!(b, Body::RequestOpened(_)))?
+                {
+                    self.answer(&mut live, &request, true)?;
+                } else {
+                    self.command_started(&mut live)?;
+                }
+                let text = "Reply PURPLE instead of DONE.".into();
+                self.operate(&mut live, Operation::Submit { text })?;
+                let joined =
+                    self.wait(&mut live, 10, |b| matches!(b, Body::OpAcknowledged { .. }))?;
+                let same =
+                    matches!(joined, Body::OpAcknowledged { turn: Some(t), .. } if t == turn);
+                self.say(&format!("RESULT joined the active turn: {same}"));
+                self.turn_end(&mut live)?;
+            }
+            "file-change" => {
+                self.submit(
+                    &mut live,
+                    "Use the apply_patch tool to create hello.txt containing hi. Do not use the shell.",
+                )?;
+                let request = self.request(&mut live)?;
+                self.answer(&mut live, &request, true)?;
+                self.turn_end(&mut live)?;
+                self.file("hello.txt");
+            }
+            "expand-access" => {
+                // Resumed without a posture, the session keeps asking first but
+                // its sandbox becomes read-only, so an allowed write fails.
+                self.submit(&mut live, "Say hi")?;
+                self.turn_end(&mut live)?;
+                self.shut_down(&mut live)?;
+                let Some(Body::RunEnded { resumable, .. }) = live.events.last() else {
+                    unreachable!()
+                };
+                let session = resumable.clone();
+                live = self.open(session, None, ApprovalPosture::ProviderDefault)?;
+                self.submit(&mut live, &touch)?;
+                let first = self.request(&mut live)?;
+                self.answer(&mut live, &first, true)?;
+                let next = self.wait(&mut live, 45, |b| {
+                    matches!(b, Body::RequestOpened(_) | Body::TurnEnded { .. })
+                })?;
+                self.file("made.txt");
+                let Body::RequestOpened(second) = next else {
+                    return Err("no second request".into());
+                };
+                self.say(&format!(
+                    "RESULT expands access: {:?}",
+                    second.expands_access
+                ));
+                self.answer(&mut live, &second, true)?;
+                self.turn_end(&mut live)?;
+                self.file("made.txt");
+            }
+            "exit-pending" => {
+                self.submit(&mut live, &touch)?;
+                self.request(&mut live)?;
+                self.kill(&mut live)?;
+                let session = match live.events.last() {
+                    Some(Body::RunEnded { resumable, .. }) => resumable.clone(),
+                    _ => None,
+                };
+                live = self.open(session, None, ask)?;
+                let again =
+                    self.wait_quietly(&mut live, 5, |b| matches!(b, Body::RequestOpened(_)))?;
+                self.say(&format!(
+                    "RESULT asked again after resume: {}",
+                    again.is_some()
+                ));
+                self.submit(
+                    &mut live,
+                    "What was the last shell command you attempted? One sentence.",
+                )?;
+                self.turn_end(&mut live)?;
+                self.file("made.txt");
+            }
+            _ => return Err(format!("unknown scenario; use one of: {SCENARIOS}").into()),
+        }
+        self.shut_down(&mut live)
+    }
+}
+
+/// Keeps only the fields the adapter reads and replaces their values.
+struct Reducer {
+    dir: String,
+    ids: BTreeMap<String, String>,
+}
+
+const KEEP: &[&str] = &[
+    "acceptWithExecpolicyAmendment",
+    "account",
+    "aggregatedOutput",
+    "approvalPolicy",
+    "approvalId",
+    "availableDecisions",
+    "cachedInputTokens",
+    "changes",
+    "clientInfo",
+    "code",
+    "command",
+    "cwd",
+    "decision",
+    "delta",
+    "diff",
+    "error",
+    "excludeTurns",
+    "execpolicy_amendment",
+    "exitCode",
+    "id",
+    "input",
+    "inputTokens",
+    "item",
+    "itemId",
+    "kind",
+    "last",
+    "message",
+    "method",
+    "name",
+    "networkApprovalContext",
+    "outputTokens",
+    "params",
+    "path",
+    "reason",
+    "requestId",
+    "requiresOpenaiAuth",
+    "result",
+    "sandbox",
+    "status",
+    "summary",
+    "text",
+    "thread",
+    "threadId",
+    "title",
+    "tokenUsage",
+    "turn",
+    "turnId",
+    "type",
+    "userAgent",
+    "version",
+    "willRetry",
+];
+
+impl Reducer {
+    fn line(&mut self, mut line: Value) -> Option<String> {
+        if let Some(message) = line.get("provider") {
+            let method = message["method"].as_str().unwrap_or_default();
+            let unused = [
+                "hook/",
+                "mcpServer/",
+                "account/",
+                "remoteControl/",
+                "skills/",
+                "thread/",
+            ];
+            if unused.iter().any(|prefix| method.starts_with(prefix))
+                && method != "thread/tokenUsage/updated"
+                || method.starts_with("turn/moderation")
+                || method.starts_with("turn/diff")
+            {
+                return None;
+            }
+            line["provider"] = self.value("", "", message);
+        } else if let Some(message) = line.get("host") {
+            line["host"] = self.value("", "", message);
+        } else if let Some(operation) = line.get("operation") {
+            line["operation"] = self.operation(operation);
+        }
+        Some(line.to_string())
+    }
+
+    fn operation(&mut self, operation: &Value) -> Value {
+        if operation.get("submit").is_some() {
+            return json!({"submit": {"text": "synthetic prompt"}});
+        }
+        match operation.pointer("/interrupt/turn").and_then(Value::as_str) {
+            Some(turn) => json!({"interrupt": {"turn": self.id("turn", turn)}}),
+            None => operation.clone(),
+        }
+    }
+
+    fn id(&mut self, kind: &str, id: &str) -> String {
+        let next = self
+            .ids
+            .values()
+            .filter(|known| known.starts_with(kind))
+            .count()
+            + 1;
+        self.ids
+            .entry(id.to_owned())
+            .or_insert_with(|| format!("{kind}-{next}"))
+            .clone()
+    }
+
+    fn value(&mut self, parent: &str, key: &str, value: &Value) -> Value {
+        match value {
+            Value::Object(fields) => {
+                let mut kept = Map::new();
+                for (name, field) in fields {
+                    // A thread's path is the user's own session file.
+                    if KEEP.contains(&name.as_str()) && (key, name.as_str()) != ("thread", "path") {
+                        kept.insert(name.clone(), self.value(key, name, field));
+                    }
+                }
+                // The prompt and the model's words are not needed.
+                if matches!(
+                    kept.get("type").and_then(Value::as_str),
+                    Some("agentMessage" | "text" | "userMessage")
+                ) {
+                    kept.insert("text".into(), json!("synthetic text"));
+                }
+                if value["itemId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("msg_"))
+                {
+                    kept.insert("delta".into(), json!("synthetic "));
+                }
+                Value::Object(kept)
+            }
+            Value::Array(items) => items
+                .iter()
+                .map(|item| self.value(parent, key, item))
+                .collect(),
+            Value::Number(_) if key.ends_with("Tokens") => json!(100),
+            Value::String(text) => json!(self.string(parent, key, text)),
+            other => other.clone(),
+        }
+    }
+
+    fn string(&mut self, parent: &str, key: &str, text: &str) -> String {
+        match (parent, key) {
+            (_, "threadId") | ("thread", "id") => self.id("thread", text),
+            (_, "turnId") | ("turn", "id") => self.id("turn", text),
+            (_, "itemId") | ("item", "id") => self.id("item", text),
+            (_, "approvalId") => {
+                format!("{}:synthetic", text.split(':').next().unwrap_or_default())
+            }
+            (_, "userAgent") => text.split(' ').next().unwrap_or_default().to_owned(),
+            (_, "message" | "summary") => "synthetic message".into(),
+            _ => text
+                .replace(&self.dir, "/work")
+                .replace("/usr/bin/zsh", "/bin/sh"),
+        }
+    }
+}

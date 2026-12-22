@@ -75,7 +75,7 @@ pub struct Entry {
     pub note: String,
 }
 
-/// Support for one adapter version, provider version and transport.
+/// Support for one adapter version, provider version, host and transport.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityRecord {
     pub adapter: String,
@@ -83,6 +83,9 @@ pub struct CapabilityRecord {
     pub transport: String,
     /// The provider version the entries describe.
     pub provider_version: String,
+    /// The operating system and CPU the entries were observed on. See
+    /// [`current_host`].
+    pub host: String,
     pub entries: BTreeMap<Capability, Entry>,
 }
 
@@ -102,18 +105,27 @@ impl CapabilityRecord {
             .collect()
     }
 
-    /// The record for another provider version. Evidence does not carry over, so
-    /// everything becomes unknown.
-    pub fn for_provider_version(&self, version: &str) -> Self {
+    /// The record for the provider version and host in use. Evidence does not
+    /// carry over, so a difference in either makes every entry unknown.
+    pub fn narrowed(&self, provider_version: &str, host: &str) -> Self {
         let mut record = self.clone();
-        if version != self.provider_version {
+        if provider_version != self.provider_version || host != self.host {
             for entry in record.entries.values_mut() {
                 entry.support = Support::Unknown;
                 entry.evidence = Evidence::None;
-                entry.note = format!("not probed; tested with {}", self.provider_version);
+                entry.note = format!(
+                    "not probed; tested with {} on {}",
+                    self.provider_version, self.host
+                );
             }
-            version.clone_into(&mut record.provider_version);
+            provider_version.clone_into(&mut record.provider_version);
+            host.clone_into(&mut record.host);
         }
         record
     }
+}
+
+/// For example `linux-aarch64`.
+pub fn current_host() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
