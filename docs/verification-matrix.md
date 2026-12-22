@@ -61,7 +61,11 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-AUTH-004](requirements.md#rig-auth-004) | Local transport | Connect as an unauthenticated local process and, where reachable, as a web page. Require no session data, no accepted command and no dispatch, while an authenticated control client works. | Pending |
 | [RIG-PRIV-004](requirements.md#rig-priv-004) | Event log | Create a session on each native host. Require that a separate unprivileged user cannot read or change the log or other stored session state, while the owner can. | Pending |
 
-**Known limit of RIG-EVT-005.** If an older copy of the whole session directory is restored, nothing inside it shows that. The host cannot detect it until a client presents history that the host does not have. The requirement then covers that client's resync and earlier commands only. It does not say what happens to grants restored with the copy, including one revoked after the copy was taken.
+### Definitions for RIG-EVT-005
+
+- **Evidence of loss.** The host's own check of its log at startup, against its synced marker. A client with a cursor the host does not recognise is evidence about that client only. It does not prove that the host was rolled back.
+- **Reconciled.** Commands from the old identity are never run, and their senders see that the result is unknown. A grant made before the loss counts again only after the owner admits the device again.
+- **Known limit.** If an older copy of the whole session directory is restored, nothing inside it shows that, and the host may not detect it. RIG-AUTH-002 is then not met for access revoked since the copy was taken. No ZH-M0 evidence may claim that it is.
 
 ## ZH-M1
 
