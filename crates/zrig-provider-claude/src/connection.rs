@@ -939,10 +939,13 @@ impl ClaudeConnection {
                         reason = (!said.is_empty()).then(|| said.join("\n"));
                         Subject::Command { command, cwd }
                     }
-                    _ => Subject::OtherTool {
-                        name: ask.tool.clone(),
-                        input: ask.input.to_string(),
-                    },
+                    _ => {
+                        reason = self.judge.destination(&ask.tool, &ask.input);
+                        Subject::OtherTool {
+                            name: ask.tool.clone(),
+                            input: ask.input.to_string(),
+                        }
+                    }
                 };
                 let item = ItemId(ask.tool_use_id.clone());
                 let approval = Approval {
@@ -996,8 +999,9 @@ impl ClaudeConnection {
             _ => None,
         };
         let allows = chosen == Some(true);
-        if let Some(now) = allows.then(|| self.judged_again(at)).flatten() {
-            self.pending[at].replace(sink, Some(now));
+        if let Some((access, reason)) = allows.then(|| self.judged_again(at)).flatten() {
+            self.pending[at].request.reason = reason;
+            self.pending[at].replace(sink, Some(access));
             return sink.reject(
                 op,
                 Rejection::InvalidAnswer,
@@ -1041,21 +1045,31 @@ impl ClaudeConnection {
     }
 
     /// A path can lead somewhere else by the time the user answers. `Some` is
-    /// the new judgement of an approval that no longer stays within.
-    fn judged_again(&self, at: usize) -> Option<Access> {
+    /// the new access and reason of an approval that no longer holds as shown:
+    /// it would write elsewhere, or no longer stays within.
+    fn judged_again(&self, at: usize) -> Option<(Access, Option<String>)> {
         let pending = &self.pending[at];
         let RequestKind::Approval(approval) = &pending.request.ask else {
             return None;
         };
-        if !matches!(approval.access, Access::Within(_)) {
-            return None;
-        }
+        let shown = &pending.request.reason;
         let item = ItemId(pending.tool_use_id.clone());
         let call = self.items.get(&item).and_then(|item| item.call.as_ref());
-        let now = call.map_or(Access::Unknown, |(tool, input)| {
-            self.access(tool, input, &item)
-        });
-        (!matches!(now, Access::Within(_))).then_some(now)
+        let Some((tool, input)) = call else {
+            let was_within = matches!(approval.access, Access::Within(_));
+            return was_within.then(|| (Access::Unknown, shown.clone()));
+        };
+        let now = self.access(tool, input, &item);
+        // Only a file tool's reason comes from its destination.
+        if self.judge.writes_files(tool) {
+            let destination = self.judge.destination(tool, input);
+            if destination != *shown {
+                return Some((now, destination));
+            }
+        }
+        let left =
+            matches!(approval.access, Access::Within(_)) && !matches!(now, Access::Within(_));
+        left.then(|| (now, shown.clone()))
     }
 
     fn withdraw(&mut self, sink: &mut Sink, op: OpId, request: &RequestId) {

@@ -122,9 +122,14 @@ pub struct ClaudeCode {
     pub model: Option<String>,
     /// Where it runs, as [`current_host`] writes it.
     pub host: String,
-    /// Follows the links in a path Claude Code wants to write, to tell whether
-    /// it is Claude Code's own configuration. The adapter's one use of the file
-    /// system.
+    /// Follows the links in a path Claude Code wants to write, to tell where it
+    /// leads and whether that is Claude Code's own configuration. The adapter's
+    /// one use of the file system.
+    ///
+    /// The default follows nothing, so every file edit is unknown. A host that
+    /// runs Claude Code on its own machine sets [`resolve_path`]. A host that
+    /// runs it elsewhere cannot use that one: this machine's files are not the
+    /// ones being written.
     pub resolve: Resolve,
     /// Where Claude Code's configuration is, if not only in `.claude`.
     pub config_dirs: Vec<PathBuf>,
@@ -136,7 +141,7 @@ impl Default for ClaudeCode {
             program: "claude".into(),
             model: None,
             host: current_host(),
-            resolve: resolve_path,
+            resolve: |_| None,
             config_dirs: std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)
                 .into_iter()

@@ -58,6 +58,41 @@ pub(crate) struct Judge {
 }
 
 impl Judge {
+    pub(crate) fn writes_files(&self, tool: &str) -> bool {
+        EDITS.iter().any(|(name, _)| *name == tool)
+    }
+
+    /// What to tell the user about where a file tool writes, when that is not
+    /// plainly the path it was given. `None` for any other tool.
+    pub(crate) fn destination(&self, tool: &str, input: &Value) -> Option<String> {
+        let (_, field) = EDITS.iter().find(|(name, _)| *name == tool)?;
+        let sent = Path::new(input[*field].as_str()?);
+        let Some(mut real) = self.destinations(sent) else {
+            return Some("Where this writes could not be determined.".into());
+        };
+        real.dedup();
+        let elsewhere: Vec<String> = real
+            .iter()
+            .filter(|real| *real != sent)
+            // A link's name must not be able to add lines of its own.
+            .map(|real| real.to_string_lossy().replace(char::is_control, "\u{fffd}"))
+            .collect();
+        (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")))
+    }
+
+    /// Where a write to `path` may land, as a tool may apply `..` before
+    /// following links, or after. `None` when that cannot be told.
+    fn destinations(&self, path: &Path) -> Option<Vec<PathBuf>> {
+        // A tool that trims the path would write somewhere else.
+        if !matches!(path.to_str(), Some(text) if text == text.trim()) {
+            return None;
+        }
+        Some(vec![
+            (self.resolve)(path)?,
+            (self.resolve)(&collapsed(path))?,
+        ])
+    }
+
     pub(crate) fn reach(&self, tool: &str, input: &Value) -> Reach {
         match tool {
             "Bash" => return command(input),
@@ -90,20 +125,11 @@ impl Judge {
         if names_configuration(path, &self.config_dirs) {
             return Some(true);
         }
-        // A tool that trims the path would write somewhere else.
-        if !matches!(path.to_str(), Some(text) if text == text.trim()) {
-            return None;
-        }
+        let real = self.destinations(path)?;
         // Compared as resolved, so that both are spelled the system's way.
         let dirs = self.config_dirs.iter();
         let dirs: Vec<PathBuf> = dirs.filter_map(|dir| (self.resolve)(dir)).collect();
-        // A tool may apply `..` before following links, or after.
-        for path in [path, &collapsed(path)] {
-            if names_configuration(&(self.resolve)(path)?, &dirs) {
-                return Some(true);
-            }
-        }
-        Some(false)
+        Some(real.iter().any(|real| names_configuration(real, &dirs)))
     }
 }
 
@@ -265,12 +291,24 @@ pub fn resolve_path(path: &Path) -> Option<PathBuf> {
     // The system's own spelling of what exists, such as for a short name.
     let existing = done.ancestors().find(|part| part.exists())?;
     let rest = done.strip_prefix(existing).ok()?.to_path_buf();
-    let real = std::fs::canonicalize(existing).ok()?;
+    let real = plain(std::fs::canonicalize(existing).ok()?);
     Some(if rest.as_os_str().is_empty() {
         real
     } else {
         real.join(rest)
     })
+}
+
+/// On Windows `canonicalize` spells a path in a form that nothing else uses,
+/// which would make every path look like a link.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}").into(),
+            None => rest.into(),
+        },
+        None => path,
+    }
 }
 
 /// A file with a second name may be a settings file under an innocent one.

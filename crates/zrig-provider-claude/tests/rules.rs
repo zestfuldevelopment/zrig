@@ -7,7 +7,7 @@ use zrig_provider::{
     Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
     RunId, SignIn, Subject, Support, TurnId,
 };
-use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE};
+use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
 
 fn open(trusted: bool) -> OpenSession {
     OpenSession {
@@ -21,6 +21,8 @@ fn open(trusted: bool) -> OpenSession {
 fn provider() -> ClaudeCode {
     ClaudeCode {
         host: TESTED_HOST.into(),
+        // Claude Code would be running here.
+        resolve: resolve_path,
         ..ClaudeCode::default()
     }
 }
@@ -743,9 +745,11 @@ fn rig_prv_003_a_configuration_directory_by_another_name() {
 
 #[test]
 fn rig_prv_003_a_path_that_cannot_be_followed_is_unknown() {
+    // What a host gets that sets no resolver, as when Claude Code runs on
+    // another machine.
     let provider = ClaudeCode {
-        resolve: |_| None,
-        ..provider()
+        host: TESTED_HOST.into(),
+        ..ClaudeCode::default()
     };
     let mut run = Run::started(
         provider,
@@ -754,7 +758,17 @@ fn rig_prv_003_a_path_that_cannot_be_followed_is_unknown() {
         "default",
     );
     let input = write_to(&absolute("plain.txt"));
-    assert_eq!(judged(&mut run, "Write", &input), Access::Unknown);
+    run.calls_tool("w", "Write", &input);
+    run.asks_tool("w", "Write", &input);
+    let request = run.requests().pop().expect("a request");
+    assert_eq!(approval(&request).access, Access::Unknown);
+    assert_eq!(
+        request.reason.as_deref(),
+        Some("Where this writes could not be determined.")
+    );
+    // The write it may have made could have been to the settings.
+    run.says(&result_of("w", false));
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
 }
 
 #[cfg(unix)]
@@ -771,7 +785,8 @@ mod links {
             let dir = std::env::temp_dir().join(format!("zrig-{}-{name}", std::process::id()));
             std::fs::create_dir_all(dir.join(".claude")).expect("directory");
             std::fs::write(dir.join(".claude/settings.json"), "{}").expect("settings");
-            Self(dir)
+            // Spelled the system's way, so that only the links made here differ.
+            Self(std::fs::canonicalize(dir).expect("directory"))
         }
 
         fn at(&self, rest: &str) -> String {
@@ -835,6 +850,60 @@ mod links {
         .expect("hard link");
         let input = write_to(&project.at("hard.txt"));
         assert_eq!(alone("Write", &input), Access::Unknown);
+    }
+
+    #[test]
+    fn rig_prv_003_a_write_led_elsewhere_shows_both_paths() {
+        let project = Project::new("shown");
+        std::fs::create_dir_all(project.0.join("other")).expect("directory");
+        symlink("other/real.txt", project.0.join("early.txt")).expect("link");
+        std::fs::write(project.0.join("other/real.txt"), "").expect("file");
+        symlink(".claude/settings.json", project.0.join("innocent.txt")).expect("link");
+        let mut run = Run::start(TESTED_VERSION);
+        let mut shown = |name: &str| {
+            let input = write_to(&project.at(name));
+            run.calls_tool(name, "Write", &input);
+            run.asks_tool(name, "Write", &input);
+            let request = run.requests().pop().expect("a request");
+            let Subject::OtherTool { input, .. } = &approval(&request).subject else {
+                panic!("not a file tool");
+            };
+            assert!(input.contains(name), "the path as sent");
+            (approval(&request).access.clone(), request.reason)
+        };
+        let real = |rest: &str| Some(format!("Writes to {}", project.at(rest)));
+        assert_eq!(shown("plain.txt"), (outside(), None));
+        assert_eq!(shown("early.txt"), (outside(), real("other/real.txt")));
+        assert_eq!(
+            shown("innocent.txt"),
+            (Access::Expands, real(".claude/settings.json"))
+        );
+    }
+
+    #[test]
+    fn rig_prv_003_a_link_moved_before_the_answer_replaces_the_request() {
+        let project = Project::new("moved");
+        std::fs::write(project.0.join("a.txt"), "").expect("file");
+        std::fs::write(project.0.join("b.txt"), "").expect("file");
+        symlink("a.txt", project.0.join("out.txt")).expect("link");
+        let mut run = Run::start(TESTED_VERSION);
+        let input = write_to(&project.at("out.txt"));
+        run.calls_tool("t1", "Write", &input);
+        run.asks_tool("t1", "Write", &input);
+        let shown = run.requests().pop().expect("a request");
+        // Still an ordinary file, but not the one the user was shown.
+        std::fs::remove_file(project.0.join("out.txt")).expect("unlink");
+        symlink("b.txt", project.0.join("out.txt")).expect("link");
+        let op = run.answer(&shown.id, "allow");
+        assert!(run.rejected(&op, Rejection::InvalidAnswer));
+        assert!(!run.allowed());
+        let replaced = run.requests().pop().expect("replaced");
+        assert_eq!(
+            replaced.reason,
+            Some(format!("Writes to {}", project.at("b.txt")))
+        );
+        run.answer(&shown.id, "allow-1");
+        assert!(run.allowed());
     }
 
     #[test]
