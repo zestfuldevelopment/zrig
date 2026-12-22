@@ -379,7 +379,8 @@ pub struct ItemEnded {
 }
 
 /// Opens a request at revision 1, or replaces a pending request with its next
-/// revision. An answer to an earlier revision can no longer commit.
+/// revision. An answer to an earlier revision can no longer commit. It belongs to
+/// the run that is live, and without a turn it stays pending until that run ends.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestOpened {
     pub request: RequestId,

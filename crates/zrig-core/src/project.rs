@@ -166,6 +166,9 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
         }
 
         EventBody::RequestOpened(e) => {
+            // The end of a run withdraws every request, so a pending one always
+            // belongs to the live run and never to an earlier one.
+            ensure(has_live_run(state))?;
             ensure(has_turn(state, e.turn.as_ref()))?;
             match request_mut(state, &e.request) {
                 Some(request) => {
@@ -344,6 +347,11 @@ fn request_mut<'a>(state: &'a mut State, id: &RequestId) -> Option<&'a mut Reque
 
 fn has_turn(state: &State, id: Option<&TurnId>) -> bool {
     id.is_none_or(|id| state.turns.iter().rev().any(|t| t.id == *id))
+}
+
+fn has_live_run(state: &State) -> bool {
+    let run = state.run.as_ref();
+    run.is_some_and(|run| run.status != RunStatus::Ended)
 }
 
 fn live_run_mut(state: &mut State, id: u64) -> Result<&mut Run, Inapplicable> {
