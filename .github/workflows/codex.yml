@@ -1,0 +1,99 @@
+# Runs the tests that need Codex, which ci.yml skips. Started by hand:
+#
+#   gh workflow run codex.yml --ref <branch>
+#
+# A local server takes the place of the model, so no account or key is used.
+name: codex
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-${{ github.ref }}
+
+env:
+  CODEX_VERSION: 0.179.0
+
+jobs:
+  codex:
+    name: codex-${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Standard GitHub-hosted runners only. Larger runners are billed.
+        # `sha512` is npm's published `dist.integrity` for @openai/codex@<version>-<package>.
+        include:
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            package: linux-arm64
+            sha512: lC8ru79BqsM45MgS5GD7oRYKucRp7KrKrSPkk9WMecOZPJ2M9HQc/RAHn7kujvevS5UDQG1d+eBAExAvL9jTzg==
+          - name: linux-x86_64
+            runner: ubuntu-24.04
+            package: linux-x64
+            sha512: 4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==
+          - name: macos-arm64
+            runner: macos-26
+            package: darwin-arm64
+            sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
+          - name: windows-x86_64
+            runner: windows-2025
+            package: win32-x64
+            sha512: +5PWoSzczP4pq5IiBTSSyQme0kbpYBRYqKbpZ8lxkH3InEa93WlHhYEAJ/yWem1zE2/YboHeF4hgoSC8Aj+mdg==
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      # The archive is checked before it is unpacked. npm is not used, so no install
+      # script runs.
+      - name: Install the pinned Codex
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHA512: ${{ matrix.sha512 }}
+        run: |
+          mkdir "$RUNNER_TEMP/codex"
+          cd "$RUNNER_TEMP/codex"
+          curl --fail --silent --show-error --location --retry 3 --output codex.tgz \
+            "https://registry.npmjs.org/@openai/codex/-/codex-$CODEX_VERSION-$PACKAGE.tgz"
+          actual=$(openssl dgst -sha512 -binary codex.tgz | openssl base64 -A)
+          if [ "$actual" != "$SHA512" ]; then
+            echo "::error::checksum of codex-$CODEX_VERSION-$PACKAGE.tgz is $actual"
+            exit 1
+          fi
+          tar -xzf codex.tgz
+          bin=$(echo package/vendor/*/bin)
+          test -d "$bin"
+          echo "$PWD/$bin" >> "$GITHUB_PATH"
+
+      - name: Build the tests
+        run: cargo test --locked -p zrig-provider-codex --test schema --test sandbox --no-run
+
+      - name: Check the message format
+        run: |
+          codex --version
+          cargo test --locked -p zrig-provider-codex --test schema -- --ignored 2>&1 | tee "$RUNNER_TEMP/schema.log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/schema.log"
+
+      # Five times, because the sandbox and the requests depend on timing.
+      - name: Check what commands may do
+        if: success() || failure()
+        run: |
+          failed=0
+          for run in 1 2 3 4 5; do
+            echo "run $run"
+            cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --test-threads 4 2>&1 |
+              tee "$RUNNER_TEMP/sandbox.log" || failed=1
+            grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sandbox.log" || failed=1
+          done
+          exit "$failed"
