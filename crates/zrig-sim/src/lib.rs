@@ -4,6 +4,7 @@
 //! clients do and which faults occur. See `docs/design/fault-model.md`.
 
 pub mod check;
+pub mod dir;
 pub mod disk;
 pub mod fact;
 pub mod ports;
