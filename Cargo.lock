@@ -228,6 +228,8 @@ dependencies = [
 name = "zrig-sim"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
+ "zrig-core",
  "zrig-provider",
  "zrig-provider-fake",
 ]

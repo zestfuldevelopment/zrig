@@ -8,6 +8,7 @@ pub mod dir;
 pub mod disk;
 pub mod fact;
 pub mod ports;
+pub mod replica;
 pub mod rng;
 pub mod standin;
 pub mod sweep;
