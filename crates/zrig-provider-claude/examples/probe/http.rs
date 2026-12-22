@@ -1,7 +1,5 @@
-//! A minimal loopback HTTP server for the permission-prompt MCP endpoint.
-//!
-//! It accepts `POST` with a JSON body from a caller holding the bearer token,
-//! and nothing else.
+//! The host's side of `Callback`, enough for probes: a loopback HTTP server that
+//! accepts `POST` from a caller holding the bearer token, and nothing else.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -10,16 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use serde_json::Value;
-
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
 /// An unauthenticated caller may not hold a connection slot for longer.
 const UNAUTHENTICATED_READ: Duration = Duration::from_secs(10);
 
-/// Returns the JSON reply, or `None` to answer `202 Accepted` with no body.
-pub type Handler = Arc<dyn Fn(Value) -> Option<Value> + Send + Sync>;
+/// Takes a request body. An empty reply is `202 Accepted`, and `None` refuses.
+pub type Handler = Arc<dyn Fn(Vec<u8>) -> Option<Vec<u8>> + Send + Sync>;
 
 pub struct Server {
     address: SocketAddr,
@@ -117,21 +113,19 @@ fn serve(stream: TcpStream, token: &str, handler: &Handler) -> io::Result<()> {
             respond(&mut writer, "405 Method Not Allowed", None)?;
             continue;
         }
-        match serde_json::from_slice(&body) {
-            Ok(message) => match handler(message) {
-                Some(reply) => respond(&mut writer, "200 OK", Some(&reply))?,
-                None => respond(&mut writer, "202 Accepted", None)?,
-            },
-            Err(_) => respond(&mut writer, "400 Bad Request", None)?,
+        match handler(body) {
+            Some(reply) if reply.is_empty() => respond(&mut writer, "202 Accepted", None)?,
+            Some(reply) => respond(&mut writer, "200 OK", Some(&reply))?,
+            None => respond(&mut writer, "403 Forbidden", None)?,
         }
     }
 }
 
-fn respond(writer: &mut TcpStream, status: &str, body: Option<&Value>) -> io::Result<()> {
-    let body = body.map(Value::to_string).unwrap_or_default();
-    let message = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+fn respond(writer: &mut TcpStream, status: &str, body: Option<&[u8]>) -> io::Result<()> {
+    let body = body.unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
-    writer.write_all(message.as_bytes())
+    writer.write_all(&[head.as_bytes(), body].concat())
 }
