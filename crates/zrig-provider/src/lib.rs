@@ -43,7 +43,8 @@
 //!   that can still be allowed. It takes no answers after that.
 //! - Input the adapter does not understand becomes [`Body::Unrecognized`] or
 //!   [`Body::Malformed`]. It is never dropped silently.
-//! - [`Body::RunEnded`] is the last event. An interrupt may end the run.
+//! - [`Body::RunEnded`] is the last event, except that a later operation is
+//!   rejected. An interrupt may end the run.
 //!
 //! Sign-in is separate from the connection. The interface reports whether the
 //! user is signed in, and never starts a login or carries a provider credential.

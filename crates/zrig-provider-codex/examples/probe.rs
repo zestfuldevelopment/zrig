@@ -189,6 +189,9 @@ impl Probe {
         self.say(&format!("> {op} {operation:?}"));
         self.trace.push(json!({"op": op, "operation": operation}));
         let mut out = Vec::new();
+        if let Err(violation) = live.checker.operated(&op) {
+            return Err(format!("contract violation: {}", violation.0).into());
+        }
         live.connection.operate(op.clone(), operation, &mut out);
         self.perform(live, out)?;
         Ok(op)

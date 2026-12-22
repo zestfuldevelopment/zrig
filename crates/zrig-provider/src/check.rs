@@ -16,7 +16,8 @@ pub struct Checker {
     requests: BTreeMap<RequestId, bool>,
     /// Every choice and field ID a request has used.
     answers: BTreeMap<RequestId, BTreeSet<String>>,
-    settled: BTreeSet<OpId>,
+    /// The value says whether the operation is still unsettled.
+    operations: BTreeMap<OpId, bool>,
     sandbox: Option<Sandbox>,
 }
 
@@ -24,9 +25,19 @@ pub struct Checker {
 pub struct Violation(pub String);
 
 impl Checker {
+    /// Call before each [`Connection::operate`](crate::Connection::operate).
+    /// Without it, an operation that never settles would go unnoticed and its
+    /// settlement is a violation.
+    pub fn operated(&mut self, op: &OpId) -> Result<(), Violation> {
+        match self.operations.insert(op.clone(), true) {
+            None => Ok(()),
+            Some(_) => Err(Violation(format!("operation ID used twice: {op}"))),
+        }
+    }
+
     pub fn observe(&mut self, event: &Event) -> Result<(), Violation> {
         let fail = |text: String| Err(Violation(text));
-        if self.ended {
+        if self.ended && !matches!(event.body, Body::OpRejected { .. }) {
             return fail(format!("event after the run ended: {:?}", event.body));
         }
         if *self.run.get_or_insert(event.run) != event.run {
@@ -84,15 +95,17 @@ impl Checker {
             Body::OpAcknowledged { op, .. }
             | Body::OpSent { op }
             | Body::OpRejected { op, .. }
-            | Body::OpUnresolved { op } => {
-                if self.settled.insert(op.clone()) {
+            | Body::OpUnresolved { op } => match self.operations.get_mut(op) {
+                Some(unsettled @ true) => {
+                    *unsettled = false;
                     Ok(())
-                } else {
-                    fail(format!("operation settled twice: {op}"))
                 }
-            }
+                Some(false) => fail(format!("operation settled twice: {op}")),
+                None => fail(format!("settled an operation that was never sent: {op}")),
+            },
             Body::RunEnded { .. } => {
                 self.ended = true;
+                still_open("operation", &self.operations)?;
                 still_open("turn", &self.turns)?;
                 still_open("item", &self.items)?;
                 still_open("request", &self.requests)
@@ -136,6 +149,11 @@ mod tests {
 
     fn check(bodies: Vec<Body>) -> Result<(), Violation> {
         let mut checker = Checker::default();
+        checker.operated(&"o".into())?;
+        checker.observe(&Event {
+            run: RunId(1),
+            body: Body::OpSent { op: "o".into() },
+        })?;
         bodies.into_iter().try_for_each(|body| {
             checker.observe(&Event {
                 run: RunId(1),
@@ -213,13 +231,7 @@ mod tests {
                 ],
                 "not open",
             ),
-            (
-                vec![
-                    Body::OpUnresolved { op: "o".into() },
-                    Body::OpUnresolved { op: "o".into() },
-                ],
-                "settled twice",
-            ),
+            (vec![Body::OpUnresolved { op: "o".into() }], "settled twice"),
         ] {
             let mut events = started();
             events.extend(extra);
@@ -311,5 +323,36 @@ mod tests {
             output_tokens: None,
         };
         assert!(check(vec![usage]).is_err());
+    }
+
+    #[test]
+    fn every_operation_must_settle() {
+        let event = |body| Event {
+            run: RunId(1),
+            body,
+        };
+        let rejected = |op: &str| {
+            event(Body::OpRejected {
+                op: op.into(),
+                reason: crate::Rejection::NotReady,
+                message: String::new(),
+            })
+        };
+        let mut checker = Checker::default();
+        checker.operated(&"lost".into()).expect("new");
+        assert!(checker.operated(&"lost".into()).is_err());
+        assert!(checker.observe(&rejected("never sent")).is_err());
+        let violation = checker.observe(&event(run_end())).expect_err("lost");
+        assert!(
+            violation.0.contains("operation still open"),
+            "{violation:?}"
+        );
+
+        // An operation sent too late is rejected, and nothing else may follow.
+        let mut checker = Checker::default();
+        checker.observe(&event(run_end())).expect("end");
+        checker.operated(&"late".into()).expect("new");
+        assert_eq!(checker.observe(&rejected("late")), Ok(()));
+        assert!(checker.observe(&event(turn_end())).is_err());
     }
 }
