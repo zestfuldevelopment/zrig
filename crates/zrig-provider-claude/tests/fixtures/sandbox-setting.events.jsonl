@@ -2,7 +2,7 @@
 {"run":1,"type":"turn_started","turn":"1-t1"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
 {"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"touch first.txt","cwd":null}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","subject":{"command":{"command":"touch first.txt","cwd":null}},"reason":"Create empty file first.txt","expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Create empty file first.txt","ask":{"approval":{"subject":{"command":{"command":"touch first.txt","cwd":null}},"expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"declined","exit_code":null,"text":"The user denied this request."}
@@ -34,7 +34,7 @@
 {"run":1,"type":"op_acknowledged","op":"op-3","turn":"1-t2"}
 {"run":1,"type":"item_started","turn":"1-t2","item":"toolu_synthetic_06","kind":{"command":{"command":"touch second.txt","cwd":null}}}
 {"run":1,"type":"notice","level":"warning","message":"Claude Code's sandbox was turned on during this run"}
-{"run":1,"type":"request_opened","id":"1-2","turn":"1-t2","item":"toolu_synthetic_06","subject":{"command":{"command":"touch second.txt","cwd":null}},"reason":"Create empty file second.txt","expands_access":null,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"request_opened","id":"1-2","turn":"1-t2","item":"toolu_synthetic_06","reason":"Create empty file second.txt","ask":{"approval":{"subject":{"command":{"command":"touch second.txt","cwd":null}},"expands_access":null,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"request_closed","request":"1-2","close":"after_answer"}
 {"run":1,"type":"op_sent","op":"op-4"}
 {"run":1,"type":"item_ended","item":"toolu_synthetic_06","end":"declined","exit_code":null,"text":"The user denied this request."}
