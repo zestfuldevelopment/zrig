@@ -109,7 +109,7 @@ Every header and record carries a CRC-32 and the log's incarnation. A record als
 4. A tail that was never synced is dropped and the incarnation is kept.
 5. If synced data is missing or damaged, the incarnation changes and the loss is reported on every open until the host appends a record. That record must fence old commands and grants.
 6. If nothing committed is readable, `open` refuses. It never starts over silently.
-7. A storage format from a newer version is refused and left unchanged.
+7. A storage format from a newer version is refused and left unchanged. If the checksum shows that only the version byte is damaged, the file is read as usual. A later format must keep the version under its checksum.
 
 **Telling a torn tail from a loss.** After each sync, and before anything is published, the store notes the synced index in `mark`. That note is not synced itself. Damage at or below it is a loss. An intact batch after the damage also proves a loss, because a batch is written only after the one before it was synced.
 

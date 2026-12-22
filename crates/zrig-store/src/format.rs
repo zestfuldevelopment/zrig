@@ -39,8 +39,9 @@ impl fmt::Debug for Incarnation {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Bad {
     Damaged,
-    /// Intact magic with a version this build does not know. Never treated as
-    /// damage, because that would discard a newer build's data.
+    /// Intact magic with a version this build does not know, unless only that
+    /// byte is wrong. Never treated as damage, because that would discard a
+    /// newer build's data.
     Version(u8),
 }
 
@@ -65,7 +66,8 @@ fn incarnation_at(bytes: &[u8], at: usize) -> Incarnation {
 }
 
 /// The three headers share one shape: magic, version, incarnation, two integers
-/// and a checksum. The snapshot checksum also covers its payload.
+/// and a checksum. The snapshot checksum also covers its payload. In any later
+/// format the checksum has to cover the version too.
 fn encode_header(magic: &[u8; 7], inc: Incarnation, a: u64, b: u64, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(LOG_HEADER + payload.len());
     out.extend_from_slice(magic);
@@ -84,14 +86,19 @@ fn decode_header(
     bytes: &[u8],
     payload: &[u8],
 ) -> Result<(Incarnation, u64, u64), Bad> {
-    if bytes.len() >= 8 && &bytes[..7] == magic && bytes[7] != VERSION {
-        return Err(Bad::Version(bytes[7]));
-    }
-    if bytes.len() < LOG_HEADER || &bytes[..7] != magic {
+    if bytes.len() < 8 || &bytes[..7] != magic {
         return Err(Bad::Damaged);
     }
-    if crc(&[&bytes[..LOG_HEADER - 4], payload]) != bytes[LOG_HEADER - 4..LOG_HEADER] {
-        return Err(Bad::Damaged);
+    // The checksum is taken as if the version were ours. If it matches, all the
+    // rest is intact, and a wrong version byte can only be damage.
+    let intact = bytes.len() >= LOG_HEADER
+        && crc(&[magic, &[VERSION], &bytes[8..LOG_HEADER - 4], payload])
+            == bytes[LOG_HEADER - 4..LOG_HEADER];
+    if !intact {
+        return Err(match bytes[7] {
+            VERSION => Bad::Damaged,
+            version => Bad::Version(version),
+        });
     }
     Ok((
         incarnation_at(bytes, 8),

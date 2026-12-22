@@ -485,14 +485,52 @@ fn a_newer_format_is_refused_and_left_alone() {
     workload(disk.clone(), &mut Model::default(), 5).unwrap();
     // Files that recovery reads. The first segment is covered by a snapshot.
     for name in ["snap-00000000000000000007", "log-00000000000000000008"] {
-        let newer = disk.fork();
-        newer.corrupt(name, |content| content[7] = 9);
-        let files = newer.files();
-        let error = Store::open(newer.clone(), inc(2)).unwrap_err();
-        assert!(
-            matches!(error, StoreError::UnsupportedVersion { version: 9, .. }),
-            "{name}: {error}"
-        );
-        assert_eq!(newer.files(), files);
+        // One as a newer build would write it, and one with another layout.
+        let resealed = |content: &mut Vec<u8>| {
+            content[7] = 9;
+            let covered = if name.starts_with("snap") {
+                content.len()
+            } else {
+                44
+            };
+            let mut sum = crc32fast::Hasher::new();
+            sum.update(&content[..40]);
+            sum.update(&content[44..covered]);
+            content[40..44].copy_from_slice(&sum.finalize().to_le_bytes());
+        };
+        let relaid = |content: &mut Vec<u8>| {
+            content[7] = 9;
+            content.insert(8, 0);
+        };
+        for change in [&resealed as &dyn Fn(&mut Vec<u8>), &relaid] {
+            let newer = disk.fork();
+            newer.corrupt(name, change);
+            let files = newer.files();
+            let error = Store::open(newer.clone(), inc(2)).unwrap_err();
+            assert!(
+                matches!(error, StoreError::UnsupportedVersion { version: 9, .. }),
+                "{name}: {error}"
+            );
+            assert_eq!(newer.files(), files);
+        }
+    }
+}
+
+/// Found by the simulator: this used to ask for a newer build.
+#[test]
+fn a_damaged_version_byte_costs_nothing() {
+    let disk = MemDisk::default();
+    let mut model = Model::default();
+    workload(disk.clone(), &mut model, 5).unwrap();
+    for (name, _) in disk.files() {
+        if name == "lock" {
+            continue;
+        }
+        for version in [0, 2, 237, 255] {
+            let bad = disk.fork();
+            bad.corrupt(&name, |content| content[7] = version);
+            let context = format!("{name} with version {version}");
+            assert!(!check_after_corruption(&bad, &model, &context), "{context}");
+        }
     }
 }
