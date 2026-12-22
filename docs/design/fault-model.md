@@ -30,8 +30,9 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 | `OneDispatch` | Each command is dispatched at most once, as it was accepted, to the run it was accepted for. | RIG-CMD-001 |
 | `Settled` | A command accepted by a host that survives is dispatched. Every dispatched command ends as delivered, or as unresolved if its run is over. | RIG-CMD-001, RIG-CMD-002 |
 | `OneStart` | A provider starts once for each recorded run, after the run is durable. | None yet |
-| `OneResult` | Each command has one durable result. Retries return it. A direct answer never gives it to another device. | RIG-CMD-001 |
+| `OneResult` | Each command has one durable result. Retries return it. A device that uses another device's command ID gets no answer about that command. | RIG-CMD-001 |
 | `OneDecision` | One decision per request revision. | RIG-CMD-002 |
+| `Private` | The shared log never holds what a rejected command said, or a secret answer. | None yet |
 | `Effective` | Every accepted command has the change it asked for, recorded in the same commit. | RIG-CMD-001, RIG-CMD-002, RIG-AUTH-002 |
 | `Justified` | Every other recorded change has a cause outside the host. | None yet |
 | `ValidDecision` | A decision names an open request, its current revision and an offered option. | RIG-CMD-002 |
@@ -46,7 +47,7 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 
 `TrueOutput` compares which items came, how a tool ended, and the turn and number of options of a request. It does not compare text.
 
-**The privacy of command results is not verified.** In this simulator the log holds every command with its outcome, and every device with access reads the log. `OneResult` judges direct answers only.
+The shared log shows every device each command's ID, sender, digest and outcome. That is intended. `Private` works because every prompt text and secret answer is a random number, so the checker can look for it in each event. It cannot tell what a digest gives away, and a rejected decision's option is too small a number to look for.
 
 `Progress`, `Settled` and `OutputKept` matter because a host that does nothing breaks no safety rule.
 

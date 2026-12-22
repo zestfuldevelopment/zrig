@@ -55,6 +55,8 @@ pub const BUGS: &[(Bug, Invariant)] = {
         (Host(WithdrawUnasked), Justified),
         (Host(GiveUpAtOnce), Justified),
         (Host(PretendAck), TrueOutput),
+        (Host(RecordRejectedPrompt), Private),
+        (Host(RecordSecret), Private),
         (Client(ApplyDuplicates), Converges),
         (Client(IgnoreGaps), Converges),
     ]

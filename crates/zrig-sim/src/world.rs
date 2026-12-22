@@ -711,10 +711,10 @@ impl<H: Host> World<H> {
                     beat(rng, Action::ToolEnd { ok });
                 }
                 10..15 => {
-                    let kind = if rng.chance(50) {
-                        AskKind::Approval
-                    } else {
-                        AskKind::Question
+                    let kind = match rng.range(0, 4) {
+                        0..2 => AskKind::Approval,
+                        2 => AskKind::Question,
+                        _ => AskKind::Secret,
                     };
                     let revise = rng.chance(30);
                     let revise_after = revise.then(|| rng.range(MS, 20 * MS));
@@ -895,7 +895,12 @@ impl<H: Host> World<H> {
                 });
                 if let Some(cmd) = other {
                     self.io.hit(Fault::CommandIdReused);
-                    self.submit(i, cmd, Op::Interrupt);
+                    let op = if self.rng.chance(50) {
+                        Op::Interrupt
+                    } else {
+                        Op::Prompt { text: new }
+                    };
+                    self.submit(i, cmd, op);
                 }
             }
             15..25 => self.fresh(i, new, Op::Interrupt),
@@ -909,7 +914,7 @@ impl<H: Host> World<H> {
                 }
             }
             30..65 => {
-                let text = self.rng.range(0, 1000);
+                let text = self.rng.draw();
                 self.fresh(i, new, Op::Prompt { text });
             }
             _ => self.decide(i, new),
@@ -923,27 +928,31 @@ impl<H: Host> World<H> {
         for (_, fact) in &self.clients[i].view {
             match *fact {
                 Fact::Opened {
-                    request, revision, ..
+                    request,
+                    revision,
+                    secret,
+                    ..
                 } => {
-                    open.insert((request, revision));
-                    seen.push((request, revision));
+                    open.insert((request, revision, secret));
+                    seen.push((request, revision, secret));
                 }
                 Fact::Decided {
                     request, revision, ..
                 }
                 | Fact::Withdrawn { request, revision } => {
-                    open.remove(&(request, revision));
+                    open.retain(|(r, v, _)| (*r, *v) != (request, revision));
                 }
                 _ => {}
             }
         }
         let stale = self.rng.chance(20);
         let target = if stale { seen.last() } else { open.last() };
-        if let Some(&(request, revision)) = target {
-            if !open.contains(&(request, revision)) {
+        if let Some(&(request, revision, secret)) = target {
+            if !open.contains(&(request, revision, secret)) {
                 self.io.hit(Fault::StaleDecision);
             }
             let option = self.rng.range(0, 2);
+            let secret = if secret == 0 { 0 } else { self.rng.draw() };
             self.fresh(
                 i,
                 cmd,
@@ -951,6 +960,7 @@ impl<H: Host> World<H> {
                     request,
                     revision,
                     option,
+                    secret,
                 },
             );
         }

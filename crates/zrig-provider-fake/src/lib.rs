@@ -44,6 +44,8 @@ pub enum Action {
 pub enum AskKind {
     Approval,
     Question,
+    /// Wants an answer that nobody else may see.
+    Secret,
 }
 
 /// What the provider does when interrupted.
@@ -77,6 +79,7 @@ pub enum Op {
         request: u64,
         revision: u32,
         option: u8,
+        secret: Option<String>,
     },
     Interrupt,
 }
@@ -451,6 +454,7 @@ mod tests {
                     request: 2,
                     revision: 1,
                     option: 0,
+                    secret: None,
                 },
             },
         );
@@ -465,6 +469,7 @@ mod tests {
             request: 1,
             revision: 1,
             option: 0,
+            secret: None,
         };
         p.call(1_000, Call { id: 2, op: stale });
         assert_eq!(outputs(&mut p, 5_000), [Output::Received { call: 2 }]);
