@@ -10,11 +10,11 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zrig_client::auth::Key;
 use zrig_proto::{
-    ActorId, Attach, Attached, ClientFrame, CloseReason, Closed, Command, CommandKind,
-    CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId, Next, Outcome,
-    Position, SCHEMA, SessionId, Snapshot, State, Welcome,
+    ActorId, ActorRevoked, Attach, Attached, ClientFrame, CloseReason, Closed, Command,
+    CommandKind, CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId, Next,
+    Outcome, Position, Reason, SCHEMA, SessionId, Snapshot, State, Welcome,
 };
-use zrig_store::{Disk, Incarnation, Status, Store, StoreError};
+use zrig_store::{Disk, Incarnation, MAX_RECORD, Status, Store, StoreError};
 
 /// The session logic that the host drives. It does no I/O and keeps no state
 /// that is not a result of [`apply`](Logic::apply), so recovery is a replay.
@@ -38,8 +38,8 @@ pub trait Logic: Sized {
     fn state(&self) -> &State;
 }
 
-/// Why the session logic is asked for a decision.
-#[derive(Debug)]
+/// Why the session logic is asked for a decision. Like the other types here
+/// that carry session content, it has no debug output.
 pub enum Cause<P> {
     /// The first step of a new session.
     Created,
@@ -67,7 +67,6 @@ pub enum Cause<P> {
 }
 
 /// What a step adds. The events become one durable record, all or nothing.
-#[derive(Debug)]
 pub struct Decision<E> {
     pub events: Vec<EventBody>,
     /// Released only once the events are durable.
@@ -123,7 +122,6 @@ fn hex(bytes: &[u8]) -> String {
 pub struct ConnId(pub u64);
 
 /// What the driver tells the host.
-#[derive(Debug)]
 pub enum Input<P> {
     /// A connection whose peer has proved that it is `actor`.
     Connected {
@@ -160,8 +158,12 @@ pub enum Input<P> {
 pub struct Limits {
     /// Events kept in memory for clients that reconnect or read slowly.
     pub history: usize,
+    /// The size of those events. The newest is always kept.
+    pub history_bytes: usize,
     /// Records after which the log is compacted into a snapshot.
     pub records_per_snapshot: u64,
+    /// The size of those records.
+    pub bytes_per_snapshot: usize,
     /// Answers waiting for one client before the host stops reading from it.
     pub replies: usize,
 }
@@ -170,7 +172,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             history: 10_000,
+            history_bytes: 32 << 20,
             records_per_snapshot: 5_000,
+            bytes_per_snapshot: 64 << 20,
             replies: 64,
         }
     }
@@ -211,8 +215,14 @@ impl From<StoreError> for HostError {
     }
 }
 
+/// Says where, not what, because the parser's own message can quote content.
+fn unreadable(error: &serde_json::Error) -> HostError {
+    let (kind, line, column) = (error.classify(), error.line(), error.column());
+    HostError::Unreadable(format!("{kind:?} error at line {line}, column {column}"))
+}
+
 /// One step as stored. Keys are private to the host and never in an event.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Record {
     events: Vec<Event>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -291,8 +301,20 @@ struct Conn {
     closed: bool,
 }
 
+/// An event with its encoded size.
+struct Kept {
+    event: Event,
+    bytes: usize,
+}
+
+impl Kept {
+    fn new(event: Event) -> Self {
+        let bytes = serde_json::to_vec(&event).map_or(0, |encoded| encoded.len());
+        Self { event, bytes }
+    }
+}
+
 /// One session. See the [module documentation](self).
-#[derive(Debug)]
 pub struct Host<L: Logic, D> {
     store: Store<D>,
     logic: L,
@@ -303,34 +325,49 @@ pub struct Host<L: Logic, D> {
     ids: Ids,
     limits: Limits,
     /// Committed events of this incarnation, ending at the head.
-    history: VecDeque<Event>,
+    history: VecDeque<Kept>,
+    history_bytes: usize,
     conns: BTreeMap<ConnId, Conn>,
     effects: VecDeque<L::Effect>,
     unsaved: u64,
+    unsaved_bytes: usize,
     staged: Vec<Vec<u8>>,
-    staged_events: Vec<Event>,
+    staged_events: Vec<Kept>,
     staged_effects: Vec<L::Effect>,
     failed: bool,
+}
+
+impl<L: Logic, D> fmt::Debug for Host<L, D> {
+    /// Leaves out everything that a person or a provider wrote.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Host")
+            .field("session", &self.ledger.session)
+            .field("head", &self.ledger.head)
+            .field("connections", &self.conns.len())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<L: Logic, D: Disk> Host<L, D> {
     /// Opens or creates a session and commits the step that says so. `now` is
     /// in milliseconds since the Unix epoch.
     pub fn open(disk: D, mut ids: Ids, limits: Limits, now: u64) -> Result<Self, HostError> {
-        let unreadable = |error: serde_json::Error| HostError::Unreadable(error.to_string());
         let (store, recovery) = Store::open(disk, Incarnation((ids.0)()))?;
         let incarnation =
             IncarnationId::new(store.incarnation().to_string()).expect("hexadecimal is valid");
         let mut logic = L::new();
         let mut ledger = None;
         if let Some(snapshot) = &recovery.snapshot {
-            let saved: Saved = serde_json::from_slice(&snapshot.payload).map_err(unreadable)?;
+            let saved: Saved =
+                serde_json::from_slice(&snapshot.payload).map_err(|error| unreadable(&error))?;
             logic = L::load(&saved.logic).map_err(HostError::Unreadable)?;
             ledger = Some(saved.ledger);
         }
         let mut history = VecDeque::new();
         for record in &recovery.records {
-            let record: Record = serde_json::from_slice(&record.payload).map_err(unreadable)?;
+            let record: Record =
+                serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
             for event in record.events {
                 let ledger = ledger.get_or_insert_with(|| Ledger::new(event.session.clone()));
                 ledger.add(&event).map_err(HostError::Unreadable)?;
@@ -338,7 +375,7 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 // A client must not mix events from two incarnations. It gets
                 // the older ones as part of a snapshot.
                 if event.cursor.incarnation == incarnation {
-                    history.push_back(event);
+                    history.push_back(Kept::new(event));
                 }
             }
             if let Some(ledger) = &mut ledger {
@@ -364,10 +401,12 @@ impl<L: Logic, D: Disk> Host<L, D> {
             start: ids.text(),
             ids,
             limits,
+            history_bytes: history.iter().map(|kept| kept.bytes).sum(),
             history,
             conns: BTreeMap::new(),
             effects: VecDeque::new(),
             unsaved: recovery.records.len() as u64,
+            unsaved_bytes: recovery.records.iter().map(|r| r.payload.len()).sum(),
             staged: Vec::new(),
             staged_events: Vec::new(),
             staged_effects: Vec::new(),
@@ -447,20 +486,37 @@ impl<L: Logic, D: Disk> Host<L, D> {
         self.failed = true;
         self.store.append(&self.staged)?;
         self.unsaved += self.staged.len() as u64;
+        self.unsaved_bytes += self.staged.iter().map(Vec::len).sum::<usize>();
         self.staged.clear();
-        self.history.extend(self.staged_events.drain(..));
-        let excess = self.history.len().saturating_sub(self.limits.history);
-        self.history.drain(..excess);
+        for kept in self.staged_events.drain(..) {
+            self.history_bytes += kept.bytes;
+            self.history.push_back(kept);
+        }
+        while self.history.len() > self.limits.history
+            || (self.history_bytes > self.limits.history_bytes && self.history.len() > 1)
+        {
+            let Some(oldest) = self.history.pop_front() else {
+                break;
+            };
+            self.history_bytes -= oldest.bytes;
+        }
         self.effects.extend(self.staged_effects.drain(..));
-        if self.unsaved >= self.limits.records_per_snapshot {
+        if self.unsaved >= self.limits.records_per_snapshot
+            || self.unsaved_bytes >= self.limits.bytes_per_snapshot
+        {
             let logic = self.logic.save().map_err(HostError::Unreadable)?;
             let saved = Saved {
                 ledger: self.ledger.clone(),
                 logic,
             };
             let bytes = serde_json::to_vec(&saved).expect("a snapshot has string keys");
-            self.store.snapshot(&bytes)?;
+            // A state too large to save leaves a long log, which still works.
+            // Failing here would fail again at every start.
+            if bytes.len() <= MAX_RECORD {
+                self.store.snapshot(&bytes)?;
+            }
             self.unsaved = 0;
+            self.unsaved_bytes = 0;
         }
         self.failed = false;
         Ok(())
@@ -564,7 +620,10 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 state: self.logic.state().clone(),
             }));
         }
-        let event = self.history.get(usize::try_from(sent + 1 - oldest).ok()?)?;
+        let event = &self
+            .history
+            .get(usize::try_from(sent + 1 - oldest).ok()?)?
+            .event;
         conn.sent = Some(sent + 1);
         Some(HostFrame::Event(event.clone()))
     }
@@ -611,7 +670,22 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 conn.sent = None;
                 conn.snapshot_due = false;
             }
-            ClientFrame::Command(command) => {
+            // The history it was meant for is gone, and with it the answer to
+            // whether it was carried out.
+            ClientFrame::Command(command)
+                if command.session == self.ledger.session
+                    && command.incarnation != self.incarnation =>
+            {
+                conn.results.push_back(CommandResult {
+                    session: command.session,
+                    command: command.id,
+                    outcome: Outcome::Refused {
+                        reason: Reason::WrongIncarnation,
+                    },
+                    sequence: None,
+                });
+            }
+            ClientFrame::Command(command) if command.session == self.ledger.session => {
                 let actor = conn.actor.clone();
                 let (session, id_of_command) = (command.session.clone(), command.id.clone());
                 let cause = Cause::Command { actor, command };
@@ -641,11 +715,24 @@ impl<L: Logic, D: Disk> Host<L, D> {
         if self.failed {
             return Err(HostError::Failed);
         }
+        let lost = matches!(cause, Cause::Restarted { lost_from: Some(_) });
         let Decision {
-            events,
+            mut events,
             effects,
             reply,
         } = self.logic.decide(cause, &mut self.ids);
+        if lost {
+            // A revocation may be among what was lost, so no device keeps its
+            // access. This has to be in the same record as the restart, or a
+            // crash between the two would leave the access in place unnoticed.
+            let actors = self.logic.state().actors.iter();
+            let devices = actors
+                .filter(|known| !known.revoked && self.ledger.keys.contains_key(&known.id))
+                .map(|known| ActorRevoked {
+                    actor: known.id.clone(),
+                });
+            events.extend(devices.map(EventBody::from));
+        }
         let mut record = Record {
             events: Vec::with_capacity(events.len()),
             keys,
@@ -671,7 +758,8 @@ impl<L: Logic, D: Disk> Host<L, D> {
             self.staged
                 .push(serde_json::to_vec(&record).expect("a record has string keys"));
         }
-        self.staged_events.append(&mut record.events);
+        self.staged_events
+            .extend(record.events.into_iter().map(Kept::new));
         self.staged_effects.extend(effects);
         Ok((reply, recorded))
     }
@@ -726,8 +814,8 @@ fn refusal(state: &State, actor: &ActorId) -> Option<CloseReason> {
 pub fn stored_events<D: Disk>(disk: &mut D) -> Result<Vec<Event>, HostError> {
     let mut events = Vec::new();
     for record in zrig_store::read(disk)?.records {
-        let record: Record = serde_json::from_slice(&record.payload)
-            .map_err(|error| HostError::Unreadable(error.to_string()))?;
+        let record: Record =
+            serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
         events.extend(record.events);
     }
     Ok(events)

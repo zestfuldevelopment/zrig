@@ -258,7 +258,26 @@ async fn a_client_that_does_not_read_holds_nobody_up() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("s");
     let running = start(&directory).await;
-    let mut terminal = Remote::attach(Target::Directory(directory));
+    let chunk = "x".repeat(64 * 1024);
+    let total = 400 * chunk.len();
+    // Checks in place, because copying a session this large after every read
+    // takes longer than sending it.
+    let (tell, everything) = tokio::sync::oneshot::channel();
+    let (_commands, to_send) = unbounded_channel();
+    let terminal = tokio::spawn(async move {
+        let mut tell = Some(tell);
+        let target = Target::Directory(directory);
+        run(&target, to_send, |update| {
+            if let Update::Changed(replica) = update
+                && let Some(item) = replica.state().items.first()
+                && item.text.len() == total
+                && let Some(tell) = tell.take()
+            {
+                let _ = tell.send(());
+            }
+        })
+        .await
+    });
     let phone = running.phone();
     let (stall, stalled) = std::sync::mpsc::channel::<()>();
     let (attached, wait) = tokio::sync::oneshot::channel();
@@ -280,19 +299,17 @@ async fn a_client_that_does_not_read_holds_nobody_up() {
     });
     wait.await.unwrap();
     running.provider(turn_with_tool());
-    let chunk = "x".repeat(64 * 1024);
+    let started = std::time::Instant::now();
     // Far more than the socket buffers hold.
     for _ in 0..400 {
         running.provider(output(&chunk));
     }
-    terminal
-        .until("everything", |replica, _| {
-            let items = &replica.state().items;
-            items
-                .first()
-                .is_some_and(|item| item.text.len() == 400 * chunk.len())
-        })
-        .await;
+    timeout(Duration::from_secs(30), everything)
+        .await
+        .expect("the terminal is held up")
+        .unwrap();
+    println!("{total} bytes in {:?}", started.elapsed());
+    terminal.abort();
     drop(stall);
     let _ = thread.join().unwrap();
     running.server.stop().await.unwrap();
