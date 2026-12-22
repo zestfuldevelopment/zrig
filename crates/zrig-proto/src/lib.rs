@@ -7,12 +7,18 @@
 //!
 //! - `kind` selects a shape. An event, a command and a frame put the shape's
 //!   members in `body`.
-//! - A member with no value is left out. It is never `null`.
+//! - A member with no value is left out. There is no `null`.
 //! - Arrays are always present and their order is significant.
-//! - Numbers are integers from 0 to 2^53 - 1, except `exit_code`, which may be
-//!   negative. There are no floats.
-//! - A reader ignores a member it does not know. A change of meaning needs a new
-//!   `kind` or a new `schema`, never a new member.
+//! - Numbers are integers from -(2^53 - 1) to 2^53 - 1. Only `exit_code` may be
+//!   negative.
+//! - Member names are ASCII and none is repeated within an object.
+//! - Arrays and objects are at most 64 deep, counted from the frame.
+//! - A reader ignores a member it does not know and keeps it when it writes the
+//!   event again. A change of meaning needs a new `kind` or a new `schema`, never
+//!   a new member.
+//!
+//! [`HostFrame`], [`ClientFrame`], [`Event`] and [`Command`] refuse text that
+//! breaks one of these anywhere, unknown members included.
 
 mod command;
 mod event;
@@ -20,6 +26,7 @@ mod frame;
 mod id;
 mod open;
 mod state;
+mod strict;
 mod value;
 
 pub use command::{Command, CommandBody, CommandKind, Decide, Interrupt, Outcome, Reason, Submit};

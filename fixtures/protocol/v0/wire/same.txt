@@ -1,0 +1,10 @@
+# Groups of frames, separated by empty lines. All frames of a group are equal, so a repeat in another form is a duplicate and not a conflict.
+
+# White space, the order of members and escapes.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Café / 1"},"more":[1,{"a":1,"b":2}]}}
+{"body": {"more":[1, {"\u0062":2,"a":1}], "body":{"title":"Caf\u00e9 \/ 1"}, "ends_commit":true, "skippable":false, "kind":"session.created", "at":1, "id":"e1", "cursor":{"sequence":1,"incarnation":"inc_1"}, "session":"ses_1", "schema":0}, "kind":"event"}
+
+# Defaults, left out and written.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","body":{}}}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"body":{}}}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","ends_commit":false,"skippable":false,"body":{}}}
