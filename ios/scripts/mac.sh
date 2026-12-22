@@ -20,5 +20,6 @@ ssh "$ZRIG_MAC" "rm -rf '$dir/src' && mkdir -p '$dir/src'"
   rsync -a --from0 --files-from=- ./ "$ZRIG_MAC:$dir/src/")
 
 if [ "$#" -gt 0 ]; then
-  ssh "$ZRIG_MAC" "cd '$dir/src' && $(printf '%q ' "$@")"
+  # Tools and caches sit beside src/ so the next sync keeps them.
+  ssh "$ZRIG_MAC" "cd '$dir/src' && ZRIG_TOOLS=\"\$HOME/$dir/.tools\" ZRIG_BUILD=\"\$HOME/$dir/.build-ios\" $(printf '%q ' "$@")"
 fi

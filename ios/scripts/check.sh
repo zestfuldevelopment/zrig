@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Every iOS check that needs no simulator. Run on macOS with Xcode.
-#   1. package tests  2. generate the project  3. type-check the app for iOS
+#   1. package tests  2. generate the project  3. type-check the app and UI tests
 set -euo pipefail
 cd "$(dirname "$0")/.."
-build=${ZRIG_BUILD:-$PWD/../../.build-ios}
+build=${ZRIG_BUILD:-$PWD/.build}
 mkdir -p "$build"
 
 swift test --package-path ZrigKit --scratch-path "$build/zrigkit" --jobs 6
@@ -20,4 +20,8 @@ xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -parse-as-library \
   ZrigKit/Sources/ZrigKit/*.swift
 xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -D DEBUG -parse-as-library \
   -I "$build" -typecheck ZrigApp/Sources/*.swift
+platform=$(xcrun --sdk iphonesimulator --show-sdk-platform-path)
+xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -parse-as-library \
+  -F "$platform/Developer/Library/Frameworks" -I "$platform/Developer/usr/lib" \
+  -typecheck ZrigApp/UITests/*.swift
 echo "ios checks passed"

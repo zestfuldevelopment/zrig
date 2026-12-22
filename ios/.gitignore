@@ -3,3 +3,4 @@
 DerivedData/
 *.xcodeproj/
 *.xcresult/
+.tools/

@@ -1,0 +1,40 @@
+# XcodeGen spec. Generate with: ios/scripts/check.sh
+name: ZrigApp
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  ZrigKit:
+    path: ../ZrigKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  ZrigApp:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: ZrigKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.zestful.zrig.mobile
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  ZrigAppUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: ZrigApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.zestful.zrig.mobile.uitests
+schemes:
+  ZrigApp:
+    build:
+      targets:
+        ZrigApp: all
+    test:
+      targets: [ZrigAppUITests]

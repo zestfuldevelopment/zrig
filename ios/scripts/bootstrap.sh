@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Fetch the pinned XcodeGen into a prefix (nothing is installed globally) and
-# print the path of its binary. Prefix: $ZRIG_TOOLS, default <repo>/../.tools
+# print the path of its binary. Prefix: $ZRIG_TOOLS, default ios/.tools
 set -euo pipefail
 version=2.49.1
 sha256=85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
-root=$(cd "$(dirname "$0")/../.." && pwd)
-prefix=${ZRIG_TOOLS:-$root/../.tools}
+prefix=${ZRIG_TOOLS:-$(cd "$(dirname "$0")/.." && pwd)/.tools}
 home=$prefix/xcodegen-$version
 bin=$home/xcodegen/bin/xcodegen
 
