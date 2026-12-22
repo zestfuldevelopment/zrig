@@ -629,11 +629,10 @@ impl CodexConnection {
         let plain = params
             .as_object()
             .is_some_and(|fields| fields.iter().all(known));
-        let sandboxed = self.sandbox_state() == Sandbox::Active;
         let inside = match subject {
-            Subject::Command { .. } => {
-                sandboxed && params.get("kind").is_none_or(|kind| kind == "command")
-            }
+            // When the model asks to leave the sandbox without a reason, Codex
+            // sends the same request as for a command that stays inside.
+            Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
                 self.sandbox.as_deref() == Some("workspaceWrite")
                     && changes

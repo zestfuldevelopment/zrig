@@ -50,7 +50,8 @@ pub(crate) fn record() -> CapabilityRecord {
             Supported,
             Documented,
             Observed,
-            "the per-request list of choices is an experimental field",
+            "whether a command leaves the sandbox is not known, so a host refuses it by default; the \
+             per-request list of choices is an experimental field",
         ),
         (
             C::FileChangeApproval,

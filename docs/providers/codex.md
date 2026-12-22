@@ -15,7 +15,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Interrupt a turn | Supported | Documented | Observed. |
 | Interrupt stops running commands | **Unsupported** | Not documented | Observed. The command finished and wrote its file after the turn ended. |
 | Report sign-in state | Supported | Documented | Observed signed in, and signed out with an empty `CODEX_HOME`. |
-| Approve a command | Supported | Documented, except the list of choices | Observed. |
+| Approve a command | Supported | Documented, except the list of choices | Observed. Whether the command would leave the sandbox is [never known](#a-request-that-hides-that-it-leaves-the-sandbox), so a host refuses it by default. |
 | Approve a file change | Supported | Documented | Observed. |
 | Blocking question | **Unknown** | Experimental | Never received. When asked to use it, the model sent an ordinary message with a list of questions. The adapter refuses these requests. |
 | Resume in a new process | Supported | Documented | Observed. |
@@ -51,7 +51,39 @@ Running commands died with the process on Linux when it was killed, and in one r
 The [architecture](../architecture.md) says an approval never expands the sandbox. Codex asks to do that in two ways, and allowing either one created a file in a read-only sandbox:
 
 - **Retry.** After an allowed command fails, Codex may ask "command failed; retry without sandbox?". The only marker is an `approvalId` that starts with `sandbox-retry:`, which is not documented.
-- **Escalation.** The model asks to run a command outside the sandbox. The request has no marker. Only the `reason`, which the model writes, says so.
+- **Escalation.** The model asks to run a command outside the sandbox. The request has no marker. Only the `reason`, which the model writes, says so, and the model may leave it out.
+
+### A request that hides that it leaves the sandbox
+
+When the model asks to run a command outside the sandbox and gives no reason, Codex's request is the same, field by field, as for a command that stays inside. No other message before the answer differed either. Allowed, the plain command failed with "read-only file system" and the other one wrote its file outside the workspace.
+
+Observed with codex-cli 0.179.0 on Linux ARM64, using the settings the adapter sends for asking first. A small local server took the place of the model, so that the exact call could be chosen. Codex ran with an empty configuration directory, no sign-in and no key.
+
+| The model's call | Reason in the request | Result once allowed |
+| --- | --- | --- |
+| Plain command | None | Stayed inside (6 runs, 2 of them through the adapter) |
+| `require_escalated`, no `justification` | None | Wrote outside (8 runs, 2 of them through the adapter) |
+| `require_escalated`, empty or blank `justification` | Empty or blank | Wrote outside (1 run each) |
+
+`stand-in-plain` and `stand-in-escalated` are recordings of the two through the adapter. They differ only in the result.
+
+In the earlier probes the model always gave a reason, so they missed this. Until 2026-12-22 the adapter reported a request without a reason as staying inside. It now reports every command as unknown.
+
+**File changes are not affected.** The same method covered adding, updating, deleting and moving files, by the patch tool and by a shell call that asked to leave the sandbox (20 cases, 1 run each; 18 arrived as file changes). Every one of those requests listed the paths. A change through a link that leaves the workspace always failed. The only two that wrote outside listed the outside path, which the adapter reports as unknown. The other two cases combined a patch with another shell command. They arrived as commands, so they are unknown too.
+
+**To repeat it,** give Codex a `CODEX_HOME` with only a `config.toml` that names a [custom model provider][config] at a local address, and run the `approve` probe. The provider answers `POST /v1/responses` with one `exec_command` call and then a message:
+
+```toml
+model = "gpt-6.3-astra"
+model_provider = "standin"
+
+[model_providers.standin]
+name = "stand-in"
+base_url = "http://127.0.0.1:<port>/v1"
+wire_api = "responses"
+```
+
+**A possible way to tell.** With the experimental opt-in and `experimentalRawEvents`, Codex sends the model's own call, including `require_escalated`, before the request (1 run each way). The adapter does not use it.
 
 ### Is there a setting that stops it?
 
@@ -79,8 +111,9 @@ The adapter reports `expands` when a known marker is present. It reports `within
 
 - The Codex version and host are the ones probed.
 - Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened.
+- The request is for a file change. A command is never known to stay inside.
 - The request has only the fields seen in plain requests, and no reason.
-- A file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
+- The file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
 
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
@@ -88,20 +121,22 @@ An allowed file change through a link that leaves the workspace failed, and noth
 
 ### What a user can still allow
 
-With yes and unknown refused by default, observed with codex-cli 0.179.0:
+**Only file changes in the workspace,** when the host refuses `expands` and `unknown` by default. In a session that asks first, that rules out every shell command, because commands are [never known to stay inside](#a-request-that-hides-that-it-leaves-the-sandbox).
+
+The table shows what happened when the adapter still reported plain commands as staying inside. Observed with codex-cli 0.179.0:
 
 | Task | Adapter default: asks first, writable workspace | `on-request`, writable workspace | `on-request`, read-only |
 | --- | --- | --- | --- |
-| Shell command writing in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
+| Shell command writing in the workspace | Could be allowed, and worked. **Now refused** | Runs unasked | Refused |
 | Edit in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
-| `cargo build --offline` | **Can be allowed**, and worked | Not tested | Not tested |
+| `cargo build --offline` | Could be allowed, and worked. **Now refused** | Not tested | Not tested |
 | `git commit` | Fails, then refused | Refused | Refused |
 | Download with `curl` | Fails, then refused | Refused | Refused |
 | Write outside the workspace | Fails, then refused | Refused | Refused |
 
 The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
 
-So approvals stay useful for work inside the workspace. Committing, installing packages from the network and writing elsewhere cannot be approved through zrig.
+So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. How M1 should run commands is an open decision (ZRIG-3).
 
 On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
 
