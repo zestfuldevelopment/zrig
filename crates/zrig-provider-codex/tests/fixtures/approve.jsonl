@@ -1,0 +1,47 @@
+{"open":{"ask_first":true,"resumed":false,"run":1}}
+{"host":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"zrig","title":"zrig","version":"0.0.0"}}}}
+{"provider":{"id":1,"result":{"userAgent":"zrig/0.179.0"}}}
+{"host":{"method":"initialized"}}
+{"host":{"id":2,"method":"account/read","params":{}}}
+{"host":{"id":3,"method":"thread/start","params":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":"workspace-write"}}}
+{"provider":{"id":3,"result":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":{"type":"workspaceWrite"},"thread":{"cwd":"/work","id":"thread-1","name":null,"status":{"type":"idle"}}}}}
+{"provider":{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}}
+{"op":"op-1","operation":{"submit":{"text":"synthetic prompt"}}}
+{"host":{"id":4,"method":"turn/start","params":{"input":[{"text":"synthetic text","type":"text"}],"threadId":"thread-1"}}}
+{"provider":{"id":4,"result":{"turn":{"error":null,"id":"turn-1","status":"inProgress"}}}}
+{"provider":{"method":"turn/started","params":{"threadId":"thread-1","turn":{"error":null,"id":"turn-1","status":"inProgress"}}}}
+{"provider":{"method":"item/started","params":{"item":{"id":"item-1","text":"synthetic text","type":"userMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"id":"item-1","text":"synthetic text","type":"userMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/started","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"inProgress","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"],"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","itemId":"item-3","kind":"command","threadId":"thread-1","turnId":"turn-1"}}}
+{"op":"op-2","operation":{"answer":{"answer":{"choice":"c0"},"request":"1-1"}}}
+{"host":{"id":0,"result":{"decision":"accept"}}}
+{"op":"op-3","operation":{"answer":{"answer":{"choice":"c2"},"request":"1-1"}}}
+{"provider":{"method":"serverRequest/resolved","params":{"requestId":0,"threadId":"thread-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":0,"id":"item-3","status":"completed","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"item/started","params":{"item":{"id":"item-4","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-4","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"id":"item-4","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100}},"turnId":"turn-1"}}}
+{"provider":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"error":null,"id":"turn-1","status":"completed"}}}}
+{"op":"op-4","operation":"shutdown"}
+{"exit":{"code":0}}

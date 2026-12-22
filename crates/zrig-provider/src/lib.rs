@@ -20,16 +20,27 @@
 //!   tools stopped.
 //! - A closed request says only whether an answer had been sent. It is not
 //!   evidence that the provider acted on the answer.
+//! - [`Operation::Submit`] is valid as soon as the connection has started. Some
+//!   providers say nothing until they get input, so a host must not wait for
+//!   [`Body::SessionReady`] first. An adapter that is not ready holds the input.
+//! - On [`Operation::Shutdown`] the adapter withdraws every open request before
+//!   it closes the provider's input. Closing the input alone may leave a request
+//!   that can still be allowed. It takes no answers after that.
 //! - Input the adapter does not understand becomes [`Body::Unrecognized`] or
 //!   [`Body::Malformed`]. It is never dropped silently.
-//! - [`Body::RunEnded`] is the last event.
+//! - [`Body::RunEnded`] is the last event. An interrupt may end the run.
+//!
+//! Sign-in is separate from the connection. The interface reports whether the
+//! user is signed in, and never starts a login or carries a provider credential.
 
 mod capability;
 mod check;
 mod event;
 mod framing;
 
-pub use capability::{Capability, CapabilityRecord, Entry, Evidence, Stability, Support};
+pub use capability::{
+    Capability, CapabilityRecord, Entry, Evidence, Stability, Support, current_host,
+};
 pub use check::{Checker, Violation};
 pub use event::*;
 pub use framing::{Frame, LineFramer};
@@ -44,12 +55,17 @@ pub struct OpenSession {
     /// Continue this provider session instead of starting a new one.
     pub resume: Option<ProviderSessionId>,
     pub approvals: ApprovalPosture,
+    /// The user has agreed that this directory's own hooks and settings may run.
+    /// When false, an adapter whose provider would run them anyway must prevent
+    /// that at launch.
+    pub trusted_workspace: bool,
 }
 
 /// How much the provider should ask before acting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalPosture {
-    /// Leave the user's own provider configuration in charge.
+    /// Leave the user's own provider configuration in charge. That may allow
+    /// everything without asking, so a host should not default to this.
     ProviderDefault,
     /// Ask before anything the provider does not consider known-safe.
     AskFirst,
@@ -61,8 +77,30 @@ pub struct LaunchSpec {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
-    /// Variables to copy from the host environment. Pass nothing else.
+    /// Variables to copy from the host environment. Pass only these and
+    /// `set_env`.
     pub pass_env: Vec<String>,
+    /// Variables to set. Put secrets such as [`Callback::token`] here, never in
+    /// `args`, which other users of the machine can read.
+    pub set_env: Vec<(String, String)>,
+}
+
+/// An HTTP endpoint the host serves for one run, for providers that ask
+/// questions by calling back. It listens on loopback only and must refuse any
+/// request without the token, because every local process can reach it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Callback {
+    pub url: String,
+    /// Expected as `Authorization: Bearer <token>`. New for each run.
+    pub token: String,
+}
+
+impl std::fmt::Debug for Callback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Callback")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One provider and transport.
@@ -70,9 +108,25 @@ pub trait Provider {
     /// What this adapter supports, before a process has reported its version.
     fn capabilities(&self) -> CapabilityRecord;
 
+    /// Whether the host must serve a [`Callback`] for each run.
+    fn needs_callback(&self) -> bool {
+        false
+    }
+
     /// Starting and resuming may need different arguments, so the request is
-    /// part of the launch.
-    fn launch(&self, open: &OpenSession) -> LaunchSpec;
+    /// part of the launch. `callback` is present when `needs_callback` is true.
+    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> LaunchSpec;
+
+    /// A command that reports the sign-in state, for providers whose connection
+    /// does not. It must not start a login.
+    fn sign_in_check(&self) -> Option<LaunchSpec> {
+        None
+    }
+
+    /// Reads the result of `sign_in_check`.
+    fn sign_in_state(&self, _exit: Exit, _stdout: &[u8]) -> SignIn {
+        SignIn::Unknown
+    }
 
     /// `run` must be unique for the life of the host session. Adapters build
     /// request IDs from it, so a decision for a dead run cannot match a request
@@ -103,6 +157,11 @@ pub enum Output {
     Write(Vec<u8>),
     /// Close the provider's standard input. The provider should then exit.
     CloseInput,
+    /// Answer the held callback request. `None` means refuse it.
+    CallbackReply {
+        id: u64,
+        body: Option<Vec<u8>>,
+    },
     Event(Event),
 }
 
@@ -111,6 +170,9 @@ pub enum Output {
 pub enum Input {
     /// Any slice of standard output. Boundaries carry no meaning.
     Stdout(Vec<u8>),
+    /// The body of a request to the [`Callback`]. The host holds it open until
+    /// the matching [`Output::CallbackReply`]. `id` is unique within the run.
+    Callback { id: u64, body: Vec<u8> },
     /// The process has exited and its output has been read to the end.
     Exited(Exit),
 }

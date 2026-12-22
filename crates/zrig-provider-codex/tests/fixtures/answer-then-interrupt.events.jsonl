@@ -1,0 +1,27 @@
+{"run":1,"type":"session_ready","session":"thread-1","resumed":false,"provider_version":"0.179.0"}
+{"run":1,"type":"sign_in","state":"signed_in"}
+{"run":1,"type":"op_acknowledged","op":"op-1","turn":"turn-1"}
+{"run":1,"type":"turn_started","turn":"turn-1"}
+{"run":1,"type":"item_started","turn":"turn-1","item":"item-1","kind":"user_message"}
+{"run":1,"type":"item_ended","item":"item-1","end":"completed","exit_code":null,"text":"synthetic text"}
+{"run":1,"type":"item_started","turn":"turn-1","item":"item-2","kind":"message"}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
+{"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
+{"run":1,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":null,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true}]}
+{"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
+{"run":1,"type":"item_ended","item":"item-3","end":"declined","exit_code":null,"text":null}
+{"run":1,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
+{"run":1,"type":"op_acknowledged","op":"op-3","turn":null}
+{"run":1,"type":"turn_ended","turn":"turn-1","end":"interrupted"}
+{"run":1,"type":"op_acknowledged","op":"op-4","turn":null}
+{"run":1,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}

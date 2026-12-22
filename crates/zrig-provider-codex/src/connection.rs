@@ -1,0 +1,690 @@
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use zrig_provider::{
+    Answer, ApprovalPosture, Body, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit,
+    FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession,
+    Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId,
+    Scope, SignIn, Subject, TurnEnd, TurnId,
+};
+
+/// Bounds one message. Resume asks for no history, so messages stay small.
+const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Known notifications that carry nothing the interface expresses. Anything
+/// else unknown is reported.
+const IGNORED: &[&str] = &[
+    "account/rateLimits/updated",
+    "account/updated",
+    "app/list/updated",
+    "hook/completed",
+    "hook/started",
+    "mcpServer/startupStatus/updated",
+    "remoteControl/status/changed",
+    "skills/changed",
+    "thread/goal/cleared",
+    "thread/name/updated",
+    "thread/readState/changed",
+    "thread/settings/updated",
+    "thread/started",
+    "thread/status/changed",
+    "turn/diff/updated",
+    "turn/moderationMetadata",
+];
+
+/// A request this adapter sent and the provider has not answered.
+enum Sent {
+    Initialize,
+    Account,
+    Open { resumed: bool },
+    Submit(OpId),
+    Interrupt(OpId),
+}
+
+/// A request the provider sent and has not closed.
+struct Pending {
+    id: RequestId,
+    /// Codex's JSON-RPC ID. A number or a string, and reused by the next process.
+    rpc_id: Value,
+    /// The exact decision to send for each offered choice.
+    decisions: BTreeMap<ChoiceId, Value>,
+    answered_by: Option<OpId>,
+}
+
+pub(crate) struct CodexConnection {
+    run: RunId,
+    open: OpenSession,
+    capabilities: CapabilityRecord,
+    host: String,
+    framer: LineFramer,
+    next_rpc_id: u64,
+    next_request: u64,
+    sent: BTreeMap<u64, Sent>,
+    version: Option<String>,
+    thread: Option<String>,
+    turns: Vec<TurnId>,
+    /// The thread has had a turn, so Codex should be able to resume it.
+    stored: bool,
+    items: BTreeMap<ItemId, ItemKind>,
+    pending: Vec<Pending>,
+    /// Input that arrived before the thread was open. Not sent yet.
+    held: Vec<(OpId, String)>,
+    closing: bool,
+    ended: bool,
+}
+
+/// The adapter's outputs for one call, stamped with the run.
+struct Sink<'a> {
+    run: RunId,
+    out: &'a mut Vec<Output>,
+}
+
+impl Sink<'_> {
+    fn emit(&mut self, body: Body) {
+        self.out.push(Output::Event(Event {
+            run: self.run,
+            body,
+        }));
+    }
+
+    fn write(&mut self, message: &Value) {
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.out.push(Output::Write(bytes));
+    }
+
+    fn reject(&mut self, op: OpId, reason: Rejection, message: impl Into<String>) {
+        self.emit(Body::OpRejected {
+            op,
+            reason,
+            message: message.into(),
+        });
+    }
+
+    fn malformed(&mut self, detail: impl Into<String>) {
+        self.emit(Body::Malformed {
+            detail: detail.into(),
+        });
+    }
+
+    fn unrecognized(&mut self, label: impl Into<String>) {
+        self.emit(Body::Unrecognized {
+            label: label.into(),
+        });
+    }
+}
+
+impl Connection for CodexConnection {
+    fn run(&self) -> RunId {
+        self.run
+    }
+
+    fn capabilities(&self) -> &CapabilityRecord {
+        &self.capabilities
+    }
+
+    fn start(&mut self, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        let params = json!({"clientInfo": {
+            "name": "zrig", "title": "zrig", "version": env!("CARGO_PKG_VERSION"),
+        }});
+        self.request(&mut sink, "initialize", params, Sent::Initialize);
+    }
+
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        if self.ended || self.closing {
+            return sink.reject(op, Rejection::NotReady, "the provider is closed");
+        }
+        if matches!(operation, Operation::Shutdown) {
+            self.close(&mut sink);
+            return sink.emit(Body::OpAcknowledged { op, turn: None });
+        }
+        let Some(thread) = self.thread.clone() else {
+            return match operation {
+                Operation::Submit { text } => self.held.push((op, text)),
+                _ => sink.reject(op, Rejection::NotReady, "the session is not open yet"),
+            };
+        };
+        match operation {
+            Operation::Submit { text } => self.submit(&mut sink, &thread, op, &text),
+            Operation::Interrupt { turn } => {
+                if self.turns.contains(&turn) {
+                    let params = json!({"threadId": thread, "turnId": turn});
+                    self.request(&mut sink, "turn/interrupt", params, Sent::Interrupt(op));
+                } else {
+                    sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
+                }
+            }
+            Operation::Answer { request, answer } => self.answer(&mut sink, op, &request, &answer),
+            Operation::Shutdown => unreachable!("handled above"),
+        }
+    }
+
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        if self.ended {
+            return;
+        }
+        let mut sink = Sink { run: self.run, out };
+        match input {
+            Input::Stdout(bytes) => {
+                for frame in self.framer.push(&bytes) {
+                    match frame {
+                        Frame::Bad(detail) => sink.malformed(detail),
+                        Frame::Line(line) => match serde_json::from_str(&line) {
+                            Ok(message) => self.message(&mut sink, &message),
+                            Err(error) => sink.malformed(format!("not JSON: {error}")),
+                        },
+                    }
+                }
+            }
+            Input::Callback { id, .. } => {
+                sink.out.push(Output::CallbackReply { id, body: None });
+                sink.malformed("callback, which this provider does not use");
+            }
+            Input::Exited(exit) => self.finish(&mut sink, exit),
+        }
+    }
+}
+
+impl CodexConnection {
+    pub(crate) fn new(
+        run: RunId,
+        open: OpenSession,
+        capabilities: CapabilityRecord,
+        host: String,
+    ) -> Self {
+        Self {
+            run,
+            stored: open.resume.is_some(),
+            open,
+            capabilities,
+            host,
+            framer: LineFramer::new(LINE_LIMIT),
+            next_rpc_id: 1,
+            next_request: 1,
+            sent: BTreeMap::new(),
+            version: None,
+            thread: None,
+            turns: Vec::new(),
+            items: BTreeMap::new(),
+            pending: Vec::new(),
+            held: Vec::new(),
+            closing: false,
+            ended: false,
+        }
+    }
+
+    fn request(&mut self, sink: &mut Sink, method: &str, params: Value, sent: Sent) {
+        let id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        self.sent.insert(id, sent);
+        sink.write(&json!({"id": id, "method": method, "params": params}));
+    }
+
+    fn answer(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: &Answer) {
+        // Codex silently ignores a second answer, so refuse it here.
+        let Some(pending) = self
+            .pending
+            .iter_mut()
+            .find(|p| p.id == *request && p.answered_by.is_none())
+        else {
+            return sink.reject(
+                op,
+                Rejection::RequestNotPending,
+                "the request is not pending",
+            );
+        };
+        let decision = match answer {
+            Answer::Choice(choice) => pending.decisions.get(choice),
+            Answer::Fields(_) => None,
+        };
+        let Some(decision) = decision else {
+            return sink.reject(
+                op,
+                Rejection::InvalidAnswer,
+                "the request did not offer that",
+            );
+        };
+        sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
+        pending.answered_by = Some(op);
+    }
+
+    fn message(&mut self, sink: &mut Sink, message: &Value) {
+        let empty = Value::Null;
+        let params = message.get("params").unwrap_or(&empty);
+        match (
+            message.get("method").and_then(Value::as_str),
+            message.get("id"),
+        ) {
+            (Some(method), Some(id)) => self.server_request(sink, method, id, params),
+            (Some(method), None) => self.notification(sink, method, params),
+            (None, Some(id)) => {
+                let Some(sent) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
+                    return sink.malformed(format!("reply to a request that is not open: {id}"));
+                };
+                match (message.get("result"), message.get("error")) {
+                    (Some(result), None) => self.reply(sink, sent, result),
+                    (_, error) => self.failed_reply(sink, sent, error),
+                }
+            }
+            (None, None) => sink.malformed("message with neither method nor id"),
+        }
+    }
+
+    fn reply(&mut self, sink: &mut Sink, sent: Sent, result: &Value) {
+        match sent {
+            Sent::Initialize => {
+                // For example `zrig/0.179.0 (...)`.
+                self.version = text(result, "/userAgent")
+                    .and_then(|agent| agent.split_once('/'))
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .map(str::to_owned);
+                let version = self.version.as_deref().unwrap_or("unknown");
+                self.capabilities = self.capabilities.narrowed(version, &self.host);
+                sink.write(&json!({"method": "initialized"}));
+                self.request(sink, "account/read", json!({}), Sent::Account);
+                self.open_thread(sink);
+            }
+            // The reply also holds an email address and account IDs. Take only
+            // the state.
+            Sent::Account => sink.emit(Body::SignIn {
+                state: match (result.get("account"), result.get("requiresOpenaiAuth")) {
+                    (Some(Value::Object(_)), _) => SignIn::SignedIn,
+                    (_, Some(Value::Bool(true))) => SignIn::SignedOut,
+                    (_, Some(Value::Bool(false))) => SignIn::NotRequired,
+                    _ => SignIn::Unknown,
+                },
+            }),
+            Sent::Open { resumed } => match text(result, "/thread/id") {
+                Some(thread) => {
+                    self.thread = Some(thread.to_owned());
+                    sink.emit(Body::SessionReady {
+                        session: ProviderSessionId(thread.to_owned()),
+                        resumed,
+                        provider_version: self.version.clone(),
+                    });
+                    for (op, text) in std::mem::take(&mut self.held) {
+                        self.submit(sink, thread, op, &text);
+                    }
+                }
+                None => sink.malformed("thread reply without an ID"),
+            },
+            Sent::Submit(op) => sink.emit(Body::OpAcknowledged {
+                op,
+                turn: text(result, "/turn/id").map(TurnId::from),
+            }),
+            Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
+        }
+    }
+
+    fn failed_reply(&mut self, sink: &mut Sink, sent: Sent, error: Option<&Value>) {
+        let message = error
+            .and_then(|e| text(e, "/message"))
+            .unwrap_or("no message")
+            .to_owned();
+        match sent {
+            Sent::Submit(op) | Sent::Interrupt(op) => {
+                sink.reject(op, Rejection::Provider, message);
+            }
+            Sent::Account => sink.emit(Body::SignIn {
+                state: SignIn::Unknown,
+            }),
+            Sent::Initialize | Sent::Open { .. } => {
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message,
+                });
+                self.close(sink);
+            }
+        }
+    }
+
+    fn submit(&mut self, sink: &mut Sink, thread: &str, op: OpId, text: &str) {
+        let params = json!({"threadId": thread, "input": [{"type": "text", "text": text}]});
+        self.request(sink, "turn/start", params, Sent::Submit(op));
+    }
+
+    fn close(&mut self, sink: &mut Sink) {
+        self.closing = true;
+        for (op, _) in std::mem::take(&mut self.held) {
+            sink.reject(op, Rejection::NotReady, "closed before the session opened");
+        }
+        // `cancel` also interrupts the turn, so the model does not carry on.
+        for pending in self.pending.iter().filter(|p| p.answered_by.is_none()) {
+            sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "cancel"}}));
+        }
+        sink.out.push(Output::CloseInput);
+    }
+
+    fn open_thread(&mut self, sink: &mut Sink) {
+        let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // The sandbox was not carried over on resume, so send these both times.
+        if self.open.approvals == ApprovalPosture::AskFirst {
+            params["approvalPolicy"] = json!("untrusted");
+            params["sandbox"] = json!("workspace-write");
+        }
+        match self.open.resume.clone() {
+            Some(session) => {
+                params["threadId"] = json!(session);
+                params["excludeTurns"] = json!(true);
+                self.request(sink, "thread/resume", params, Sent::Open { resumed: true });
+            }
+            None => self.request(sink, "thread/start", params, Sent::Open { resumed: false }),
+        }
+    }
+
+    fn server_request(&mut self, sink: &mut Sink, method: &str, rpc_id: &Value, params: &Value) {
+        let item = text(params, "/itemId").map(ItemId::from);
+        let subject = match (method, item.as_ref().and_then(|item| self.items.get(item))) {
+            ("item/commandExecution/requestApproval", _) => {
+                text(params, "/command").map(|command| Subject::Command {
+                    command: command.to_owned(),
+                    cwd: text(params, "/cwd").map(str::to_owned),
+                })
+            }
+            // The request names only the item, so the changes come from there.
+            ("item/fileChange/requestApproval", Some(ItemKind::FileChange { changes }))
+                if !changes.is_empty() =>
+            {
+                Some(Subject::FileChange {
+                    changes: changes.clone(),
+                })
+            }
+            _ => None,
+        };
+        // Refuse what cannot be shown in full. Codex treats an error as "no".
+        let (Some(subject), true) = (subject, self.is_ours(params)) else {
+            sink.write(&json!({"id": rpc_id, "error": {
+                "code": -32601, "message": "not supported by this client",
+            }}));
+            return sink.unrecognized(format!("request refused: {method}"));
+        };
+        let offered = match params.get("availableDecisions").and_then(Value::as_array) {
+            Some(offered) => offered.clone(),
+            None => vec![json!("accept"), json!("decline"), json!("cancel")],
+        };
+        let mut choices = Vec::new();
+        let mut decisions = BTreeMap::new();
+        for decision in offered {
+            match choice(&decision, choices.len()) {
+                Some(choice) => {
+                    decisions.insert(choice.id.clone(), decision);
+                    choices.push(choice);
+                }
+                None => sink.unrecognized(format!("approval choice not offered: {decision}")),
+            }
+        }
+        let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
+        self.next_request += 1;
+        self.pending.push(Pending {
+            id: id.clone(),
+            rpc_id: rpc_id.clone(),
+            decisions,
+            answered_by: None,
+        });
+        // Undocumented prefix, seen in 0.179.0.
+        let retry = text(params, "/approvalId").is_some_and(|id| id.starts_with("sandbox-retry:"));
+        let extra = [
+            "/networkApprovalContext",
+            "/additionalPermissions",
+            "/grantRoot",
+        ]
+        .iter()
+        .any(|key| params.pointer(key).is_some_and(|value| !value.is_null()));
+        sink.emit(Body::RequestOpened(Request {
+            id,
+            turn: text(params, "/turnId").map(TurnId::from),
+            item,
+            subject,
+            reason: text(params, "/reason").map(str::to_owned),
+            expands_access: (retry || extra).then_some(true),
+            choices,
+        }));
+    }
+
+    fn is_ours(&self, params: &Value) -> bool {
+        self.thread.is_some() && text(params, "/threadId") == self.thread.as_deref()
+    }
+
+    fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
+        if IGNORED.contains(&method) {
+            return;
+        }
+        if params.get("threadId").is_some_and(|id| !id.is_null()) && !self.is_ours(params) {
+            return sink.unrecognized(format!("{method} for another thread"));
+        }
+        let turn = text(params, "/turnId")
+            .or_else(|| text(params, "/turn/id"))
+            .map(TurnId::from);
+        let item = text(params, "/itemId")
+            .or_else(|| text(params, "/item/id"))
+            .map(ItemId::from);
+        match (method, turn, item) {
+            ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
+                self.stored = true;
+                self.turns.push(turn.clone());
+                sink.emit(Body::TurnStarted { turn });
+            }
+            ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
+                self.turns.retain(|open| *open != turn);
+                let end = match text(params, "/turn/status") {
+                    Some("completed") => TurnEnd::Completed,
+                    Some("interrupted") => TurnEnd::Interrupted,
+                    status => TurnEnd::Failed {
+                        message: text(params, "/turn/error/message")
+                            .map_or_else(|| format!("turn status {status:?}"), str::to_owned),
+                    },
+                };
+                sink.emit(Body::TurnEnded { turn, end });
+            }
+            ("item/started", Some(turn), Some(item))
+                if self.turns.contains(&turn) && !self.items.contains_key(&item) =>
+            {
+                let kind = item_kind(&params["item"]);
+                self.items.insert(item.clone(), kind.clone());
+                sink.emit(Body::ItemStarted { turn, item, kind });
+            }
+            // May arrive after the turn has ended.
+            ("item/completed", _, Some(item)) if self.items.remove(&item).is_some() => {
+                sink.emit(item_ended(item, &params["item"]));
+            }
+            (
+                "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/reasoning/summaryTextDelta",
+                _,
+                Some(item),
+            ) if self.items.contains_key(&item) => match text(params, "/delta") {
+                Some(delta) => sink.emit(Body::ItemOutput {
+                    item,
+                    text: delta.to_owned(),
+                }),
+                None => sink.malformed(format!("{method} without text")),
+            },
+            ("serverRequest/resolved", ..) => {
+                let rpc_id = params.get("requestId");
+                // Refused requests were never opened, so they resolve quietly.
+                if let Some(at) = self.pending.iter().position(|p| Some(&p.rpc_id) == rpc_id) {
+                    let closed = self.pending.remove(at);
+                    sink.emit(Body::RequestClosed {
+                        request: closed.id,
+                        close: match closed.answered_by {
+                            Some(_) => RequestClose::AfterAnswer,
+                            None => RequestClose::WithoutAnswer,
+                        },
+                    });
+                }
+            }
+            ("thread/tokenUsage/updated", Some(turn), _) => {
+                let count =
+                    |key: &str| params.pointer(&format!("/tokenUsage/last/{key}"))?.as_u64();
+                sink.emit(Body::Usage {
+                    turn,
+                    input_tokens: count("inputTokens"),
+                    cached_input_tokens: count("cachedInputTokens"),
+                    output_tokens: count("outputTokens"),
+                });
+            }
+            ("error", ..) => {
+                let retrying = params["willRetry"] == json!(true);
+                sink.emit(Body::Notice {
+                    level: if retrying {
+                        Level::Retrying
+                    } else {
+                        Level::Warning
+                    },
+                    message: text(params, "/error/message")
+                        .unwrap_or("no message")
+                        .to_owned(),
+                });
+            }
+            ("warning" | "configWarning" | "guardianWarning" | "deprecationNotice", ..) => {
+                let message = text(params, "/message").or_else(|| text(params, "/summary"));
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message: message.unwrap_or(method).to_owned(),
+                });
+            }
+            (
+                "turn/started"
+                | "turn/completed"
+                | "item/started"
+                | "item/completed"
+                | "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/reasoning/summaryTextDelta"
+                | "thread/tokenUsage/updated",
+                ..,
+            ) => sink.malformed(format!("{method} is a duplicate or refers to nothing open")),
+            _ => sink.unrecognized(method),
+        }
+    }
+
+    fn finish(&mut self, sink: &mut Sink, exit: Exit) {
+        self.ended = true;
+        if let Some(Frame::Bad(detail)) = self.framer.finish() {
+            sink.malformed(detail);
+        }
+        // Held input was never sent, so it did not take effect.
+        for (op, _) in std::mem::take(&mut self.held) {
+            sink.reject(
+                op,
+                Rejection::NotReady,
+                "the provider exited before the session opened",
+            );
+        }
+        for sent in std::mem::take(&mut self.sent).into_values() {
+            if let Sent::Submit(op) | Sent::Interrupt(op) = sent {
+                sink.emit(Body::OpUnresolved { op });
+            }
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            if let Some(op) = pending.answered_by {
+                sink.emit(Body::OpUnresolved { op });
+            }
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::RunEnded,
+            });
+        }
+        for item in std::mem::take(&mut self.items).into_keys() {
+            sink.emit(Body::ItemEnded {
+                item,
+                end: ItemEnd::Unresolved,
+                exit_code: None,
+                text: None,
+            });
+        }
+        for turn in std::mem::take(&mut self.turns) {
+            sink.emit(Body::TurnEnded {
+                turn,
+                end: TurnEnd::Lost,
+            });
+        }
+        let resumable = self
+            .thread
+            .clone()
+            .filter(|_| self.stored)
+            .map(ProviderSessionId);
+        sink.emit(Body::RunEnded { exit, resumable });
+    }
+}
+
+fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+    value.pointer(pointer)?.as_str()
+}
+
+/// `None` when the meaning is not known. Such a choice is not offered.
+fn choice(decision: &Value, index: usize) -> Option<Choice> {
+    let words = |key: &str| {
+        let words = decision.pointer(key)?.as_array()?.iter().map(Value::as_str);
+        Some(words.collect::<Option<Vec<_>>>()?.join(" "))
+    };
+    let (label, allows, scope, ends_turn) = match decision.as_str() {
+        Some("accept") => ("Allow once".into(), true, Scope::Once, false),
+        Some("acceptForSession") => ("Allow for this session".into(), true, Scope::Session, false),
+        Some("decline") => ("Deny".into(), false, Scope::Once, false),
+        Some("cancel") => ("Deny and stop the turn".into(), false, Scope::Once, true),
+        Some(_) => return None,
+        None => {
+            let rule = words("/acceptWithExecpolicyAmendment/execpolicy_amendment")?;
+            (
+                format!("Always allow commands starting with: {rule}"),
+                true,
+                Scope::Persistent,
+                false,
+            )
+        }
+    };
+    Some(Choice {
+        id: ChoiceId(format!("c{index}")),
+        label,
+        allows,
+        scope,
+        ends_turn,
+    })
+}
+
+fn item_kind(item: &Value) -> ItemKind {
+    let own = |pointer: &str| text(item, pointer).unwrap_or_default().to_owned();
+    match text(item, "/type") {
+        Some("userMessage") => ItemKind::UserMessage,
+        Some("agentMessage") => ItemKind::Message,
+        Some("reasoning") => ItemKind::Reasoning,
+        Some("commandExecution") => ItemKind::Command {
+            command: own("/command"),
+            cwd: text(item, "/cwd").map(str::to_owned),
+        },
+        Some("fileChange") => ItemKind::FileChange {
+            changes: item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|change| FileChange {
+                    path: text(change, "/path").unwrap_or_default().to_owned(),
+                    change: text(change, "/kind/type").unwrap_or("unknown").to_owned(),
+                    diff: text(change, "/diff").unwrap_or_default().to_owned(),
+                })
+                .collect(),
+        },
+        other => ItemKind::OtherTool {
+            name: other.unwrap_or("unknown").to_owned(),
+        },
+    }
+}
+
+fn item_ended(id: ItemId, item: &Value) -> Body {
+    let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
+    Body::ItemEnded {
+        item: id,
+        end: match text(item, "/status") {
+            // Messages have no status.
+            Some("completed") | None => ItemEnd::Completed,
+            Some("failed") => ItemEnd::Failed,
+            Some("declined") => ItemEnd::Declined,
+            Some(_) => ItemEnd::Unresolved,
+        },
+        exit_code: item["exitCode"].as_i64(),
+        text: final_text.map(str::to_owned),
+    }
+}

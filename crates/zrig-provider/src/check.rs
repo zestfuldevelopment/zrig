@@ -136,6 +136,7 @@ mod tests {
     fn run_end() -> Body {
         Body::RunEnded {
             exit: Exit { code: Some(0) },
+            resumable: None,
         }
     }
 
