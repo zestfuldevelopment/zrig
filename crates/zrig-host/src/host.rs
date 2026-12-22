@@ -1,0 +1,723 @@
+//! The session host as a single-threaded state machine.
+//!
+//! The only I/O is through [`Disk`]. A driver stages input, commits it, and
+//! then pulls frames and effects. The real process and the simulator are two
+//! drivers of this one type.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use zrig_client::auth::Key;
+use zrig_proto::{
+    ActorId, Attach, Attached, ClientFrame, CloseReason, Closed, Command, CommandKind,
+    CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId, Next, Outcome,
+    Position, SCHEMA, SessionId, Snapshot, State, Welcome,
+};
+use zrig_store::{Disk, Incarnation, Status, Store, StoreError};
+
+/// The session logic that the host drives. It does no I/O and keeps no state
+/// that is not a result of [`apply`](Logic::apply), so recovery is a replay.
+pub trait Logic: Sized {
+    /// What a provider run reports, passed through from the driver.
+    type Provider;
+    /// Work for the driver, such as a provider operation.
+    type Effect;
+
+    /// The state before any event.
+    fn new() -> Self;
+    /// Restores what [`save`](Logic::save) wrote. This must include the outcome
+    /// of every recorded command.
+    fn load(saved: &serde_json::value::RawValue) -> Result<Self, String>;
+    fn save(&self) -> Result<Box<serde_json::value::RawValue>, String>;
+
+    /// Decides what follows from an input, without changing anything. Whatever
+    /// is random comes from `ids`.
+    fn decide(&self, input: Cause<Self::Provider>, ids: &mut Ids) -> Decision<Self::Effect>;
+    fn apply(&mut self, event: &Event);
+    fn state(&self) -> &State;
+}
+
+/// Why the session logic is asked for a decision.
+#[derive(Debug)]
+pub enum Cause<P> {
+    /// The first step of a new session.
+    Created,
+    /// The first step after a stop. `lost_from` is set when committed events
+    /// from that sequence on are gone. Commands and grants from the lost
+    /// history must then be fenced.
+    Restarted {
+        lost_from: Option<u64>,
+    },
+    Admit {
+        actor: ActorId,
+        label: String,
+        can: Vec<CommandKind>,
+    },
+    Revoke {
+        actor: ActorId,
+    },
+    /// `actor` is authenticated and was not revoked when this was staged.
+    Command {
+        actor: ActorId,
+        command: Command,
+    },
+    Provider(P),
+    Tick,
+}
+
+/// What a step adds. The events become one durable record, all or nothing.
+#[derive(Debug)]
+pub struct Decision<E> {
+    pub events: Vec<EventBody>,
+    /// Released only once the events are durable.
+    pub effects: Vec<E>,
+    /// The answer to a command.
+    pub reply: Option<Reply>,
+}
+
+impl<E> Default for Decision<E> {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            effects: Vec::new(),
+            reply: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub outcome: Outcome,
+    /// For a retry, the sequence at which the outcome was recorded. The host
+    /// fills it in for an outcome recorded by this step.
+    pub recorded: Option<u64>,
+}
+
+/// The source of all identifiers. A simulator supplies its own.
+pub struct Ids(Box<dyn FnMut() -> [u8; 16] + Send>);
+
+impl Ids {
+    pub fn new(source: impl FnMut() -> [u8; 16] + Send + 'static) -> Self {
+        Self(Box::new(source))
+    }
+
+    /// 32 hexadecimal digits, which is a valid ID of any kind.
+    pub fn text(&mut self) -> String {
+        hex(&(self.0)())
+    }
+}
+
+impl fmt::Debug for Ids {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Ids")
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Names one connection. Chosen by the driver and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnId(pub u64);
+
+/// What the driver tells the host.
+#[derive(Debug)]
+pub enum Input<P> {
+    /// A connection whose peer has proved that it is `actor`.
+    Connected {
+        conn: ConnId,
+        actor: ActorId,
+    },
+    /// One complete frame body. Deliver it only while
+    /// [`accepts_input`](Host::accepts_input) says so.
+    Frame {
+        conn: ConnId,
+        body: Vec<u8>,
+    },
+    Disconnected {
+        conn: ConnId,
+    },
+    /// Lets a device in. `key` is what it proves itself with, if anything.
+    Admit {
+        actor: ActorId,
+        label: String,
+        can: Vec<CommandKind>,
+        key: Option<Key>,
+    },
+    Revoke {
+        actor: ActorId,
+    },
+    Provider(P),
+    Tick,
+    /// Tell every client that the host is stopping.
+    Stop,
+}
+
+/// Limits that a test may want to lower.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Events kept in memory for clients that reconnect or read slowly.
+    pub history: usize,
+    /// Records after which the log is compacted into a snapshot.
+    pub records_per_snapshot: u64,
+    /// Answers waiting for one client before the host stops reading from it.
+    pub replies: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            history: 10_000,
+            records_per_snapshot: 5_000,
+            replies: 64,
+        }
+    }
+}
+
+/// The session cannot continue in this process.
+#[derive(Debug)]
+pub enum HostError {
+    Store(StoreError),
+    /// The store is intact but this build cannot make sense of a record.
+    Unreadable(String),
+    /// An earlier commit failed.
+    Failed,
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => error.fmt(f),
+            Self::Unreadable(reason) => write!(f, "cannot read the stored session: {reason}"),
+            Self::Failed => f.write_str("an earlier commit failed"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Store(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<StoreError> for HostError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// One step as stored. Keys are private to the host and never in an event.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Record {
+    events: Vec<Event>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    keys: BTreeMap<ActorId, Key>,
+}
+
+/// Everything but the logic's own state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Ledger {
+    session: SessionId,
+    /// The last sequence, and the event there.
+    head: u64,
+    last: Option<EventId>,
+    /// The first sequence written by each start of the host, with the random
+    /// part of its event IDs. This is enough to check any position a client
+    /// names, however old, and a restored copy of the store has other IDs.
+    starts: Vec<(u64, String)>,
+    /// Kept after revocation, so a revoked device can be told so.
+    keys: BTreeMap<ActorId, Key>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    ledger: Ledger,
+    logic: Box<serde_json::value::RawValue>,
+}
+
+impl Ledger {
+    fn add(&mut self, event: &Event) -> Result<(), String> {
+        if event.cursor.sequence != self.head + 1 || event.session != self.session {
+            return Err(format!(
+                "event {} does not follow {}",
+                event.cursor.sequence, self.head
+            ));
+        }
+        let (start, _) = event
+            .id
+            .as_str()
+            .split_once('-')
+            .ok_or("an event ID has no start")?;
+        if self.starts.last().is_none_or(|(_, known)| known != start) {
+            self.starts.push((event.cursor.sequence, start.to_owned()));
+        }
+        self.head = event.cursor.sequence;
+        self.last = Some(event.id.clone());
+        Ok(())
+    }
+
+    fn event_id(start: &str, sequence: u64) -> EventId {
+        EventId::new(format!("{start}-{sequence}")).expect("hexadecimal and digits are valid")
+    }
+
+    /// Whether this log has exactly this event at this sequence.
+    fn has(&self, sequence: u64, id: &EventId) -> bool {
+        let start = self
+            .starts
+            .iter()
+            .rev()
+            .find(|(first, _)| *first <= sequence);
+        sequence <= self.head
+            && start.is_some_and(|(_, start)| Self::event_id(start, sequence) == *id)
+    }
+}
+
+#[derive(Debug)]
+struct Conn {
+    actor: ActorId,
+    greeted: bool,
+    welcome_due: bool,
+    attach: Option<Attach>,
+    /// The last sequence sent, while attached.
+    sent: Option<u64>,
+    snapshot_due: bool,
+    results: VecDeque<CommandResult>,
+    closing: Option<CloseReason>,
+    closed: bool,
+}
+
+/// One session. See the [module documentation](self).
+#[derive(Debug)]
+pub struct Host<L: Logic, D> {
+    store: Store<D>,
+    logic: L,
+    ledger: Ledger,
+    incarnation: IncarnationId,
+    /// The random part of event IDs written by this process.
+    start: String,
+    ids: Ids,
+    limits: Limits,
+    /// Committed events of this incarnation, ending at the head.
+    history: VecDeque<Event>,
+    conns: BTreeMap<ConnId, Conn>,
+    effects: VecDeque<L::Effect>,
+    unsaved: u64,
+    staged: Vec<Vec<u8>>,
+    staged_events: Vec<Event>,
+    staged_effects: Vec<L::Effect>,
+    failed: bool,
+}
+
+impl<L: Logic, D: Disk> Host<L, D> {
+    /// Opens or creates a session and commits the step that says so. `now` is
+    /// in milliseconds since the Unix epoch.
+    pub fn open(disk: D, mut ids: Ids, limits: Limits, now: u64) -> Result<Self, HostError> {
+        let unreadable = |error: serde_json::Error| HostError::Unreadable(error.to_string());
+        let (store, recovery) = Store::open(disk, Incarnation((ids.0)()))?;
+        let incarnation =
+            IncarnationId::new(store.incarnation().to_string()).expect("hexadecimal is valid");
+        let mut logic = L::new();
+        let mut ledger = None;
+        if let Some(snapshot) = &recovery.snapshot {
+            let saved: Saved = serde_json::from_slice(&snapshot.payload).map_err(unreadable)?;
+            logic = L::load(&saved.logic).map_err(HostError::Unreadable)?;
+            ledger = Some(saved.ledger);
+        }
+        let mut history = VecDeque::new();
+        for record in &recovery.records {
+            let record: Record = serde_json::from_slice(&record.payload).map_err(unreadable)?;
+            for event in record.events {
+                let ledger = ledger.get_or_insert_with(|| Ledger::new(event.session.clone()));
+                ledger.add(&event).map_err(HostError::Unreadable)?;
+                logic.apply(&event);
+                // A client must not mix events from two incarnations. It gets
+                // the older ones as part of a snapshot.
+                if event.cursor.incarnation == incarnation {
+                    history.push_back(event);
+                }
+            }
+            if let Some(ledger) = &mut ledger {
+                ledger.keys.extend(record.keys);
+            }
+        }
+        let cause = match (&ledger, recovery.status) {
+            (None, _) => Cause::Created,
+            (Some(ledger), Status::Lost { .. }) => Cause::Restarted {
+                lost_from: Some(ledger.head + 1),
+            },
+            (Some(_), _) => Cause::Restarted { lost_from: None },
+        };
+        let ledger = match ledger {
+            Some(ledger) => ledger,
+            None => Ledger::new(SessionId::new(ids.text()).expect("hexadecimal is valid")),
+        };
+        let mut host = Self {
+            store,
+            logic,
+            ledger,
+            incarnation,
+            start: ids.text(),
+            ids,
+            limits,
+            history,
+            conns: BTreeMap::new(),
+            effects: VecDeque::new(),
+            unsaved: recovery.records.len() as u64,
+            staged: Vec::new(),
+            staged_events: Vec::new(),
+            staged_effects: Vec::new(),
+            failed: false,
+        };
+        host.step(now, cause, BTreeMap::new())?;
+        host.commit()?;
+        Ok(host)
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.ledger.session
+    }
+
+    /// The key of a device, also of a revoked one.
+    pub fn key(&self, device: &str) -> Option<Key> {
+        self.ledger.keys.get(&ActorId::new(device).ok()?).copied()
+    }
+
+    /// Stages one input. Nothing it causes is visible before [`commit`](Self::commit).
+    pub fn input(&mut self, now: u64, input: Input<L::Provider>) -> Result<(), HostError> {
+        match input {
+            Input::Connected { conn, actor } => {
+                self.conns.insert(conn, Conn::new(actor));
+            }
+            Input::Disconnected { conn } => {
+                self.conns.remove(&conn);
+            }
+            Input::Frame { conn, body } => self.frame(now, conn, &body)?,
+            Input::Admit {
+                actor,
+                label,
+                can,
+                key,
+            } => {
+                let keys = key.map(|key| (actor.clone(), key)).into_iter().collect();
+                self.step(now, Cause::Admit { actor, label, can }, keys)?;
+            }
+            Input::Revoke { actor } => {
+                self.step(now, Cause::Revoke { actor }, BTreeMap::new())?;
+            }
+            Input::Provider(event) => {
+                self.step(now, Cause::Provider(event), BTreeMap::new())?;
+            }
+            Input::Tick => {
+                self.step(now, Cause::Tick, BTreeMap::new())?;
+            }
+            Input::Stop => {
+                for conn in self.conns.values_mut() {
+                    conn.close(CloseReason::HostStopping);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes everything staged durable, then visible. After an error nothing
+    /// more is ever sent or done, and the process must exit.
+    pub fn commit(&mut self) -> Result<(), HostError> {
+        if self.failed {
+            return Err(HostError::Failed);
+        }
+        if self.staged.is_empty() {
+            return Ok(());
+        }
+        self.failed = true;
+        self.store.append(&self.staged)?;
+        self.unsaved += self.staged.len() as u64;
+        self.staged.clear();
+        self.history.extend(self.staged_events.drain(..));
+        let excess = self.history.len().saturating_sub(self.limits.history);
+        self.history.drain(..excess);
+        self.effects.extend(self.staged_effects.drain(..));
+        if self.unsaved >= self.limits.records_per_snapshot {
+            let logic = self.logic.save().map_err(HostError::Unreadable)?;
+            let saved = Saved {
+                ledger: self.ledger.clone(),
+                logic,
+            };
+            let bytes = serde_json::to_vec(&saved).expect("a snapshot has string keys");
+            self.store.snapshot(&bytes)?;
+            self.unsaved = 0;
+        }
+        self.failed = false;
+        Ok(())
+    }
+
+    /// The next effect of a committed step.
+    pub fn next_effect(&mut self) -> Option<L::Effect> {
+        if self.failed {
+            None
+        } else {
+            self.effects.pop_front()
+        }
+    }
+
+    /// Whether the driver may read another frame from this connection. False
+    /// while the client leaves its answers unread.
+    pub fn accepts_input(&self, conn: ConnId) -> bool {
+        self.conns.get(&conn).is_some_and(|conn| {
+            conn.closing.is_none() && !conn.closed && conn.results.len() < self.limits.replies
+        })
+    }
+
+    /// The next frame body to write to a connection. Call it only when the
+    /// transport can take one, because access is checked here and not again.
+    ///
+    /// Returns `None` while anything is staged, since the state is then ahead
+    /// of what is durable. After a `closed` frame, close the connection.
+    pub fn next_frame(&mut self, conn: ConnId) -> Option<Vec<u8>> {
+        if self.failed || !self.staged.is_empty() {
+            return None;
+        }
+        let frame = self.frame_for(conn)?;
+        Some(serde_json::to_vec(&frame).expect("a frame has string keys"))
+    }
+
+    fn frame_for(&mut self, id: ConnId) -> Option<HostFrame> {
+        let conn = self.conns.get_mut(&id)?;
+        if conn.closed {
+            return None;
+        }
+        if let Some(reason) = refusal(self.logic.state(), &conn.actor) {
+            conn.close(reason);
+        }
+        if let Some(reason) = conn.closing.take() {
+            conn.closed = true;
+            return Some(HostFrame::Closed(Closed { reason }));
+        }
+        if std::mem::take(&mut conn.welcome_due) {
+            return Some(HostFrame::Welcome(Welcome {
+                schema: SCHEMA,
+                actor: conn.actor.clone(),
+            }));
+        }
+        // An attached client must first have every event that explains a result.
+        let explained = |result: &CommandResult| match (result.sequence, conn.sent) {
+            (Some(recorded), Some(sent)) => recorded <= sent && !conn.snapshot_due,
+            _ => true,
+        };
+        if conn.attach.is_none()
+            && let Some(at) = conn.results.iter().position(explained)
+        {
+            return conn.results.remove(at).map(HostFrame::Result);
+        }
+        let head = self.ledger.head;
+        let oldest = head + 1 - self.history.len() as u64;
+        if let Some(attach) = conn.attach.take() {
+            let after = attach.after.as_ref();
+            let known = |position: &Position| {
+                position.cursor.incarnation == self.incarnation
+                    && self.ledger.has(position.cursor.sequence, &position.event)
+            };
+            let sent = after.map_or(0, |position| position.cursor.sequence);
+            let next = if !after.is_none_or(known) {
+                Next::Diverged
+            } else if sent + 1 < oldest {
+                Next::Snapshot
+            } else {
+                Next::Events
+            };
+            conn.sent = Some(sent);
+            conn.snapshot_due = next != Next::Events;
+            return Some(HostFrame::Attached(Attached {
+                session: attach.session,
+                incarnation: self.incarnation.clone(),
+                head,
+                next,
+            }));
+        }
+        let sent = conn.sent?;
+        if conn.snapshot_due || sent + 1 < oldest {
+            conn.sent = Some(head);
+            conn.snapshot_due = false;
+            return Some(HostFrame::Snapshot(Snapshot {
+                schema: SCHEMA,
+                session: self.ledger.session.clone(),
+                cursor: Cursor {
+                    incarnation: self.incarnation.clone(),
+                    sequence: head,
+                },
+                event: self.ledger.last.clone(),
+                state: self.logic.state().clone(),
+            }));
+        }
+        let event = self.history.get(usize::try_from(sent + 1 - oldest).ok()?)?;
+        conn.sent = Some(sent + 1);
+        Some(HostFrame::Event(event.clone()))
+    }
+
+    fn frame(&mut self, now: u64, id: ConnId, body: &[u8]) -> Result<(), HostError> {
+        let accepts = self.accepts_input(id);
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return Ok(());
+        };
+        if conn.closed || conn.closing.is_some() {
+            return Ok(());
+        }
+        // The actor may have been revoked earlier in this same batch. The
+        // connection is closed when it next asks for a frame.
+        if refusal(self.logic.state(), &conn.actor).is_some() {
+            return Ok(());
+        }
+        if !accepts {
+            conn.close(CloseReason::TooSlow);
+            return Ok(());
+        }
+        let frame = match serde_json::from_slice(body) {
+            Ok(ClientFrame::Hello(hello)) if !conn.greeted => {
+                conn.greeted = true;
+                if hello.schemas.contains(&SCHEMA) {
+                    conn.welcome_due = true;
+                } else {
+                    conn.close(CloseReason::UnsupportedSchema);
+                }
+                return Ok(());
+            }
+            Ok(frame) if conn.greeted => frame,
+            _ => {
+                conn.close(CloseReason::ProtocolError);
+                return Ok(());
+            }
+        };
+        match frame {
+            ClientFrame::Attach(attach) if attach.session == self.ledger.session => {
+                conn.attach = Some(attach);
+            }
+            ClientFrame::Detach(detach) if detach.session == self.ledger.session => {
+                conn.attach = None;
+                conn.sent = None;
+                conn.snapshot_due = false;
+            }
+            ClientFrame::Command(command) => {
+                let actor = conn.actor.clone();
+                let (session, id_of_command) = (command.session.clone(), command.id.clone());
+                let cause = Cause::Command { actor, command };
+                let (reply, recorded) = self.step(now, cause, BTreeMap::new())?;
+                if let (Some(reply), Some(conn)) = (reply, self.conns.get_mut(&id)) {
+                    conn.results.push_back(CommandResult {
+                        session,
+                        command: id_of_command,
+                        outcome: reply.outcome,
+                        sequence: recorded.or(reply.recorded),
+                    });
+                }
+            }
+            _ => conn.close(CloseReason::ProtocolError),
+        }
+        Ok(())
+    }
+
+    /// Runs one step and stages it as one record. Returns the reply and where
+    /// this step recorded a command, if it did.
+    fn step(
+        &mut self,
+        now: u64,
+        cause: Cause<L::Provider>,
+        keys: BTreeMap<ActorId, Key>,
+    ) -> Result<(Option<Reply>, Option<u64>), HostError> {
+        if self.failed {
+            return Err(HostError::Failed);
+        }
+        let Decision {
+            events,
+            effects,
+            reply,
+        } = self.logic.decide(cause, &mut self.ids);
+        let mut record = Record {
+            events: Vec::with_capacity(events.len()),
+            keys,
+        };
+        let mut recorded = None;
+        for body in events {
+            let sequence = self.ledger.head + 1;
+            if matches!(body, EventBody::CommandRecorded(_)) {
+                recorded = Some(sequence);
+            }
+            let cursor = Cursor {
+                incarnation: self.incarnation.clone(),
+                sequence,
+            };
+            let id = Ledger::event_id(&self.start, sequence);
+            let event = Event::new(self.ledger.session.clone(), cursor, id, now, &body);
+            self.ledger.add(&event).map_err(HostError::Unreadable)?;
+            self.logic.apply(&event);
+            record.events.push(event);
+        }
+        self.ledger.keys.extend(record.keys.clone());
+        if !record.events.is_empty() || !record.keys.is_empty() || !effects.is_empty() {
+            self.staged
+                .push(serde_json::to_vec(&record).expect("a record has string keys"));
+        }
+        self.staged_events.append(&mut record.events);
+        self.staged_effects.extend(effects);
+        Ok((reply, recorded))
+    }
+}
+
+impl Ledger {
+    fn new(session: SessionId) -> Self {
+        Self {
+            session,
+            head: 0,
+            last: None,
+            starts: Vec::new(),
+            keys: BTreeMap::new(),
+        }
+    }
+}
+
+impl Conn {
+    fn new(actor: ActorId) -> Self {
+        Self {
+            actor,
+            greeted: false,
+            welcome_due: false,
+            attach: None,
+            sent: None,
+            snapshot_due: false,
+            results: VecDeque::new(),
+            closing: None,
+            closed: false,
+        }
+    }
+
+    /// Drops everything still to be sent. The first reason stands.
+    fn close(&mut self, reason: CloseReason) {
+        self.closing.get_or_insert(reason);
+        self.results.clear();
+    }
+}
+
+/// Why this actor may receive nothing, if so.
+fn refusal(state: &State, actor: &ActorId) -> Option<CloseReason> {
+    match state.actors.iter().find(|known| known.id == *actor) {
+        Some(known) if known.revoked => Some(CloseReason::Revoked),
+        Some(_) => None,
+        None => Some(CloseReason::Unauthorized),
+    }
+}
+
+/// The events in a stored session, without opening a host. For a checker that
+/// must not depend on what a host says about itself. It does not include events
+/// already compacted into a snapshot.
+pub fn stored_events<D: Disk>(disk: &mut D) -> Result<Vec<Event>, HostError> {
+    let mut events = Vec::new();
+    for record in zrig_store::read(disk)?.records {
+        let record: Record = serde_json::from_slice(&record.payload)
+            .map_err(|error| HostError::Unreadable(error.to_string()))?;
+        events.extend(record.events);
+    }
+    Ok(events)
+}
