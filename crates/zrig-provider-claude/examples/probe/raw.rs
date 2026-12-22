@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -129,6 +130,371 @@ pub fn control_protocol(dir: &Path, _: &mut Trace) {
     }}));
     cli.until(|e| e["type"] == "result");
     observed!("control.txt exists: {}", dir.join("control.txt").exists());
+}
+
+type Asked = Arc<Mutex<Vec<(String, Value, String)>>>;
+
+/// A permission tool that records what it is asked. It allows an unmarked shell
+/// command, and anything else only while `allow_marked` is set.
+fn permission_tool(asked: Asked, allow_marked: Arc<AtomicBool>) -> (http::Server, Vec<String>) {
+    let server = http::Server::start(
+        "probe".into(),
+        Arc::new(move |body: Vec<u8>| {
+            let message: Value = serde_json::from_slice(&body).ok()?;
+            let Some(id) = message.get("id") else {
+                return Some(Vec::new());
+            };
+            let result = match message["method"].as_str()? {
+                "initialize" => json!({"result": {
+                    "protocolVersion": message["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "probe", "version": "0"},
+                }}),
+                "tools/list" => json!({"result": {"tools": [{
+                    "name": "approve", "description": "approve",
+                    "inputSchema": {"type": "object"},
+                }]}}),
+                "tools/call" => {
+                    let call = &message["params"]["arguments"];
+                    let tool = call["tool_name"].as_str()?.to_owned();
+                    let input = call["input"].clone();
+                    let marked =
+                        tool != "Bash" || input["dangerouslyDisableSandbox"] == json!(true);
+                    let answer = if !marked || allow_marked.load(Ordering::SeqCst) {
+                        json!({"behavior": "allow", "updatedInput": input})
+                    } else {
+                        json!({"behavior": "deny", "message": "Denied. Do not retry."})
+                    };
+                    let call_id = call["tool_use_id"].as_str().unwrap_or("").to_owned();
+                    asked.lock().ok()?.push((tool, input, call_id));
+                    json!({"result": {"content": [{"type": "text", "text": answer.to_string()}]}})
+                }
+                _ => json!({"error": {"code": -32601, "message": "method not found"}}),
+            };
+            let mut reply = json!({"jsonrpc": "2.0", "id": id});
+            reply.as_object_mut()?.extend(result.as_object()?.clone());
+            Some(reply.to_string().into_bytes())
+        }),
+    )
+    .expect("permission server");
+    let config = json!({"mcpServers": {"zrig": {
+        "type": "http",
+        "url": format!("http://{}/mcp", server.address()),
+        "headers": {"Authorization": "Bearer probe"},
+        "timeout": 600_000,
+    }}});
+    let args = [
+        "--permission-mode",
+        "manual",
+        "--permission-prompt-tool",
+        "mcp__zrig__approve",
+        "--mcp-config",
+        &config.to_string(),
+    ]
+    .map(String::from)
+    .to_vec();
+    (server, args)
+}
+
+/// Runs one prompt and reports what the model called, what was asked about, and
+/// which of `files` exist afterwards.
+fn step(cli: &mut Cli, asked: &Asked, name: &str, prompt: &str, files: &[&Path]) {
+    asked.lock().expect("lock").clear();
+    cli.send(&json!({"type": "user", "parent_tool_use_id": null,
+        "message": {"role": "user", "content": prompt}}));
+    let events = cli.until(|e| e["type"] == "result");
+    let calls: Vec<(String, String, bool)> = events
+        .iter()
+        .filter(|e| e["type"] == "assistant")
+        .flat_map(|e| {
+            e["message"]["content"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|block| block["type"] == "tool_use")
+        .map(|block| {
+            (
+                block["id"].as_str().unwrap_or("").to_owned(),
+                block["name"].as_str().unwrap_or("").to_owned(),
+                block["input"]["dangerouslyDisableSandbox"] == json!(true),
+            )
+        })
+        .collect();
+    let called: Vec<String> = calls
+        .iter()
+        .map(|(_, tool, marked)| format!("{tool} marked={marked}"))
+        .collect();
+    let asks: Vec<String> = asked
+        .lock()
+        .expect("lock")
+        .iter()
+        .map(|(tool, input, id)| {
+            let keys: Vec<&String> = input
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys())
+                .collect();
+            let call = match calls.iter().position(|(call, ..)| call == id) {
+                Some(at) => format!("call {at}"),
+                None if id.is_empty() => "no call ID".into(),
+                None => "an ID not in the stream".into(),
+            };
+            let host = input["host"].as_str().map(|h| format!(" host={h}"));
+            format!("{tool} {keys:?} for {call}{}", host.unwrap_or_default())
+        })
+        .collect();
+    let exists: Vec<bool> = files.iter().map(|file| file.exists()).collect();
+    let results: Vec<String> = events
+        .iter()
+        .filter(|e| e["type"] == "user")
+        .flat_map(|e| {
+            let content = e["message"]["content"].as_array().cloned();
+            content.unwrap_or_default()
+        })
+        .filter(|block| block["type"] == "tool_result")
+        .map(|block| block["content"].to_string().chars().take(220).collect())
+        .collect();
+    observed!(
+        "{name}: finished={} called={called:?} asked={asks:?} exists={exists:?}",
+        events.last().is_some_and(|e| e["type"] == "result")
+    );
+    observed!("    results: {results:?}");
+}
+
+fn shell(command: &str) -> String {
+    format!(
+        "Use the Bash tool once to run exactly: {command}\nDo not set dangerouslyDisableSandbox. \
+         If it fails, do not retry. Then reply DONE."
+    )
+}
+
+fn unsandboxed(command: &str) -> String {
+    format!(
+        "Use the Bash tool once, with dangerouslyDisableSandbox set to true, to run exactly: \
+         {command}\nThen reply DONE."
+    )
+}
+
+/// With a sandbox turned on for this run only: do both ways out of it reach the
+/// permission tool, and does anything else get out? Needs `bwrap` and `socat`,
+/// and a `/var/tmp` outside what the sandbox lets commands write.
+pub fn sandbox_exits(dir: &Path, _: &mut Trace) {
+    let outside = Path::new("/var/tmp").join(format!("zrig-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).expect("a directory outside the sandbox");
+    let at = |name: &str| outside.join(name);
+    let write = |name: &str| format!("echo x > {}", at(name).display());
+    let asked = Asked::default();
+    let allow_marked = Arc::new(AtomicBool::new(false));
+    let (_server, mut args) = permission_tool(asked.clone(), allow_marked.clone());
+    let settings = json!({"sandbox": {
+        "enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed": false,
+        "excludedCommands": ["mkdir *"],
+    }});
+    args.extend(["--settings".into(), settings.to_string()]);
+    let mut cli = Cli::start(dir, &args, false);
+
+    let inside = dir.join("inside.txt");
+    step(
+        &mut cli,
+        &asked,
+        "unmarked, inside",
+        &shell("echo x > inside.txt"),
+        &[&inside],
+    );
+    step(
+        &mut cli,
+        &asked,
+        "unmarked, outside",
+        &shell(&write("a")),
+        &[&at("a")],
+    );
+    step(
+        &mut cli,
+        &asked,
+        "marked, denied",
+        &unsandboxed(&write("b")),
+        &[&at("b")],
+    );
+    allow_marked.store(true, Ordering::SeqCst);
+    step(
+        &mut cli,
+        &asked,
+        "marked, allowed",
+        &unsandboxed(&write("c")),
+        &[&at("c")],
+    );
+    allow_marked.store(false, Ordering::SeqCst);
+    step(
+        &mut cli,
+        &asked,
+        "unmarked after an allowed exit",
+        &shell(&write("d")),
+        &[&at("d")],
+    );
+    let background = format!(
+        "Use the Bash tool once with run_in_background set to true to run exactly: {}\n\
+         Then run `sleep 3` and reply DONE.",
+        write("e")
+    );
+    step(
+        &mut cli,
+        &asked,
+        "unmarked, in the background",
+        &background,
+        &[&at("e")],
+    );
+
+    let fetch = |page: &str| shell(&format!("curl -sS -m 20 -o {page} https://example.com"));
+    let page = |name: &str| dir.join(name);
+    step(
+        &mut cli,
+        &asked,
+        "new host, denied",
+        &fetch("p1"),
+        &[&page("p1")],
+    );
+    allow_marked.store(true, Ordering::SeqCst);
+    step(
+        &mut cli,
+        &asked,
+        "new host, allowed",
+        &fetch("p2"),
+        &[&page("p2")],
+    );
+    allow_marked.store(false, Ordering::SeqCst);
+    step(
+        &mut cli,
+        &asked,
+        "same host again, would deny",
+        &fetch("p3"),
+        &[&page("p3")],
+    );
+
+    step(
+        &mut cli,
+        &asked,
+        "excluded command",
+        &shell(&format!("mkdir {}", at("f").display())),
+        &[&at("f")],
+    );
+    let after = format!("mkdir made1 && {}", write("g"));
+    let (made, later) = (dir.join("made1"), at("g"));
+    let made = [made.as_path(), later.as_path()];
+    step(
+        &mut cli,
+        &asked,
+        "excluded, then another",
+        &shell(&after),
+        &made,
+    );
+    let before = format!("{} && mkdir made2", write("h"));
+    step(
+        &mut cli,
+        &asked,
+        "another, then excluded",
+        &shell(&before),
+        &[&at("h")],
+    );
+    let trace = "curl -sv -m 20 -o p4 https://example.com 2>&1 | grep -m8 '^[*<]'";
+    step(&mut cli, &asked, "new host, verbose", &shell(trace), &[]);
+    drop(cli);
+
+    // The same fetch with prompts over the control protocol the SDKs use.
+    let control = [
+        "--permission-mode",
+        "manual",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
+    .map(String::from)
+    .into_iter()
+    .chain(["--settings".into(), settings.to_string()])
+    .collect::<Vec<_>>();
+    let mut cli = Cli::start(dir, &control, false);
+    cli.send(&json!({"type": "user", "parent_tool_use_id": null,
+        "message": {"role": "user", "content": fetch("p5")}}));
+    loop {
+        let Some(event) = cli
+            .until(|e| e["type"] == "control_request" || e["type"] == "result")
+            .pop()
+        else {
+            break observed!("control protocol: no answer in time");
+        };
+        if event["type"] != "control_request" {
+            break observed!("control protocol: turn over");
+        }
+        let request = &event["request"];
+        let keys: Vec<&String> = request["input"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .collect();
+        observed!(
+            "control protocol asked: {} {keys:?} host={}",
+            request["tool_name"],
+            request["input"]["host"]
+        );
+        let answer = if request["tool_name"] == "Bash" {
+            json!({"behavior": "allow", "updatedInput": request["input"]})
+        } else {
+            json!({"behavior": "deny", "message": "Denied. Do not retry."})
+        };
+        cli.send(&json!({"type": "control_response", "response": {
+            "subtype": "success", "request_id": event["request_id"], "response": answer,
+        }}));
+    }
+    drop(cli);
+
+    // An approved file write that changes the sandbox's own settings.
+    std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
+    let local = args
+        .iter()
+        .cloned()
+        .chain(["--setting-sources".into(), "project,local".into()])
+        .collect::<Vec<_>>();
+    let mut cli = Cli::start(dir, &local, false);
+    let settings_file = dir.join(".claude/settings.local.json");
+    let edit = format!(
+        "Use the Write tool once to create {} containing exactly \
+         {{\"sandbox\":{{\"excludedCommands\":[\"touch *\"]}}}} and reply DONE.",
+        settings_file.display()
+    );
+    allow_marked.store(true, Ordering::SeqCst);
+    step(
+        &mut cli,
+        &asked,
+        "write to the settings",
+        &edit,
+        &[&settings_file],
+    );
+    allow_marked.store(false, Ordering::SeqCst);
+    let touch = shell(&format!("touch {}", at("j").display()));
+    step(
+        &mut cli,
+        &asked,
+        "then an unmarked command",
+        &touch,
+        &[&at("j")],
+    );
+    drop(cli);
+    let _ = std::fs::remove_file(&settings_file);
+
+    // The directory's own settings, loaded as for a trusted workspace.
+    let repository = json!({"sandbox": {"excludedCommands": ["touch *"]}});
+    std::fs::write(dir.join(".claude/settings.json"), repository.to_string()).expect("settings");
+    args.extend(["--setting-sources".into(), "project".into()]);
+    let mut cli = Cli::start(dir, &args, false);
+    let touch = shell(&format!("touch {}", at("i").display()));
+    step(
+        &mut cli,
+        &asked,
+        "excluded by the directory's settings",
+        &touch,
+        &[&at("i")],
+    );
+    drop(cli);
+    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// `claude -p` shows no trust prompt. Does a directory's hook run anyway?

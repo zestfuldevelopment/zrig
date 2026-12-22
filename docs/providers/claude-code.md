@@ -157,7 +157,7 @@ Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off 
 | `active` or `unknown`, on, and the call sets `dangerouslyDisableSandbox` | Yes |
 | Anything else, including a change during the run | Unknown |
 
-A change during the run is also reported as a warning. Not run through the adapter: a sandbox actually running, so the "Yes" row is tested with hand-built input. Not observed: managed settings. With a sandbox on, its [network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) (`SandboxNetworkAccess`) are not tool calls, and the adapter refuses them.
+A change during the run is also reported as a warning. Not run through the adapter: a sandbox actually running, so the "Yes" row is tested with hand-built input. Not observed: managed settings. [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) did [not reach the permission tool](#what-leaves-a-running-sandbox); the adapter would refuse one.
 
 **Time limits.** An HTTP MCP server's calls are cut off after 60 seconds per request and 5 minutes idle unless raised ([documented](https://code.claude.com/docs/en/mcp)). The adapter sets the server's `timeout` to 24 hours. It has no clock: a host that expires a request withdraws it.
 
@@ -173,6 +173,24 @@ A change during the run is also reported as a warning. Not run through the adapt
 | `PreToolUse` hook returning `defer` | Documented and survives a host restart, but needs a process per answer. Worth revisiting for recovery (ZH-M5) |
 | `PreToolUse` hook as a gate | A timed-out or failing hook does **not** block the call unless configured to |
 | Control protocol (`--permission-prompt-tool stdio`) | Carries more detail and needs no endpoint, so no token for commands to read, but its format is unspecified |
+
+### What leaves a running sandbox
+
+`sandbox-exits` turns the sandbox on with `--settings` for one scratch run, with auto-allow off and `mkdir *` excluded, and records what the permission tool is asked. Observed on 2.1.356, Linux aarch64:
+
+| Case | Marker on the request | Got out |
+| --- | --- | --- |
+| Command writing outside the project, also in the background, or after an allowed exit | None | No: read-only file system |
+| Command with `dangerouslyDisableSandbox` | The flag | Only when allowed |
+| Excluded command, excluded by `--settings` | None | Yes |
+| Other command on the same line as an excluded one, before or after it | None | No |
+| Command excluded by the **directory's** `.claude/settings.json`, project settings loaded | None | **Yes** |
+| Command after an **approved `Write`** to `.claude/settings.local.json` adding an exclusion, project settings loaded | None, on either request | **Yes** |
+| Sandboxed command reaching a new host | **None reaches the permission tool** | No: the connection hangs until the command gives up |
+
+The same fetch with `--permission-prompt-tool stdio`, the control protocol the SDKs use, did ask: tool `SandboxNetworkAccess`, input `host`. So of the two documented markers, only `dangerouslyDisableSandbox` reaches this adapter.
+
+Approving a file write can therefore widen the sandbox policy for later commands.
 
 ## Undocumented dependencies
 
