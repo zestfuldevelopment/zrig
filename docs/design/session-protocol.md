@@ -327,11 +327,12 @@ The host never continues from the middle of a commit. It answers such a position
 ### The replica
 
 - It applies commits in order and holds what comes early. An event that it already has changes nothing. After the deliveries 1, 3, 3, 2 its cursor is at 1, 1, 1 and 3, and it offers nothing while 2 is missing.
-- One sequence with two events, or one event ID at two sequences, is a conflict. The replica compares values, not bytes, with at least the last 256 events that it applied, with all that it holds, and with the last events of at least the last 256 snapshots that it used. It takes an older event for a duplicate.
-- A new snapshot in the same history does not end this comparison. Only `diverged`, or the answer to an attach that named no position, starts a new history in which nothing known before counts.
+- **Everything that the host says in one history has to agree.** The replica remembers each event, also one that it only held, ignored or took for a duplicate. It remembers each position that was named as the end of a commit: the `head` in `attached`, a snapshot with the ID of its last event, and the sequence of a result. It compares every frame with all of this before it does anything else with the frame. It does not matter which of the two came first. Only answers to an earlier attach, and snapshots for one, do not count.
+- One sequence with two events, or one event ID at two sequences, is a conflict. The replica compares values, not bytes. If the event at a named end does not end its commit, the host contradicts itself in the same way.
+- A snapshot does not end this comparison, and neither does an attach whose position the host confirms. What the replica held before such an attach only serves to compare until the host sends it again. Only `diverged`, or the answer to an attach that named no position, starts a new history in which nothing known before counts.
+- Up to its position, the replica remembers at least the last 256 events and the last 256 named ends. It takes an older event for a duplicate.
 - A result or an event for a later sequence than the replica has shows that events were lost on the way.
 - It checks a snapshot before it uses it: the attach number, the schema, the incarnation and the event ID. The position must not be before any that the host has named since `attached`, also when that came while the replica was waiting for the snapshot. Otherwise the snapshot could still offer a decision that is already made.
-- If a frame names a position as the end of a commit and the event there does not end one, the host contradicts itself. It does not matter which of the two came first.
 - While the incarnation stays, `head` never goes back. If the host confirms the replica's position but names a `head` before one that the replica knows of, committed events are gone.
 - Once a connection is closed, nothing more from it counts.
 - After a conflict, a failed check or a frame that it cannot read, it stops. No result, event, snapshot or lost connection brings it back, only the answer to a new attach that names no position. The unreadable frame may have been `diverged`, so this also holds when it was the answer to an attach.
@@ -343,6 +344,8 @@ The host never continues from the middle of a commit. It answers such a position
 | `gap` | Events were lost on the way | Attaches again from its position |
 | `resync` | The state cannot be continued | Attaches again without a position |
 | `closed` | The connection is gone | Connects again, unless the reason is final |
+
+`resync` says why. `conflict` means two events at one sequence, or one event ID at two. `incarnation` means something from another history than the one that the host named in `attached`. `invalid` means that another check above failed, or that a frame cannot be read. A client does the same for all three. If a frame has more than one fault, the reason can name any of them.
 
 In every status but `live`, all actions are blocked with the status as the reason. `gap` and `resync` turn into `catching_up` once the client has asked, so it asks once. After a frame that it cannot read, the client also drops the connection, and it waits longer after each failure. Otherwise one bad frame could keep it in a loop.
 
@@ -440,8 +443,8 @@ A frame is one JSON object in UTF-8. These rules hold for all of it, also for me
 | What | Limit | When it is reached |
 | --- | --- | --- |
 | Events in one commit | 256 | A client stops waiting and starts again from nothing. A host that has made a longer commit sends it only as part of a snapshot. |
-| Applied events that a client compares with | At least the last 256 | An older one counts as a duplicate |
-| Early events that a client holds | Its own choice. 1,024 in `zrig-core`. | The rest is dropped and asked for again |
+| Events and named ends up to its position that a client compares with | At least the last 256 of each | An older event counts as a duplicate |
+| Early events that a client holds | Its own choice. 1,024 in `zrig-core`. | The rest is dropped and asked for again. The client does not compare with it. |
 | Fences that one actor causes in a given time | The host's choice | The host closes the connection with `protocol_error` before it writes another |
 
 The host limits its queues, frame sizes and connections. A client that reads too slowly is closed with `too_slow` or gets a snapshot. It never delays the session or another client (RIG-EVT-006).
@@ -452,7 +455,7 @@ The types and the projection cannot ensure everything on this page. This table s
 
 | Promise | Kept by | Tests |
 | --- | --- | --- |
-| Order, duplicates, gaps and conflicts (RIG-EVT-002) | Replica | Fixtures `reorder-and-duplicate`, `lost-events`, `whole-commits`, `unfinished-commits`, `conflict`, `snapshot-overlap`, `older-snapshot`, `stale-answers`, `bad-answers`, `unreadable` |
+| Order, duplicates, gaps and conflicts (RIG-EVT-002) | Replica | Fixtures `reorder-and-duplicate`, `lost-events`, `whole-commits`, `unfinished-commits`, `conflict`, `contradictions`, `snapshot-overlap`, `older-snapshot`, `stale-answers`, `bad-answers`, `unreadable` |
 | A client notices that the log went back, and does not send its command again (RIG-EVT-005) | Replica and client | `diverged`, `fenced`, `went-back` |
 | A client connects again by itself only when that can help (RIG-AUTH-002) | Replica and client | `closed`, `revoked` |
 | Each session has its own cursor (RIG-EVT-001) | Replica | `two-sessions` |

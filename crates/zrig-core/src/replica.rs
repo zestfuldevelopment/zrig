@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use zrig_proto::*;
 
-/// How many applied events, and how many ends of snapshots, are kept to compare
-/// with what arrives later.
+/// How many events up to the cursor, and how many ends of commits, are kept to
+/// compare with what arrives later.
 const RECENT: usize = 256;
 /// How many events are held while an earlier one is missing. Beyond this they
 /// are dropped and arrive again after the client attaches again.
@@ -60,7 +60,8 @@ pub enum Delivery {
     Duplicate,
     /// Kept until the events before it and the rest of its commit arrive.
     Held,
-    /// Nothing was applied or kept.
+    /// Nothing was applied and nothing waits to be. What the frame said may still
+    /// count against a later one.
     Ignored,
     /// The replica stopped. See [`Replica::sync`].
     Stopped,
@@ -113,16 +114,17 @@ pub struct Replica {
     /// The highest sequence that should have arrived by now, because the host
     /// has sent it or a later one, or a result that comes after it.
     due: u64,
-    /// Sequences where a commit ends, because the host said so. Those up to the
-    /// cursor no longer matter.
-    ends: BTreeSet<u64>,
-    /// The last events up to the cursor, by sequence.
-    recent: BTreeMap<u64, Event>,
-    /// Where the last snapshots ended. Only the ID of the event there is known.
-    snapshots: BTreeMap<u64, EventId>,
-    /// Events after the cursor, by sequence. They wait for an earlier event or
-    /// for the end of their commit.
-    held: BTreeMap<u64, Event>,
+    /// The events that the host sent in this history, by sequence, whether they
+    /// were applied or not. A history goes on for as long as the host confirms the
+    /// position that an attach names.
+    events: BTreeMap<u64, Event>,
+    /// Where the host said in this history that a commit ends, in a result, in a
+    /// snapshot or as the head. A snapshot also names the event there.
+    ends: BTreeMap<u64, Option<EventId>>,
+    /// Which events after the cursor came since the last attach was answered. They
+    /// wait for an earlier one or for the end of their commit. Any others after
+    /// the cursor only serve to compare.
+    held: BTreeSet<u64>,
 
     sync: Sync,
 }
@@ -140,10 +142,9 @@ impl Replica {
             continues: false,
             head: 0,
             due: 0,
-            ends: BTreeSet::new(),
-            recent: BTreeMap::new(),
-            snapshots: BTreeMap::new(),
-            held: BTreeMap::new(),
+            events: BTreeMap::new(),
+            ends: BTreeMap::new(),
+            held: BTreeSet::new(),
             sync: Sync::Closed { reason },
         }
     }
@@ -226,11 +227,13 @@ impl Replica {
             HostFrame::Event(event) if event.session == self.session => self.event(event),
             HostFrame::Result(result) if result.session == self.session => match result.sequence {
                 Some(sequence) => self.committed(sequence),
-                None => Delivery::Ignored,
+                None => Ok(Delivery::Ignored),
             },
-            HostFrame::Closed(closed) => self.closed(closed.reason),
-            _ => Delivery::Ignored,
+            HostFrame::Closed(closed) => Ok(self.closed(closed.reason)),
+            _ => Ok(Delivery::Ignored),
         };
+        let delivery = delivery.unwrap_or_else(|reason| self.stop(reason));
+        self.forget_old();
         self.settle();
         delivery
     }
@@ -280,7 +283,7 @@ impl Replica {
     /// The first sequence after the cursor that is not here.
     fn missing(&self) -> u64 {
         let mut next = self.applied() + 1;
-        while self.held.contains_key(&next) {
+        while self.held.contains(&next) {
             next += 1;
         }
         next
@@ -291,37 +294,57 @@ impl Replica {
         self.due = self.due.max(sequence);
     }
 
-    /// A result says that a commit ends at `sequence`. It comes after the events up
-    /// to there, so any that are not here were lost.
-    fn committed(&mut self, sequence: u64) -> Delivery {
-        match self.phase {
-            Phase::Closed(_) | Phase::Stopped(_) => return Delivery::Ignored,
-            Phase::Snapshot(_) | Phase::Events => self.expect(sequence),
+    /// The incarnation that events and snapshots must have now. `None` when neither
+    /// counts.
+    fn incarnation(&self) -> Option<&IncarnationId> {
+        match (&self.phase, &self.cursor) {
+            (Phase::Snapshot(incarnation), _) => Some(incarnation),
+            (Phase::Events, Some(cursor)) => Some(&cursor.incarnation),
+            _ => None,
         }
-        let event = self.event_at(sequence);
-        if event.is_some_and(|event| !event.ends_commit) {
-            return self.stop(ResyncReason::Invalid);
-        }
-        self.ends.insert(sequence);
-        Delivery::Ignored
-    }
-
-    fn event_at(&self, sequence: u64) -> Option<&Event> {
-        let recent = self.recent.get(&sequence);
-        recent.or_else(|| self.held.get(&sequence))
     }
 
     fn id_at(&self, sequence: u64) -> Option<&EventId> {
-        let event = self.event_at(sequence).map(|event| &event.id);
-        event.or_else(|| self.snapshots.get(&sequence))
+        let event = self.events.get(&sequence).map(|event| &event.id);
+        event.or_else(|| self.ends.get(&sequence)?.as_ref())
     }
 
-    /// Whether everything known allows this event ID at this sequence.
+    /// Whether everything the host said allows this event ID at this sequence.
     fn agrees(&self, sequence: u64, id: &EventId) -> bool {
-        let events = self.recent.iter().chain(&self.held);
-        let ids = events.map(|(at, event)| (at, &event.id));
-        ids.chain(&self.snapshots)
+        let events = self.events.iter().map(|(at, event)| (at, &event.id));
+        let ends = self.ends.iter();
+        let ends = ends.filter_map(|(at, known)| Some((at, known.as_ref()?)));
+        events
+            .chain(ends)
             .all(|(at, known)| (*at == sequence) == (known == id))
+    }
+
+    /// The host says that a commit ends at `sequence`, and maybe with which event.
+    fn ends_at(&mut self, sequence: u64, id: Option<EventId>) -> Result<(), ResyncReason> {
+        if id.as_ref().is_some_and(|id| !self.agrees(sequence, id)) {
+            return Err(ResyncReason::Conflict);
+        }
+        let event = self.events.get(&sequence);
+        if event.is_some_and(|event| !event.ends_commit) {
+            return Err(ResyncReason::Invalid);
+        }
+        let known = self.ends.entry(sequence).or_default();
+        *known = known.take().or(id);
+        Ok(())
+    }
+
+    /// Keep what still matters: what is held, and the last of what was said up to
+    /// the cursor. Events after it that are not held have a limit too.
+    fn forget_old(&mut self) {
+        let next = self.applied() + 1;
+        self.held = self.held.split_off(&next);
+        keep_last(&mut self.events, next);
+        keep_last(&mut self.ends, next);
+        if self.held.is_empty()
+            && let Some((&far, _)) = self.events.range(next..).nth(HELD)
+        {
+            self.events.split_off(&far);
+        }
     }
 
     /// Work out the sync status after anything changed.
@@ -376,44 +399,43 @@ impl Replica {
 
     /// Go on from another state than the one that events led to.
     fn replace(&mut self, cursor: Cursor, state: State) {
-        self.ends.clear();
         self.state = state;
         self.cursor = Some(cursor);
         self.continues = true;
         self.phase = Phase::Events;
     }
 
-    fn attached(&mut self, attached: Attached) -> Delivery {
+    fn attached(&mut self, attached: Attached) -> Result<Delivery, ResyncReason> {
         if attached.attach != self.attach {
-            return Delivery::Ignored;
+            return Ok(Delivery::Ignored);
         }
         let Some(named) = self.asked.take() else {
-            return Delivery::Ignored;
+            return Ok(Delivery::Ignored);
         };
         // `diverged` says that the host does not have the position.
         let confirmed = named && attached.next != Next::Diverged;
         self.continues = confirmed;
-        if let (true, Some(cursor)) = (self.continues, &self.cursor) {
+        if !confirmed {
+            // Nothing from another history counts against this one.
+            self.events.clear();
+            self.ends.clear();
+        } else if let Some(cursor) = &self.cursor {
             if cursor.incarnation != attached.incarnation {
-                return self.stop(ResyncReason::Incarnation);
+                return Err(ResyncReason::Incarnation);
             }
             // It never goes back while the incarnation stays, so events were lost.
             if attached.head < self.head {
-                return self.stop(ResyncReason::Invalid);
+                return Err(ResyncReason::Invalid);
             }
         }
         self.head = attached.head;
-        // Whatever came before is sent again, an unfinished commit included.
+        // Whatever was held is sent again, an unfinished commit included. From
+        // here on it only serves to compare.
         self.due = 0;
         self.held.clear();
-        if !confirmed {
-            // Nothing from another history counts against this one.
-            self.recent.clear();
-            self.snapshots.clear();
-        }
         if attached.next != Next::Events {
             self.phase = Phase::Snapshot(attached.incarnation);
-        } else if self.continues {
+        } else if confirmed {
             self.phase = Phase::Events;
         } else {
             let start = Cursor {
@@ -422,115 +444,103 @@ impl Replica {
             };
             self.replace(start, State::default());
         }
-        self.ends.insert(attached.head);
-        Delivery::Attached { confirmed }
+        self.ends_at(attached.head, None)?;
+        Ok(Delivery::Attached { confirmed })
     }
 
-    fn snapshot(&mut self, snapshot: Snapshot) -> Delivery {
-        let incarnation = match (&self.phase, &self.cursor) {
-            (Phase::Snapshot(incarnation), _) => incarnation,
-            (Phase::Events, Some(cursor)) => &cursor.incarnation,
-            _ => return Delivery::Ignored,
+    /// A result says that a commit ends at `sequence`. It comes after the events up
+    /// to there, so any that are not here were lost.
+    fn committed(&mut self, sequence: u64) -> Result<Delivery, ResyncReason> {
+        if self.incarnation().is_some() {
+            self.ends_at(sequence, None)?;
+            self.expect(sequence);
+        }
+        Ok(Delivery::Ignored)
+    }
+
+    fn snapshot(&mut self, snapshot: Snapshot) -> Result<Delivery, ResyncReason> {
+        let Some(incarnation) = self.incarnation() else {
+            return Ok(Delivery::Ignored);
         };
         if snapshot.attach != self.attach || self.asked.is_some() {
-            return Delivery::Ignored;
+            return Ok(Delivery::Ignored);
         }
         if snapshot.cursor.incarnation != *incarnation {
-            return self.stop(ResyncReason::Incarnation);
+            return Err(ResyncReason::Incarnation);
         }
         let sequence = snapshot.cursor.sequence;
         if snapshot.schema != SCHEMA || sequence == 0 || sequence < self.head {
-            return self.stop(ResyncReason::Invalid);
+            return Err(ResyncReason::Invalid);
         }
-        if !self.agrees(sequence, &snapshot.event) {
-            return self.stop(ResyncReason::Conflict);
-        }
-        let event = self.event_at(sequence);
-        if event.is_some_and(|event| !event.ends_commit) {
-            return self.stop(ResyncReason::Invalid);
-        }
+        self.ends_at(sequence, Some(snapshot.event))?;
         // The host has named nothing after `sequence`, so the snapshot covers
         // everything that was held.
-        self.recent.append(&mut self.held);
         self.head = sequence;
         self.replace(snapshot.cursor, snapshot.state);
-        self.snapshots.insert(sequence, snapshot.event);
-        self.forget_old();
-        Delivery::Applied(0)
+        Ok(Delivery::Applied(0))
     }
 
-    fn event(&mut self, event: Event) -> Delivery {
-        let sequence = event.cursor.sequence;
-        let incarnation = match (&self.phase, &self.cursor) {
-            (Phase::Snapshot(incarnation), _) => incarnation,
-            (Phase::Events, Some(cursor)) => &cursor.incarnation,
-            _ => return Delivery::Ignored,
+    fn event(&mut self, event: Event) -> Result<Delivery, ResyncReason> {
+        let Some(incarnation) = self.incarnation() else {
+            return Ok(Delivery::Ignored);
         };
         if event.cursor.incarnation != *incarnation {
-            return self.stop(ResyncReason::Incarnation);
+            return Err(ResyncReason::Incarnation);
         }
-        if matches!(self.phase, Phase::Snapshot(_)) {
+        let sequence = event.cursor.sequence;
+        let known = self.events.get(&sequence);
+        if !self.agrees(sequence, &event.id) || known.is_some_and(|known| *known != event) {
+            return Err(ResyncReason::Conflict);
+        }
+        if !event.ends_commit && self.ends.contains_key(&sequence) {
+            return Err(ResyncReason::Invalid);
+        }
+        self.expect(sequence);
+
+        let delivery = if matches!(self.phase, Phase::Snapshot(_)) {
             // It comes again after the snapshot, which must not be older.
-            self.expect(sequence);
-            return Delivery::Ignored;
+            Delivery::Ignored
+        } else if sequence <= self.applied() || self.held.contains(&sequence) {
+            Delivery::Duplicate
+        } else if self.held.len() >= HELD && sequence != self.missing() {
+            return Ok(Delivery::Ignored);
+        } else {
+            self.held.insert(sequence);
+            Delivery::Held
+        };
+        self.events.entry(sequence).or_insert(event);
+        match delivery {
+            Delivery::Held => self.apply_commits(),
+            delivery => Ok(delivery),
         }
-        if !self.agrees(sequence, &event.id) {
-            return self.stop(ResyncReason::Conflict);
-        }
-        match self.event_at(sequence) {
-            Some(known) if *known == event => return Delivery::Duplicate,
-            Some(_) => return self.stop(ResyncReason::Conflict),
-            // A snapshot had it, or it is too old to compare.
-            None if sequence <= self.applied() => return Delivery::Duplicate,
-            None => self.expect(sequence),
-        }
-        if !event.ends_commit && self.ends.contains(&sequence) {
-            return self.stop(ResyncReason::Invalid);
-        }
-        if self.held.len() >= HELD && sequence != self.missing() {
-            return Delivery::Ignored;
-        }
-        self.held.insert(sequence, event);
-        self.apply_commits()
     }
 
     /// Apply every commit that is here from its first event to its last.
-    fn apply_commits(&mut self) -> Delivery {
-        let mut count = 0;
-        let mut next = self.applied() + 1;
-        let mut open = 0;
-        while let Some(event) = self.held.get(&next) {
-            open += 1;
-            if event.ends_commit {
-                for _ in 0..open {
-                    if let Some((sequence, event)) = self.held.pop_first() {
-                        project::apply(&mut self.state, &event);
-                        self.cursor = Some(event.cursor.clone());
-                        self.recent.insert(sequence, event);
-                    }
+    fn apply_commits(&mut self) -> Result<Delivery, ResyncReason> {
+        let before = self.applied();
+        for next in before + 1..self.missing() {
+            let event = self.events.get(&next);
+            if event.is_some_and(|event| event.ends_commit) {
+                let commit = self.events.range(self.applied() + 1..=next);
+                for (_, event) in commit {
+                    project::apply(&mut self.state, event);
+                    self.cursor = Some(event.cursor.clone());
                 }
-                count += open;
-                open = 0;
-            } else if open == MAX_COMMIT {
-                return self.stop(ResyncReason::Invalid);
+            } else if next - self.applied() == MAX_COMMIT as u64 {
+                return Err(ResyncReason::Invalid);
             }
-            next += 1;
         }
-        if count == 0 {
-            return Delivery::Held;
-        }
-        self.ends = self.ends.split_off(&(self.applied() + 1));
-        self.forget_old();
-        Delivery::Applied(count)
+        Ok(match self.applied() - before {
+            0 => Delivery::Held,
+            count => Delivery::Applied(count as usize),
+        })
     }
+}
 
-    fn forget_old(&mut self) {
-        while self.recent.len() > RECENT {
-            self.recent.pop_first();
-        }
-        while self.snapshots.len() > RECENT {
-            self.snapshots.pop_first();
-        }
+/// Drops all but the last entries before `next`.
+fn keep_last<T>(said: &mut BTreeMap<u64, T>, next: u64) {
+    if let Some((&old, _)) = said.range(..next).rev().nth(RECENT) {
+        *said = said.split_off(&(old + 1));
     }
 }
 
@@ -561,6 +571,15 @@ mod tests {
                 sequence: Some(sequence),
             })
         };
+        let attached = |attach, head| {
+            HostFrame::Attached(Attached {
+                session: session.clone(),
+                attach,
+                incarnation: cursor(0).incarnation,
+                head,
+                next: Next::Events,
+            })
+        };
         let snapshot = |attach, sequence| {
             HostFrame::Snapshot(Snapshot {
                 schema: SCHEMA,
@@ -574,26 +593,44 @@ mod tests {
 
         let mut replica = Replica::new(session.clone());
         let attach = replica.attach().attach;
-        replica.receive(HostFrame::Attached(Attached {
-            session: session.clone(),
-            attach,
-            incarnation: cursor(0).incarnation,
-            head: 1,
-            next: Next::Events,
-        }));
-        let last = 4 * RECENT as u64;
-        for sequence in (1..last).step_by(2) {
+        replica.receive(attached(attach, 1));
+        let last = 3 * RECENT as u64;
+        for sequence in (1..last).step_by(3) {
+            // One event is applied and one is held until a snapshot covers both.
             replica.receive(event(sequence));
-            replica.receive(snapshot(attach, sequence + 1));
+            replica.receive(event(sequence + 2));
+            assert_eq!(replica.held.len(), 1);
+            replica.receive(snapshot(attach, sequence + 2));
+            assert!(replica.held.is_empty());
+            assert!(replica.events.len() <= RECENT);
+            assert!(replica.ends.len() <= RECENT);
         }
-        assert_eq!(replica.recent.len(), RECENT);
-        assert_eq!(replica.snapshots.len(), RECENT);
+        for sequence in 1..=last {
+            replica.receive(result(sequence));
+            assert_eq!(replica.ends.len(), RECENT);
+        }
         for sequence in last + 1..=last + 9 {
             replica.receive(result(sequence));
             replica.receive(event(sequence));
-            assert!(replica.ends.is_empty(), "{:?}", replica.ends);
+            assert_eq!(replica.events.len(), RECENT);
+            assert_eq!(replica.ends.len(), RECENT);
         }
         assert!(replica.held.is_empty());
         assert_eq!(replica.sync, Sync::Live);
+
+        // What was held before an attach only serves to compare. Here every attach
+        // finds other events held.
+        let applied = last + 9;
+        for round in 1..=5 {
+            let head = applied + 9000 * round;
+            for sequence in 0..HELD as u64 {
+                replica.receive(event(head - sequence));
+            }
+            assert_eq!(replica.held.len(), HELD);
+            let attach = replica.attach().attach;
+            replica.receive(attached(attach, head));
+            assert!(replica.held.is_empty());
+            assert_eq!(replica.events.len(), RECENT + HELD);
+        }
     }
 }

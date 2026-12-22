@@ -332,3 +332,186 @@ fn a_repeat_is_compared_by_value() {
         );
     }
 }
+
+/// What the host does next, or what it does when the client attaches.
+#[derive(Clone)]
+enum Step {
+    Event(Event),
+    /// It ends at this sequence, where the event has this ID.
+    Snapshot(u64, &'static str),
+    /// It names this sequence as the end of a commit.
+    Result(u64),
+    /// The client attaches and gets this answer with this head.
+    Attach(Next, u64),
+    /// The same, after the connection was lost.
+    Reconnect(Next, u64),
+}
+
+impl Step {
+    /// What it says about one sequence: the ID of the event there, the event, and
+    /// whether a commit ends there.
+    fn says(&self) -> (u64, Option<&str>, Option<&Event>, bool) {
+        match self {
+            Self::Event(e) => (
+                e.cursor.sequence,
+                Some(e.id.as_str()),
+                Some(e),
+                e.ends_commit,
+            ),
+            Self::Snapshot(sequence, id) => (*sequence, Some(id), None, true),
+            Self::Result(sequence) | Self::Attach(_, sequence) | Self::Reconnect(_, sequence) => {
+                (*sequence, None, None, true)
+            }
+        }
+    }
+
+    fn contradicts(&self, other: &Self) -> bool {
+        fn both<T>(one: Option<T>, other: Option<T>, wrong: impl Fn(T, T) -> bool) -> bool {
+            one.zip(other).is_some_and(|(one, other)| wrong(one, other))
+        }
+        let (one, other) = (self.says(), other.says());
+        let same = one.0 == other.0;
+        both(one.1, other.1, |one, other| (one == other) != same)
+            || same && both(one.2, other.2, |one, other| one != other)
+            || same && one.3 != other.3
+    }
+}
+
+/// RIG-EVT-002: whatever the host says is compared with everything it said before
+/// in the same history, whichever frame said it, in every order, and whether the
+/// replica used it or not. The replica stops at the first contradiction and never
+/// without one. It names a position only if its state comes from that history, and
+/// it is live only with everything that the host mentioned.
+#[test]
+fn every_contradiction_is_found_and_nothing_else() {
+    let log = log(2, |sequence| sequence == 1);
+    let but = |index: usize, change: &dyn Fn(&mut Event)| {
+        let mut event = log[index].clone();
+        change(&mut event);
+        Step::Event(event)
+    };
+    let steps = [
+        ("e1", but(0, &|_| ())),
+        ("e2", but(1, &|_| ())),
+        ("e1 at another time", but(0, &|e| e.at = 99)),
+        ("e2 at another time", but(1, &|e| e.at = 99)),
+        ("e1 without an end", but(0, &|e| e.ends_commit = false)),
+        ("e2 with an end", but(1, &|e| e.ends_commit = true)),
+        (
+            "another event at 1",
+            but(0, &|e| e.id = EventId::new("x").unwrap()),
+        ),
+        (
+            "the ID of e1 at 2",
+            but(1, &|e| e.id = EventId::new("e1").unwrap()),
+        ),
+        ("snapshot at 1", Step::Snapshot(1, "e1")),
+        ("snapshot at 2", Step::Snapshot(2, "e2")),
+        ("snapshot at 2 with the ID of e1", Step::Snapshot(2, "e1")),
+        ("result at 1", Step::Result(1)),
+        ("result at 2", Step::Result(2)),
+        ("attach, events, head 1", Step::Attach(Next::Events, 1)),
+        (
+            "reconnect, events, head 2",
+            Step::Reconnect(Next::Events, 2),
+        ),
+        (
+            "reconnect, snapshot, head 1",
+            Step::Reconnect(Next::Snapshot, 1),
+        ),
+        ("attach, snapshot, head 2", Step::Attach(Next::Snapshot, 2)),
+        ("attach, diverged, head 1", Step::Attach(Next::Diverged, 1)),
+        (
+            "reconnect, diverged, head 2",
+            Step::Reconnect(Next::Diverged, 2),
+        ),
+    ];
+    let contradicts: Vec<Vec<bool>> = steps
+        .iter()
+        .map(|(_, one)| {
+            steps
+                .iter()
+                .map(|(_, other)| one.contradicts(other))
+                .collect()
+        })
+        .collect();
+    let attaches = |step: &Step| matches!(step, Step::Attach(..) | Step::Reconnect(..));
+    let incarnation = IncarnationId::new(INCARNATION).unwrap();
+
+    // Each path is a list of steps. What was said in the history that the replica
+    // follows starts at `since`. Its state comes from there once it is `based`.
+    let mut open = vec![(Replica::new(session()), Vec::<usize>::new(), 0, false)];
+    let mut wrong_answers = Vec::new();
+    while let Some((before, path, before_since, before_based)) = open.pop() {
+        for (index, (_, step)) in steps.iter().enumerate() {
+            // Nothing counts until an attach is answered.
+            if path.is_empty() && !attaches(step) {
+                continue;
+            }
+            let (mut replica, mut path) = (before.clone(), path.clone());
+            let (mut since, mut based) = (before_since, before_based);
+            let mut named_wrongly = false;
+            let attach = path.iter().filter(|at| attaches(&steps[**at].1)).count() as u64;
+            let frame = match step {
+                Step::Event(event) => HostFrame::Event(event.clone()),
+                Step::Snapshot(sequence, id) => HostFrame::Snapshot(Snapshot {
+                    schema: SCHEMA,
+                    session: session(),
+                    attach,
+                    cursor: Cursor {
+                        incarnation: incarnation.clone(),
+                        sequence: *sequence,
+                    },
+                    event: EventId::new(*id).unwrap(),
+                    state: State::default(),
+                }),
+                Step::Result(sequence) => HostFrame::Result(CommandResult {
+                    session: session(),
+                    command: CommandId::new("cmd_1").unwrap(),
+                    outcome: Outcome::Accepted,
+                    sequence: Some(*sequence),
+                }),
+                Step::Attach(next, head) | Step::Reconnect(next, head) => {
+                    if matches!(step, Step::Reconnect(..)) {
+                        replica.disconnected();
+                    }
+                    let attach = replica.attach();
+                    named_wrongly = attach.after.is_some() && !based;
+                    if attach.after.is_none() || *next == Next::Diverged {
+                        since = path.len();
+                        based = *next == Next::Events;
+                    }
+                    HostFrame::Attached(Attached {
+                        session: session(),
+                        attach: attach.attach,
+                        incarnation: incarnation.clone(),
+                        head: *head,
+                        next: *next,
+                    })
+                }
+            };
+            replica.receive(frame);
+
+            let said = &path[since..];
+            let head = said.iter().map(|at| steps[*at].1.says().0).max();
+            let older = (attaches(step) || matches!(step, Step::Snapshot(..)))
+                && head.is_some_and(|head| step.says().0 < head);
+            let expected = older || said.iter().any(|at| contradicts[index][*at]);
+            let stopped = matches!(replica.sync(), Sync::Resync { .. });
+            let here = replica.cursor().map(|cursor| cursor.sequence);
+            let behind = here < head.max(Some(step.says().0));
+            path.push(index);
+            based |= matches!(step, Step::Snapshot(..));
+            if stopped != expected || named_wrongly || *replica.sync() == Sync::Live && behind {
+                let path: Vec<&str> = path.iter().map(|at| steps[*at].0).collect();
+                wrong_answers.push(format!("{path:?}: {:?}", replica.sync()));
+            } else if !stopped && path.len() < 5 {
+                open.push((replica, path, since, based));
+            }
+        }
+    }
+    wrong_answers.sort_by_key(String::len);
+    let count = wrong_answers.len();
+    wrong_answers.truncate(20);
+    assert_eq!(count, 0, "{wrong_answers:#?}");
+}
