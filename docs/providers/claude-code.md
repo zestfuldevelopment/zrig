@@ -156,7 +156,7 @@ The second is from its 2026-06-15 update, which paused an announced change.
 
 **Names.** The legal page allows saying in plain text that a product runs Claude Code, and forbids using "the Claude Code or Anthropic names or logos as part of your own product, feature, or company name", in a logo, or to suggest endorsement. The Agent SDK branding guidelines do not permit "Claude Code" or "Claude Code Agent" for partner products built on that SDK. The [Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines) require approval for other uses.
 
-**Open for John.** None of these pages says whether a local, open-source tool may launch the user's own, already signed-in, unmodified binary on their subscription. The adapter offers no sign-in, reads no credential, and passes the user's environment through; that does not answer the question. The Help Center wording acknowledges plan use of `claude -p`; the Consumer Terms require explicit permission for automated access outside an API key. An API key or cloud provider sign-in avoids the question for those users. Asking Anthropic would settle it.
+**Open decision for the maintainers.** None of these pages says whether a local, open-source tool may launch the user's own, already signed-in, unmodified binary on their subscription. The adapter offers no sign-in, reads no credential, and passes the user's environment through; that does not answer the question. The Help Center wording acknowledges plan use of `claude -p`; the Consumer Terms require explicit permission for automated access outside an API key. An API key or cloud provider sign-in avoids the question for those users. Asking Anthropic would settle it.
 
 ## Limits of this prototype
 
