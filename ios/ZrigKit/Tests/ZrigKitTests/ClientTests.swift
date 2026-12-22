@@ -93,14 +93,14 @@ private struct Peer {
         return try await expect("attach")
     }
 
-    func attached(head: Int, next: String = "events") throws {
+    func attached(head: Int, next: String = "events", incarnation: String = "inc_1") throws {
         try write(
-            #"{"kind":"attached","body":{"session":"ses_1","incarnation":"inc_1","head":\#(head),"next":"\#(next)"}}"#)
+            #"{"kind":"attached","body":{"session":"ses_1","incarnation":"\#(incarnation)","head":\#(head),"next":"\#(next)"}}"#)
     }
 
-    func event(_ sequence: Int, _ kind: String, _ body: String) throws {
+    func event(_ sequence: Int, _ kind: String, _ body: String, incarnation: String = "inc_1") throws {
         try write(
-            #"{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":1,"kind":"\#(kind)","skippable":false,"body":\#(body)}}"#)
+            #"{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"\#(incarnation)","sequence":\#(sequence)},"id":"e\#(sequence)","at":1,"kind":"\#(kind)","skippable":false,"body":\#(body)}}"#)
     }
 
     /// A session with one pending approval.
@@ -233,6 +233,47 @@ func divergedIsUnknown() async throws {
     #expect(try await second.read() == nil)
 }
 
+@Test("RIG-EVT-001: after a gap the client attaches again from what it applied", .timeLimit(.minutes(1)))
+func gapReconnects() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    try first.event(5, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+
+    var second = try await harness.connection()
+    let again = try await second.welcome()
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(3))
+    try second.attached(head: 5)
+    try second.event(4, "item.added", #"{"item":"h","kind":"notice","text":"earlier"}"#)
+    try second.event(5, "item.added", #"{"item":"i","kind":"notice","text":"later"}"#)
+    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 5 }
+    #expect(update.view.state.items.map(\.text) == ["earlier", "later"])
+}
+
+@Test("RIG-EVT-001, RIG-CMD-001: a new log incarnation is reloaded from nothing", .timeLimit(.minutes(1)))
+func newIncarnation() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow)
+    _ = try await first.expect("command")
+    try first.event(4, "session.restarted", "{}", incarnation: "inc_2")
+
+    var second = try await harness.connection()
+    let again = try await second.welcome()
+    #expect(again["after"] == nil)
+    try second.attached(head: 1, incarnation: "inc_2")
+    try second.event(1, "session.created", "{}", incarnation: "inc_2")
+    let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.incarnation.text == "inc_2" }
+    #expect(update.view.state.requests.isEmpty)
+    #expect(update.problem == .outcomeUnknown)
+    second.drop()
+    #expect(try await second.read() == nil)
+}
+
 @Test("RIG-PRIV-001: a peer without the key is told nothing and cannot end the client", .timeLimit(.minutes(1)))
 func impostor() async throws {
     var harness = Harness()
@@ -301,4 +342,14 @@ func loopback() async throws {
     var echoed = Data()
     while let bytes = try await transport.receive() { echoed.append(bytes) }
     #expect(echoed == Data("hello".utf8))
+}
+
+@Test("Connecting from an already cancelled task returns", .timeLimit(.minutes(1)))
+func cancelledConnect() async throws {
+    let attempt = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        _ = try await LoopbackTransport.connect(port: 9)
+    }
+    let result = await attempt.result
+    #expect(throws: (any Error).self) { try result.get() }
 }
