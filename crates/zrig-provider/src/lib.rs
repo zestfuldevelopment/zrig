@@ -32,8 +32,9 @@
 //! - An approval says `expands_access: Some(false)` only when the run reported its
 //!   sandbox as active or inactive, and never `Some(true)` when it is inactive. A
 //!   question grants nothing, so it has no such field.
-//! - The reported sandbox holds for the whole run. If the provider's limits or
-//!   approval rules change, the adapter ends the run.
+//! - The sandbox is reported once. If the provider's limits or approval rules
+//!   change later, the adapter ends the run. Or it replaces or withdraws every
+//!   open approval and reports access as unknown from then on.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
 //! - [`Operation::Withdraw`] ends a request without a decision. The adapter knows

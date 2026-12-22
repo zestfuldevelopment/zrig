@@ -321,7 +321,7 @@ pub struct Approval {
 }
 
 /// Whether something other than approvals limits what the provider's tools can
-/// reach. It holds for the whole run.
+/// reach, as the run started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sandbox {
