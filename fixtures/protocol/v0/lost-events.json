@@ -39,7 +39,7 @@
       "cursor": {"incarnation":"inc_1","sequence":9},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [{"id":"itm_1","sequence":5,"kind":"agent_message","text":"abcd"}],

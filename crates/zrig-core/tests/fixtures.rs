@@ -2,10 +2,10 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use zrig_core::proto::*;
-use zrig_core::{Delivery, Replica, Sync, apply, digest, offered};
+use zrig_core::{Delivery, Replica, Sync, apply, check_decide, check_interrupt, digest, offered};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,9 +26,13 @@ enum Step {
     Frame(Value),
     Deliver(Vec<String>),
     Disconnect(SessionId),
+    Unreadable(SessionId),
     Status(Value),
     Controls(Value),
     Offered(Value),
+    Command(Value),
+    Resend(Value),
+    Reconnect(Value),
     Expect(Value),
 }
 
@@ -75,6 +79,8 @@ fn every_checkpoint_matches() {
             .collect();
         assert_eq!(log.len(), fixture.events.len(), "{}: IDs", fixture.name);
         let mut replicas: BTreeMap<SessionId, Replica> = BTreeMap::new();
+        // Whether the client may send its unanswered commands again.
+        let mut resend: BTreeMap<SessionId, bool> = BTreeMap::new();
         let mut checks = 0;
 
         for (index, step) in fixture.steps.into_iter().enumerate() {
@@ -86,7 +92,15 @@ fn every_checkpoint_matches() {
                     (expected, actual)
                 }
                 Step::Frame(frame) => {
-                    receive(&mut replicas, frame, &at);
+                    match receive(&mut replicas, frame, &at) {
+                        Some((session, Delivery::Attached { confirmed })) => {
+                            resend.insert(session, confirmed);
+                        }
+                        Some((session, Delivery::Stopped)) => {
+                            resend.insert(session, false);
+                        }
+                        _ => {}
+                    }
                     continue;
                 }
                 Step::Deliver(ids) => {
@@ -98,6 +112,10 @@ fn every_checkpoint_matches() {
                 }
                 Step::Disconnect(session) => {
                     replicas.get_mut(&session).unwrap().disconnected();
+                    continue;
+                }
+                Step::Unreadable(session) => {
+                    replicas.get_mut(&session).unwrap().unreadable();
                     continue;
                 }
                 Step::Status(expected) => {
@@ -116,6 +134,27 @@ fn every_checkpoint_matches() {
                     let options = offered(&request.unwrap().ask);
                     let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
                     (expected["options"].take(), json!(ids))
+                }
+                Step::Command(mut expected) => {
+                    let viewer = serde_json::from_value(expected["viewer"].take()).unwrap();
+                    let expected = expected["command"].take();
+                    let id = serde_json::from_value(expected["id"].clone()).unwrap();
+                    let body = json!({"kind": expected["kind"], "body": expected["body"]});
+                    let body = serde_json::from_value(body).unwrap();
+                    let replica = &replicas[&session(&expected["session"])];
+                    let actual = serde_json::to_value(replica.command(&viewer, id, body)).unwrap();
+                    (expected, actual)
+                }
+                Step::Resend(mut expected) => {
+                    let actual = resend[&session(&expected["session"])];
+                    (expected["allowed"].take(), json!(actual))
+                }
+                Step::Reconnect(mut expected) => {
+                    let replica = &replicas[&session(&expected["session"])];
+                    let Sync::Closed { reason } = replica.sync() else {
+                        panic!("{at}: still connected");
+                    };
+                    (expected["allowed"].take(), json!(!reason.is_final()))
                 }
                 Step::Expect(expected) => {
                     let actual = checkpoint(&replicas, &expected, &[]);
@@ -157,7 +196,12 @@ fn checkpoint(
     actual
 }
 
-fn receive(replicas: &mut BTreeMap<SessionId, Replica>, frame: Value, at: &str) {
+/// What happened to the frame, if it was for one session.
+fn receive(
+    replicas: &mut BTreeMap<SessionId, Replica>,
+    frame: Value,
+    at: &str,
+) -> Option<(SessionId, Delivery)> {
     let frame: HostFrame =
         serde_json::from_value(frame).unwrap_or_else(|error| panic!("{at}: {error}"));
     let session = match &frame {
@@ -170,11 +214,12 @@ fn receive(replicas: &mut BTreeMap<SessionId, Replica>, frame: Value, at: &str) 
             for replica in replicas.values_mut() {
                 replica.receive(frame.clone());
             }
-            return;
+            return None;
         }
     }
     .clone();
-    replica(replicas, session).receive(frame);
+    let delivery = replica(replicas, session.clone()).receive(frame);
+    Some((session, delivery))
 }
 
 type Log = BTreeMap<u64, Event>;
@@ -281,6 +326,66 @@ fn every_event_survives_a_rewrite() {
     }
 }
 
+/// RIG-CMD-001, RIG-CMD-002: a view lists only what is still open. A command that
+/// comes too late is told why, and the first reason that applies counts.
+#[test]
+fn a_late_command_is_told_why() {
+    let phone = ActorId::new("act_phone").unwrap();
+    let state = |name: &str, upto| {
+        let fixture = load().into_iter().find(|fixture| fixture.name == name);
+        let logs = logs(&fixture.unwrap());
+        replay(logs.first_key_value().unwrap().1, upto)
+    };
+    let interrupt = |state: &State, turn: &str| {
+        let turn = TurnId::new(turn).unwrap();
+        check_interrupt(state, &phone, &turn).unwrap_err()
+    };
+    let decide = |state: &State, request: &str, revision| {
+        let request = RequestId::new(request).unwrap();
+        check_decide(state, &phone, &request, revision).unwrap_err()
+    };
+
+    let over = state("interrupt", 34);
+    assert_eq!(interrupt(&over, "trn_9"), Reason::UnknownTurn);
+    assert_eq!(interrupt(&over, "trn_1"), Reason::TurnEnded);
+    assert_eq!(decide(&over, "req_99", 1), Reason::UnknownRequest);
+    assert_eq!(decide(&over, "req_1", 2), Reason::Withdrawn);
+    assert_eq!(decide(&over, "req_9", 2), Reason::StaleRevision);
+    assert_eq!(decide(&over, "req_9", 1), Reason::Interrupted);
+
+    assert_eq!(
+        decide(&state("question", 9), "req_1", 1),
+        Reason::StaleRevision
+    );
+    assert_eq!(
+        decide(&state("question", 10), "req_1", 1),
+        Reason::AlreadyDecided
+    );
+}
+
+/// RIG-EVT-003: this crate writes every kind as the fixtures show it, with the same
+/// `skippable`. A wrong one would let an older reader act on what it cannot judge.
+#[test]
+fn new_events_are_written_like_the_shared_ones() {
+    let mut kinds = BTreeSet::new();
+    for fixture in load() {
+        // These have members that no version writes yet.
+        if fixture.name == "unknown-events" {
+            continue;
+        }
+        for read in fixture.events.iter().map(event) {
+            let body = read.decode().unwrap();
+            let (session, cursor, id) = (&read.session, &read.cursor, &read.id);
+            let (session, cursor, id) = (session.clone(), cursor.clone(), id.clone());
+            let new = Event::new(session, cursor, id, read.at, &body, read.ends_commit);
+            assert_eq!(new, read, "{}", fixture.name);
+            kinds.insert(new.kind);
+        }
+    }
+    let all = EventBody::KINDS.iter().map(|(kind, _)| (*kind).to_owned());
+    assert_eq!(kinds, all.collect());
+}
+
 /// RIG-AUTH-003: a fixture never shows a digest that its request does not have.
 #[test]
 fn every_request_has_its_own_digest() {
@@ -304,7 +409,7 @@ fn the_digest_covers_access_scope_and_options() {
         let mut ask = json!({
             "kind": "approval",
             "operation": {"kind": "command", "command": "make install"},
-            "expands_access": false,
+            "access": "no_marker",
             "options": [{"id": "yes", "label": "Yes", "effect": "allow", "scope": "once", "ends_turn": false}],
         });
         for (name, value) in more.as_object().unwrap() {
@@ -316,7 +421,9 @@ fn the_digest_covers_access_scope_and_options() {
     let operation = json!({"kind": "command", "command": "make install", "directory": "/"});
     let digests = [
         digest(&ask(json!({}))),
-        digest(&ask(json!({"expands_access": true}))),
+        digest(&ask(json!({"access": "expands"}))),
+        digest(&ask(json!({"access": "never_sandboxed"}))),
+        digest(&ask(json!({"access": "seemed_fine"}))),
         digest(&ask(json!({"operation": operation}))),
         digest(&ask(json!({"options": [option("yes", "session")]}))),
         digest(&ask(json!({"options": [option("ja", "once")]}))),

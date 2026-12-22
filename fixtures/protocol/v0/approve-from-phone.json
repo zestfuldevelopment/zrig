@@ -19,7 +19,7 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"e13","at":2004,"kind":"item.delta","skippable":true,"ends_commit":true,"body":{"item":"itm_2","text":"remove it."}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":14},"id":"e14","at":2005,"kind":"item.ended","skippable":true,"ends_commit":true,"body":{"item":"itm_2","outcome":"completed"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":15},"id":"e15","at":2006,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_3","turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":16},"id":"e16","at":2007,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":16},"id":"e16","at":2007,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:32d09db8dcf015e6e1816b9643eef13ee0a65f09128de780a36d99d18207efdf"}},
 
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":17},"id":"e17","at":3000,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":18},"id":"e18","at":3000,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_2","command":"cmd_2","run":1,"target":{"request":"req_1"}}},
@@ -41,8 +41,8 @@
       "state": {
         "title": "Demo",
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
-          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
         "turns": [],
@@ -62,8 +62,8 @@
       "state": {
         "title": "Demo",
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
-          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
         "turns": [{"id":"trn_1","run":1,"interrupts":[]}],
@@ -73,7 +73,7 @@
           {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}
         ],
         "requests": [
-          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"pending"}
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:32d09db8dcf015e6e1816b9643eef13ee0a65f09128de780a36d99d18207efdf","status":"pending"}
         ],
         "unsupported": []
       },
@@ -89,8 +89,8 @@
       "state": {
         "title": "Demo",
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
-          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
         "turns": [{"id":"trn_1","run":1,"interrupts":[]}],
@@ -100,7 +100,7 @@
           {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}
         ],
         "requests": [
-          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"pending"}}}
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:32d09db8dcf015e6e1816b9643eef13ee0a65f09128de780a36d99d18207efdf","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"pending"}}}
         ],
         "unsupported": []
       },
@@ -116,8 +116,8 @@
       "state": {
         "title": "Demo",
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
-          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e3"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
         "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[]}],
@@ -127,7 +127,7 @@
           {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"removed build\n","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"outcome":"completed","exit_code":0}
         ],
         "requests": [
-          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"closed"}}}
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:32d09db8dcf015e6e1816b9643eef13ee0a65f09128de780a36d99d18207efdf","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"closed"}}}
         ],
         "unsupported": []
       },

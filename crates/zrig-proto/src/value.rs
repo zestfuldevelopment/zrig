@@ -16,7 +16,7 @@ pub struct Cursor {
 /// and never interpret it.
 ///
 /// When something about an operation does not fit here, a request for it leaves
-/// out `expands_access`, so that nobody approves what they cannot see.
+/// out `access`, so that nobody approves what they cannot see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
@@ -55,16 +55,45 @@ pub enum Ask {
         operation: Operation,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-        /// True when allowing this gives the provider more access than the
-        /// session has now. Left out when the provider does not say. Unless it is
-        /// false, the host declines the request and nobody can allow it.
+        /// Left out when the adapter does not know. Then nobody can allow it, and
+        /// the host declines the request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        expands_access: Option<bool>,
+        access: Option<Access>,
         options: Vec<ApprovalOption>,
     },
     /// Answer every question. A request with a secret question can be seen but
     /// not answered here, because answers are stored in the log.
     Question { questions: Vec<Question> },
+}
+
+open_enum! {
+    /// Whether allowing an operation gives the provider more access than the run
+    /// leaves it. Every value but `Expands` says that it does not, and how the
+    /// adapter knows. None says that the operation is harmless.
+    Access {
+        Expands = "expands",
+        /// The run has no sandbox, so there is no limit to expand. A view says that
+        /// the operation runs without one.
+        NoSandbox = "no_sandbox",
+        /// The provider marks what leaves the sandbox, and this has no mark.
+        NoMarker = "no_marker",
+        /// This tool never runs in the sandbox, so the sandbox does not limit it
+        /// either way. A view says so and shows the full path or address.
+        NeverSandboxed = "never_sandboxed",
+        /// Operations of exactly this kind stayed in the sandbox when tested.
+        ProbedCase = "probed_case",
+    }
+}
+
+impl Access {
+    /// Whether this gives a reason why nothing is added. A value that this version
+    /// does not know gives none.
+    pub fn is_within(&self) -> bool {
+        match self {
+            Self::NoSandbox | Self::NoMarker | Self::NeverSandboxed | Self::ProbedCase => true,
+            Self::Expands | Self::Other(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +199,17 @@ open_enum! {
         Active = "active",
         /// Whatever is allowed runs with the user's own access.
         Inactive = "inactive",
+    }
+}
+
+open_enum! {
+    /// Who decides what the provider would ask about.
+    Approver {
+        /// The host gets every request. The provider does not ask about everything,
+        /// and rules that the user configured may settle some of it.
+        User = "user",
+        /// A mode or an agent of the provider may approve in the user's place.
+        Provider = "provider",
     }
 }
 

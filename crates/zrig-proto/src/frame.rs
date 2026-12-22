@@ -2,6 +2,7 @@
 //! to the transport.
 
 use crate::open::open_enum;
+use crate::strict::{Members, required};
 use crate::{
     ActorId, Command, CommandId, Cursor, Event, EventId, IncarnationId, Outcome, SessionId, State,
     strict,
@@ -43,16 +44,13 @@ macro_rules! frames {
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                #[derive(Deserialize)]
-                struct Frame {
-                    kind: String,
-                    body: Box<RawValue>,
-                }
                 let text = strict::read(deserializer, strict::FRAME)?;
-                let Frame { kind, body } =
+                let mut frame: Members =
                     serde_json::from_str(text.get()).map_err(D::Error::custom)?;
+                let kind: String = required(&mut frame, "kind")?;
+                let body: Box<RawValue> = required(&mut frame, "body")?;
                 match kind.as_str() {
-                    $($kind => serde_json::from_str(body.get())
+                    $($kind => strict::parse(&body)
                         .map(Self::$variant)
                         .map_err(|error| D::Error::custom(format_args!("{kind}: {error}"))),)*
                     _ => Ok(Self::Other(kind)),
@@ -157,9 +155,9 @@ pub enum Next {
     /// The host knows the client's position. A snapshot follows because it is
     /// too far back.
     Snapshot,
-    /// The host does not have the client's position. A snapshot follows. The
-    /// client must not send an unanswered command again and shows its outcome as
-    /// unknown.
+    /// The host does not have the client's position. It has just given the actor a
+    /// new fence, and a snapshot follows. The client never sends its unanswered
+    /// commands again and shows their outcome as unknown.
     Diverged,
 }
 
@@ -205,7 +203,7 @@ pub struct Closed {
 
 open_enum! {
     CloseReason {
-        /// Final. The device's access was removed. Do not reconnect.
+        /// Final. The device's access was removed. Only pairing it again helps.
         Revoked = "revoked",
         /// Final. The host does not know this device.
         Unauthorized = "unauthorized",
@@ -218,5 +216,16 @@ open_enum! {
         HostStopping = "host_stopping",
         /// Never sent. A client uses it when the connection dropped.
         Disconnected = "disconnected",
+    }
+}
+
+impl CloseReason {
+    /// Whether the client stays away until a person asks it to connect again. That
+    /// includes a reason it does not know, which may be about its access.
+    pub fn is_final(&self) -> bool {
+        match self {
+            Self::ProtocolError | Self::TooSlow | Self::HostStopping | Self::Disconnected => false,
+            Self::Revoked | Self::Unauthorized | Self::UnsupportedSchema | Self::Other(_) => true,
+        }
     }
 }

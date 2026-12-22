@@ -47,7 +47,7 @@
       "cursor": {"incarnation":"inc_1","sequence":3},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone 2","can":["submit","decide","interrupt"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone 2","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"}],
         "turns": [], "items": [], "requests": [], "unsupported": []
       },
       "actions": [],

@@ -25,7 +25,7 @@
       "cursor": {"incarnation":"inc_1","sequence":4},
       "sync": {"status":"catching_up","head":5},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [], "items": [], "requests": [], "unsupported": []
       },
@@ -49,7 +49,7 @@
       "cursor": {"incarnation":"inc_1","sequence":6},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [{"id":"itm_1","sequence":5,"kind":"user_message","text":"Go","outcome":"completed","by":"act_phone","command":"cmd_1","dispatch":{"id":"dsp_1","status":"pending"}}],

@@ -1,0 +1,56 @@
+{
+  "name": "unreadable",
+  "requirements": ["RIG-EVT-002"],
+  "about": "A frame that the client cannot read may have been an event or the answer to its attach. The next attach starts from nothing. Without an attach there is nothing to give up, and the position stays.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":3,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":4,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"}}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"disconnect": "ses_1"},
+    {"unreadable": "ses_1"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}},
+    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4"}}},
+    {"unreadable": "ses_1"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"invalid"},"actions":[]}},
+    {"disconnect": "ses_1"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}},
+    {"attach": {"session":"ses_1","attach":3}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"resend": {"session":"ses_1","allowed":false}},
+    {"deliver": ["e1","e2","e3","e4"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"unreadable": "ses_1"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"invalid"},"actions":[]}},
+    {"deliver": ["e4"]},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"invalid"},"actions":[]}},
+    {"attach": {"session":"ses_1","attach":4}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":4,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":4},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }}
+  ]
+}

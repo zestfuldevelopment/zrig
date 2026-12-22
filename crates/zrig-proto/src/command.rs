@@ -1,5 +1,6 @@
 use crate::open::open_enum;
-use crate::{Answer, CommandId, IncarnationId, RequestId, SessionId, TurnId, strict};
+use crate::strict::{Members, required};
+use crate::{Answer, CommandId, EventId, IncarnationId, RequestId, SessionId, TurnId, strict};
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -17,6 +18,9 @@ pub struct Command {
     /// keeps it. The host turns down a command from another incarnation, because
     /// the record that prevents a second dispatch may be lost.
     pub incarnation: IncarnationId,
+    /// The sender's [`fence`](crate::Actor::fence) in the state that the person
+    /// acted on. A retry keeps it.
+    pub fence: EventId,
     pub id: CommandId,
     pub body: CommandBody,
 }
@@ -51,14 +55,15 @@ impl CommandBody {
         }
     }
 
-    fn read(kind: String, body: &RawValue) -> serde_json::Result<Self> {
-        let body = body.get();
-        Ok(match CommandKind::from(kind.as_str()) {
-            CommandKind::Submit => Self::Submit(serde_json::from_str(body)?),
-            CommandKind::Decide => Self::Decide(serde_json::from_str(body)?),
-            CommandKind::Interrupt => Self::Interrupt(serde_json::from_str(body)?),
-            CommandKind::Other(kind) => Self::Other(kind),
-        })
+    fn read<E: serde::de::Error>(members: &mut Members) -> Result<Self, E> {
+        let body: Box<RawValue> = required(members, "body")?;
+        match required(members, "kind")? {
+            CommandKind::Submit => strict::parse(&body).map(Self::Submit),
+            CommandKind::Decide => strict::parse(&body).map(Self::Decide),
+            CommandKind::Interrupt => strict::parse(&body).map(Self::Interrupt),
+            CommandKind::Other(kind) => Ok(Self::Other(kind)),
+        }
+        .map_err(E::custom)
     }
 }
 
@@ -72,22 +77,17 @@ impl Serialize for CommandBody {
 
 impl<'de> Deserialize<'de> for CommandBody {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Parts {
-            kind: String,
-            body: Box<RawValue>,
-        }
-        let parts = Parts::deserialize(deserializer)?;
-        Self::read(parts.kind, &parts.body).map_err(D::Error::custom)
+        Self::read(&mut Members::deserialize(deserializer)?)
     }
 }
 
 impl Serialize for Command {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut command = serializer.serialize_struct("Command", 6)?;
+        let mut command = serializer.serialize_struct("Command", 7)?;
         command.serialize_field("schema", &self.schema)?;
         command.serialize_field("session", &self.session)?;
         command.serialize_field("incarnation", &self.incarnation)?;
+        command.serialize_field("fence", &self.fence)?;
         command.serialize_field("id", &self.id)?;
         self.body.write(&mut command)?;
         command.end()
@@ -96,23 +96,15 @@ impl Serialize for Command {
 
 impl<'de> Deserialize<'de> for Command {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Parts {
-            schema: u32,
-            session: SessionId,
-            incarnation: IncarnationId,
-            id: CommandId,
-            kind: String,
-            body: Box<RawValue>,
-        }
         let text = strict::read(deserializer, strict::ENCLOSED)?;
-        let parts: Parts = serde_json::from_str(text.get()).map_err(D::Error::custom)?;
+        let mut members: Members = serde_json::from_str(text.get()).map_err(D::Error::custom)?;
         Ok(Self {
-            schema: parts.schema,
-            session: parts.session,
-            incarnation: parts.incarnation,
-            id: parts.id,
-            body: CommandBody::read(parts.kind, &parts.body).map_err(D::Error::custom)?,
+            schema: required(&mut members, "schema")?,
+            session: required(&mut members, "session")?,
+            incarnation: required(&mut members, "incarnation")?,
+            fence: required(&mut members, "fence")?,
+            id: required(&mut members, "id")?,
+            body: CommandBody::read(&mut members)?,
         })
     }
 }
@@ -155,7 +147,8 @@ pub enum Outcome {
     Accepted,
     /// Evaluated and turned down. Recorded, so a retry gets the same answer.
     Rejected { reason: Reason },
-    /// Not evaluated and not recorded. Nothing happened.
+    /// Not evaluated and not recorded. It has no effect now. After
+    /// `wrong_incarnation` or `fenced`, an earlier copy may have had one.
     Refused { reason: Reason },
 }
 
@@ -172,13 +165,16 @@ open_enum! {
         /// The command was made against another incarnation or session.
         WrongIncarnation = "wrong_incarnation",
         WrongSession = "wrong_session",
+        /// The command was made before the host found out that its actor had seen
+        /// events that the log no longer has.
+        Fenced = "fenced",
         Malformed = "malformed",
         /// The host does not know this kind of command.
         UnknownCommand = "unknown_command",
         /// The host has too much work queued.
         Overloaded = "overloaded",
         /// The log holds a required event that this reader cannot apply. A host
-        /// in this position does not write to the log.
+        /// in this position writes nothing but revocations and fences.
         UnsupportedEvent = "unsupported_event",
 
         // Rejected.

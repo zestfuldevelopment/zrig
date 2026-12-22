@@ -3,7 +3,7 @@
 use zrig_proto::Ask;
 
 /// `sha256:` and the hash of the canonical JSON of `ask`. It covers everything a
-/// decision agrees to: the operation, whether it expands access, and the options.
+/// decision agrees to: the operation, what it does to access, and the options.
 ///
 /// Canonical JSON here is RFC 8785. These values hold only objects, arrays,
 /// strings and booleans.

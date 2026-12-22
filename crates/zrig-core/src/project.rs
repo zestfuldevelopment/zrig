@@ -14,7 +14,7 @@ pub fn apply(state: &mut State, event: &Event) {
     let applied = event
         .decode()
         .map_err(|_| Inapplicable)
-        .and_then(|body| apply_body(state, event.cursor.sequence, body));
+        .and_then(|body| apply_body(state, event, body));
     if applied.is_err() {
         record_unsupported(state, event);
     }
@@ -38,7 +38,8 @@ fn record_unsupported(state: &mut State, event: &Event) {
 }
 
 /// Checks everything before it changes anything, so a failure leaves no trace.
-fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
+fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
+    let sequence = event.cursor.sequence;
     match body {
         EventBody::SessionCreated(e) => {
             ensure(sequence == 1)?;
@@ -66,10 +67,14 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
                 label: e.label,
                 can: e.can,
                 revoked: false,
+                fence: event.id.clone(),
             }),
         },
         EventBody::ActorRevoked(e) => {
             actor_mut(state, &e.actor).ok_or(Inapplicable)?.revoked = true;
+        }
+        EventBody::ActorFenced(e) => {
+            actor_mut(state, &e.actor).ok_or(Inapplicable)?.fence = event.id.clone();
         }
 
         EventBody::RunStarting(e) => {
@@ -83,6 +88,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
                 status: RunStatus::Starting,
                 capabilities: Default::default(),
                 sandbox: None,
+                approver: None,
                 provider: None,
                 reason: None,
                 exit_code: None,
@@ -94,6 +100,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             run.status = RunStatus::Ready;
             run.capabilities = e.capabilities;
             run.sandbox = e.sandbox;
+            run.approver = e.approver;
             run.provider = e.provider;
         }
         EventBody::RunEnded(e) => {
@@ -447,14 +454,27 @@ pub(crate) fn list(state: &State, check: impl Fn(&Action) -> Result<(), Reason>)
     controls
 }
 
+fn admitted<'a>(state: &'a State, actor: &ActorId) -> Result<&'a Actor, Reason> {
+    let mut actors = state.actors.iter();
+    actors
+        .find(|known| known.id == *actor && !known.revoked)
+        .ok_or(Reason::NotAdmitted)
+}
+
+/// Whether the host may look at a command of `actor` that names `fence`. It asks
+/// this before it looks for a receipt.
+pub fn check_fence(state: &State, actor: &ActorId, fence: &EventId) -> Result<(), Reason> {
+    if admitted(state, actor)?.fence == *fence {
+        Ok(())
+    } else {
+        Err(Reason::Fenced)
+    }
+}
+
 /// These come first and the host refuses a command that fails them. Anything
 /// later is evaluated and recorded.
 fn check_actor(state: &State, actor: &ActorId, kind: &CommandKind) -> Result<(), Reason> {
-    let actor = state
-        .actors
-        .iter()
-        .find(|known| known.id == *actor && !known.revoked)
-        .ok_or(Reason::NotAdmitted)?;
+    let actor = admitted(state, actor)?;
     if !actor.can.contains(kind) {
         return Err(Reason::NotPermitted);
     }
@@ -588,8 +608,8 @@ fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
         return Err(Reason::Unsupported);
     }
     let answerable = match ask {
-        Ask::Approval { expands_access, .. } => {
-            if *expands_access != Some(false) {
+        Ask::Approval { access, .. } => {
+            if !stays_within(run, access.as_ref()) {
                 return Err(Reason::ExpandsAccess);
             }
             let mut offered = offered(ask).into_iter();
@@ -607,21 +627,32 @@ fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
     }
 }
 
-/// The approval options a person may choose, in the provider's order. Views and
-/// the host both use this, so they cannot disagree.
+/// Whether allowing this gives the provider no more access than the run leaves it.
+/// A basis that does not fit the run's sandbox proves nothing. The sandbox may
+/// have changed since the request was opened.
+fn stays_within(run: &Run, access: Option<&Access>) -> bool {
+    let sandbox = run.sandbox.as_ref();
+    access.is_some_and(|access| match access {
+        Access::NoSandbox => sandbox == Some(&Sandbox::Inactive),
+        Access::NoMarker => sandbox != Some(&Sandbox::Inactive),
+        Access::ProbedCase => sandbox == Some(&Sandbox::Active),
+        other => other.is_within(),
+    })
+}
+
+/// The approval options a person may choose while `decide` is available, in the
+/// provider's order. Views and the host both use this, so they cannot disagree.
 ///
 /// Nothing that gives the provider more access, or might, can be allowed. Nor
 /// can a grant that outlives the session.
 pub fn offered(ask: &Ask) -> Vec<&ApprovalOption> {
     let Ask::Approval {
-        expands_access,
-        options,
-        ..
+        access, options, ..
     } = ask
     else {
         return Vec::new();
     };
-    let may_allow = *expands_access == Some(false);
+    let may_allow = access.as_ref().is_some_and(Access::is_within);
     options
         .iter()
         .filter(|option| match option.effect {

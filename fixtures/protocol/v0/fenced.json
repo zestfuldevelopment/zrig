@@ -1,0 +1,99 @@
+{
+  "name": "fenced",
+  "requirements": ["RIG-EVT-005", "RIG-CMD-001"],
+  "about": "The phone approves at event 7 and sees the decision, but not the result. Then the host is restored to a copy that ends at event 7. The phone names an event that the host does not have, so the host gives it a new fence and refuses the old approval. Its outcome is unknown. The phone answers again under the new fence. The tablet keeps its own.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":3,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_tablet","label":"Tablet","can":["decide"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":4,"kind":"run.starting","skippable":false,"ends_commit":false,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"run.ready","skippable":false,"ends_commit":false,"body":{"run":1,"capabilities":{"interrupt":"supported"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":4,"kind":"turn.started","skippable":false,"ends_commit":false,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":4,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"r8","at":21,"kind":"actor.fenced","skippable":false,"ends_commit":true,"body":{"actor":"act_phone"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"r9","at":22,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_1","revision":1,"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_2"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"r10","at":22,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_2","command":"cmd_2","run":1,"target":{"request":"req_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"r11","at":22,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_2","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000002","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"r12","at":23,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_1","kind":"notice","text":"one","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"r13","at":23,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","kind":"notice","text":"two","outcome":"completed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6","e7"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":7},"sync":{"status":"live"},"actions":[{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_1","revision":1}]}},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_1","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"allow_once"}}}}},
+    {"command": {"viewer":"act_tablet","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e3","id":"cmd_9","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
+    {"frame": {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":5,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_1"}}}},
+    {"frame": {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":5,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"request":"req_1"}}}}},
+    {"frame": {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":5,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_1","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000001","outcome":{"status":"accepted"}}}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":10},"sync":{"status":"live"},"actions":[{"kind":"interrupt","turn":"trn_1"}]}},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_0","status":"accepted","sequence":12}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":10},"sync":{"status":"gap","missing":11},"actions":[]}},
+    {"disconnect": "ses_1"},
+    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":10},"event":"e10"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":8,"next":"diverged"}}},
+    {"resend": {"session":"ses_1","allowed":false}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,"cursor":{"incarnation":"inc_1","sequence":8},"event":"r8","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"r8"},{"id":"act_tablet","label":"Tablet","can":["decide"],"revoked":false,"fence":"e3"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},"turns":[{"id":"trn_1","run":1,"interrupts":[]}],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}],"unsupported":[]}}}},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_1","status":"refused","reason":"fenced"}}},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":8},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"r8"},
+          {"id":"act_tablet","label":"Tablet","can":["decide"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[]}
+        ],
+        "items": [],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_1","revision":1}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"r8","id":"cmd_2","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
+    {"command": {"viewer":"act_tablet","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e3","id":"cmd_9","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
+    {"deliver": ["r9","r10","r11"]},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_2","status":"accepted","sequence":11}}},
+    {"deliver": ["r12","r13"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":13},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false,"fence":"r8"},
+          {"id":"act_tablet","label":"Tablet","can":["decide"],"revoked":false,"fence":"e3"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"}},
+        "turns": [
+          {"id":"trn_1","run":1,"interrupts":[]}
+        ],
+        "items": [
+          {"id":"itm_1","sequence":12,"kind":"notice","text":"one","outcome":"completed"},
+          {"id":"itm_2","sequence":13,"kind":"notice","text":"two","outcome":"completed"}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":7,"turn":"trn_1","ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","status":"decided","decision":{"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"pending"}}}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_1"}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"disconnect": "ses_1"},
+    {"attach": {"session":"ses_1","attach":3,"after":{"cursor":{"incarnation":"inc_1","sequence":13},"event":"r13"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":13,"next":"events"}}},
+    {"resend": {"session":"ses_1","allowed":true}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":13},"sync":{"status":"live"},"actions":[{"kind":"interrupt","turn":"trn_1"}]}}
+  ]
+}

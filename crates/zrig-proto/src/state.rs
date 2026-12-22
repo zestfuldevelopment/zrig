@@ -1,8 +1,8 @@
 //! Canonical state: what every client shows after applying the same events.
 
 use crate::{
-    ActorId, Answer, Ask, CommandId, CommandKind, DispatchId, ItemId, ItemKind, ItemOutcome,
-    Operation, RequestId, RunEnd, RunProvider, Sandbox, Support, TurnId, TurnOutcome,
+    ActorId, Answer, Approver, Ask, CommandId, CommandKind, DispatchId, EventId, ItemId, ItemKind,
+    ItemOutcome, Operation, RequestId, RunEnd, RunProvider, Sandbox, Support, TurnId, TurnOutcome,
     WithdrawReason,
 };
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,9 @@ pub struct Actor {
     pub label: String,
     pub can: Vec<CommandKind>,
     pub revoked: bool,
+    /// The event that admitted the actor, or its latest `actor.fenced`. Each of the
+    /// actor's commands names it, and the host refuses a command that names another.
+    pub fence: EventId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +44,8 @@ pub struct Run {
     pub capabilities: BTreeMap<String, Support>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<Sandbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<Approver>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<RunProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
