@@ -103,7 +103,9 @@ On another version or host every request is unknown, so none can be allowed. The
 
 ### Asking first
 
-OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder. None of the probes added an entry to the user's configuration file.
+OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
+
+**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
 ## Privacy
 
@@ -172,6 +174,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
 | `exit-running` | Killed while a command ran. The file never appeared |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
+| `saved-trust` | Signed out, in its own `CODEX_HOME` and a Git repository. No trust was saved (2 runs). Leaves no trace |
 | `withdraw` | Request closed without an answer. The turn completed. No file (1 run) |
 | `interrupt-withdraw` | Turn interrupted, request closed once, no file (1 run) |
 | `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
