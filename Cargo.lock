@@ -327,8 +327,8 @@ name = "zrig-provider-claude"
 version = "0.0.0"
 dependencies = [
  "getrandom",
- "rustix",
  "serde_json",
+ "zrig-provider",
 ]
 
 [[package]]

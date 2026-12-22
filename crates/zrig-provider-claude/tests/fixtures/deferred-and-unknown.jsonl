@@ -1,4 +1,0 @@
-{"type":"attachment","attachment":{"type":"hook_success"}}
-this line is not JSON
-{"type":"future_event","payload":{"kept":true}}
-{"type":"result","subtype":"success","session_id":"00000000-0000-4000-8000-000000000001","is_error":false,"stop_reason":"tool_deferred","terminal_reason":"tool_deferred","result":"","permission_denials":[],"deferred_tool_use":{"id":"toolu_synthetic_04","name":"Bash","input":{}}}
