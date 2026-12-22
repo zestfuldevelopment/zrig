@@ -1,0 +1,478 @@
+use crate::{Capability, Support};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+macro_rules! id {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub String);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(value: &str) -> Self {
+                Self(value.to_owned())
+            }
+        }
+    )*};
+}
+
+id! {
+    /// The provider's own name for a session. Opaque.
+    ProviderSessionId,
+    /// Chosen by the host, unique within a run.
+    OpId,
+    TurnId,
+    /// A message or tool call within a turn.
+    ItemId,
+    /// Built by the adapter from the run. Never the provider's own request ID,
+    /// which may repeat in the next run.
+    RequestId,
+    ChoiceId,
+}
+
+/// One provider process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunId(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    /// Send user input. During a turn a provider may add it to that turn.
+    Submit {
+        text: String,
+    },
+    Answer {
+        request: RequestId,
+        answer: Answer,
+    },
+    /// End one request without a decision. The adapter sends whatever its
+    /// provider needs to stop waiting. It sends nothing, and rejects the
+    /// operation, when the request is closed, answered or already withdrawn. It
+    /// is therefore safe after an interrupt.
+    Withdraw {
+        request: RequestId,
+    },
+    /// Names the turn, so a late interrupt cannot stop the next one.
+    Interrupt {
+        turn: TurnId,
+    },
+    /// Ask the provider to exit.
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// One of the choices this request offered.
+    Choice(ChoiceId),
+    /// Values for a question's fields, by field ID.
+    Fields(BTreeMap<String, Vec<String>>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub run: RunId,
+    #[serde(flatten)]
+    pub body: Body,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Body {
+    /// The provider takes input. The host has its own session ID and records
+    /// this one for the run. `session` is absent when the provider has none.
+    SessionReady {
+        session: Option<ProviderSessionId>,
+        resumed: bool,
+        provider_version: Option<String>,
+        sandbox: Sandbox,
+    },
+    SignIn {
+        state: SignIn,
+    },
+    /// What the provider supports has changed since `SessionReady`. Lists every
+    /// capability, not only the changed ones.
+    CapabilitiesChanged {
+        support: BTreeMap<Capability, Support>,
+    },
+
+    /// The provider confirmed that it took the operation. For an interrupt this
+    /// means the turn is ending, not that work stopped. For an answer it does not
+    /// mean the operation ran.
+    OpAcknowledged {
+        op: OpId,
+        turn: Option<TurnId>,
+    },
+    /// The operation was handed over and the provider will not confirm it. A
+    /// closed request is not a confirmation.
+    OpSent {
+        op: OpId,
+    },
+    /// It had no effect.
+    OpRejected {
+        op: OpId,
+        reason: Rejection,
+        message: String,
+    },
+    /// The outcome cannot be known, because the run ended first or the provider's
+    /// reply was unusable. The provider may have acted.
+    OpUnresolved {
+        op: OpId,
+    },
+
+    TurnStarted {
+        turn: TurnId,
+    },
+    TurnEnded {
+        turn: TurnId,
+        end: TurnEnd,
+    },
+
+    ItemStarted {
+        turn: TurnId,
+        item: ItemId,
+        kind: ItemKind,
+    },
+    ItemOutput {
+        item: ItemId,
+        text: String,
+    },
+    /// `text` is the provider's final text when it sent one. It replaces the
+    /// text accumulated from `ItemOutput`.
+    ItemEnded {
+        item: ItemId,
+        end: ItemEnd,
+        exit_code: Option<i64>,
+        text: Option<String>,
+    },
+
+    /// Sent again with the same ID when the provider changes a request that is
+    /// still open. The new version has new choice and field IDs, so an answer to
+    /// the old one cannot fit it.
+    RequestOpened(Request),
+    RequestClosed {
+        request: RequestId,
+        close: RequestClose,
+    },
+
+    /// Tokens used since the last `Usage` of this turn, so the sum over a turn is
+    /// what the turn used. The adapter drops repeats and converts running totals.
+    /// Absent fields were not reported. They are not zero.
+    Usage {
+        turn: TurnId,
+        /// All input, including tokens read from or written to a cache.
+        input_tokens: Option<u64>,
+        /// The part of `input_tokens` read from a cache.
+        cached_input_tokens: Option<u64>,
+        /// All output, including reasoning.
+        output_tokens: Option<u64>,
+    },
+    /// Provider text for a person. Never a source of controls.
+    Notice {
+        level: Level,
+        message: String,
+    },
+
+    /// Valid input that this adapter has no meaning for.
+    Unrecognized {
+        label: String,
+    },
+    /// Input that breaks the provider's protocol.
+    Malformed {
+        detail: String,
+    },
+
+    RunEnded {
+        exit: Exit,
+        /// Open this to continue in a new run. Absent when there is nothing to
+        /// resume.
+        resumable: Option<ProviderSessionId>,
+    },
+}
+
+/// Carries no account identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignIn {
+    SignedIn,
+    SignedOut,
+    NotRequired,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rejection {
+    NotReady,
+    /// Closed, already answered, or from another run.
+    RequestNotPending,
+    /// The request did not offer this answer.
+    InvalidAnswer,
+    TurnNotActive,
+    Unsupported,
+    /// The provider refused. See the message.
+    Provider,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    Completed,
+    Interrupted,
+    Failed {
+        message: String,
+    },
+    /// The run ended first.
+    Lost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    UserMessage,
+    Message,
+    Reasoning,
+    Command {
+        command: String,
+        cwd: Option<String>,
+    },
+    FileChange {
+        changes: Vec<FileChange>,
+    },
+    OtherTool {
+        name: String,
+        input: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    /// Where the file ends up, when the change also moves it.
+    pub moved_to: Option<String>,
+    /// The provider's word for the change, such as `add`.
+    pub change: String,
+    pub diff: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemEnd {
+    Completed,
+    Failed,
+    /// Refused before it ran.
+    Declined,
+    /// The run ended first. Side effects are unknown.
+    Unresolved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: RequestId,
+    pub turn: Option<TurnId>,
+    pub item: Option<ItemId>,
+    pub reason: Option<String>,
+    pub ask: Ask,
+}
+
+impl Request {
+    pub fn approval(&self) -> Option<&Approval> {
+        match &self.ask {
+            Ask::Approval(approval) => Some(approval),
+            Ask::Question { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+    /// Answer with [`Answer::Choice`].
+    Approval(Approval),
+    /// The user chooses or types something, which grants the provider nothing. So
+    /// it stays answerable whatever the sandbox state, and a user who does not
+    /// want to answer withdraws it. If any answer could grant a permission, the
+    /// adapter reports an approval instead.
+    Question { fields: Vec<Field> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub subject: Subject,
+    /// Whether allowing this gives the provider more access than the session's
+    /// sandbox. `Some(false)` when the run reported [`Sandbox::Inactive`],
+    /// because there is no limit to expand. A view then says that the operation
+    /// runs without a sandbox. `None` means unknown. An adapter says `Some(false)`
+    /// only for a case it knows stays inside, never because a warning sign is
+    /// missing. See [`Approval::may_expand_access`].
+    pub expands_access: Option<bool>,
+    /// Everything that may be answered. When this is empty, the request cannot be
+    /// answered here.
+    pub choices: Vec<Choice>,
+}
+
+/// Whether something other than approvals limits what the provider's tools can
+/// reach, as the run started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sandbox {
+    Active,
+    /// The adapter has established that there is none. A missing report is
+    /// `Unknown`.
+    Inactive,
+    Unknown,
+}
+
+impl Approval {
+    /// Unknown counts as expansion. A host refuses these by default and tells the
+    /// user why.
+    pub fn may_expand_access(&self) -> bool {
+        self.expands_access != Some(false)
+    }
+
+    /// The choice that refuses and changes nothing else. It keeps the turn going
+    /// when the provider allows that.
+    pub fn refusal(&self) -> Option<&Choice> {
+        self.choices
+            .iter()
+            .filter(|choice| !choice.allows && choice.scope == Scope::Once)
+            .min_by_key(|choice| choice.ends_turn)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    Command {
+        command: String,
+        cwd: Option<String>,
+    },
+    FileChange {
+        changes: Vec<FileChange>,
+    },
+    OtherTool {
+        name: String,
+        input: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Field {
+    pub id: String,
+    pub prompt: String,
+    pub options: Vec<String>,
+    pub allows_other: bool,
+    pub multiple: bool,
+    /// Do not log or replay the answer.
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: ChoiceId,
+    pub label: String,
+    pub allows: bool,
+    pub scope: Scope,
+    /// Choosing this also interrupts the turn.
+    pub ends_turn: bool,
+}
+
+impl Choice {
+    /// Allows later operations that nobody has seen yet. A host does not offer
+    /// these by default.
+    pub fn widens_later_access(&self) -> bool {
+        self.allows && self.scope != Scope::Once
+    }
+}
+
+/// How long an answer holds, for the same operation. An adapter does not offer a
+/// choice that also covers other operations, or that has no stated duration. It
+/// never uses the nearest scope instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Once,
+    Session,
+    /// Outlives the session.
+    Persistent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestClose {
+    /// An answer had been sent. The provider may still have ignored it.
+    AfterAnswer,
+    WithoutAnswer,
+    RunEnded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Info,
+    Warning,
+    /// The provider says it is retrying.
+    Retrying,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exit {
+    /// Absent when a signal ended the process or the code is not known.
+    pub code: Option<i32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(id: &str, allows: bool, scope: Scope, ends_turn: bool) -> Choice {
+        Choice {
+            id: id.into(),
+            label: id.into(),
+            allows,
+            scope,
+            ends_turn,
+        }
+    }
+
+    #[test]
+    fn unknown_access_counts_as_expansion() {
+        let mut request = Approval {
+            subject: Subject::OtherTool {
+                name: "t".into(),
+                input: String::new(),
+            },
+            expands_access: None,
+            choices: vec![
+                choice("always", true, Scope::Persistent, false),
+                choice("stop", false, Scope::Once, true),
+                choice("never", false, Scope::Persistent, false),
+                choice("no", false, Scope::Once, false),
+            ],
+        };
+        assert!(request.may_expand_access());
+        request.expands_access = Some(true);
+        assert!(request.may_expand_access());
+        request.expands_access = Some(false);
+        assert!(!request.may_expand_access());
+
+        assert_eq!(
+            request.refusal().map(|choice| choice.id.0.as_str()),
+            Some("no")
+        );
+        let widening = request
+            .choices
+            .iter()
+            .filter(|choice| choice.widens_later_access());
+        assert_eq!(widening.count(), 1);
+    }
+}

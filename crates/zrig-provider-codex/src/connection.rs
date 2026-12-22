@@ -1,0 +1,1041 @@
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
+use zrig_provider::{
+    Answer, Approval, ApprovalPosture, Ask, Body, CallbackReply, CapabilityRecord, Choice,
+    ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level,
+    LineFramer, OpId, OpenSession, Operation, Output, ProviderSessionId, Rejection, Request,
+    RequestClose, RequestId, RunId, Sandbox, Scope, SignIn, Subject, TurnEnd, TurnId,
+};
+
+/// Bounds one message. Resume asks for no history, so messages stay small.
+const LINE_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Known notifications that carry nothing the interface expresses. Anything
+/// else unknown is reported.
+const IGNORED: &[&str] = &[
+    "account/rateLimits/updated",
+    "account/updated",
+    "app/list/updated",
+    "hook/completed",
+    "hook/started",
+    "mcpServer/startupStatus/updated",
+    "remoteControl/status/changed",
+    "skills/changed",
+    "thread/goal/cleared",
+    "thread/name/updated",
+    "thread/readState/changed",
+    "thread/started",
+    "thread/status/changed",
+    "turn/diff/updated",
+    "turn/moderationMetadata",
+];
+
+/// A request this adapter sent and the provider has not answered.
+enum Sent {
+    Initialize,
+    Account,
+    Open { resumed: bool },
+    Submit(OpId),
+    Interrupt(OpId),
+}
+
+/// A request the provider sent and has not closed.
+struct Pending {
+    id: RequestId,
+    /// Codex's JSON-RPC ID. A number or a string, and reused by the next process.
+    rpc_id: Value,
+    /// The exact decision to send for each offered choice.
+    decisions: BTreeMap<ChoiceId, Value>,
+    item: Option<ItemId>,
+    turn: Option<TurnId>,
+    state: Reply,
+}
+
+enum Reply {
+    Awaited,
+    /// The item or turn has ended, so only a withdrawal still makes sense.
+    TooLate,
+    /// Sent, by this operation if the host asked for it. `close` is how the
+    /// request closes once Codex says so.
+    Sent {
+        op: Option<OpId>,
+        close: RequestClose,
+    },
+}
+
+pub(crate) struct CodexConnection {
+    run: RunId,
+    open: OpenSession,
+    capabilities: CapabilityRecord,
+    host: String,
+    framer: LineFramer,
+    next_rpc_id: u64,
+    next_request: u64,
+    sent: BTreeMap<u64, Sent>,
+    version: Option<String>,
+    thread: Option<String>,
+    /// The approval policy and sandbox Codex says are in force.
+    policy: Option<String>,
+    sandbox: Option<String>,
+    /// Everything Codex reported that decides what is asked and what is allowed.
+    settings: [Value; 4],
+    /// The version and host are the ones that were probed.
+    probed: bool,
+    turns: Vec<TurnId>,
+    /// Every turn started in this run.
+    started: BTreeSet<TurnId>,
+    /// The thread's running token total at the last update.
+    tokens: Option<u64>,
+    /// The thread has had a turn, so Codex should be able to resume it.
+    stored: bool,
+    /// Open items and the turn each belongs to.
+    items: BTreeMap<ItemId, (TurnId, ItemKind)>,
+    /// Ended turns, items and requests. One that is announced again stays ended.
+    over: BTreeSet<String>,
+    pending: Vec<Pending>,
+    /// Input that arrived before the thread was open. Not sent yet.
+    held: Vec<(OpId, String)>,
+    closing: bool,
+    ended: bool,
+}
+
+/// The adapter's outputs for one call, stamped with the run.
+struct Sink<'a> {
+    run: RunId,
+    out: &'a mut Vec<Output>,
+}
+
+impl Sink<'_> {
+    fn emit(&mut self, body: Body) {
+        self.out.push(Output::Event(Event {
+            run: self.run,
+            body,
+        }));
+    }
+
+    fn write(&mut self, message: &Value) {
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.out.push(Output::Write(bytes));
+    }
+
+    fn reject(&mut self, op: OpId, reason: Rejection, message: impl Into<String>) {
+        self.emit(Body::OpRejected {
+            op,
+            reason,
+            message: message.into(),
+        });
+    }
+
+    fn malformed(&mut self, detail: impl Into<String>) {
+        self.emit(Body::Malformed {
+            detail: detail.into(),
+        });
+    }
+
+    fn unrecognized(&mut self, label: impl Into<String>) {
+        self.emit(Body::Unrecognized {
+            label: label.into(),
+        });
+    }
+}
+
+impl Connection for CodexConnection {
+    fn run(&self) -> RunId {
+        self.run
+    }
+
+    fn capabilities(&self) -> &CapabilityRecord {
+        &self.capabilities
+    }
+
+    fn start(&mut self, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        let params = json!({"clientInfo": {
+            "name": "zrig", "title": "zrig", "version": env!("CARGO_PKG_VERSION"),
+        }});
+        self.request(&mut sink, "initialize", params, Sent::Initialize);
+    }
+
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        if self.ended || self.closing {
+            return sink.reject(op, Rejection::NotReady, "the provider is closed");
+        }
+        if matches!(operation, Operation::Shutdown) {
+            self.close(&mut sink);
+            return sink.emit(Body::OpSent { op });
+        }
+        let Some(thread) = self.thread.clone() else {
+            return match operation {
+                Operation::Submit { text } => self.held.push((op, text)),
+                _ => sink.reject(op, Rejection::NotReady, "the session is not open yet"),
+            };
+        };
+        match operation {
+            Operation::Submit { text } => self.submit(&mut sink, &thread, op, &text),
+            Operation::Interrupt { turn } => {
+                if self.turns.contains(&turn) {
+                    let params = json!({"threadId": thread, "turnId": turn});
+                    self.request(&mut sink, "turn/interrupt", params, Sent::Interrupt(op));
+                } else {
+                    sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
+                }
+            }
+            Operation::Answer { request, answer } => {
+                self.settle(&mut sink, op, &request, Some(&answer));
+            }
+            Operation::Withdraw { request } => self.settle(&mut sink, op, &request, None),
+            Operation::Shutdown => unreachable!("handled above"),
+        }
+    }
+
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        if self.ended {
+            return;
+        }
+        let mut sink = Sink { run: self.run, out };
+        match input {
+            Input::Stdout(bytes) => {
+                for frame in self.framer.push(&bytes) {
+                    match frame {
+                        Frame::Bad(detail) => sink.malformed(detail),
+                        Frame::Line(line) => match serde_json::from_str(&line) {
+                            Ok(message) => self.message(&mut sink, &message),
+                            Err(error) => sink.malformed(format!("not JSON: {error}")),
+                        },
+                    }
+                }
+            }
+            Input::Callback { id, .. } => {
+                sink.out.push(Output::CallbackReply {
+                    id,
+                    reply: CallbackReply::Refused,
+                });
+                sink.malformed("callback, which this provider does not use");
+            }
+            Input::Exited(exit) => self.finish(&mut sink, exit),
+        }
+    }
+}
+
+impl CodexConnection {
+    pub(crate) fn new(
+        run: RunId,
+        open: OpenSession,
+        capabilities: CapabilityRecord,
+        host: String,
+    ) -> Self {
+        Self {
+            run,
+            stored: open.resume.is_some(),
+            open,
+            capabilities,
+            host,
+            framer: LineFramer::new(LINE_LIMIT),
+            next_rpc_id: 1,
+            next_request: 1,
+            sent: BTreeMap::new(),
+            version: None,
+            thread: None,
+            policy: None,
+            sandbox: None,
+            settings: Default::default(),
+            probed: false,
+            turns: Vec::new(),
+            started: BTreeSet::new(),
+            tokens: None,
+            items: BTreeMap::new(),
+            over: BTreeSet::new(),
+            pending: Vec::new(),
+            held: Vec::new(),
+            closing: false,
+            ended: false,
+        }
+    }
+
+    fn request(&mut self, sink: &mut Sink, method: &str, params: Value, sent: Sent) {
+        let id = self.next_rpc_id;
+        self.next_rpc_id += 1;
+        self.sent.insert(id, sent);
+        sink.write(&json!({"id": id, "method": method, "params": params}));
+    }
+
+    /// Replies to one request. No answer means that the host withdrew it.
+    fn settle(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: Option<&Answer>) {
+        // Codex silently ignores a second reply, so refuse it here.
+        let Some(pending) = self.pending.iter_mut().find(|p| match p.state {
+            Reply::Awaited => p.id == *request,
+            Reply::TooLate => p.id == *request && answer.is_none(),
+            Reply::Sent { .. } => false,
+        }) else {
+            return sink.reject(
+                op,
+                Rejection::RequestNotPending,
+                "the request is not pending",
+            );
+        };
+        let decline = json!("decline");
+        let (decision, close) = match answer {
+            Some(Answer::Choice(choice)) => {
+                (pending.decisions.get(choice), RequestClose::AfterAnswer)
+            }
+            Some(Answer::Fields(_)) => (None, RequestClose::AfterAnswer),
+            // Codex has no reply that means "nobody decided". This one ends only
+            // the request, while `cancel` also ends the turn.
+            None => (Some(&decline), RequestClose::WithoutAnswer),
+        };
+        let Some(decision) = decision else {
+            return sink.reject(
+                op,
+                Rejection::InvalidAnswer,
+                "the request did not offer that",
+            );
+        };
+        sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
+        pending.state = Reply::Sent {
+            op: Some(op),
+            close,
+        };
+    }
+
+    fn message(&mut self, sink: &mut Sink, message: &Value) {
+        let empty = Value::Null;
+        let params = message.get("params").unwrap_or(&empty);
+        match (
+            message.get("method").and_then(Value::as_str),
+            message.get("id"),
+        ) {
+            (Some(method), Some(id)) => self.server_request(sink, method, id, params),
+            (Some(method), None) => self.notification(sink, method, params),
+            (None, Some(id)) => {
+                let Some(sent) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
+                    return sink.malformed(format!("reply to a request that is not open: {id}"));
+                };
+                // Nothing new starts once the input is closed.
+                if self.closing && !matches!(sent, Sent::Submit(_) | Sent::Interrupt(_)) {
+                    return;
+                }
+                let part = |key: &str| message.get(key).filter(|value| !value.is_null());
+                match (part("result"), part("error")) {
+                    (Some(result), None) if sent.accepts(result) => self.reply(sink, sent, result),
+                    (None, Some(error))
+                        if error["code"].is_i64() && error["message"].is_string() =>
+                    {
+                        self.failed_reply(sink, sent, error);
+                    }
+                    _ => self.unusable_reply(sink, sent),
+                }
+            }
+            (None, None) => sink.malformed("message with neither method nor id"),
+        }
+    }
+
+    fn reply(&mut self, sink: &mut Sink, sent: Sent, result: &Value) {
+        match sent {
+            Sent::Initialize => {
+                // For example `zrig/0.179.0 (...)`.
+                self.version = text(result, "/userAgent")
+                    .and_then(|agent| agent.split_once('/'))
+                    .and_then(|(_, rest)| rest.split_whitespace().next())
+                    .map(str::to_owned);
+                let version = self.version.as_deref().unwrap_or("unknown");
+                let narrowed = self.capabilities.narrowed(version, &self.host);
+                self.probed = narrowed.is_probed();
+                self.capabilities = narrowed;
+                if !self.probed {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: format!(
+                            "zrig has not checked approvals with Codex {version} on {}, so it \
+                             cannot tell which requests stay inside the sandbox. Checked: {}.",
+                            self.host,
+                            self.capabilities.probed_on(),
+                        ),
+                    });
+                }
+                sink.write(&json!({"method": "initialized"}));
+                self.request(sink, "account/read", json!({}), Sent::Account);
+                self.open_thread(sink);
+            }
+            // The reply also holds an email address and account IDs. Take only
+            // the state.
+            Sent::Account => sink.emit(Body::SignIn {
+                state: match (result.get("account"), result.get("requiresOpenaiAuth")) {
+                    (Some(Value::Object(_)), _) => SignIn::SignedIn,
+                    (_, Some(Value::Bool(true))) => SignIn::SignedOut,
+                    (_, Some(Value::Bool(false))) => SignIn::NotRequired,
+                    _ => SignIn::Unknown,
+                },
+            }),
+            Sent::Open { resumed } => match text(result, "/thread/id") {
+                Some(thread) => {
+                    let asked = self.open.resume.as_ref();
+                    if asked.is_some_and(|asked| asked.0 != thread) {
+                        sink.emit(Body::Notice {
+                            level: Level::Warning,
+                            message: "Codex opened another session than the one asked for, so it \
+                                      was closed."
+                                .into(),
+                        });
+                        return self.close(sink);
+                    }
+                    // The user's own configuration can override the request.
+                    self.settings = settings(result, "sandbox");
+                    self.policy = text(result, "/approvalPolicy").map(str::to_owned);
+                    self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
+                    let agreed = [
+                        &self.settings[0],
+                        &self.settings[1]["type"],
+                        &self.settings[2],
+                    ] == ["untrusted", "workspaceWrite", "user"];
+                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
+                        sink.emit(Body::Notice {
+                            level: Level::Warning,
+                            message: "Codex did not agree to ask before running commands, so \
+                                      the session was closed."
+                                .into(),
+                        });
+                        return self.close(sink);
+                    }
+                    self.thread = Some(thread.to_owned());
+                    sink.emit(Body::SessionReady {
+                        session: Some(ProviderSessionId(thread.to_owned())),
+                        resumed,
+                        provider_version: self.version.clone(),
+                        sandbox: self.sandbox_state(),
+                    });
+                    for (op, text) in std::mem::take(&mut self.held) {
+                        self.submit(sink, thread, op, &text);
+                    }
+                }
+                None => sink.malformed("thread reply without an ID"),
+            },
+            Sent::Submit(op) => sink.emit(Body::OpAcknowledged {
+                op,
+                turn: text(result, "/turn/id").map(TurnId::from),
+            }),
+            Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
+        }
+    }
+
+    /// The reply proves neither success nor failure.
+    fn unusable_reply(&mut self, sink: &mut Sink, sent: Sent) {
+        sink.malformed("reply without a usable result or error");
+        match sent {
+            Sent::Submit(op) | Sent::Interrupt(op) => sink.emit(Body::OpUnresolved { op }),
+            Sent::Account => sink.emit(Body::SignIn {
+                state: SignIn::Unknown,
+            }),
+            Sent::Initialize | Sent::Open { .. } => self.close(sink),
+        }
+    }
+
+    fn failed_reply(&mut self, sink: &mut Sink, sent: Sent, error: &Value) {
+        let message = text(error, "/message").unwrap_or_default().to_owned();
+        match sent {
+            Sent::Submit(op) | Sent::Interrupt(op) => {
+                sink.reject(op, Rejection::Provider, message);
+            }
+            Sent::Account => sink.emit(Body::SignIn {
+                state: SignIn::Unknown,
+            }),
+            Sent::Initialize | Sent::Open { .. } => {
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message,
+                });
+                self.close(sink);
+            }
+        }
+    }
+
+    fn submit(&mut self, sink: &mut Sink, thread: &str, op: OpId, text: &str) {
+        let params = json!({"threadId": thread, "input": [{"type": "text", "text": text}]});
+        self.request(sink, "turn/start", params, Sent::Submit(op));
+    }
+
+    fn close(&mut self, sink: &mut Sink) {
+        if std::mem::replace(&mut self.closing, true) {
+            return;
+        }
+        for (op, _) in std::mem::take(&mut self.held) {
+            sink.reject(op, Rejection::NotReady, "closed before the session opened");
+        }
+        // `cancel` also interrupts the turn, so the model does not carry on.
+        for pending in &mut self.pending {
+            if !matches!(pending.state, Reply::Sent { .. }) {
+                sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "cancel"}}));
+                pending.state = Reply::Sent {
+                    op: None,
+                    close: RequestClose::WithoutAnswer,
+                };
+            }
+        }
+        sink.out.push(Output::CloseInput);
+    }
+
+    fn open_thread(&mut self, sink: &mut Sink) {
+        let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // Without the trust setting, a writable sandbox in a Git repository makes
+        // Codex save the project as trusted in the user's configuration.
+        //
+        // Codex asks before each command in a project marked untrusted. The policy
+        // named `untrusted` did the same and is retired. The sandbox was not
+        // carried over on resume, so send both settings each time.
+        if self.open.approvals == ApprovalPosture::AskFirst {
+            let cwd = self.open.cwd.to_string_lossy();
+            params["config"] = json!({"projects": {cwd: {"trust_level": "untrusted"}}});
+            params["sandbox"] = json!("workspace-write");
+            // Codex documents that some accounts have a subagent approve by default.
+            params["approvalsReviewer"] = json!("user");
+        }
+        match self.open.resume.clone() {
+            Some(session) => {
+                params["threadId"] = json!(session);
+                params["excludeTurns"] = json!(true);
+                self.request(sink, "thread/resume", params, Sent::Open { resumed: true });
+            }
+            None => self.request(sink, "thread/start", params, Sent::Open { resumed: false }),
+        }
+    }
+
+    fn server_request(&mut self, sink: &mut Sink, method: &str, rpc_id: &Value, params: &Value) {
+        // The input is closed, so there is no way to reply. Codex is exiting.
+        if self.closing {
+            return sink.unrecognized(format!("request during shutdown: {method}"));
+        }
+        let item = text(params, "/itemId").map(ItemId::from);
+        let turn = text(params, "/turnId").map(TurnId::from);
+        // Only a request for a running item of a running turn can be answered.
+        let running = item
+            .as_ref()
+            .and_then(|item| self.items.get(item))
+            .filter(|(owner, _)| turn.as_ref() == Some(owner) && self.turns.contains(owner))
+            .filter(|_| !self.over.contains(&format!("request {rpc_id}")))
+            .map(|(_, kind)| kind);
+        let subject = match (method, running) {
+            ("item/commandExecution/requestApproval", Some(_)) => {
+                text(params, "/command").map(|command| Subject::Command {
+                    command: command.to_owned(),
+                    cwd: text(params, "/cwd").map(str::to_owned),
+                })
+            }
+            // The request names only the item, so the changes come from there.
+            ("item/fileChange/requestApproval", Some(ItemKind::FileChange { changes }))
+                if !changes.is_empty() =>
+            {
+                Some(Subject::FileChange {
+                    changes: changes.clone(),
+                })
+            }
+            _ => None,
+        };
+        // Refuse what cannot be shown in full or is already over. Codex treats an
+        // error as "no".
+        let (Some(subject), true) = (subject, self.is_ours(params)) else {
+            sink.write(&json!({"id": rpc_id, "error": {
+                "code": -32601, "message": "not supported by this client",
+            }}));
+            return sink.unrecognized(format!("request refused: {method}"));
+        };
+        let mut offered = match params.get("availableDecisions").and_then(Value::as_array) {
+            Some(offered) => offered.clone(),
+            None => vec![json!("accept"), json!("cancel")],
+        };
+        // Always documented, and the only refusal that lets the turn go on. Codex
+        // accepts it even when its list leaves it out.
+        if !offered.contains(&json!("decline")) {
+            offered.push(json!("decline"));
+        }
+        let mut choices = Vec::new();
+        let mut decisions = BTreeMap::new();
+        for decision in offered {
+            match choice(&decision, choices.len()) {
+                Some(choice) => {
+                    decisions.insert(choice.id.clone(), decision);
+                    choices.push(choice);
+                }
+                None => {
+                    let name = decision
+                        .as_str()
+                        .or_else(|| Some(decision.as_object()?.keys().next()?.as_str()));
+                    let name = name.unwrap_or("unnamed");
+                    sink.unrecognized(format!("approval choice not offered: {name}"));
+                }
+            }
+        }
+        let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
+        self.next_request += 1;
+        self.pending.push(Pending {
+            id: id.clone(),
+            item: item.clone(),
+            turn: turn.clone(),
+            state: Reply::Awaited,
+            rpc_id: rpc_id.clone(),
+            decisions,
+        });
+        let expands_access = self.expands_access(&subject, params);
+        sink.emit(Body::RequestOpened(Request {
+            id,
+            turn,
+            item,
+            reason: text(params, "/reason").map(str::to_owned),
+            ask: Ask::Approval(Approval {
+                subject,
+                expands_access,
+                choices,
+            }),
+        }));
+    }
+
+    /// `Some(false)` only where probes showed that an allowed operation stayed in
+    /// the sandbox. Under other policies Codex uses the same request, with no
+    /// marker, to ask to run a command outside it.
+    fn expands_access(&self, subject: &Subject, params: &Value) -> Option<bool> {
+        const PLAIN: &[&str] = &[
+            "availableDecisions",
+            "command",
+            "commandActions",
+            "cwd",
+            "environmentId",
+            "itemId",
+            "kind",
+            "proposedExecpolicyAmendment",
+            "startedAtMs",
+            "threadId",
+            "turnId",
+        ];
+        // Undocumented prefix, so its absence proves nothing.
+        let retry = text(params, "/approvalId").is_some_and(|id| id.starts_with("sandbox-retry:"));
+        let extra = [
+            "networkApprovalContext",
+            "additionalPermissions",
+            "grantRoot",
+        ];
+        if retry
+            || extra
+                .iter()
+                .any(|key| params.get(key).is_some_and(|value| !value.is_null()))
+        {
+            return Some(true);
+        }
+        // A reason, or any field not seen in a plain request, makes it unknown.
+        let plain = params
+            .as_object()?
+            .iter()
+            .all(|(key, value)| value.is_null() || PLAIN.contains(&key.as_str()));
+        let sandboxed = self.sandbox_state() == Sandbox::Active;
+        let inside = match subject {
+            Subject::Command { .. } => {
+                sandboxed && params.get("kind").is_none_or(|kind| kind == "command")
+            }
+            Subject::FileChange { changes } => {
+                self.sandbox.as_deref() == Some("workspaceWrite")
+                    && changes
+                        .iter()
+                        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
+                        .flatten()
+                        .all(|path| self.is_plain_workspace_path(path))
+            }
+            Subject::OtherTool { .. } => false,
+        };
+        let asks_first = self.policy.as_deref() == Some("untrusted");
+        (self.probed && asks_first && plain && inside).then_some(false)
+    }
+
+    /// Codex names the sandbox, and probes showed that these two hold. The setting
+    /// without one was never probed, so it is unknown.
+    fn sandbox_state(&self) -> Sandbox {
+        match self.sandbox.as_deref() {
+            Some("workspaceWrite" | "readOnly") if self.probed => Sandbox::Active,
+            _ => Sandbox::Unknown,
+        }
+    }
+
+    /// Under the workspace, with no `..` and no dot folder. Codex protects some
+    /// dot folders, such as `.git`, even in a writable workspace.
+    fn is_plain_workspace_path(&self, path: &str) -> bool {
+        Path::new(path)
+            .strip_prefix(&self.open.cwd)
+            .is_ok_and(|inside| {
+                inside.components().all(|part| match part {
+                    Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                    _ => false,
+                })
+            })
+    }
+
+    fn is_ours(&self, params: &Value) -> bool {
+        self.thread.is_some() && text(params, "/threadId") == self.thread.as_deref()
+    }
+
+    fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
+        if IGNORED.contains(&method) {
+            return;
+        }
+        if params.get("threadId").is_some_and(|id| !id.is_null()) && !self.is_ours(params) {
+            return sink.unrecognized(format!("{method} for another thread"));
+        }
+        let turn = text(params, "/turnId")
+            .or_else(|| text(params, "/turn/id"))
+            .map(TurnId::from);
+        let item = text(params, "/itemId")
+            .or_else(|| text(params, "/item/id"))
+            .map(ItemId::from);
+        let ended = match (method, &turn, &item) {
+            ("turn/started" | "turn/completed", Some(turn), _) => Some(format!("turn {}", turn.0)),
+            ("item/started" | "item/completed", _, Some(item)) => Some(format!("item {}", item.0)),
+            _ => None,
+        };
+        if let Some(ended) = ended {
+            if method.ends_with("/started") && self.over.contains(&ended) {
+                return sink.unrecognized(format!("{method} after its end"));
+            }
+            if method.ends_with("/completed") {
+                self.over.insert(ended);
+            }
+        }
+        match (method, turn, item) {
+            ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
+                self.stored = true;
+                self.turns.push(turn.clone());
+                self.started.insert(turn.clone());
+                sink.emit(Body::TurnStarted { turn });
+            }
+            ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
+                self.turns.retain(|open| *open != turn);
+                self.too_late(|pending| pending.turn.as_ref() == Some(&turn));
+                let end = match text(params, "/turn/status") {
+                    Some("completed") => TurnEnd::Completed,
+                    Some("interrupted") => TurnEnd::Interrupted,
+                    status => TurnEnd::Failed {
+                        message: text(params, "/turn/error/message")
+                            .map_or_else(|| format!("turn status {status:?}"), str::to_owned),
+                    },
+                };
+                sink.emit(Body::TurnEnded { turn, end });
+            }
+            ("item/started", Some(turn), Some(item))
+                if self.turns.contains(&turn) && !self.items.contains_key(&item) =>
+            {
+                let kind = item_kind(&params["item"]);
+                self.items
+                    .insert(item.clone(), (turn.clone(), kind.clone()));
+                sink.emit(Body::ItemStarted { turn, item, kind });
+            }
+            // May arrive after the turn has ended.
+            ("item/completed", _, Some(item)) if self.items.remove(&item).is_some() => {
+                self.too_late(|pending| pending.item.as_ref() == Some(&item));
+                sink.emit(item_ended(item, &params["item"]));
+            }
+            (
+                "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/reasoning/summaryTextDelta",
+                _,
+                Some(item),
+            ) if self.items.contains_key(&item) => match text(params, "/delta") {
+                Some(delta) => sink.emit(Body::ItemOutput {
+                    item,
+                    text: delta.to_owned(),
+                }),
+                None => sink.malformed(format!("{method} without text")),
+            },
+            ("item/fileChange/patchUpdated", _, Some(item)) if self.items.contains_key(&item) => {
+                self.patch_updated(sink, item, params);
+            }
+            ("thread/settings/updated", ..) => {
+                // The host has been told what holds for this run, and may have shown
+                // requests on that basis.
+                let now = settings(&params["threadSettings"], "sandboxPolicy");
+                if now != self.settings && !self.closing {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: "Codex changed its approval or sandbox settings, so the session \
+                                  was closed."
+                            .into(),
+                    });
+                    self.close(sink);
+                }
+            }
+            ("serverRequest/resolved", ..) => {
+                let rpc_id = params.get("requestId");
+                if let Some(id) = rpc_id {
+                    self.over.insert(format!("request {id}"));
+                }
+                // Refused requests were never opened, so they resolve quietly.
+                if let Some(at) = self.pending.iter().position(|p| Some(&p.rpc_id) == rpc_id) {
+                    let closed = self.pending.remove(at);
+                    let (op, close) = match closed.state {
+                        Reply::Sent { op, close } => (op, close),
+                        Reply::Awaited | Reply::TooLate => (None, RequestClose::WithoutAnswer),
+                    };
+                    // Codex says the request is over, not what it did with the
+                    // reply.
+                    if let Some(op) = op {
+                        sink.emit(Body::OpSent { op });
+                    }
+                    sink.emit(Body::RequestClosed {
+                        request: closed.id,
+                        close,
+                    });
+                }
+            }
+            ("thread/tokenUsage/updated", Some(turn), _) => {
+                // Codex repeats an update when a turn is interrupted, and sends
+                // the last one again after a resume, for a turn of the old run.
+                let total = params
+                    .pointer("/tokenUsage/total/totalTokens")
+                    .and_then(Value::as_u64);
+                let repeated = total.is_some() && total == self.tokens;
+                self.tokens = total;
+                if repeated || !self.started.contains(&turn) {
+                    return;
+                }
+                let count =
+                    |key: &str| params.pointer(&format!("/tokenUsage/last/{key}"))?.as_u64();
+                sink.emit(Body::Usage {
+                    turn,
+                    input_tokens: count("inputTokens"),
+                    cached_input_tokens: count("cachedInputTokens"),
+                    output_tokens: count("outputTokens"),
+                });
+            }
+            ("error", ..) => {
+                let retrying = params["willRetry"] == json!(true);
+                sink.emit(Body::Notice {
+                    level: if retrying {
+                        Level::Retrying
+                    } else {
+                        Level::Warning
+                    },
+                    message: text(params, "/error/message")
+                        .unwrap_or("no message")
+                        .to_owned(),
+                });
+            }
+            ("warning" | "configWarning" | "guardianWarning" | "deprecationNotice", ..) => {
+                let message = text(params, "/message").or_else(|| text(params, "/summary"));
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message: message.unwrap_or(method).to_owned(),
+                });
+            }
+            (
+                "turn/started"
+                | "turn/completed"
+                | "item/started"
+                | "item/completed"
+                | "item/agentMessage/delta"
+                | "item/commandExecution/outputDelta"
+                | "item/reasoning/summaryTextDelta"
+                | "item/fileChange/patchUpdated"
+                | "thread/tokenUsage/updated",
+                ..,
+            ) => sink.malformed(format!("{method} is a duplicate or refers to nothing open")),
+            _ => sink.unrecognized(method),
+        }
+    }
+
+    fn too_late(&mut self, ended: impl Fn(&Pending) -> bool) {
+        for pending in self.pending.iter_mut().filter(|pending| ended(pending)) {
+            if matches!(pending.state, Reply::Awaited) {
+                pending.state = Reply::TooLate;
+            }
+        }
+    }
+
+    /// Documented, and never seen in a probe. A request that was already shown no
+    /// longer matches, so it is declined.
+    fn patch_updated(&mut self, sink: &mut Sink, item: ItemId, params: &Value) {
+        let kind = file_change(&params["changes"]);
+        match self.items.get_mut(&item) {
+            Some((_, shown)) if *shown != kind => *shown = kind,
+            _ => return,
+        }
+        for pending in &mut self.pending {
+            let shown = !matches!(pending.state, Reply::Sent { .. });
+            if shown && !self.closing && pending.item.as_ref() == Some(&item) {
+                sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "decline"}}));
+                pending.state = Reply::Sent {
+                    op: None,
+                    close: RequestClose::WithoutAnswer,
+                };
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message: "The file change was altered after it was shown, so it was declined."
+                        .into(),
+                });
+            }
+        }
+    }
+
+    fn finish(&mut self, sink: &mut Sink, exit: Exit) {
+        self.ended = true;
+        if let Some(Frame::Bad(detail)) = self.framer.finish() {
+            sink.malformed(detail);
+        }
+        // Held input was never sent, so it did not take effect.
+        for (op, _) in std::mem::take(&mut self.held) {
+            sink.reject(
+                op,
+                Rejection::NotReady,
+                "the provider exited before the session opened",
+            );
+        }
+        for sent in std::mem::take(&mut self.sent).into_values() {
+            if let Sent::Submit(op) | Sent::Interrupt(op) = sent {
+                sink.emit(Body::OpUnresolved { op });
+            }
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            if let Reply::Sent { op: Some(op), .. } = pending.state {
+                sink.emit(Body::OpUnresolved { op });
+            }
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::RunEnded,
+            });
+        }
+        for item in std::mem::take(&mut self.items).into_keys() {
+            sink.emit(Body::ItemEnded {
+                item,
+                end: ItemEnd::Unresolved,
+                exit_code: None,
+                text: None,
+            });
+        }
+        for turn in std::mem::take(&mut self.turns) {
+            sink.emit(Body::TurnEnded {
+                turn,
+                end: TurnEnd::Lost,
+            });
+        }
+        let resumable = self
+            .thread
+            .clone()
+            .filter(|_| self.stored)
+            .map(ProviderSessionId);
+        sink.emit(Body::RunEnded { exit, resumable });
+    }
+}
+
+impl Sent {
+    /// Whether the result has what the schema requires and the adapter relies on.
+    fn accepts(&self, result: &Value) -> bool {
+        let has = |pointer: &str| text(result, pointer).is_some_and(|text| !text.is_empty());
+        match self {
+            Self::Initialize => has("/userAgent"),
+            Self::Account => result["requiresOpenaiAuth"].is_boolean(),
+            Self::Open { .. } => {
+                has("/thread/id") && has("/sandbox/type") && !result["approvalPolicy"].is_null()
+            }
+            Self::Submit(_) => has("/turn/id"),
+            Self::Interrupt(_) => result.is_object(),
+        }
+    }
+}
+
+fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+    value.pointer(pointer)?.as_str()
+}
+
+/// `None` when the interface cannot say exactly what the choice grants. Codex's
+/// lasting choices cover later commands that are not shown: a command prefix, or
+/// whatever its session cache matches.
+fn choice(decision: &Value, index: usize) -> Option<Choice> {
+    let (label, allows, ends_turn) = match decision.as_str()? {
+        "accept" => ("Allow once", true, false),
+        "decline" => ("Deny", false, false),
+        "cancel" => ("Deny and stop the turn", false, true),
+        _ => return None,
+    };
+    Some(Choice {
+        id: ChoiceId(format!("c{index}")),
+        label: label.into(),
+        allows,
+        scope: Scope::Once,
+        ends_turn,
+    })
+}
+
+fn item_kind(item: &Value) -> ItemKind {
+    let own = |pointer: &str| text(item, pointer).unwrap_or_default().to_owned();
+    match text(item, "/type") {
+        Some("userMessage") => ItemKind::UserMessage,
+        Some("agentMessage") => ItemKind::Message,
+        Some("reasoning") => ItemKind::Reasoning,
+        Some("commandExecution") => ItemKind::Command {
+            command: own("/command"),
+            cwd: text(item, "/cwd").map(str::to_owned),
+        },
+        Some("fileChange") => file_change(&item["changes"]),
+        other => ItemKind::OtherTool {
+            name: other.unwrap_or("unknown").to_owned(),
+            input: String::new(),
+        },
+    }
+}
+
+/// `null` for a part that is missing.
+fn settings(from: &Value, sandbox: &str) -> [Value; 4] {
+    ["approvalPolicy", sandbox, "approvalsReviewer", "cwd"].map(|name| from[name].clone())
+}
+
+/// A change that cannot be shown in full is kept as plain text. The adapter then
+/// refuses a request to approve it.
+fn file_change(changes: &Value) -> ItemKind {
+    let known = |value: &Value, names: &[&str]| {
+        let fields = value.as_object()?;
+        let all = fields
+            .iter()
+            .all(|(name, value)| value.is_null() || names.contains(&&**name));
+        all.then_some(())
+    };
+    let one = |change: &Value| {
+        known(change, &["path", "kind", "diff"])?;
+        known(&change["kind"], &["type", "move_path"])?;
+        let path = text(change, "/path").filter(|path| !path.is_empty())?;
+        let kind = text(change, "/kind/type")?;
+        let moved_to = match &change["kind"]["move_path"] {
+            Value::Null => None,
+            Value::String(to) if kind == "update" && !to.is_empty() => Some(to.clone()),
+            _ => return None,
+        };
+        matches!(kind, "add" | "delete" | "update").then_some(())?;
+        Some(FileChange {
+            path: path.to_owned(),
+            moved_to,
+            change: kind.to_owned(),
+            diff: text(change, "/diff")?.to_owned(),
+        })
+    };
+    let complete = changes
+        .as_array()
+        .and_then(|changes| changes.iter().map(one).collect());
+    match complete {
+        Some(changes) => ItemKind::FileChange { changes },
+        None => ItemKind::OtherTool {
+            name: "fileChange".into(),
+            input: changes.to_string(),
+        },
+    }
+}
+
+fn item_ended(id: ItemId, item: &Value) -> Body {
+    let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
+    Body::ItemEnded {
+        item: id,
+        end: match text(item, "/status") {
+            // Messages have no status.
+            Some("completed") | None => ItemEnd::Completed,
+            Some("failed") => ItemEnd::Failed,
+            Some("declined") => ItemEnd::Declined,
+            Some(_) => ItemEnd::Unresolved,
+        },
+        exit_code: item["exitCode"].as_i64(),
+        text: final_text.map(str::to_owned),
+    }
+}
