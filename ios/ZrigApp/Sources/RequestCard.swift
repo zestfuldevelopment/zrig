@@ -1,37 +1,180 @@
 import SwiftUI
 import ZrigKit
 
-/// A question or approval. Its buttons are exactly the options the host offered,
-/// and they are enabled only while the projection allows that revision.
+/// A question or approval. Its controls are exactly what the host offered, and
+/// they are enabled only while this revision can be answered.
 struct RequestCard: View {
-    let request: PendingRequest
-    let state: SessionViewState
+    let request: SessionRequest
+    let view: Checkpoint
     let send: (SessionIntent) -> Void
+
+    private var enabled: Bool {
+        view.allows(.decide(request.id, revision: request.revision))
+    }
+
+    private func decide(_ answer: Answer) {
+        send(.decide(request.id, revision: request.revision, digest: request.digest, answer: answer))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(request.kind == .approval ? "Approval needed" : "Question")
-                .font(.caption.weight(.semibold))
-            Text(verbatim: request.prompt)
-            if !request.scope.isEmpty {
-                Text(verbatim: request.scope)
-                    .font(.system(.footnote, design: .monospaced))
-            }
-            ForEach(request.options) { option in
-                Button {
-                    send(.decide(requestID: request.id, revision: request.revision, optionID: option.id))
-                } label: {
-                    Text(verbatim: option.label).frame(maxWidth: .infinity)
+            switch request.ask {
+            case .approval(let approval):
+                header("Approval needed")
+                if let reason = approval.reason {
+                    Text(verbatim: reason)
                 }
-                .buttonStyle(.bordered)
-                .disabled(!state.allows(.decide(requestID: request.id, revision: request.revision)))
-                .accessibilityIdentifier("option-\(request.id)-\(option.id)")
+                OperationView(operation: approval.operation)
+                if approval.expandsAccess == true {
+                    Label("Allowing gives the provider more access than it has now", systemImage: "exclamationmark.triangle")
+                        .font(.footnote.weight(.semibold))
+                }
+                if request.status == .pending {
+                    options(approval.options)
+                }
+            case .question(let questions):
+                header("Question")
+                if request.status == .pending {
+                    QuestionForm(requestID: request.id, questions: questions, enabled: enabled) {
+                        decide(.answers($0))
+                    }
+                } else {
+                    ForEach(questions) { Text(verbatim: $0.prompt) }
+                }
             }
+            outcome
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.orange))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(request.status == .pending ? .orange : .gray))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request-\(request.id)")
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.semibold))
+    }
+
+    @ViewBuilder
+    private func options(_ options: [ApprovalOption]) -> some View {
+        if options.isEmpty {
+            Text("This cannot be answered from here").font(.footnote)
+        }
+        ForEach(options) { option in
+            Button {
+                decide(.option(option.id))
+            } label: {
+                VStack {
+                    Text(verbatim: option.label)
+                    Text(option.consequence).font(.caption2)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!enabled)
+            .accessibilityIdentifier("option-\(request.id)-\(option.id)")
+        }
+    }
+
+    /// The decision, whether the provider got it, and why a request ended
+    /// without one. What the operation then did is on its tool card.
+    @ViewBuilder
+    private var outcome: some View {
+        if let decision = request.decision {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "\(choice(decision.answer)), chosen by \(view.actorName(decision.by))")
+                    .accessibilityIdentifier("decision-\(request.id)")
+                if let dispatch = decision.dispatch {
+                    Text(dispatch.deliveryLabel).foregroundStyle(.secondary)
+                }
+            }
+            .font(.footnote)
+        } else if request.status == .withdrawn {
+            Text("Withdrawn before anyone answered").font(.footnote)
+        }
+    }
+
+    private func choice(_ answer: Answer) -> String {
+        switch answer {
+        case .option(let id):
+            if case .approval(let approval) = request.ask,
+                let option = approval.options.first(where: { $0.id == id })
+            {
+                return option.label
+            }
+            return id.text
+        case .answers(let answers):
+            return answers.flatMap(\.values).joined(separator: ", ")
+        }
+    }
+}
+
+struct QuestionForm: View {
+    let requestID: RequestID
+    let questions: [Question]
+    let enabled: Bool
+    let answer: ([QuestionAnswer]) -> Void
+
+    @State private var chosen: [String: [String]] = [:]
+    @State private var typed: [String: String] = [:]
+
+    private func values(_ question: Question) -> [String] {
+        let text = typed[question.id] ?? ""
+        let picked = chosen[question.id] ?? []
+        if text.isEmpty { return picked }
+        return question.multiple ? picked + [text] : [text]
+    }
+
+    var body: some View {
+        // Answers are stored in the log, so a secret is never typed here.
+        if questions.contains(where: \.secret) {
+            ForEach(questions) { Text(verbatim: $0.prompt) }
+            Text("This asks for a secret. Answer it on the host.").font(.footnote)
+        } else {
+            ForEach(questions) { question in
+                Text(verbatim: question.prompt)
+                ForEach(question.options, id: \.self) { option in
+                    Button {
+                        toggle(option, in: question)
+                    } label: {
+                        HStack {
+                            Image(systemName: (chosen[question.id] ?? []).contains(option) ? "checkmark.circle.fill" : "circle")
+                            Text(verbatim: option)
+                        }
+                    }
+                    .disabled(!enabled)
+                    .accessibilityIdentifier("choice-\(requestID)-\(option)")
+                }
+                if question.freeText {
+                    TextField(
+                        "Other answer",
+                        text: Binding(
+                            get: { typed[question.id] ?? "" },
+                            set: { typed[question.id] = $0 })
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(!enabled)
+                }
+            }
+            Button("Answer") {
+                answer(questions.map { QuestionAnswer(question: $0.id, values: values($0)) })
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!enabled || questions.contains { values($0).isEmpty })
+            .accessibilityIdentifier("answer-\(requestID)")
+        }
+    }
+
+    private func toggle(_ option: String, in question: Question) {
+        var picked = chosen[question.id] ?? []
+        if let index = picked.firstIndex(of: option) {
+            picked.remove(at: index)
+        } else if question.multiple {
+            picked.append(option)
+        } else {
+            picked = [option]
+            typed[question.id] = nil
+        }
+        chosen[question.id] = picked
     }
 }

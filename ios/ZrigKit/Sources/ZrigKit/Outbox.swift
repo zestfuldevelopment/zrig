@@ -1,37 +1,39 @@
-/// Commands sent but not yet answered. A retry keeps its command ID, so the host
-/// can return the first result instead of acting twice (RIG-CMD-001).
-public struct Outbox<Command: Equatable & Sendable>: Sendable {
-    public struct Entry: Equatable, Sendable {
-        public let id: String
-        public let command: Command
-        /// The log incarnation the command was first sent under.
-        public let incarnation: String
-    }
-
-    public private(set) var pending: [Entry] = []
+/// Commands sent but not yet answered. A retry sends the same command with the
+/// same ID, so the host returns the first result instead of acting twice
+/// (RIG-CMD-001).
+public struct Outbox: Sendable {
+    public private(set) var pending: [Command] = []
 
     public init() {}
 
     /// False if the ID is already pending; the earlier command is kept.
     @discardableResult
-    public mutating func add(id: String, command: Command, incarnation: String) -> Bool {
-        guard !pending.contains(where: { $0.id == id }) else { return false }
-        pending.append(Entry(id: id, command: command, incarnation: incarnation))
+    public mutating func add(_ command: Command) -> Bool {
+        guard !pending.contains(where: { $0.id == command.id }) else { return false }
+        pending.append(command)
         return true
     }
 
     @discardableResult
-    public mutating func resolve(id: String) -> Command? {
-        guard let index = pending.firstIndex(where: { $0.id == id }) else { return nil }
-        return pending.remove(at: index).command
+    public mutating func resolve(_ result: CommandResult) -> Command? {
+        guard
+            let index = pending.firstIndex(where: {
+                $0.id == result.command && $0.session == result.session
+            })
+        else { return nil }
+        return pending.remove(at: index)
     }
 
-    /// After a reconnect: what to send again, and what must be reported as
-    /// outcome unknown. A new incarnation may have lost the host's record of
-    /// earlier command IDs, so those are never sent again.
-    public mutating func reconnected(incarnation: String) -> (resend: [Entry], unknown: [Entry]) {
-        let unknown = pending.filter { $0.incarnation != incarnation }
-        pending.removeAll { $0.incarnation != incarnation }
-        return (pending, unknown)
+    /// After attaching again: what to send, and what to report as outcome
+    /// unknown. A diverged or new incarnation may have lost the record that stops
+    /// a second dispatch, so those are never sent again.
+    public mutating func attached(_ attached: Attached) -> (resend: [Command], unknown: [Command]) {
+        func lost(_ command: Command) -> Bool {
+            command.session == attached.session
+                && (attached.next == .diverged || command.incarnation != attached.incarnation)
+        }
+        let unknown = pending.filter(lost)
+        pending.removeAll(where: lost)
+        return (pending.filter { $0.session == attached.session }, unknown)
     }
 }

@@ -4,22 +4,58 @@ import ZrigKit
 // Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
 // never parsed as markup or turned into a control (RIG-REN-002).
 
+/// Items and requests, merged in the order they were committed.
+private enum Entry: Identifiable {
+    case item(Item)
+    case request(SessionRequest)
+
+    var sequence: UInt64 {
+        switch self {
+        case .item(let item): item.sequence
+        case .request(let request): request.sequence
+        }
+    }
+
+    // A new revision is a new card, so nothing chosen for the old one carries over.
+    var id: String {
+        switch self {
+        case .item(let item): "item-\(item.id)"
+        case .request(let request): "request-\(request.id)-\(request.revision)"
+        }
+    }
+}
+
 struct SessionScreen: View {
     let model: SessionModel
     @State private var draft = ""
 
-    private var state: SessionViewState { model.state }
+    private var view: Checkpoint { model.view }
+
+    private var timeline: [Entry] {
+        (view.state.items.map(Entry.item) + view.state.requests.map(Entry.request))
+            .sorted { $0.sequence < $1.sequence }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             banner
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(state.items) { item in
-                        ItemRow(item: item)
+                    ForEach(timeline) { entry in
+                        switch entry {
+                        case .item(let item): ItemRow(item: item)
+                        case .request(let request):
+                            RequestCard(request: request, view: view, send: model.send)
+                        }
                     }
-                    ForEach(state.requests) { request in
-                        RequestCard(request: request, state: state, send: model.send)
+                    ForEach(view.state.unsupported, id: \.first) { unsupported in
+                        Label {
+                            Text(verbatim: "Unsupported event: \(unsupported.kind) (\(unsupported.count))")
+                        } icon: {
+                            Image(systemName: "questionmark.diamond")
+                        }
+                        .font(.footnote)
+                        .accessibilityIdentifier("unsupported")
                     }
                 }
                 .padding()
@@ -31,9 +67,12 @@ struct SessionScreen: View {
 
     private var banner: some View {
         VStack(spacing: 2) {
-            Text(connectionLabel)
+            Text(view.connectionLabel)
                 .font(.footnote.weight(.semibold))
                 .accessibilityIdentifier("connection")
+            if view.state.run?.status == .ended {
+                Text("The provider has stopped").font(.caption2)
+            }
             if model.isSample {
                 Text("Sample data, not connected to a host")
                     .font(.caption2)
@@ -42,26 +81,21 @@ struct SessionScreen: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
-        .background(state.connection == .live ? Color.green.opacity(0.15) : Color.orange.opacity(0.2))
+        .background(view.sync == .live ? Color.green.opacity(0.15) : Color.orange.opacity(0.2))
     }
 
-    private var connectionLabel: String {
-        switch state.connection {
-        case .disconnected: "Disconnected"
-        case .connecting: "Connecting"
-        case .catchingUp: "Catching up"
-        case .live: "Live"
-        case .revoked: "Access revoked"
-        case .failed(let reason): "Failed: \(reason)"
-        }
+    private var interruptible: TurnID? {
+        for case .interrupt(let turn) in view.controls.actions { return turn }
+        return nil
     }
 
     private var footer: some View {
         VStack(spacing: 8) {
-            if let interrupt = state.interrupt {
-                Text(interruptLabel(interrupt))
-                    .font(.footnote)
-                    .accessibilityIdentifier("interrupt-status")
+            if let label = view.interruptLabel {
+                Text(label).font(.footnote).accessibilityIdentifier("interrupt-status")
+            }
+            if let label = view.submitBlockedLabel {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
             }
             HStack {
                 TextField("Message", text: $draft, axis: .vertical)
@@ -71,23 +105,15 @@ struct SessionScreen: View {
                     model.send(.submit(text: draft))
                     draft = ""
                 }
-                .disabled(!state.allows(.submit) || draft.isEmpty)
+                .disabled(!view.allows(.submit) || draft.isEmpty)
                 .accessibilityIdentifier("send")
                 Button("Stop", role: .destructive) {
-                    model.send(.interrupt)
+                    if let turn = interruptible { model.send(.interrupt(turn)) }
                 }
-                .disabled(!state.allows(.interrupt))
+                .disabled(interruptible == nil)
                 .accessibilityIdentifier("interrupt")
             }
         }
         .padding()
-    }
-
-    private func interruptLabel(_ status: InterruptStatus) -> String {
-        switch status {
-        case .requested: "Interrupt requested"
-        case .acknowledged: "Interrupt acknowledged"
-        case .unresolved: "Interrupt unresolved"
-        }
     }
 }

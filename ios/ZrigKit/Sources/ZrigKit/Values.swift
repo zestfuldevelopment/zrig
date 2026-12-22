@@ -1,0 +1,276 @@
+// Session protocol v0 values. These follow crates/zrig-proto, which is a draft.
+// Names differ from Rust only where Swift or SwiftUI already uses the word.
+
+/// A string with known values. One this version does not know is kept as it is.
+public protocol OpenValue: RawRepresentable, Hashable, Sendable, Codable where RawValue == String {}
+
+public struct ItemKind: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let userMessage = Self(rawValue: "user_message")
+    public static let agentMessage = Self(rawValue: "agent_message")
+    public static let reasoning = Self(rawValue: "reasoning")
+    public static let tool = Self(rawValue: "tool")
+    public static let notice = Self(rawValue: "notice")
+}
+
+public struct Support: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let supported = Self(rawValue: "supported")
+    public static let unsupported = Self(rawValue: "unsupported")
+    public static let unknown = Self(rawValue: "unknown")
+}
+
+public struct WithdrawReason: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+}
+
+public struct RunEnd: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+}
+
+public struct CommandKind: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let submit = Self(rawValue: "submit")
+    public static let decide = Self(rawValue: "decide")
+    public static let interrupt = Self(rawValue: "interrupt")
+}
+
+/// Why a command was turned down or an action is blocked.
+public struct Reason: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let notAdmitted = Self(rawValue: "not_admitted")
+    public static let notPermitted = Self(rawValue: "not_permitted")
+    public static let unsupportedEvent = Self(rawValue: "unsupported_event")
+    public static let notReady = Self(rawValue: "not_ready")
+    public static let busy = Self(rawValue: "busy")
+    public static let unsupported = Self(rawValue: "unsupported")
+    public static let unknownTurn = Self(rawValue: "unknown_turn")
+    public static let turnEnded = Self(rawValue: "turn_ended")
+    public static let alreadyRequested = Self(rawValue: "already_requested")
+    public static let unknownRequest = Self(rawValue: "unknown_request")
+    public static let alreadyDecided = Self(rawValue: "already_decided")
+    public static let withdrawn = Self(rawValue: "withdrawn")
+    public static let staleRevision = Self(rawValue: "stale_revision")
+    public static let notAnswerable = Self(rawValue: "not_answerable")
+    public static let catchingUp = Self(rawValue: "catching_up")
+    public static let gap = Self(rawValue: "gap")
+    public static let resync = Self(rawValue: "resync")
+    public static let closed = Self(rawValue: "closed")
+}
+
+public struct CloseReason: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let revoked = Self(rawValue: "revoked")
+    public static let unauthorized = Self(rawValue: "unauthorized")
+    public static let unsupportedSchema = Self(rawValue: "unsupported_schema")
+    public static let protocolError = Self(rawValue: "protocol_error")
+    public static let tooSlow = Self(rawValue: "too_slow")
+    public static let hostStopping = Self(rawValue: "host_stopping")
+    public static let disconnected = Self(rawValue: "disconnected")
+
+    /// Reconnecting cannot help.
+    public var isFinal: Bool {
+        self == .revoked || self == .unauthorized || self == .unsupportedSchema
+    }
+}
+
+/// A position in one session's log. The first event has sequence 1.
+public struct Cursor: Hashable, Sendable, Codable {
+    public var incarnation: IncarnationID
+    public var sequence: UInt64
+
+    public init(incarnation: IncarnationID, sequence: UInt64) {
+        self.incarnation = incarnation
+        self.sequence = sequence
+    }
+}
+
+/// Exactly what a tool does or asks to do. All text is provider data.
+public enum ToolOperation: Hashable, Sendable, Codable {
+    case command(command: String, directory: String?)
+    case fileChange([FileChange])
+    case tool(name: String, input: String)
+
+    private enum Keys: String, CodingKey { case kind, command, directory, changes, name, input }
+
+    public init(from decoder: any Decoder) throws {
+        let body = try decoder.container(keyedBy: Keys.self)
+        switch try body.decode(String.self, forKey: .kind) {
+        case "command":
+            self = .command(
+                command: try body.decode(String.self, forKey: .command),
+                directory: try body.decodeIfPresent(String.self, forKey: .directory))
+        case "file_change":
+            self = .fileChange(try body.decode([FileChange].self, forKey: .changes))
+        case "tool":
+            self = .tool(
+                name: try body.decode(String.self, forKey: .name),
+                input: try body.decode(String.self, forKey: .input))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: body, debugDescription: "unknown operation")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var body = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .command(let command, let directory):
+            try body.encode("command", forKey: .kind)
+            try body.encode(command, forKey: .command)
+            try body.encodeIfPresent(directory, forKey: .directory)
+        case .fileChange(let changes):
+            try body.encode("file_change", forKey: .kind)
+            try body.encode(changes, forKey: .changes)
+        case .tool(let name, let input):
+            try body.encode("tool", forKey: .kind)
+            try body.encode(name, forKey: .name)
+            try body.encode(input, forKey: .input)
+        }
+    }
+}
+
+public struct FileChange: Hashable, Sendable, Codable {
+    public var path: String
+    public var change: String
+    public var diff: String
+}
+
+public enum ApprovalEffect: String, Sendable, Codable { case allow, deny }
+
+/// How long an answer holds.
+public enum ApprovalScope: String, Sendable, Codable { case once, session, persistent }
+
+public struct ApprovalOption: Hashable, Sendable, Codable, Identifiable {
+    public var id: OptionID
+    public var label: String
+    public var effect: ApprovalEffect
+    public var scope: ApprovalScope
+    public var endsTurn: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, effect, scope
+        case endsTurn = "ends_turn"
+    }
+}
+
+public struct Question: Hashable, Sendable, Codable, Identifiable {
+    public var id: String
+    public var prompt: String
+    public var options: [String]
+    public var freeText: Bool
+    public var multiple: Bool
+    public var secret: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, prompt, options, multiple, secret
+        case freeText = "free_text"
+    }
+}
+
+public struct Approval: Hashable, Sendable {
+    public var operation: ToolOperation
+    public var reason: String?
+    public var expandsAccess: Bool?
+    public var options: [ApprovalOption]
+}
+
+/// What a request asks a person.
+public enum Ask: Hashable, Sendable, Codable {
+    case approval(Approval)
+    case question([Question])
+
+    private enum Keys: String, CodingKey {
+        case kind, operation, reason, options, questions
+        case expandsAccess = "expands_access"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let body = try decoder.container(keyedBy: Keys.self)
+        switch try body.decode(String.self, forKey: .kind) {
+        case "approval":
+            self = .approval(
+                Approval(
+                    operation: try body.decode(ToolOperation.self, forKey: .operation),
+                    reason: try body.decodeIfPresent(String.self, forKey: .reason),
+                    expandsAccess: try body.decodeIfPresent(Bool.self, forKey: .expandsAccess),
+                    options: try body.decode([ApprovalOption].self, forKey: .options)))
+        case "question":
+            self = .question(try body.decode([Question].self, forKey: .questions))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: body, debugDescription: "unknown ask")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var body = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .approval(let approval):
+            try body.encode("approval", forKey: .kind)
+            try body.encode(approval.operation, forKey: .operation)
+            try body.encodeIfPresent(approval.reason, forKey: .reason)
+            try body.encodeIfPresent(approval.expandsAccess, forKey: .expandsAccess)
+            try body.encode(approval.options, forKey: .options)
+        case .question(let questions):
+            try body.encode("question", forKey: .kind)
+            try body.encode(questions, forKey: .questions)
+        }
+    }
+}
+
+public struct QuestionAnswer: Hashable, Sendable, Codable {
+    public var question: String
+    public var values: [String]
+
+    public init(question: String, values: [String]) {
+        self.question = question
+        self.values = values
+    }
+}
+
+public enum Answer: Hashable, Sendable, Codable {
+    case option(OptionID)
+    case answers([QuestionAnswer])
+
+    private enum Keys: String, CodingKey { case kind, option, answers }
+
+    public init(from decoder: any Decoder) throws {
+        let body = try decoder.container(keyedBy: Keys.self)
+        switch try body.decode(String.self, forKey: .kind) {
+        case "option": self = .option(try body.decode(OptionID.self, forKey: .option))
+        case "answers": self = .answers(try body.decode([QuestionAnswer].self, forKey: .answers))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: body, debugDescription: "unknown answer")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var body = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .option(let option):
+            try body.encode("option", forKey: .kind)
+            try body.encode(option, forKey: .option)
+        case .answers(let answers):
+            try body.encode("answers", forKey: .kind)
+            try body.encode(answers, forKey: .answers)
+        }
+    }
+}
+
+public enum TurnOutcome: String, Sendable, Codable { case completed, interrupted, failed, lost }
+public enum ItemOutcome: String, Sendable, Codable { case completed, failed, declined, unresolved }
+public enum RunStatus: String, Sendable, Codable { case starting, ready, ended }
+public enum DispatchStatus: String, Sendable, Codable {
+    /// `sent` means handed to a provider that does not confirm receipt.
+    case pending, sent, acknowledged, refused, unresolved
+}
+public enum RequestStatus: String, Sendable, Codable { case pending, decided, withdrawn }

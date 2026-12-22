@@ -3,7 +3,7 @@ import ZrigKit
 
 @MainActor @Observable
 final class SessionModel {
-    private(set) var state = SessionViewState()
+    private(set) var view = Checkpoint()
     let isSample: Bool
     private let source: (any SessionSource)?
 
@@ -18,8 +18,8 @@ final class SessionModel {
 
     func follow() async {
         guard let source else { return }
-        for await next in source.states() {
-            state = next
+        for await next in source.checkpoints() {
+            view = next
         }
     }
 
