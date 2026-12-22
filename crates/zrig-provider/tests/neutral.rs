@@ -3,7 +3,7 @@
 //! receipts. `Asking` has all of them, needs a "cancelled" reply for each open
 //! request, changes a request while it is open, and loses a capability.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use zrig_provider::*;
 
 type Server = fn(&str) -> Vec<&'static str>;
@@ -16,7 +16,6 @@ struct Host {
     launched: bool,
     sent: Vec<String>,
     events: Vec<Body>,
-    ops: BTreeSet<OpId>,
 }
 
 impl Host {
@@ -34,7 +33,6 @@ impl Host {
             checker: Checker::default(),
             sent: Vec::new(),
             events: Vec::new(),
-            ops: BTreeSet::new(),
         };
         let mut out = Vec::new();
         host.connection.start(&mut out);
@@ -43,7 +41,7 @@ impl Host {
     }
 
     fn operate(&mut self, op: &str, operation: Operation) {
-        self.ops.insert(op.into());
+        self.checker.operated(&op.into()).expect("new operation");
         let mut out = Vec::new();
         self.connection.operate(op.into(), operation, &mut out);
         self.perform(out);
@@ -79,12 +77,10 @@ impl Host {
         }
     }
 
-    /// Ends the run and checks that every operation was settled.
+    /// Ends the run. The checker then knows whether every operation settled.
     fn finish(mut self) -> (Vec<Body>, Vec<String>) {
         self.operate("shutdown", Operation::Shutdown);
         assert!(matches!(self.events.last(), Some(Body::RunEnded { .. })));
-        let settled: BTreeSet<_> = self.events.iter().filter_map(settled).cloned().collect();
-        assert_eq!(settled, self.ops);
         (self.events, self.sent)
     }
 

@@ -80,6 +80,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
             let op = OpId(line["op"].as_str().expect("op").into());
             let operation: Operation =
                 serde_json::from_value(operation.clone()).expect("operation");
+            checker.operated(&op).expect("new operation");
             connection
                 .as_mut()
                 .expect("open")
