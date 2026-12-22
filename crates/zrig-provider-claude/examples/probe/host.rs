@@ -16,7 +16,7 @@ use zrig_provider::{
     Input, LaunchSpec, OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request,
     RunId, TurnId,
 };
-use zrig_provider_claude::ClaudeCode;
+use zrig_provider_claude::{ClaudeCode, resolve_path};
 
 pub const MODEL: &str = "haiku";
 
@@ -95,6 +95,7 @@ impl Host {
         };
         let provider = ClaudeCode {
             model: Some(MODEL.into()),
+            resolve: resolve_path,
             ..ClaudeCode::default()
         };
         let (send, input) = channel();

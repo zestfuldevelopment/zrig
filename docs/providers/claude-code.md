@@ -161,7 +161,9 @@ Anything under a `.claude` directory or the directory `CLAUDE_CONFIG_DIR` names;
 
 The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It reports unknown for a relative path, a link that leads nowhere, a file with a second hard link, a path with surrounding space, and anything under `/proc` or `/dev`. It follows the path again when the user allows, and replaces the request if the answer changed.
 
-The file system is read through `ClaudeCode::resolve`. A host that runs Claude Code on another machine must supply one that returns `None`; the adapter cannot tell by itself.
+**Showing where a write goes.** When a file tool's real path is not the path it sent, the request's reason gives the real one as well, or says that it could not be determined. If the destination changes before the user allows, the request is replaced.
+
+The file system is read through `ClaudeCode::resolve`, which by default follows nothing: every file edit is then unknown, and counts as one that may have changed the policy. A host that runs Claude Code on its own machine sets `resolve_path`. One that runs it elsewhere must not, since the adapter cannot tell by itself.
 
 #### Known limits
 
@@ -170,7 +172,6 @@ The file system is read through `ClaudeCode::resolve`. A host that runs Claude C
 - A link can be changed between the adapter's last look and the tool's write.
 - Beyond trimming and `..`, the adapter assumes Claude Code writes to the path it sends. Other rewriting of a path was not probed.
 - A call that never appears in the stream is not seen. Whether a background subagent's calls all appear was not probed.
-- A request shows a path as Claude Code sent it. A link can lead the write somewhere else; the adapter follows links only to judge configuration.
 - [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) do [not reach the permission tool](#what-leaves-a-running-sandbox). Nothing gets out, but the user is never asked and the command waits until it gives up.
 
 #### Turning the sandbox on
