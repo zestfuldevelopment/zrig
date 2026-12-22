@@ -1,0 +1,29 @@
+# zrig
+
+**Start a coding session in a terminal and continue it from a phone.**
+
+A single host will connect to a provider and keep terminal and mobile views in sync. If both devices answer the same question, the first valid response wins and both views show the result.
+
+> **Design stage.** This repository contains specifications and acceptance criteria. There is no runnable release yet. Provider compatibility and mobile pairing are design targets.
+
+## Proposed usage
+
+```sh
+zrig --provider codex
+zrig pair
+```
+
+## Review the design
+
+| Document | What to look for |
+| --- | --- |
+| [Architecture](docs/architecture.md) | Component boundaries and design choices |
+| [Requirements](docs/requirements.md) | Observable behaviour and stable RIG identifiers |
+| [Verification matrix](docs/verification-matrix.md) | Planned checks, responsible components and evidence |
+| [Milestones](docs/milestones.md) | Acceptance criteria from ZH-M0 onward |
+
+Start with a simulated session, disconnect one renderer mid-turn and replay the missing events. Check that two clients cannot approve the same request twice.
+
+[Contribute](CONTRIBUTING.md) · [Report a security concern](SECURITY.md) · [Apache-2.0](LICENSE)
+
+Part of **Zestful Agents**. The other standalone tools are [zcage](https://github.com/zestfuldevelopment/zcage) and [zexplore](https://github.com/zestfuldevelopment/zexplore).

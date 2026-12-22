@@ -1,0 +1,247 @@
+# zrig requirements
+
+[Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
+
+**Proposed obligations · 36 requirements**
+
+Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
+
+## Session identity
+
+### RIG-SES-001
+
+Associate every view with one stable host session identity.
+
+[ZH-M0 · Session host](verification-matrix.md#zh-m0)
+
+### RIG-SES-002
+
+Keep the host session alive when either view disconnects.
+
+[ZH-M0 · Session host](verification-matrix.md#zh-m0)
+
+### RIG-SES-003
+
+Bind each live session to its actual provider and provider session ID when available.
+
+[ZH-M1 · Provider registry](verification-matrix.md#zh-m1)
+
+## Event integrity
+
+### RIG-EVT-001
+
+Assign versioned events unique IDs and a per-session ordering cursor.
+
+[ZH-M0 · Event log](verification-matrix.md#zh-m0)
+
+### RIG-EVT-002
+
+Apply duplicate events once and recover gaps before advancing the projection.
+
+[ZH-M0 · Replay engine](verification-matrix.md#zh-m0)
+
+### RIG-EVT-003
+
+Handle unsupported events without inventing controls or corrupting history.
+
+[ZH-M0 · Schema reader](verification-matrix.md#zh-m0)
+
+## Command integrity
+
+### RIG-CMD-001
+
+Deduplicate retries using the command ID within a session.
+
+[ZH-M0 · Command dispatcher](verification-matrix.md#zh-m0)
+
+### RIG-CMD-002
+
+Accept only one matching decision for a pending request revision.
+
+[ZH-M0 · Decision store](verification-matrix.md#zh-m0)
+
+### RIG-CMD-003
+
+Report whether interruption was requested, acknowledged or unresolved.
+
+[ZH-M1 · Interrupt handler](verification-matrix.md#zh-m1)
+
+## Rendering
+
+### RIG-REN-001
+
+Render equivalent task state and available actions from the first turn.
+
+[ZH-M0 · Terminal and mobile views](verification-matrix.md#zh-m0)
+
+### RIG-REN-002
+
+Render provider text as data. Only typed events may generate actionable controls.
+
+[ZH-M0 · Output renderer](verification-matrix.md#zh-m0)
+
+### RIG-REN-003
+
+Check current access before fetching a diff, image or attachment.
+
+[ZH-M3 · Artifact viewer](verification-matrix.md#zh-m3)
+
+## Provider support
+
+### RIG-PRV-001
+
+Record actual support for streaming, cancellation, sign-in, approvals and resume per adapter version.
+
+[ZH-M0 · Adapter probes](verification-matrix.md#zh-m0)
+
+### RIG-PRV-002
+
+Preserve tool input, progress, completion and errors through the structured transport.
+
+[ZH-M1 · Codex adapter](verification-matrix.md#zh-m1)
+
+### RIG-PRV-003
+
+Preserve message boundaries, tool outcomes and errors across subprocess reads.
+
+[ZH-M2 · Claude adapter](verification-matrix.md#zh-m2)
+
+### RIG-PRV-004
+
+Expose only supported provider actions and configured billing modes.
+
+[ZH-M2 · Capability registry](verification-matrix.md#zh-m2)
+
+## Recovery
+
+### RIG-REC-001
+
+Resume from a cursor or a consistent snapshot when history expires.
+
+[ZH-M3 · Reconnect service](verification-matrix.md#zh-m3)
+
+### RIG-REC-002
+
+Recover committed session state or explicitly report the last safe checkpoint.
+
+[ZH-M5 · Checkpoint store](verification-matrix.md#zh-m5)
+
+### RIG-REC-003
+
+Treat uncertain tool outcomes as unresolved until reconciled.
+
+[ZH-M5 · Retry manager](verification-matrix.md#zh-m5)
+
+## Authorization
+
+### RIG-AUTH-001
+
+Require host confirmation for a scoped, expiring, single-use pairing challenge.
+
+[ZH-M3 · Pairing service](verification-matrix.md#zh-m3)
+
+### RIG-AUTH-002
+
+Enforce revocation on active subscriptions, reconnects and commands.
+
+[ZH-M3 · Device registry](verification-matrix.md#zh-m3)
+
+### RIG-AUTH-003
+
+Bind approval to authorized session, actor, scope and exact operation.
+
+[ZH-M3 · Command authorization](verification-matrix.md#zh-m3)
+
+## Delegation
+
+### RIG-DEL-001
+
+Give a child only the permitted task context, resources and budget.
+
+[ZH-M4 · Delegation planner](verification-matrix.md#zh-m4)
+
+### RIG-DEL-002
+
+Preserve evidence and partial-result warnings through delegation.
+
+[ZH-M4 · Explorer adapter](verification-matrix.md#zh-m4)
+
+### RIG-DEL-003
+
+Require requested sandbox guarantees before launching work.
+
+[ZH-M6 · Execution adapter](verification-matrix.md#zh-m6)
+
+## Accounting
+
+### RIG-COST-001
+
+Represent missing or estimated usage distinctly from measured zero.
+
+[ZH-M1 · Usage recorder](verification-matrix.md#zh-m1)
+
+### RIG-COST-002
+
+Attribute each child charge once to its task and parent rollup.
+
+[ZH-M4 · Usage ledger](verification-matrix.md#zh-m4)
+
+### RIG-COST-003
+
+Select only authorized model routes within the configured budget.
+
+[ZH-M7 · Native router](verification-matrix.md#zh-m7)
+
+## Lifecycle
+
+### RIG-LIFE-001
+
+Observe actual process exit and distinguish it from a detached view.
+
+[ZH-M1 · Process supervisor](verification-matrix.md#zh-m1)
+
+### RIG-LIFE-002
+
+Cancel managed descendants and report any unresolved remote work.
+
+[ZH-M4 · Delegation supervisor](verification-matrix.md#zh-m4)
+
+### RIG-LIFE-003
+
+Bind acceptance to the independently verified revision.
+
+[ZH-M6 · Verification coordinator](verification-matrix.md#zh-m6)
+
+## Observability
+
+### RIG-OBS-001
+
+Distinguish stalled, waiting for input, throttled and disconnected sessions.
+
+[ZH-M5 · Health monitor](verification-matrix.md#zh-m5)
+
+### RIG-OBS-002
+
+Bound retries and make exhaustion visible.
+
+[ZH-M5 · Retry manager](verification-matrix.md#zh-m5)
+
+## Privacy
+
+### RIG-PRIV-001
+
+Keep remote transmission to mobile clients disabled until explicitly enabled.
+
+[ZH-M0 · Local host](verification-matrix.md#zh-m0)
+
+### RIG-PRIV-002
+
+Send generic wake-up notices without task content or credentials.
+
+[ZH-M3 · Notification service](verification-matrix.md#zh-m3)
+
+### RIG-PRIV-003
+
+Exclude credentials and disclose included content before session export.
+
+[ZH-M5 · Export service](verification-matrix.md#zh-m5)
