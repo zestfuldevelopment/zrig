@@ -116,7 +116,7 @@ impl Host {
             url: format!("http://{}/mcp", server.address()),
             token,
         };
-        let mut spec = provider.launch(&open, Some(&callback));
+        let mut spec = provider.launch(&open, Some(&callback)).expect("a command");
         if options.isolated {
             let at = spec.args.iter().position(|a| a == "--setting-sources");
             spec.args[at.expect("a settings flag") + 1] = "".into();

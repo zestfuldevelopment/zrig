@@ -27,7 +27,29 @@ const IGNORED: &[&str] = &[
     "system/thinking_tokens",
 ];
 
-/// A permission call that has not been answered or withdrawn.
+/// Whether Claude Code's Bash sandbox is on, as far as it has told us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sandbox {
+    Off,
+    On,
+    Unknown,
+}
+
+/// Shown where a person decides, so they do not think the run is contained.
+const NO_SANDBOX: &str = "Runs without a sandbox";
+
+/// A permission call not yet shown. It waits for the tool call it names to
+/// appear in the stream, and for a fresh reading of the sandbox setting.
+struct Waiting {
+    callback: u64,
+    rpc_id: Value,
+    ask: Ask,
+    /// The settings request made for this call.
+    query: String,
+    sandbox: Option<Sandbox>,
+}
+
+/// A request that has been shown and not answered or withdrawn.
 struct Pending {
     id: RequestId,
     callback: u64,
@@ -38,9 +60,12 @@ struct Pending {
     questions: Vec<(String, bool)>,
 }
 
+#[derive(Default)]
 struct Item {
     /// The message a streamed block belongs to, and whether it is reasoning.
     streamed: Option<(String, bool)>,
+    /// The name and input of a tool call.
+    call: Option<(String, Value)>,
 }
 
 pub(crate) struct ClaudeConnection {
@@ -60,7 +85,14 @@ pub(crate) struct ClaudeConnection {
     items: BTreeMap<ItemId, Item>,
     /// Streamed blocks of the current message, oldest first.
     streaming: VecDeque<ItemId>,
+    waiting: Vec<Waiting>,
     pending: Vec<Pending>,
+    /// Tool calls of this turn that have had a permission call.
+    asked: BTreeSet<String>,
+    /// The last reading, to report a change once.
+    sandbox: Option<Sandbox>,
+    /// The settings request made when the session opened.
+    first_query: Option<String>,
     /// Tool calls refused by a decision made here.
     denied: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
@@ -164,16 +196,15 @@ impl Connection for ClaudeConnection {
                 if self.turn.as_ref() != Some(&turn) {
                     return sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
                 }
-                self.next_control += 1;
-                let id = format!("zrig-{}-{}", self.run.0, self.next_control);
-                sink.write(&json!({"type": "control_request", "request_id": id,
-                    "request": {"subtype": "interrupt"}}));
+                let id = self.control(&mut sink, "interrupt");
                 self.interrupts.insert(id, op);
                 self.interrupting = true;
             }
+            Operation::Withdraw { request } => self.withdraw(&mut sink, op, &request),
+            // Claude Code confirms neither this nor an answer.
             Operation::Shutdown => {
                 self.close(&mut sink);
-                sink.emit(Body::OpAcknowledged { op, turn: None });
+                sink.emit(Body::OpSent { op });
             }
         }
     }
@@ -227,7 +258,11 @@ impl ClaudeConnection {
             message: None,
             items: BTreeMap::new(),
             streaming: VecDeque::new(),
+            waiting: Vec::new(),
             pending: Vec::new(),
+            asked: BTreeSet::new(),
+            sandbox: None,
+            first_query: None,
             denied: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
@@ -261,7 +296,8 @@ impl ClaudeConnection {
             return false;
         }
         let turn = self.ensure_turn(sink);
-        self.items.insert(item.clone(), Item { streamed });
+        let call = None;
+        self.items.insert(item.clone(), Item { streamed, call });
         sink.emit(Body::ItemStarted { turn, item, kind });
         true
     }
@@ -312,10 +348,20 @@ impl ClaudeConnection {
                 .capabilities
                 .narrowed(version.unwrap_or("unknown"), &self.host);
             sink.emit(Body::SessionReady {
-                session: ProviderSessionId(session.to_owned()),
+                session: Some(ProviderSessionId(session.to_owned())),
                 resumed: self.open.resume.is_some(),
                 provider_version: version.map(str::to_owned),
             });
+            // To say early that nothing contains this run.
+            self.first_query = Some(self.query_settings(sink));
+        }
+        let other = self.open.resume.as_ref().is_some_and(|r| r.0 != session);
+        if other && !self.closing {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Claude Code did not resume the session asked for".into(),
+            });
+            return self.close(sink);
         }
         let mode = message["permissionMode"].as_str();
         if self.open.approvals == ApprovalPosture::AskFirst
@@ -384,6 +430,7 @@ impl ClaudeConnection {
                             });
                         }
                     }
+                    (Some(_), None) => sink.malformed("delta without text"),
                     _ => sink.malformed("delta for no open block"),
                 }
             }
@@ -423,7 +470,13 @@ impl ClaudeConnection {
                         continue;
                     };
                     let kind = item_kind(name, &block["input"]);
-                    self.start_item(sink, ItemId(tool_use.to_owned()), kind, None);
+                    let item = ItemId(tool_use.to_owned());
+                    if self.start_item(sink, item.clone(), kind, None) {
+                        if let Some(item) = self.items.get_mut(&item) {
+                            item.call = Some((name.to_owned(), block["input"].clone()));
+                        }
+                        self.show_waiting(sink);
+                    }
                 }
                 _ => sink.unrecognized("content block"),
             }
@@ -466,14 +519,20 @@ impl ClaudeConnection {
     fn user(&mut self, sink: &mut Sink, message: &Value) {
         let content = &message["message"]["content"];
         let echo = message["isReplay"] == json!(true);
+        // A subagent's prompt, which its `Agent` call already shows.
+        let delegated = !message["parent_tool_use_id"].is_null();
         if let Some(text) = content.as_str() {
-            return self.text(sink, text, echo);
+            if !delegated {
+                self.text(sink, text, echo);
+            }
+            return;
         }
         let Some(blocks) = content.as_array() else {
             return sink.malformed("user message without content");
         };
         for block in blocks {
             match block["type"].as_str() {
+                Some("text") if delegated => {}
                 Some("text") => {
                     self.text(sink, block["text"].as_str().unwrap_or_default(), echo);
                 }
@@ -523,6 +582,14 @@ impl ClaudeConnection {
 
     fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
         let turn = self.ensure_turn(sink);
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.reply(
+                waiting.callback,
+                mcp::deny(&waiting.rpc_id, "The turn ended."),
+            );
+            sink.unrecognized("permission request for no call in the stream");
+        }
+        self.asked.clear();
         for pending in std::mem::take(&mut self.pending) {
             sink.reply(
                 pending.callback,
@@ -578,6 +645,9 @@ impl ClaudeConnection {
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
         let id = response["request_id"].as_str();
+        if let Some(id) = id.filter(|id| self.is_settings_query(id)) {
+            return self.settings(sink, id, response);
+        }
         let Some(op) = id.and_then(|id| self.interrupts.remove(id)) else {
             return sink.malformed("reply to a control request that is not open");
         };
@@ -604,6 +674,13 @@ impl ClaudeConnection {
             Some(Message::Notification) => sink.reply(callback, Vec::new()),
             Some(Message::Cancelled(rpc_id)) => {
                 sink.reply(callback, Vec::new());
+                if let Some(at) = self.waiting.iter().position(|w| w.rpc_id == rpc_id) {
+                    let waiting = self.waiting.remove(at);
+                    sink.reply(
+                        waiting.callback,
+                        mcp::deny(&waiting.rpc_id, "The call was cancelled."),
+                    );
+                }
                 if let Some(at) = self.pending.iter().position(|p| p.rpc_id == rpc_id) {
                     let pending = self.pending.remove(at);
                     sink.reply(
@@ -626,23 +703,70 @@ impl ClaudeConnection {
             Some(Message::Ask {
                 rpc_id,
                 ask: Some(ask),
-            }) => self.open_request(sink, callback, rpc_id, ask),
+            }) => self.permission_call(sink, callback, rpc_id, ask),
         }
     }
 
-    fn open_request(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
-        let asked = self
-            .pending
-            .iter()
-            .any(|p| p.tool_use_id == ask.tool_use_id);
-        if self.closing || asked {
-            let why = if asked {
-                "A request for this call is already pending."
-            } else {
-                "The host is closing the session."
-            };
-            return sink.reply(callback, mcp::deny(&rpc_id, why));
+    fn permission_call(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
+        if self.closing {
+            return sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "The host is closing the session."),
+            );
         }
+        // One call is asked about once. A second may be forged.
+        if !self.asked.insert(ask.tool_use_id.clone()) {
+            sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "This call was already asked about."),
+            );
+            return sink.unrecognized("second permission request for one call");
+        }
+        let query = self.query_settings(sink);
+        self.waiting.push(Waiting {
+            callback,
+            rpc_id,
+            ask,
+            query,
+            sandbox: None,
+        });
+        self.show_waiting(sink);
+    }
+
+    /// Shows every waiting call that the stream and the settings now allow.
+    fn show_waiting(&mut self, sink: &mut Sink) {
+        let mut at = 0;
+        while at < self.waiting.len() {
+            let waiting = &self.waiting[at];
+            let item = ItemId(waiting.ask.tool_use_id.clone());
+            let call = self.items.get(&item).and_then(|item| item.call.as_ref());
+            let matches =
+                call.map(|(tool, input)| *tool == waiting.ask.tool && *input == waiting.ask.input);
+            match (matches, waiting.sandbox) {
+                (Some(true), Some(sandbox)) => {
+                    let waiting = self.waiting.remove(at);
+                    self.open_request(sink, waiting, sandbox);
+                }
+                (Some(false), _) => {
+                    let waiting = self.waiting.remove(at);
+                    sink.reply(
+                        waiting.callback,
+                        mcp::deny(&waiting.rpc_id, "The request does not match the call."),
+                    );
+                    sink.unrecognized("permission request that differs from its call");
+                }
+                _ => at += 1,
+            }
+        }
+    }
+
+    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting, sandbox: Sandbox) {
+        let Waiting {
+            callback,
+            rpc_id,
+            ask,
+            ..
+        } = waiting;
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
         let questions = (ask.tool == "AskUserQuestion")
             .then(|| questions(&ask.input))
@@ -655,7 +779,7 @@ impl ClaudeConnection {
                 choices.push(choice(ALLOW, "Allow once", true));
                 let subject = match item_kind(&ask.tool, &ask.input) {
                     ItemKind::Command { command, cwd } => {
-                        reason = text("description");
+                        reason = text("description").map(|said| format!("Claude says: {said}"));
                         Subject::Command { command, cwd }
                     }
                     _ => Subject::OtherTool {
@@ -667,17 +791,27 @@ impl ClaudeConnection {
             }
         };
         choices.push(choice(DENY, "Deny", false));
+        let expands_access = match sandbox {
+            Sandbox::Off => Some(false),
+            Sandbox::On => (ask.input["dangerouslyDisableSandbox"] == json!(true)).then_some(true),
+            Sandbox::Unknown => None,
+        };
+        if sandbox == Sandbox::Off && !matches!(subject, Subject::Question { .. }) {
+            reason = Some(match reason {
+                Some(said) => format!("{NO_SANDBOX}. {said}"),
+                None => NO_SANDBOX.into(),
+            });
+        }
         self.next_request += 1;
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         let item = ItemId(ask.tool_use_id.clone());
         sink.emit(Body::RequestOpened(Request {
             id: id.clone(),
             turn: self.turn.clone(),
-            item: self.items.contains_key(&item).then_some(item),
+            item: Some(item),
             subject,
             reason,
-            // Claude Code does not say, and no sandbox is configured here.
-            expands_access: None,
+            expands_access,
             choices,
         }));
         self.pending.push(Pending {
@@ -729,12 +863,96 @@ impl ClaudeConnection {
             request: pending.id,
             close: RequestClose::AfterAnswer,
         });
+        sink.emit(Body::OpSent { op });
+    }
+
+    fn withdraw(&mut self, sink: &mut Sink, op: OpId, request: &RequestId) {
+        let at = self.pending.iter().position(|p| p.id == *request);
+        // An interrupt already has Claude Code withdrawing it.
+        let Some(at) = at.filter(|_| !self.interrupting) else {
+            return sink.reject(
+                op,
+                Rejection::RequestNotPending,
+                "the request is not pending",
+            );
+        };
+        let pending = self.pending.remove(at);
+        self.denied.insert(pending.tool_use_id);
+        sink.reply(
+            pending.callback,
+            mcp::deny(
+                &pending.rpc_id,
+                "The request was withdrawn without a decision.",
+            ),
+        );
+        sink.emit(Body::RequestClosed {
+            request: pending.id,
+            close: RequestClose::WithoutAnswer,
+        });
+        sink.emit(Body::OpSent { op });
+    }
+
+    fn control(&mut self, sink: &mut Sink, subtype: &str) -> String {
+        self.next_control += 1;
+        let id = format!("zrig-{}-{}", self.run.0, self.next_control);
+        sink.write(&json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": subtype}}));
+        id
+    }
+
+    // Undocumented. Settings reload while a session runs, so ask each time.
+    fn query_settings(&mut self, sink: &mut Sink) -> String {
+        self.control(sink, "get_settings")
+    }
+
+    fn is_settings_query(&self, id: &str) -> bool {
+        self.first_query.as_deref() == Some(id) || self.waiting.iter().any(|w| w.query == id)
+    }
+
+    // The reply holds the user's settings. Read one flag and keep nothing else.
+    fn settings(&mut self, sink: &mut Sink, id: &str, response: &Value) {
+        let effective = &response["response"]["effective"];
+        let probed = self.capabilities.is_probed();
+        let reading = if response["subtype"] != json!("success") || !effective.is_object() {
+            Sandbox::Unknown
+        } else if effective["sandbox"]["enabled"] == json!(true) {
+            Sandbox::On
+        } else if probed {
+            Sandbox::Off
+        } else {
+            // "Absent means off" has only been checked on the probed version.
+            Sandbox::Unknown
+        };
+        if self.sandbox.replace(reading) != Some(reading) {
+            let (level, message) = match reading {
+                Sandbox::Off => (Level::Warning, NO_SANDBOX),
+                Sandbox::On => (Level::Info, "Claude Code's Bash sandbox is turned on"),
+                Sandbox::Unknown => (Level::Warning, "Whether a sandbox is on is unknown"),
+            };
+            sink.emit(Body::Notice {
+                level,
+                message: message.into(),
+            });
+        }
+        if self.first_query.as_deref() == Some(id) {
+            self.first_query = None;
+        }
+        if let Some(waiting) = self.waiting.iter_mut().find(|w| w.query == id) {
+            waiting.sandbox = Some(reading);
+        }
+        self.show_waiting(sink);
     }
 
     /// Withdraws every request before closing input. Ending input alone leaves a
     /// request that can still be allowed.
     fn close(&mut self, sink: &mut Sink) {
         self.closing = true;
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.reply(
+                waiting.callback,
+                mcp::deny(&waiting.rpc_id, "The host is closing the session."),
+            );
+        }
         for pending in std::mem::take(&mut self.pending) {
             self.denied.insert(pending.tool_use_id);
             sink.reply(
@@ -760,6 +978,12 @@ impl ClaudeConnection {
             .chain(std::mem::take(&mut self.interrupts).into_values());
         for op in unresolved {
             sink.emit(Body::OpUnresolved { op });
+        }
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.out.push(Output::CallbackReply {
+                id: waiting.callback,
+                body: None,
+            });
         }
         for pending in std::mem::take(&mut self.pending) {
             sink.out.push(Output::CallbackReply {

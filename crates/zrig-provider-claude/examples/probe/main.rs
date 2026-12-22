@@ -36,6 +36,8 @@ const PROBES: &[(&str, Probe)] = &[
     ("parallel", parallel),
     ("question", question),
     ("file-write", file_write),
+    ("subagent", subagent),
+    ("sandbox-setting", sandbox_setting),
     ("interrupt", interrupt),
     ("interrupt-pending", interrupt_pending),
     ("interrupt-tool", interrupt_tool),
@@ -307,6 +309,77 @@ fn file_write(dir: &Path, trace: &mut Trace) {
     report(&mut host, trace);
 }
 
+/// Whether a subagent's permission call can be matched to a call in the stream.
+fn subagent(dir: &Path, trace: &mut Trace) {
+    let mut host = start(dir, trace);
+    host.say(
+        "Use the Agent tool to start one general-purpose subagent, in the foreground, with \
+         this task: run `touch sub.txt` with the Bash tool. Then reply DONE.",
+        trace,
+    );
+    let mut seen = 0;
+    let deadline = Instant::now() + Duration::from_secs(150);
+    while Instant::now() < deadline && host.pump(Duration::from_secs(60), trace) {
+        let mut waiting = Vec::new();
+        for body in &host.events[seen..] {
+            if let Body::RequestOpened(request) = body {
+                waiting.push(request.clone());
+            }
+        }
+        seen = host.events.len();
+        for request in waiting {
+            observed!(
+                "request: {:?}, matched to an item: {}",
+                request.subject,
+                request.item.is_some()
+            );
+            host.choose(&request, "allow", trace);
+        }
+        if host
+            .events
+            .iter()
+            .any(|b| matches!(b, Body::TurnEnded { .. }))
+        {
+            break;
+        }
+    }
+    observed!("sub.txt exists: {}", exists(dir, "sub.txt"));
+    report(&mut host, trace);
+}
+
+/// What the adapter says about containment, before and after the setting is
+/// turned on in a running session.
+fn sandbox_setting(dir: &Path, trace: &mut Trace) {
+    let options = Options {
+        edit: |spec| {
+            let at = spec.args.iter().position(|a| a == "--setting-sources");
+            spec.args[at.expect("a settings flag") + 1] = "project".into();
+        },
+        ..Options::default()
+    };
+    let mut host = Host::start(dir, 1, options, trace);
+    for file in ["first.txt", "second.txt"] {
+        host.say(&run_tool(&format!("touch {file}")), trace);
+        let Some(request) = host.request(trace) else {
+            return observed!("no permission request");
+        };
+        observed!(
+            "expands_access {:?}, reason {:?}",
+            request.expands_access,
+            request.reason
+        );
+        host.choose(&request, "deny", trace);
+        host.turn_ended(trace);
+        std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
+        std::fs::write(
+            dir.join(".claude/settings.json"),
+            r#"{"sandbox":{"enabled":true}}"#,
+        )
+        .expect("settings");
+    }
+    report(&mut host, trace);
+}
+
 fn interrupt(dir: &Path, trace: &mut Trace) {
     let mut host = start(dir, trace);
     host.say(
@@ -495,7 +568,7 @@ fn resume(dir: &Path, trace: &mut Trace) {
     });
     observed!(
         "resumed flag and same session ID: {:?}",
-        ready.map(|(id, resumed)| (resumed, Some(id) == session))
+        ready.map(|(id, resumed)| (resumed, id == session))
     );
     report(&mut second, trace);
 }

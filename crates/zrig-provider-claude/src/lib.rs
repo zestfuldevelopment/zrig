@@ -112,7 +112,7 @@ impl Provider for ClaudeCode {
 
     // Never `--bare`, which cannot use a subscription sign-in, and never a mode
     // that skips prompts.
-    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> LaunchSpec {
+    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec> {
         let mut args: Vec<String> = [
             "-p",
             "--input-format",
@@ -159,7 +159,7 @@ impl Provider for ClaudeCode {
             spec.set_env
                 .push((TOKEN_VARIABLE.into(), callback.token.clone()));
         }
-        spec
+        Some(spec)
     }
 
     fn sign_in_check(&self) -> Option<LaunchSpec> {

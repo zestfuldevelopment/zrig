@@ -1,0 +1,19 @@
+{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356"}
+{"run":1,"type":"notice","level":"warning","message":"Runs without a sandbox"}
+{"run":1,"type":"turn_started","turn":"1-t1"}
+{"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_02:0","kind":"reasoning"}
+{"run":1,"type":"item_output","item":"msg_synthetic_02:0","text":"(reasoning)"}
+{"run":1,"type":"item_ended","item":"msg_synthetic_02:0","end":"completed","exit_code":null,"text":"(reasoning)"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"other_tool":{"name":"AskUserQuestion","input":"{\"questions\":[{\"header\":\"Colour\",\"multiSelect\":false,\"options\":[{\"description\":\"Pick red\",\"label\":\"Red\"},{\"description\":\"Pick blue\",\"label\":\"Blue\"}],\"question\":\"Which colour do you pick?\"}]}"}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","subject":{"question":{"fields":[{"id":"q0","prompt":"Which colour do you pick?","options":["Red","Blue"],"allows_other":true,"multiple":false,"secret":false}]}},"reason":null,"expands_access":false,"choices":[{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
+{"run":1,"type":"op_sent","op":"op-2"}
+{"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"completed","exit_code":null,"text":"Your questions have been answered: \"Which colour do you pick?\"=\"Blue\". You can now continue with these answers in mind."}
+{"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:0","kind":"message"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:0","text":"Blue"}
+{"run":1,"type":"item_ended","item":"msg_synthetic_04:0","end":"completed","exit_code":null,"text":"Blue"}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}
+{"run":1,"type":"op_sent","op":"op-3"}
+{"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}
