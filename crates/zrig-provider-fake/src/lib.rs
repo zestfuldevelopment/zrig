@@ -53,6 +53,8 @@ pub enum Unanswered {
     Revise,
     /// End the turn and say nothing about the request.
     EndTurn,
+    /// Exit without ending the turn.
+    Exit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -343,8 +345,13 @@ impl FakeProvider {
                     ..
                 }) = self.script.steps.get(self.pc).cloned()
                 {
-                    if matches!(unanswered, Some((_, Unanswered::EndTurn))) {
-                        return self.end_turn();
+                    match unanswered {
+                        Some((_, Unanswered::EndTurn)) => return self.end_turn(),
+                        Some((_, Unanswered::Exit)) => {
+                            self.exit();
+                            return self.push(Output::Exited);
+                        }
+                        _ => {}
                     }
                     self.phase = Phase::Waiting {
                         request,
@@ -565,17 +572,20 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_can_end_while_its_request_waits() {
-        let steps = vec![step(Action::Ask {
-            kind: AskKind::Approval,
-            options: vec!["allow".into()],
-            unanswered: Some((500, Unanswered::EndTurn)),
-        })];
-        let mut p = start(steps, OnInterrupt::Ignore);
-        let outputs: Vec<_> = p.poll(10_000).into_iter().map(|e| e.output).collect();
-        assert!(matches!(
-            outputs[..],
-            [.., Output::Request { .. }, Output::TurnEnded]
-        ));
+    fn a_turn_or_process_can_end_while_a_request_waits() {
+        for (what, last) in [
+            (Unanswered::EndTurn, Output::TurnEnded),
+            (Unanswered::Exit, Output::Exited),
+        ] {
+            let steps = vec![step(Action::Ask {
+                kind: AskKind::Approval,
+                options: vec!["allow".into()],
+                unanswered: Some((500, what)),
+            })];
+            let mut p = start(steps, OnInterrupt::Ignore);
+            let outputs: Vec<_> = p.poll(10_000).into_iter().map(|e| e.output).collect();
+            assert!(matches!(outputs[outputs.len() - 2], Output::Request { .. }));
+            assert_eq!(outputs[outputs.len() - 1], last);
+        }
     }
 }
