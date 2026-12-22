@@ -6,6 +6,9 @@ use zrig_provider::*;
 
 use crate::wire::{About, FromProcess, ToProcess};
 
+const VERSION: &str = "0";
+const HOST: &str = "simulated";
+
 /// The fake provider, as a host sees it.
 #[derive(Clone, Debug)]
 pub struct Fake {
@@ -41,8 +44,8 @@ impl Provider for Fake {
             adapter: "fake".into(),
             adapter_version: "0".into(),
             transport: "json lines".into(),
-            provider_version: "0".into(),
-            host: "simulated".into(),
+            provider_version: VERSION.into(),
+            host: HOST.into(),
             probed: vec![],
             entries: Capability::ALL.map(|c| (c, entry(c))).into(),
         }
@@ -72,8 +75,7 @@ impl Provider for Fake {
             said_ready: false,
             wanted: open.resume.clone(),
             session: None,
-            sandbox: Sandbox::Unknown,
-            settings_changed: false,
+            sandbox: None,
             held: None,
             submitted: false,
             unconfirmed: BTreeMap::new(),
@@ -119,9 +121,9 @@ struct Adapter {
     /// The session it was asked to resume.
     wanted: Option<ProviderSessionId>,
     session: Option<ProviderSessionId>,
-    sandbox: Sandbox,
+    /// Set once the session is ready.
+    sandbox: Option<Sandbox>,
     /// Access is unknown from then on.
-    settings_changed: bool,
     /// A message from before the process was ready.
     held: Option<(OpId, String)>,
     /// A message was written and its turn has not started.
@@ -323,6 +325,7 @@ impl Adapter {
                 session,
                 resumed,
                 sandbox,
+                approver,
             } => {
                 if std::mem::replace(&mut self.said_ready, true) {
                     return self.unexpected(out, "ready again");
@@ -337,15 +340,16 @@ impl Adapter {
                     return;
                 }
                 self.session = session;
-                self.sandbox = sandbox;
+                self.sandbox = Some(sandbox);
                 let session = self.session.clone();
                 self.emit(
                     out,
                     Body::SessionReady {
                         session,
                         resumed,
-                        provider_version: Some("0".into()),
+                        provider_version: Some(VERSION.into()),
                         sandbox,
+                        approver,
                     },
                 );
                 if self.stage == Stage::Starting {
@@ -425,20 +429,24 @@ impl Adapter {
                 self.end_item(out, item, end);
             }
             FromProcess::Altered { item, .. } => self.altered(out, item),
-            FromProcess::Settings => {
-                self.settings_changed = true;
-                // A question grants nothing, so it stays.
-                if self.stage == Stage::Ready
-                    && self
-                        .request
-                        .as_ref()
-                        .is_some_and(|r| r.about != About::Question)
-                {
-                    self.cancel(out, None);
+            FromProcess::Settings { sandbox, approver } => {
+                if self.sandbox.is_none() {
+                    return self.unexpected(out, "settings before the session");
                 }
-                let message = "the provider's settings changed".into();
-                let level = Level::Warning;
-                self.emit(out, Body::Notice { level, message });
+                self.sandbox = Some(sandbox);
+                self.emit(out, Body::LimitsChanged { sandbox, approver });
+                // A question grants nothing, so it stays.
+                let open = self.request.as_ref();
+                if let Some(request) = open.filter(|r| r.about != About::Question) {
+                    let (request, settled) = (request.number, request.settled);
+                    self.close_request(out, None);
+                    self.refused.insert(request);
+                    // The process ignores an answer to an older version, so it
+                    // may still wait although one was sent.
+                    if self.stage == Stage::Ready && settled != Some(RequestClose::WithoutAnswer) {
+                        self.write(out, &ToProcess::Cancel { request });
+                    }
+                }
             }
             FromProcess::Ask {
                 turn,
@@ -602,15 +610,18 @@ impl Adapter {
                 return self.open(out, (turn, item), number, ask);
             }
         };
-        let expands_access = match self.sandbox {
-            _ if self.settings_changed => None,
-            Sandbox::Active => expands,
-            Sandbox::Inactive => Some(false),
-            Sandbox::Unknown => expands.filter(|expands| *expands),
+        let access = match (self.sandbox, expands) {
+            (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
+            (_, Some(true)) => Access::Expands,
+            (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(Probed {
+                provider_version: VERSION.into(),
+                host: HOST.into(),
+            })),
+            _ => Access::Unknown,
         };
         let approval = Approval {
             subject,
-            expands_access,
+            access,
             choices: vec![choice("allow", true), choice("deny", false)],
         };
         self.open(out, (turn, item), number, Ask::Approval(approval));

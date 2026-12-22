@@ -17,6 +17,7 @@ fn plan(acts: Vec<Act>) -> Plan {
     Plan {
         session: Some("s".into()),
         sandbox: Sandbox::Active,
+        approver: Approver::User,
         confirms: true,
         on_interrupt: OnInterrupt::Ack { after: 50, late: 1 },
         start_after: 10,
@@ -37,6 +38,14 @@ fn ask(command: &str) -> Ask {
         outlives: None,
         again: None,
     }
+}
+
+/// What the fake says of a command that stays inside its sandbox.
+fn inside() -> Access {
+    Access::Within(Basis::ProbedCase(Probed {
+        provider_version: "0".into(),
+        host: "simulated".into(),
+    }))
 }
 
 fn approval(request: &Request) -> &Approval {
@@ -348,10 +357,16 @@ fn a_lost_capability_is_announced_and_refused() {
 #[test]
 fn access_is_never_called_safe_without_a_known_sandbox() {
     for (sandbox, expands, shown) in [
-        (Sandbox::Active, Some(true), Some(true)),
-        (Sandbox::Active, None, None),
-        (Sandbox::Unknown, Some(false), None),
-        (Sandbox::Inactive, Some(true), Some(false)),
+        (Sandbox::Active, Some(true), Access::Expands),
+        (Sandbox::Active, Some(false), inside()),
+        (Sandbox::Active, None, Access::Unknown),
+        (Sandbox::Unknown, Some(false), Access::Unknown),
+        (Sandbox::Unknown, Some(true), Access::Expands),
+        (
+            Sandbox::Inactive,
+            Some(true),
+            Access::Within(Basis::NoSandbox),
+        ),
     ] {
         let ask = Ask {
             expands,
@@ -362,11 +377,7 @@ fn access_is_never_called_safe_without_a_known_sandbox() {
             ..plan(vec![Act::Ask(ask)])
         };
         let run = Run::play(&FAKE, plan, 1_000);
-        assert_eq!(
-            approval(&run.requests()[0]).expands_access,
-            shown,
-            "{sandbox:?}"
-        );
+        assert_eq!(approval(&run.requests()[0]).access, shown, "{sandbox:?}");
     }
 }
 
@@ -644,10 +655,11 @@ fn an_approval_for_an_item_that_has_ended_is_never_shown() {
 
 #[test]
 fn a_settings_change_withdraws_an_approval_and_keeps_a_question() {
+    let unknown = During::Settings(Sandbox::Unknown, Approver::Provider);
     for about in [About::Command, About::Question] {
         let first = Ask {
             about,
-            during: vec![(500, During::Settings)],
+            during: vec![(500, unknown.clone())],
             ..ask("first")
         };
         let acts = vec![Act::Ask(first), Act::Ask(ask("second"))];
@@ -662,14 +674,26 @@ fn a_settings_change_withdraws_an_approval_and_keeps_a_question() {
         } else {
             assert_eq!(run.closed(RequestClose::WithoutAnswer), 1);
             assert_eq!(
-                approval(&run.requests()[0]).expands_access,
-                Some(false),
+                approval(&run.requests()[0]).access,
+                inside(),
                 "before the change"
             );
         }
+        let changed = |b: &Body| {
+            matches!(
+                b,
+                Body::LimitsChanged {
+                    approver: Approver::Provider,
+                    ..
+                }
+            )
+        };
+        assert_eq!(run.count(changed), 1);
+        // The process confirms the withdrawal later. That is no surprise.
+        assert_eq!(run.count(|b| matches!(b, Body::Unrecognized { .. })), 0);
         let requests = run.requests();
         assert_eq!(requests.len(), 2);
-        assert_eq!(approval(&requests[1]).expands_access, None);
+        assert_eq!(approval(&requests[1]).access, Access::Unknown);
     }
 }
 
@@ -735,4 +759,24 @@ fn a_shutdown_while_the_session_opens_sends_nothing() {
     run.wait(1_000);
     assert!(run.process.received().is_empty());
     assert_eq!(run.count(|b| matches!(b, Body::RunEnded { .. })), 1);
+}
+
+/// The answer fits nothing any more, and the process would wait for ever.
+#[test]
+fn a_settings_change_ends_a_request_that_was_replaced_after_the_answer() {
+    let ask = Ask {
+        during: vec![
+            (500, During::Settings(Sandbox::Inactive, Approver::User)),
+            (600, During::Replace("rm -r build".into())),
+        ],
+        ..ask("make")
+    };
+    let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask)]), 150);
+    run.now += 1_000;
+    run.answer(0, true);
+    run.wait(0);
+    run.wait(1_000);
+    assert!(run.process.effects().is_empty());
+    assert_eq!(run.requests().len(), 1);
+    assert_eq!(run.count(|b| matches!(b, Body::TurnEnded { .. })), 1);
 }

@@ -2,7 +2,7 @@
 //! per line. The process numbers everything from 0 in each run.
 
 use serde::{Deserialize, Serialize};
-use zrig_provider::{Capability, Sandbox};
+use zrig_provider::{Approver, Capability, Sandbox};
 
 /// What a request is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,7 @@ pub(crate) enum FromProcess {
         session: Option<String>,
         resumed: bool,
         sandbox: Sandbox,
+        approver: Approver,
     },
     /// Without `ok` it is unusable: something came of the message, but not what.
     Took {
@@ -99,6 +100,9 @@ pub(crate) enum FromProcess {
     Lost {
         capability: Capability,
     },
-    /// The sandbox or the approval rules are no longer as they were.
-    Settings,
+    /// The settings have changed to these.
+    Settings {
+        sandbox: Sandbox,
+        approver: Approver,
+    },
 }

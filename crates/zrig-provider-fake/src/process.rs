@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use zrig_provider::{Capability, Exit, LaunchSpec, Sandbox};
+use zrig_provider::{Approver, Capability, Exit, LaunchSpec, Sandbox};
 
 pub use crate::wire::About;
 use crate::wire::{FromProcess, ToProcess};
@@ -14,6 +14,7 @@ pub struct Plan {
     /// Absent for a provider that has no sessions to resume.
     pub session: Option<String>,
     pub sandbox: Sandbox,
+    pub approver: Approver,
     /// Whether it confirms what it was sent.
     pub confirms: bool,
     pub on_interrupt: OnInterrupt,
@@ -88,8 +89,8 @@ pub enum During {
     /// question has no operation, so this does nothing to it.
     Alter(String),
     EndItem,
-    /// Reports that its settings have changed.
-    Settings,
+    /// Reports that its settings have changed to these.
+    Settings(Sandbox, Approver),
     Lose(Capability),
 }
 
@@ -274,6 +275,7 @@ impl Process {
                     session: other.filter(|_| self.resumed).or(self.plan.session.clone()),
                     resumed: self.resumed,
                     sandbox: self.plan.sandbox,
+                    approver: self.plan.approver,
                 };
                 self.say(&ready);
             }
@@ -360,7 +362,9 @@ impl Process {
                     self.done(item, false);
                 }
             }
-            During::Settings => self.say(&FromProcess::Settings),
+            During::Settings(sandbox, approver) => {
+                self.say(&FromProcess::Settings { sandbox, approver });
+            }
             During::Lose(capability) => self.say(&FromProcess::Lost { capability }),
             During::Replace(_) => {}
         }
