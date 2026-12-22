@@ -20,7 +20,7 @@ struct RequestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             switch request.ask {
             case .approval(let approval):
-                header("Approval needed")
+                header(request.status == .pending ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
                     Text(verbatim: reason.text)
                 }
