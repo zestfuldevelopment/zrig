@@ -464,6 +464,18 @@ pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
     }
 }
 
+/// The answer the host gives when it refuses a request itself: a denial that holds
+/// once, and one that lets the turn go on if there is a choice.
+pub(crate) fn denial(ask: &Ask) -> Option<&ApprovalOption> {
+    let Ask::Approval { options, .. } = ask else {
+        return None;
+    };
+    options
+        .iter()
+        .filter(|option| option.effect == Effect::Deny && option.scope == Scope::Once)
+        .min_by_key(|option| option.ends_turn)
+}
+
 /// The approval options a person may choose, in the provider's order. Views and
 /// the host both use this, so they cannot disagree.
 ///

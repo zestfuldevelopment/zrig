@@ -162,6 +162,13 @@ pub enum Effect {
         command: CommandId,
         call: Call,
     },
+    /// The host refuses this request itself while its turn goes on. Answer with
+    /// `option`, which denies it once. The log says that no person decided it.
+    Decline {
+        run: u64,
+        request: String,
+        option: OptionId,
+    },
     /// The host will not answer this request. If the provider still has it open,
     /// the adapter completes it as cancelled, never as a choice somebody made.
     Withdraw { run: u64, request: String },
@@ -1049,6 +1056,7 @@ impl Work<'_> {
             Err(Reason::ExpandsAccess) => Some(WithdrawReason::ExpandsAccess),
             Err(_) => Some(WithdrawReason::NotAnswerable),
         };
+        let denial = project::denial(&ask).map(|option| option.id.clone());
         let known = self.session.names.requests.get(&name);
         let open = known.and_then(|id| {
             let mut requests = self.session.state.requests.iter().rev();
@@ -1072,7 +1080,7 @@ impl Work<'_> {
         });
 
         // Nobody may approve work for a turn that was told to stop or is over.
-        let reason = turn.and_then(|turn| {
+        let over = turn.and_then(|turn| {
             let turn = self.session.state.turns.iter().rfind(|t| t.id == turn)?;
             if turn.outcome.is_some() {
                 return Some(WithdrawReason::TurnEnded);
@@ -1080,10 +1088,21 @@ impl Work<'_> {
             let dispatch = turn.interrupt.as_ref()?.dispatch.as_ref()?;
             (dispatch.status != DispatchStatus::Refused).then_some(WithdrawReason::Interrupted)
         });
-        if let Some(reason) = reason.or(refused) {
-            let effect = self.withdraw(request, revision, reason);
-            self.effects.extend(effect);
-        }
+        // Cancelling a request can mean cancelling its turn, so while the turn goes
+        // on the provider gets a plain denial if it offers one.
+        let denial = denial.filter(|_| over.is_none());
+        let Some(reason) = over.or(refused) else {
+            return;
+        };
+        let effect = match (self.withdraw(request, revision, reason), denial) {
+            (Some(Effect::Withdraw { run, request }), Some(option)) => Some(Effect::Decline {
+                run,
+                request,
+                option,
+            }),
+            (effect, _) => effect,
+        };
+        self.effects.extend(effect);
     }
 
     fn close_request(&mut self, name: &str, close: RequestClose) {
