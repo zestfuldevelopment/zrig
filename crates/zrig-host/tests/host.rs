@@ -481,27 +481,27 @@ fn check_key(limits: Limits) {
     let key = Key(Bytes32([0xAB; 32]));
     let mut world = World::open(disk.clone(), 1, limits).unwrap();
     two_views(&mut world);
-    let (actor, label) = (actor("tablet"), "tablet".into());
+    let (tablet, label) = (actor("tablet"), "tablet".into());
     let admit = Input::Admit {
-        actor: actor.clone(),
+        actor: tablet.clone(),
         label,
         can: vec![],
         key: Some(key),
     };
     world.input(admit).unwrap();
     world.pump().unwrap();
-    world.input(Input::Revoke { actor }).unwrap();
+    world.input(Input::Revoke { actor: tablet }).unwrap();
     for _ in 0..10 {
         world.admit("terminal").unwrap();
         world.pump().unwrap();
     }
-    assert_eq!(world.host.key("tablet"), Some(key));
+    assert_eq!(world.host.keys().get(&actor("tablet")).copied(), Some(key));
     let sent = format!("{:?}", world.clients["phone"].frames);
     assert!(!sent.contains(&"ab".repeat(32)));
     drop(world);
     let world = World::open(disk, 2, limits).unwrap();
-    assert_eq!(world.host.key("tablet"), Some(key));
-    assert_eq!(world.host.key("phone"), None);
+    assert_eq!(world.host.keys().get(&actor("tablet")).copied(), Some(key));
+    assert_eq!(world.host.keys().get(&actor("phone")).copied(), None);
 }
 
 /// The store directory is replaced by an older copy of itself.

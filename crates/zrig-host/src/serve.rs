@@ -1,0 +1,455 @@
+//! Runs a [`Host`] for real: sockets on tokio, the host on its own thread.
+//!
+//! The host thread is the only one that touches the store, so a slow disk
+//! never blocks the sockets, and a slow socket never blocks the host.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf, split};
+use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::{sleep, timeout};
+use zrig_client::auth::Key;
+use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
+use zrig_proto::{ActorId, CommandKind};
+use zrig_store::Disk;
+
+use crate::host::{ConnId, Host, HostError, Input, Logic};
+use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending, Stream};
+
+/// Peers of one listener that may be authenticating at once.
+const AUTHENTICATING: usize = 16;
+/// How long a client may take to read one frame.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How long clients get to read why the host is stopping.
+const STOP_TIMEOUT: Duration = Duration::from_secs(1);
+/// Inputs that may share one commit.
+const BATCH: usize = 256;
+
+enum Message<P> {
+    Connected {
+        conn: ConnId,
+        actor: ActorId,
+        link: Link,
+    },
+    Input(Input<P>),
+    /// The connection's writer can take a frame.
+    Writable(ConnId),
+    Stop,
+}
+
+/// The host thread's side of one connection.
+struct Link {
+    /// Gone once `closed` has been handed over.
+    frames: Option<mpsc::Sender<Vec<u8>>>,
+    /// One permit lets the reader pass on one frame.
+    reads: Arc<Semaphore>,
+    writable: bool,
+    owes_read: bool,
+}
+
+type Keys = Arc<Mutex<BTreeMap<ActorId, Key>>>;
+
+/// A running host. Dropping it stops the listeners and the host.
+pub struct Server<P> {
+    inputs: std_mpsc::Sender<Message<P>>,
+    listeners: Vec<JoinHandle<()>>,
+    done: oneshot::Receiver<Result<(), HostError>>,
+    port: Option<u16>,
+}
+
+impl<P: Send + 'static> Server<P> {
+    /// Listens in the session directory, and on 127.0.0.1 if `loopback` is
+    /// set. `effects` runs on the host thread and must not block.
+    pub async fn start<L, D>(
+        mut host: Host<L, D>,
+        directory: &Path,
+        loopback: bool,
+        effects: impl FnMut(L::Effect) + Send + 'static,
+    ) -> io::Result<Self>
+    where
+        L: Logic<Provider = P> + Send + 'static,
+        L::Effect: Send,
+        D: Disk + Send + 'static,
+    {
+        let owner = ActorId::new(LOCAL_DEVICE).expect("the name is valid");
+        if !host.knows(&owner) {
+            let admit = Input::Admit {
+                actor: owner,
+                label: "This computer".into(),
+                can: vec![
+                    CommandKind::Submit,
+                    CommandKind::Decide,
+                    CommandKind::Interrupt,
+                ],
+                key: None,
+            };
+            let admitted = host.input(now(), admit).and_then(|()| host.commit());
+            admitted.map_err(io::Error::other)?;
+        }
+        let local = Local::bind(directory, host.session())?;
+        let loopback = match loopback {
+            true => Some(Loopback::bind().await?),
+            false => None,
+        };
+        let port = loopback.as_ref().map(Loopback::port).transpose()?;
+        let keys = Keys::default();
+        #[cfg(windows)]
+        let local_key = Some(local.key());
+        #[cfg(not(windows))]
+        let local_key = None;
+
+        let (inputs, received) = std_mpsc::channel();
+        let (finished, done) = oneshot::channel();
+        let thread = Thread {
+            host,
+            links: BTreeMap::new(),
+            keys: keys.clone(),
+            effects,
+        };
+        thread.publish_keys();
+        std::thread::Builder::new()
+            .name("zrig-host".into())
+            .spawn(move || {
+                let _ = finished.send(thread.run(&received));
+            })?;
+
+        let door = Door {
+            inputs: inputs.clone(),
+            keys,
+            local_key,
+            next: Arc::default(),
+        };
+        let mut listeners = vec![tokio::spawn(door.clone().admit_local(local))];
+        if let Some(loopback) = loopback {
+            listeners.push(tokio::spawn(door.admit_loopback(loopback)));
+        }
+        Ok(Self {
+            inputs,
+            listeners,
+            done,
+            port,
+        })
+    }
+
+    /// The loopback port, if there is one.
+    pub fn port(&self) -> Option<u16> {
+        self.port
+    }
+
+    /// A sender for provider events, admissions and revocations.
+    pub fn inputs(&self) -> Inputs<P> {
+        Inputs(self.inputs.clone())
+    }
+
+    /// Waits until the host fails. The process must then exit.
+    pub async fn failed(&mut self) -> HostError {
+        match (&mut self.done).await {
+            Ok(Err(error)) => error,
+            _ => HostError::Failed,
+        }
+    }
+
+    /// Tells every client, then stops.
+    pub async fn stop(mut self) -> Result<(), HostError> {
+        self.close_listeners();
+        let _ = self.inputs.send(Message::Stop);
+        (&mut self.done).await.unwrap_or(Err(HostError::Failed))
+    }
+
+    fn close_listeners(&mut self) {
+        for listener in self.listeners.drain(..) {
+            listener.abort();
+        }
+    }
+}
+
+impl<P> Drop for Server<P> {
+    fn drop(&mut self) {
+        for listener in &self.listeners {
+            listener.abort();
+        }
+        let _ = self.inputs.send(Message::Stop);
+    }
+}
+
+/// Where the rest of the process gives input to the host.
+pub struct Inputs<P>(std_mpsc::Sender<Message<P>>);
+
+impl<P> Clone for Inputs<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P> Inputs<P> {
+    /// False once the host has stopped.
+    pub fn send(&self, input: Input<P>) -> bool {
+        self.0.send(Message::Input(input)).is_ok()
+    }
+}
+
+struct Thread<L: Logic, D, F> {
+    host: Host<L, D>,
+    links: BTreeMap<ConnId, Link>,
+    keys: Keys,
+    effects: F,
+}
+
+impl<L: Logic, D: Disk, F: FnMut(L::Effect)> Thread<L, D, F> {
+    fn run(mut self, received: &std_mpsc::Receiver<Message<L::Provider>>) -> Result<(), HostError> {
+        let mut stopping: Option<Instant> = None;
+        // Effects of opening the session.
+        self.release();
+        loop {
+            let first = match stopping {
+                None => received.recv().ok(),
+                Some(_) if self.links.is_empty() => return Ok(()),
+                Some(end) => received
+                    .recv_timeout(end.saturating_duration_since(Instant::now()))
+                    .ok(),
+            };
+            let Some(first) = first else { return Ok(()) };
+            let mut new_keys = false;
+            for message in std::iter::once(first).chain(received.try_iter().take(BATCH - 1)) {
+                match message {
+                    Message::Connected { conn, actor, link } => {
+                        self.links.insert(conn, link);
+                        self.host.input(now(), Input::Connected { conn, actor })?;
+                    }
+                    Message::Writable(conn) => {
+                        if let Some(link) = self.links.get_mut(&conn) {
+                            link.writable = true;
+                        }
+                    }
+                    Message::Input(input) => {
+                        match &input {
+                            Input::Disconnected { conn } => drop(self.links.remove(conn)),
+                            Input::Frame { conn, .. } => {
+                                if let Some(link) = self.links.get_mut(conn) {
+                                    link.owes_read = true;
+                                }
+                            }
+                            Input::Admit { .. } => new_keys = true,
+                            _ => {}
+                        }
+                        self.host.input(now(), input)?;
+                    }
+                    Message::Stop => {
+                        stopping.get_or_insert_with(|| Instant::now() + STOP_TIMEOUT);
+                        self.host.input(now(), Input::Stop)?;
+                    }
+                }
+            }
+            self.host.commit()?;
+            if new_keys {
+                self.publish_keys();
+            }
+            self.release();
+        }
+    }
+
+    /// Hands out whatever is due after a commit.
+    fn release(&mut self) {
+        while let Some(effect) = self.host.next_effect() {
+            (self.effects)(effect);
+        }
+        for (&conn, link) in &mut self.links {
+            if link.writable
+                && let Some(frame) = self.host.next_frame(conn)
+            {
+                link.writable = false;
+                if let Some(frames) = &link.frames {
+                    // Fails only if the connection has just ended.
+                    let _ = frames.try_send(frame);
+                }
+                if self.host.has_closed(conn) {
+                    link.frames = None;
+                }
+            }
+            if link.owes_read && self.host.accepts_input(conn) {
+                link.owes_read = false;
+                link.reads.add_permits(1);
+            }
+        }
+    }
+
+    fn publish_keys(&self) {
+        *self.keys.lock().expect("no holder panics") = self.host.keys().clone();
+    }
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Lets connections in.
+struct Door<P> {
+    inputs: std_mpsc::Sender<Message<P>>,
+    keys: Keys,
+    local_key: Option<Key>,
+    next: Arc<Mutex<u64>>,
+}
+
+impl<P> Clone for Door<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inputs: self.inputs.clone(),
+            keys: self.keys.clone(),
+            local_key: self.local_key,
+            next: self.next.clone(),
+        }
+    }
+}
+
+impl<P: Send + 'static> Door<P> {
+    async fn admit_local(self, mut local: Local) {
+        let slots = Arc::new(Semaphore::new(AUTHENTICATING));
+        loop {
+            // Each listener has its own slots, so strangers on the loopback
+            // port cannot keep a local client out.
+            let slot = slots.clone().acquire_owned().await;
+            match local.accept().await {
+                Ok(pending) => self.admit(pending, slot.ok(), self.local_key),
+                Err(_) => sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    async fn admit_loopback(self, loopback: Loopback) {
+        let slots = Arc::new(Semaphore::new(AUTHENTICATING));
+        loop {
+            let slot = slots.clone().acquire_owned().await;
+            match loopback.accept().await {
+                Ok(pending) => self.admit(pending, slot.ok(), None),
+                Err(_) => sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
+    /// `local_key` is what the device `local` proves on this listener. Without
+    /// one, a peer that claims to be `local` is a stranger.
+    fn admit(&self, pending: Pending, slot: Option<impl Send + 'static>, local_key: Option<Key>) {
+        let door = self.clone();
+        tokio::spawn(async move {
+            let keys = door.keys.clone();
+            let find = move |id: &str| match local_key {
+                Some(key) if id == LOCAL_DEVICE => Some(key),
+                _ => keys
+                    .lock()
+                    .expect("no holder panics")
+                    .get(&ActorId::new(id).ok()?)
+                    .copied(),
+            };
+            let Ok(peer) = pending.authenticate(find).await else {
+                return;
+            };
+            drop(slot);
+            let Ok(actor) = ActorId::new(peer.device_id) else {
+                return;
+            };
+            let conn = {
+                let mut next = door.next.lock().expect("no holder panics");
+                *next += 1;
+                ConnId(*next)
+            };
+            let (frames, to_write) = mpsc::channel(1);
+            let reads = Arc::new(Semaphore::new(1));
+            let link = Link {
+                frames: Some(frames),
+                reads: reads.clone(),
+                writable: true,
+                owes_read: false,
+            };
+            if door
+                .inputs
+                .send(Message::Connected { conn, actor, link })
+                .is_err()
+            {
+                return;
+            }
+            let (mut from, mut to) = split(peer.stream);
+            // Either side ending ends the connection.
+            tokio::select! {
+                () = read(&mut from, peer.decoder, conn, reads, &door.inputs) => {}
+                () = write(&mut to, to_write, conn, &door.inputs) => {}
+            }
+            // Closing a TCP connection with input still unread can destroy the
+            // last frame on its way to the client.
+            let _ = timeout(STOP_TIMEOUT, async {
+                to.shutdown().await?;
+                tokio::io::copy(&mut from, &mut tokio::io::sink()).await
+            })
+            .await;
+            let _ = door
+                .inputs
+                .send(Message::Input(Input::Disconnected { conn }));
+        });
+    }
+}
+
+/// Passes on one frame at a time, so a client cannot fill the host's queue.
+async fn read<P>(
+    from: &mut ReadHalf<Box<dyn Stream>>,
+    mut decoder: Decoder,
+    conn: ConnId,
+    reads: Arc<Semaphore>,
+    inputs: &std_mpsc::Sender<Message<P>>,
+) {
+    let mut buffer = vec![0; 16 * 1024];
+    let mut may_read = false;
+    loop {
+        if !may_read {
+            let Ok(permit) = reads.acquire().await else {
+                return;
+            };
+            permit.forget();
+            may_read = true;
+        }
+        match decoder.next() {
+            Ok(Some(body)) => {
+                may_read = false;
+                if inputs
+                    .send(Message::Input(Input::Frame { conn, body }))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(None) => match from.read(&mut buffer).await {
+                Ok(read) if read > 0 => decoder.push(&buffer[..read]),
+                _ => return,
+            },
+            Err(_) => return,
+        }
+    }
+}
+
+async fn write<P>(
+    to: &mut WriteHalf<Box<dyn Stream>>,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    conn: ConnId,
+    inputs: &std_mpsc::Sender<Message<P>>,
+) {
+    // Ends when the host thread drops its side.
+    while let Some(body) = frames.recv().await {
+        let Ok(frame) = encode(&body, MAX_TO_CLIENT) else {
+            return;
+        };
+        let sent = timeout(WRITE_TIMEOUT, async {
+            to.write_all(&frame).await?;
+            to.flush().await
+        });
+        if !matches!(sent.await, Ok(Ok(()))) || inputs.send(Message::Writable(conn)).is_err() {
+            return;
+        }
+    }
+}

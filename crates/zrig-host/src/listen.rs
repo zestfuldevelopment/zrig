@@ -12,12 +12,15 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use zrig_client::auth::{Bytes32, Endpoint, FromClient, FromHost, HostAuth, Key};
 use zrig_client::frame::{Decoder, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
+use zrig_proto::SessionId;
 
 /// How long a peer may take to authenticate.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The device ID of a client on this machine that runs as the same user.
 pub const LOCAL_DEVICE: &str = "local";
+
+const ENDPOINT_FILE: &str = "endpoint.json";
 
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
@@ -54,6 +57,15 @@ pub fn random() -> io::Result<Bytes32> {
     Ok(Bytes32(bytes))
 }
 
+/// Describes the endpoint to clients, in a file that only the owner can read.
+/// It is written before the endpoint is of any use, and a client that finds an
+/// old one fails to connect or to authenticate.
+fn describe(directory: &Path, json: &serde_json::Value) -> io::Result<PathBuf> {
+    let file = directory.join(ENDPOINT_FILE);
+    std::fs::write(&file, json.to_string())?;
+    Ok(file)
+}
+
 /// The opt-in listener for the iPhone simulator, on a port chosen by the
 /// operating system.
 #[derive(Debug)]
@@ -84,7 +96,7 @@ pub use unix::Local;
 
 #[cfg(unix)]
 mod unix {
-    use super::{Path, PathBuf, Pending, Trust, io};
+    use super::{Path, PathBuf, Pending, SessionId, Trust, describe, io};
     use tokio::net::UnixListener;
 
     /// The endpoint for clients of the same user on this machine.
@@ -92,13 +104,14 @@ mod unix {
     pub struct Local {
         listener: UnixListener,
         path: PathBuf,
+        file: PathBuf,
     }
 
     impl Local {
         /// Listens in the session directory, which must be private and locked by
         /// this process. The lock is what makes removing an old socket safe.
-        pub fn bind(session: &Path) -> io::Result<Self> {
-            let path = session.join("sock");
+        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<Self> {
+            let path = directory.join("sock");
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -109,7 +122,12 @@ mod unix {
                     format!("cannot listen on {}: {error}", path.display()),
                 )
             })?;
-            Ok(Self { listener, path })
+            let file = describe(directory, &serde_json::json!({ "session": session }))?;
+            Ok(Self {
+                listener,
+                path,
+                file,
+            })
         }
 
         /// The next connection from the same user. Others are dropped.
@@ -131,8 +149,9 @@ mod unix {
 
     impl Drop for Local {
         fn drop(&mut self) {
-            // A leftover socket is harmless. The next host removes it.
+            // Leftovers are harmless. The next host replaces them.
             let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.file);
         }
     }
 }
@@ -142,7 +161,7 @@ pub use windows::Local;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Endpoint, Key, Path, PathBuf, Pending, Trust, io, random};
+    use super::{Endpoint, Key, Path, PathBuf, Pending, SessionId, Trust, describe, io, random};
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
     /// The endpoint for clients of the same user on this machine.
@@ -158,7 +177,7 @@ mod windows {
     impl Local {
         /// Listens on a new pipe and describes it in the session directory,
         /// which must be private and locked by this process.
-        pub fn bind(session: &Path) -> io::Result<Self> {
+        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<Self> {
             let id = String::from(random()?);
             let name = format!(r"\\.\pipe\zrig-{}", &id[..32]);
             let key = Key(random()?);
@@ -167,9 +186,8 @@ mod windows {
                 .first_pipe_instance(true)
                 .reject_remote_clients(true)
                 .create(&name)?;
-            let file = session.join("endpoint.json");
-            let json = serde_json::json!({ "pipe": name, "key": key });
-            std::fs::write(&file, json.to_string())?;
+            let json = serde_json::json!({ "session": session, "pipe": name, "key": key });
+            let file = describe(directory, &json)?;
             Ok(Self {
                 next,
                 name,
