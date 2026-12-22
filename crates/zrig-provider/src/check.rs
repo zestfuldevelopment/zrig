@@ -105,6 +105,7 @@ impl Checker {
                         (Access::Within(basis), Some(sandbox)) => match basis {
                             Basis::NoSandbox => sandbox == Sandbox::Inactive,
                             Basis::NoMarker => sandbox != Sandbox::Inactive,
+                            Basis::NeverSandboxed => true,
                             Basis::ProbedCase(probed) => {
                                 sandbox == Sandbox::Active && probed_here(&probed.provider_version)
                             }
@@ -371,6 +372,10 @@ mod tests {
                 [false, false, false, true],
             ),
             (Access::Within(Basis::NoMarker), [false, true, true, false]),
+            (
+                Access::Within(Basis::NeverSandboxed),
+                [false, true, true, true],
+            ),
             (probed("2"), [false, false, true, false]),
             // Probed on another version than the one that is running.
             (probed("1"), [false, false, false, false]),
