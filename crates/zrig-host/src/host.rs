@@ -636,9 +636,10 @@ impl<L: Logic, D: Disk> Host<L, D> {
         if conn.closed || conn.closing.is_some() {
             return Ok(());
         }
-        // The actor may have been revoked earlier in this same batch. The
-        // connection is closed when it next asks for a frame.
-        if refusal(self.logic.state(), &conn.actor).is_some() {
+        // The actor may have been revoked earlier in this same batch. An unknown
+        // one is refused for good, even if it is admitted before the answer.
+        if let Some(reason) = refusal(self.logic.state(), &conn.actor) {
+            conn.close(reason);
             return Ok(());
         }
         if !accepts {

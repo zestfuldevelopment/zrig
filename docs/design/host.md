@@ -4,7 +4,7 @@
 
 Covers RIG-SES-001, RIG-SES-002, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets, except for the liveness checks, which wait for the session protocol. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
+Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets, except for the liveness checks. The session protocol has settled `ping` and `pong` for them, and its types do not have them yet. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
 
 ## Shape
 
@@ -175,6 +175,12 @@ A named pipe's name is random. The name and its key are in `endpoint.json` in th
 ### Closing
 
 The reasons belong to the session protocol. A client believes a reason only after the host has proved itself. Before that, any close is an ordinary connection failure, so another process on the port cannot make a phone give up.
+
+### The client's side
+
+`zrig-client` keeps a connection: it authenticates, says `hello`, delivers every frame in order and connects again after a loss, with pauses from 0.1 to 2 seconds. It stops for good after `revoked`, `unauthorized` or `unsupported_schema`. It never attaches or sends a command again by itself, because that depends on the replica, which the view holds. A frame is never carried over to the next connection.
+
+A local client reads the session ID from `endpoint.json` before it connects, and does not connect if a host of another session runs in that directory later.
 
 ### Liveness
 

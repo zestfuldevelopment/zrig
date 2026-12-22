@@ -13,8 +13,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::{sleep, timeout};
 use zrig_client::auth::{Bytes32, FromClient, FromHost};
-use zrig_client::connect::{Target, Update, run};
-use zrig_core::Sync;
+use zrig_client::connect::{Connection, Incoming, Target};
+use zrig_core::{Replica, Sync};
 use zrig_host::host::Input;
 use zrig_proto::*;
 
@@ -23,8 +23,8 @@ async fn two_clients_share_a_session_over_different_transports() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("s");
     let running = start(&directory).await;
-    let mut terminal = Remote::attach(Target::Directory(directory.clone()));
-    let mut phone = Remote::attach(running.phone());
+    let mut terminal = running.terminal();
+    let mut phone = running.phone();
     running.provider(ready());
     running.provider(turn_with_tool());
     running.provider(output("working"));
@@ -51,7 +51,7 @@ async fn two_clients_share_a_session_over_different_transports() {
     running.provider(output(" done"));
     phone.until_text("working done").await;
 
-    let mut terminal = Remote::attach(Target::Directory(directory));
+    let mut terminal = running.terminal();
     terminal.until_text("working done").await;
     let (terminal, phone) = (terminal.replica.unwrap(), phone.replica.unwrap());
     assert_eq!(terminal.state(), phone.state());
@@ -68,7 +68,7 @@ async fn a_client_reconnects_to_a_restarted_host() {
     let root = tempfile::tempdir().unwrap();
     let directory = root.path().join("s");
     let running = start(&directory).await;
-    let mut terminal = Remote::attach(Target::Directory(directory.clone()));
+    let mut terminal = running.terminal();
     running.provider(turn_with_tool());
     running.provider(output("one"));
     terminal.until_text("one").await;
@@ -112,7 +112,7 @@ async fn a_client_reconnects_to_a_restarted_host() {
 async fn a_revoked_client_is_told_and_does_not_come_back() {
     let root = tempfile::tempdir().unwrap();
     let running = start(&root.path().join("s")).await;
-    let mut phone = Remote::attach(running.phone());
+    let mut phone = running.phone();
     running.provider(turn_with_tool());
     running.provider(output("before"));
     phone.until_text("before").await;
@@ -121,7 +121,7 @@ async fn a_revoked_client_is_told_and_does_not_come_back() {
     };
     assert!(running.server.inputs().send(revoke));
     running.provider(output("after"));
-    for mut client in [phone, Remote::attach(running.phone())] {
+    for mut client in [phone, running.phone()] {
         let end = timeout(Duration::from_secs(10), &mut client.end).await;
         assert_eq!(end.unwrap().unwrap(), Some(CloseReason::Revoked));
         while let Ok(seen) = client.seen.try_recv() {
@@ -139,62 +139,49 @@ async fn a_revoked_client_is_told_and_does_not_come_back() {
 #[tokio::test]
 async fn a_client_that_does_not_read_holds_nobody_up() {
     let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("s");
-    let running = start(&directory).await;
+    let running = start(&root.path().join("s")).await;
     let chunk = "x".repeat(64 * 1024);
     let total = 400 * chunk.len();
-    // Checks in place, because copying a session this large after every read
+
+    let phone_attach = ClientFrame::Attach(Replica::new(running.session.clone()).attach());
+    let mut phone = Wire::phone(running.server.port().unwrap()).await;
+    phone.send(&[hello(), phone_attach]).await;
+    assert!(phone.receive::<HostFrame>().await.is_some());
+
+    // Counts in place, because copying a session this large after every frame
     // takes longer than sending it.
-    let (tell, everything) = tokio::sync::oneshot::channel();
-    let (_commands, to_send) = unbounded_channel();
-    let terminal = tokio::spawn(async move {
-        let mut tell = Some(tell);
-        let target = Target::Directory(directory);
-        run(&target, to_send, |update| {
-            if let Update::Changed(replica) = update
-                && let Some(item) = replica.state().items.first()
-                && item.text.len() == total
-                && let Some(tell) = tell.take()
-            {
-                let _ = tell.send(());
+    let (deliver, mut incoming) = unbounded_channel();
+    let target = running.terminal_target();
+    let terminal = Connection::start(target, move |frame| deliver.send(frame).is_ok()).unwrap();
+    let everything = async {
+        let mut replica = Replica::new(running.session.clone());
+        while replica
+            .state()
+            .items
+            .first()
+            .is_none_or(|item| item.text.len() < total)
+        {
+            let Some(Incoming::Frame(frame)) = incoming.recv().await else {
+                panic!("the terminal lost its connection");
+            };
+            if let HostFrame::Welcome(_) = *frame {
+                terminal
+                    .send(&ClientFrame::Attach(replica.attach()))
+                    .unwrap();
             }
-        })
-        .await
-    });
-    let phone = running.phone();
-    let (stall, stalled) = std::sync::mpsc::channel::<()>();
-    let (attached, wait) = tokio::sync::oneshot::channel();
-    // Its own thread, because its callback blocks.
-    let thread = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let (_commands, to_send) = unbounded_channel();
-        let mut attached = Some(attached);
-        let client = run(&phone, to_send, move |_| {
-            if let Some(attached) = attached.take() {
-                attached.send(()).unwrap();
-                let _ = stalled.recv();
-            }
-        });
-        runtime.block_on(async { timeout(Duration::from_millis(100), client).await })
-    });
-    wait.await.unwrap();
+            replica.receive(*frame);
+        }
+    };
     running.provider(turn_with_tool());
-    let started = std::time::Instant::now();
     // Far more than the socket buffers hold.
     for _ in 0..400 {
         running.provider(output(&chunk));
     }
     timeout(Duration::from_secs(30), everything)
         .await
-        .expect("the terminal is held up")
-        .unwrap();
-    println!("{total} bytes in {:?}", started.elapsed());
-    terminal.abort();
-    drop(stall);
-    let _ = thread.join().unwrap();
+        .expect("the terminal is held up");
+    drop(phone);
+    drop(terminal);
     running.server.stop().await.unwrap();
 }
 
@@ -212,8 +199,8 @@ async fn strangers_who_say_nothing_do_not_keep_a_local_client_out() {
         strangers.push(TcpStream::connect(("127.0.0.1", port)).await.unwrap());
     }
     sleep(A_WHILE).await;
-    let mut phone = Remote::attach(running.phone());
-    let mut terminal = Remote::attach(Target::Directory(directory));
+    let mut phone = running.phone();
+    let mut terminal = running.terminal();
     running.provider(turn_with_tool());
     running.provider(output("x"));
     terminal.until_text("x").await;
@@ -233,14 +220,14 @@ async fn a_device_cannot_open_connections_without_limit() {
     running.provider(output("x"));
     let mut phones = Vec::new();
     for _ in 0..64 {
-        let mut phone = Remote::attach(running.phone());
+        let mut phone = running.phone();
         phone.until_text("x").await;
         phones.push(phone);
     }
-    let mut one_more = Remote::attach(running.phone());
+    let mut one_more = running.phone();
     assert!(timeout(A_WHILE, one_more.until_text("x")).await.is_err());
     // Not for the other listener.
-    let mut terminal = Remote::attach(Target::Directory(directory));
+    let mut terminal = running.terminal();
     terminal.until_text("x").await;
     phones.pop().unwrap().end.abort();
     one_more.until_text("x").await;
@@ -273,7 +260,7 @@ async fn a_provider_that_is_faster_than_the_host_is_slowed_down() {
     sleep(A_WHILE).await;
     assert_eq!(sent.load(Ordering::SeqCst), 1_024);
     drop(hold);
-    let mut terminal = Remote::attach(Target::Directory(directory));
+    let mut terminal = running.terminal();
     terminal.until_text(&"x".repeat(2_999)).await;
     provider.join().unwrap();
     running.server.stop().await.unwrap();
@@ -311,12 +298,7 @@ async fn a_device_admitted_while_running_can_connect() {
     // More than a peer may send before it has authenticated.
     let long = "x".repeat(10_000);
     running.provider(output(&long));
-    let mut tablet = Remote::attach(Target::Loopback {
-        port: running.server.port().unwrap(),
-        session: running.session.clone(),
-        device: actor("tablet"),
-        key: KEY,
-    });
+    let mut tablet = running.device("tablet");
     tablet.until_text(&long).await;
     running.server.stop().await.unwrap();
 }
@@ -326,7 +308,7 @@ async fn a_device_admitted_while_running_can_connect() {
 async fn a_burst_of_commands_is_answered_without_closing() {
     let root = tempfile::tempdir().unwrap();
     let running = start(&root.path().join("s")).await;
-    let mut phone = Remote::attach(running.phone());
+    let mut phone = running.phone();
     running.provider(turn_with_tool());
     running.provider(output("x"));
     phone.until_text("x").await;
@@ -388,7 +370,7 @@ async fn the_host_ends_a_connection_that_it_has_closed() {
 async fn a_client_that_has_left_does_not_delay_the_stop() {
     let root = tempfile::tempdir().unwrap();
     let running = start(&root.path().join("s")).await;
-    let mut phone = Remote::attach(running.phone());
+    let mut phone = running.phone();
     running.provider(turn_with_tool());
     running.provider(output("x"));
     phone.until_text("x").await;
@@ -425,12 +407,12 @@ async fn a_provider_is_not_left_waiting_when_the_host_stops() {
 #[tokio::test]
 async fn an_impostor_cannot_make_a_client_give_up() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let phone = Remote::attach(Target::Loopback {
+    let target = Target::Loopback {
         port: listener.local_addr().unwrap().port(),
-        session: SessionId::new("s1").unwrap(),
         device: actor("phone"),
         key: KEY,
-    });
+    };
+    let phone = Remote::attach(target, SessionId::new("s1").unwrap());
     for _ in 0..2 {
         let mut wire = Wire::accept_unproven(&listener).await;
         let opening = wire.receive().await;
@@ -448,76 +430,153 @@ async fn an_impostor_cannot_make_a_client_give_up() {
     assert!(!phone.end.is_finished());
 }
 
-/// A host that loses an event, then the connection.
+/// Every connection starts with a hello and carries only what was sent on it.
 #[tokio::test]
-async fn a_client_recovers_from_a_gap_and_from_a_lost_connection() {
+async fn a_lost_connection_is_reported_and_made_again() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let session = SessionId::new("s1").unwrap();
-    let mut phone = Remote::attach(Target::Loopback {
+    let target = Target::Loopback {
         port: listener.local_addr().unwrap().port(),
-        session: session.clone(),
         device: actor("phone"),
         key: KEY,
-    });
-    let incarnation = IncarnationId::new("i1").unwrap();
-    let event = |sequence, body: EventBody| {
-        let cursor = Cursor {
-            incarnation: incarnation.clone(),
-            sequence,
-        };
-        let id = EventId::new(format!("e{sequence}")).unwrap();
-        HostFrame::Event(Event::new(session.clone(), cursor, id, 1, &body))
     };
-    let attached = |head| {
-        HostFrame::Attached(Attached {
-            session: session.clone(),
-            incarnation: incarnation.clone(),
-            head,
-            next: Next::Events,
+    let (deliver, mut incoming) = unbounded_channel();
+    let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok()).unwrap();
+    let detach = |session: &str| {
+        ClientFrame::Detach(Detach {
+            session: SessionId::new(session).unwrap(),
         })
     };
-    let events = [
-        event(1, SessionCreated { title: None }.into()),
-        event(2, turn_with_tool().remove(0)),
-        event(3, turn_with_tool().remove(1)),
-    ];
-    let result = HostFrame::Result(CommandResult {
-        session: session.clone(),
-        command: CommandId::new("c1").unwrap(),
-        outcome: Outcome::Accepted,
-        sequence: Some(3),
+    let not_connected = std::io::ErrorKind::NotConnected;
+    assert_eq!(
+        connection.send(&detach("early")).unwrap_err().kind(),
+        not_connected
+    );
+
+    let welcome = HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: actor("phone"),
     });
-    let after = |frame: Option<ClientFrame>| match frame {
-        Some(ClientFrame::Attach(attach)) => attach.after.map(|after| after.cursor.sequence),
-        other => panic!("expected an attach, not {other:?}"),
-    };
-
-    let mut wire = Wire::accept(&listener).await;
-    let hello = wire.receive().await;
-    assert!(matches!(hello, Some(ClientFrame::Hello(_))));
-    assert_eq!(after(wire.receive().await), None);
-    let [first, second, third] = events;
-    wire.send(&[attached(3), first, third.clone()]).await;
-    assert_eq!(after(wire.receive().await), Some(1));
-    wire.send(&[attached(3), second, third, result]).await;
-
-    // The view has every event that explains a result before the result.
-    let mut shown = 0;
-    for seen in phone.watch(|seen| matches!(seen, Seen::Result(_))).await {
-        match seen {
-            Seen::Changed(replica) => shown = replica.cursor().map_or(0, |c| c.sequence),
-            Seen::Result(result) => assert_eq!(result.sequence, Some(shown)),
-        }
+    for round in ["first", "second"] {
+        let mut wire = Wire::accept(&listener).await;
+        assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
+        wire.send(std::slice::from_ref(&welcome)).await;
+        let Some(Incoming::Frame(frame)) = incoming.recv().await else {
+            panic!("no welcome in the {round} connection");
+        };
+        assert_eq!(*frame, welcome);
+        connection.send(&detach(round)).unwrap();
+        assert_eq!(wire.receive().await, Some(detach(round)));
+        drop(wire);
+        assert!(matches!(
+            incoming.recv().await,
+            Some(Incoming::Disconnected)
+        ));
+        assert_eq!(
+            connection.send(&detach("late")).unwrap_err().kind(),
+            not_connected
+        );
     }
 
-    drop(wire);
-    let disconnected = Sync::Closed {
-        reason: CloseReason::Disconnected,
-    };
-    phone
-        .watch(|seen| matches!(seen, Seen::Changed(replica) if *replica.sync() == disconnected))
-        .await;
+    // A close is delivered once, as such, and is followed by another attempt.
     let mut wire = Wire::accept(&listener).await;
-    let _: Option<ClientFrame> = wire.receive().await;
-    assert_eq!(after(wire.receive().await), Some(3));
+    let closed = HostFrame::Closed(Closed {
+        reason: CloseReason::TooSlow,
+    });
+    wire.send(std::slice::from_ref(&closed)).await;
+    drop(wire);
+    let Some(Incoming::Frame(frame)) = incoming.recv().await else {
+        panic!("no close");
+    };
+    assert_eq!(*frame, closed);
+    let mut wire = Wire::accept(&listener).await;
+    assert!(incoming.try_recv().is_err());
+
+    // Leaving still delivers what was handed over.
+    wire.send(std::slice::from_ref(&welcome)).await;
+    incoming.recv().await.unwrap();
+    connection.send(&detach("last")).unwrap();
+    drop(connection);
+    // Written by now, and not only soon, because the process may exit next.
+    let ended = tokio::sync::mpsc::error::TryRecvError::Disconnected;
+    assert_eq!(incoming.try_recv().unwrap_err(), ended);
+    assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
+    assert_eq!(wire.receive().await, Some(detach("last")));
+    assert_eq!(wire.receive::<ClientFrame>().await, None);
+}
+
+/// Frames that were still waiting when the connection was lost. The view decides
+/// again what to send, so an old one must not turn up on the next connection.
+#[tokio::test]
+async fn a_frame_is_not_carried_over_to_the_next_connection() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let target = Target::Loopback {
+        port: listener.local_addr().unwrap().port(),
+        device: actor("phone"),
+        key: KEY,
+    };
+    let (welcomed, mut welcomes) = unbounded_channel();
+    let (go_on, wait) = mpsc::channel::<()>();
+    let connection = Connection::start(target, move |incoming| {
+        if let Incoming::Frame(_) = incoming {
+            welcomed.send(()).unwrap();
+            let _ = wait.recv();
+        }
+        true
+    })
+    .unwrap();
+    let welcome = HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: actor("phone"),
+    });
+    let mut wire = Wire::accept(&listener).await;
+    wire.send(std::slice::from_ref(&welcome)).await;
+    welcomes.recv().await.unwrap();
+    let old = ClientFrame::Detach(Detach {
+        session: SessionId::new("old").unwrap(),
+    });
+    for _ in 0..200 {
+        connection.send(&old).unwrap();
+    }
+    drop(wire);
+    drop(go_on);
+
+    let mut wire = Wire::accept(&listener).await;
+    assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
+    wire.send(&[welcome]).await;
+    welcomes.recv().await.unwrap();
+    drop(connection);
+    assert_eq!(wire.receive::<ClientFrame>().await, None);
+}
+
+#[tokio::test]
+async fn leaving_does_not_wait_for_a_host_that_is_down() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Target::local(root.path()).is_err());
+    let target = Target::Directory {
+        directory: root.path().to_owned(),
+        session: SessionId::new("s1").unwrap(),
+    };
+    let connection = Connection::start(target, |_| true).unwrap();
+    // Long enough to be between two attempts.
+    sleep(A_WHILE).await;
+    let started = std::time::Instant::now();
+    drop(connection);
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+/// The view knows which session it shows, so another one must not turn up.
+#[tokio::test]
+async fn a_client_does_not_connect_to_another_session() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("s");
+    let running = start(&directory).await;
+    let (deliver, mut incoming) = unbounded_channel();
+    let target = Target::Directory {
+        directory,
+        session: SessionId::new("another").unwrap(),
+    };
+    let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok()).unwrap();
+    assert!(timeout(A_WHILE, incoming.recv()).await.is_err());
+    drop(connection);
+    running.server.stop().await.unwrap();
 }
