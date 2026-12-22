@@ -15,6 +15,26 @@ macro_rules! facts {
                 match *self { $(Fact::$name { $($field),* } => vec![$($field),*]),* }
             }
 
+            pub const KINDS: &'static [&'static str] = &[$(stringify!($name)),*];
+
+            /// Every field, as its kind and its name.
+            pub const FIELDS: &'static [(&'static str, &'static str)] =
+                &[$($((stringify!($name), stringify!($field)),)*)*];
+
+            /// The same fact with one field changed.
+            pub fn altered(mut self, field: &str) -> Self {
+                match &mut self {
+                    $(Fact::$name { $($field),* } => {
+                        $(if stringify!($field) == field { *$field ^= 1; })*
+                    })*
+                }
+                self
+            }
+
+            pub fn kind(&self) -> &'static str {
+                match self { $(Fact::$name { .. } => stringify!($name)),* }
+            }
+
             fn encode(&self, out: &mut Vec<u8>) {
                 match *self {
                     $(Fact::$name { $($field),* } => {

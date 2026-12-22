@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use crate::check::{Invariant, Violation};
-use crate::standin::{Plant, Standin};
+use crate::fact::Fact;
+use crate::standin::{Bugs, Mangle, Plant, Standin};
 use crate::world::{self, ClientPlant, Counts, Fault, Outcome};
 
 /// The seeds CI runs on every change.
@@ -13,6 +14,7 @@ pub const FIXED_SEEDS: Range<u64> = 0..2_000;
 pub enum Bug {
     Host(Plant),
     Client(ClientPlant),
+    Log(Mangle),
 }
 
 /// Each planted bug with the invariant that must catch it.
@@ -55,6 +57,8 @@ pub const BUGS: &[(Bug, Invariant)] = {
         (Host(WithdrawUnasked), Justified),
         (Host(GiveUpAtOnce), Justified),
         (Host(PretendAck), TrueOutput),
+        (Host(LoseAck), OutputKept),
+        (Host(RepeatAck), TrueOutput),
         (Host(RecordRejectedPrompt), Private),
         (Host(RecordSecret), Private),
         (Client(ApplyDuplicates), Converges),
@@ -67,22 +71,37 @@ impl Bug {
         match self {
             Bug::Host(p) => format!("{p:?}"),
             Bug::Client(p) => format!("{p:?}"),
+            Bug::Log(Mangle::Drop(kind)) => format!("Drop:{kind}"),
+            Bug::Log(Mangle::Double(kind)) => format!("Double:{kind}"),
+            Bug::Log(Mangle::Alter(kind, field)) => format!("Alter:{kind}.{field}"),
         }
+    }
+
+    /// Every kind of fact lost or recorded twice, and every field wrong.
+    pub fn mangles() -> impl Iterator<Item = Self> {
+        let kinds = Fact::KINDS.iter();
+        let whole = kinds.flat_map(|kind| [Mangle::Drop(kind), Mangle::Double(kind)]);
+        let fields = Fact::FIELDS.iter();
+        let fields = fields.map(|(kind, field)| Mangle::Alter(kind, field));
+        whole.chain(fields).map(Bug::Log)
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         let listed = BUGS.iter().map(|(b, _)| *b);
         let all = listed.chain([Bug::Host(Plant::Unseeded)]);
+        let all = all.chain(Self::mangles());
         all.into_iter().find(|b| b.name() == name)
     }
 }
 
 pub fn run(seed: u64, bug: Option<Bug>, keep_log: bool) -> Outcome {
-    let (host, client) = match bug {
-        Some(Bug::Host(p)) => (Some(p), None),
-        Some(Bug::Client(p)) => (None, Some(p)),
-        None => (None, None),
-    };
+    let (mut host, mut client) = (Bugs::default(), None);
+    match bug {
+        Some(Bug::Host(p)) => host.plant = Some(p),
+        Some(Bug::Client(p)) => client = Some(p),
+        Some(Bug::Log(m)) => host.mangle = Some(m),
+        None => {}
+    }
     world::run::<Standin>(seed, &host, client, keep_log)
 }
 

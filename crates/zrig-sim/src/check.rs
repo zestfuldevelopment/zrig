@@ -115,6 +115,8 @@ pub struct Checker {
     interrupted: bool,
     items: BTreeSet<Item>,
     malformed: BTreeMap<(u64, u64), u64>,
+    /// The run and turn of each recorded acknowledgement.
+    acks: BTreeSet<(u64, u64)>,
     runs: BTreeSet<u64>,
     /// Effects of accepted commands that are not recorded yet.
     owed: BTreeMap<u64, Fact>,
@@ -368,6 +370,10 @@ impl Checker {
                 let true_ack = self.run.is_some_and(said) && self.turn == Some(turn);
                 if !true_ack || !self.interrupted {
                     let detail = format!("no interrupt of turn {turn} was acknowledged");
+                    self.fail(Invariant::TrueOutput, detail);
+                }
+                if !self.acks.insert((self.run.unwrap_or(0), turn)) {
+                    let detail = format!("interrupt of turn {turn} acknowledged twice");
                     self.fail(Invariant::TrueOutput, detail);
                 }
             }
@@ -765,6 +771,8 @@ impl Checker {
         let malformed = handed.malformed.iter();
         let malformed = malformed.filter(|(k, n)| self.malformed.get(k).unwrap_or(&0) < n);
         lost.extend(malformed.map(|(turn, _)| format!("malformed output of {turn:?}")));
+        let acks = handed.acks.difference(&self.acks);
+        lost.extend(acks.map(|turn| format!("the acknowledged interrupt of {turn:?}")));
         if let (Some(run), Some(turn)) = (self.run, self.turn)
             && handed.ends.contains(&(run, turn))
         {

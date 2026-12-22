@@ -99,12 +99,31 @@ plants! {
     GiveUpAtOnce,
     /// Record an interrupt as acknowledged when it is requested.
     PretendAck,
+    /// End the interrupted turn, but do not record the acknowledgement.
+    LoseAck,
+    /// Record an acknowledgement twice.
+    RepeatAck,
     /// Record what a rejected prompt said.
     RecordRejectedPrompt,
     /// Record a secret answer.
     RecordSecret,
     /// Take event IDs from a source the seed does not control.
     Unseeded,
+}
+
+/// A host that believes it recorded everything, but its log lost every fact of
+/// one kind, has each of them twice, or has one field of them wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mangle {
+    Drop(&'static str),
+    Double(&'static str),
+    Alter(&'static str, &'static str),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Bugs {
+    pub plant: Option<Plant>,
+    pub mangle: Option<Mangle>,
 }
 
 #[derive(Debug)]
@@ -249,6 +268,7 @@ enum Effect {
 #[derive(Debug)]
 pub struct Standin {
     plant: Option<Plant>,
+    mangle: Option<Mangle>,
     state: State,
     log: Vec<Entry>,
     /// Events before this position are durable.
@@ -269,23 +289,36 @@ impl Standin {
         if facts.is_empty() {
             return Ok(());
         }
+        for fact in facts {
+            self.state.apply(fact);
+        }
+        let times = |fact: &Fact| match self.mangle {
+            Some(Mangle::Drop(kind)) if kind == fact.kind() => 0,
+            Some(Mangle::Double(kind)) if kind == fact.kind() => 2,
+            _ => 1,
+        };
         let entries: Vec<Entry> = facts
             .iter()
+            .flat_map(|f| std::iter::repeat_n(*f, times(f)))
+            .map(|f| match self.mangle {
+                Some(Mangle::Alter(kind, field)) if kind == f.kind() => f.altered(field),
+                _ => f,
+            })
             .map(|f| {
                 let id = if self.has(Plant::Unseeded) {
                     RandomState::new().hash_one(0)
                 } else {
                     ports.random()
                 };
-                (id, *f)
+                (id, f)
             })
             .collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
         let bytes = fact::encode(&entries);
         ports.log_write(self.log_len, &bytes)?;
         self.log_len += bytes.len();
-        for (_, fact) in &entries {
-            self.state.apply(fact);
-        }
         self.log.extend(entries);
         Ok(())
     }
@@ -603,7 +636,12 @@ impl Standin {
                 facts
             }
             Output::InterruptAcked if active => {
-                let mut facts = vec![Fact::InterruptAcked { turn }];
+                let times = match self.plant {
+                    Some(Plant::LoseAck) => 0,
+                    Some(Plant::RepeatAck) => 2,
+                    _ => 1,
+                };
+                let mut facts = vec![Fact::InterruptAcked { turn }; times];
                 facts.extend(self.end_turn());
                 facts
             }
@@ -652,16 +690,17 @@ impl Standin {
 }
 
 impl Host for Standin {
-    type Config = Option<Plant>;
+    type Config = Bugs;
 
-    fn open(plant: &Self::Config, ports: &mut dyn Ports) -> Result<Self, Fatal> {
+    fn open(bugs: &Self::Config, ports: &mut dyn Ports) -> Result<Self, Fatal> {
         let image = ports.log_read();
         let (mut log, mut valid) = fact::decode(&image);
-        if *plant == Some(Plant::LoseLastRecord) {
+        if bugs.plant == Some(Plant::LoseLastRecord) {
             (log, valid) = fact::decode(&image[..valid.saturating_sub(1)]);
         }
         let mut host = Self {
-            plant: *plant,
+            plant: bugs.plant,
+            mangle: bugs.mangle,
             state: State::default(),
             synced: log.len(),
             log_len: valid,

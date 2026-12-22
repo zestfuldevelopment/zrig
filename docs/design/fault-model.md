@@ -45,13 +45,13 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 | `OutputKept` | Output given to a host that survives is in the log. | None yet |
 | `Progress` | Once faults stop, every command gets a result and the run goes quiet. | RIG-CMD-001 |
 
-`TrueOutput` compares which items came, how a tool ended, and the turn and number of options of a request. It does not compare text.
+`TrueOutput` compares which items came, how a tool ended, the turn and number of options of a request, and whether an interrupt was acknowledged. It does not compare text.
 
 The shared log shows every device each command's ID, sender, digest and outcome. That is intended. `Private` works because every prompt text and secret answer is a random number, so the checker can look for it in each event. It cannot tell what a digest gives away, and a rejected decision's option is too small a number to look for.
 
 `Progress`, `Settled` and `OutputKept` matter because a host that does nothing breaks no safety rule.
 
-Bugs are planted in the stand-in host and the simulated client only, never in a product crate. They stay there. A test requires every invariant to have a planted bug and every planted bug to be caught by the invariant it is meant to break.
+Bugs are planted in the stand-in host and the simulated client only, never in a product crate. They stay there. A test requires every invariant to have a planted bug and every planted bug to be caught by the invariant it is meant to break. Another test takes each kind of fact in turn and loses it, records it twice, or changes one of its fields. All must be caught.
 
 ## Faults covered
 

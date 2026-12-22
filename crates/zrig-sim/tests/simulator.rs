@@ -82,6 +82,28 @@ fn every_planted_bug_is_caught_by_its_invariant() {
     assert!(missed.is_empty(), "not caught: {missed:?}");
 }
 
+/// A log must have each fact exactly once and with the right fields, whatever
+/// kind it is. This also covers kinds and fields that are added later.
+#[test]
+fn a_fact_of_any_kind_lost_repeated_or_altered_is_caught() {
+    let missed: Vec<_> = Bug::mangles()
+        .filter(|bug| {
+            let report = sweep::sweep(0..PLANT_SEEDS, Some(*bug), 1);
+            if let Some(f) = report.failures.first() {
+                println!(
+                    "{:30} {:?} in seed {}",
+                    bug.name(),
+                    f.violation.invariant,
+                    f.seed
+                );
+            }
+            report.failures.is_empty()
+        })
+        .map(Bug::name)
+        .collect();
+    assert!(missed.is_empty(), "not caught: {missed:?}");
+}
+
 #[test]
 fn every_plant_is_listed() {
     let listed = |p: &Plant| BUGS.iter().any(|(b, _)| *b == Bug::Host(*p));
