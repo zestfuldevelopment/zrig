@@ -2,7 +2,7 @@
 
 ## Decision
 
-An approval never expands the sandbox policy ([architecture](../architecture.md)). An adapter reports whether allowing a request would give the provider more access. It says no only when it can tell, and unknown counts as yes. The host refuses such requests and tells the user. M0 offers the user no override, and none has been decided: adding one would change what the architecture requires and needs the project owner's approval.
+An approval never expands the sandbox policy ([architecture](../architecture.md)). An adapter reports whether allowing a request would give the provider more access. It says no only when it can tell, which needs a difference in the provider's own data, shown by a test that forces both cases. Unknown counts as yes. The host refuses such requests and tells the user. M0 offers the user no override, and none has been decided: adding one would change what the architecture requires and needs the project owner's approval.
 
 This rule covers approvals only. A question grants nothing.
 
@@ -10,7 +10,7 @@ Where an adapter's answer depends on having checked a version and host, a provid
 
 ## Reason
 
-A provider can ask, through an ordinary-looking approval, to run outside its sandbox. In probes, allowing either of two kinds of Codex request created a file in a read-only sandbox, and one of them carried no marker ([Codex notes](../providers/codex.md#requests-that-expand-access)).
+A provider can ask, through an ordinary-looking approval, to run outside its sandbox. In probes, allowing either of two kinds of Codex request created a file in a read-only sandbox. A request to leave the sandbox can be identical to an ordinary one, so every Codex command counts as unknown ([Codex notes](../providers/codex.md#requests-that-expand-access)).
 
 ## Rejected
 
@@ -27,7 +27,7 @@ Whether to show such a request with a warning and let the user choose: not recor
 
 ## Cost
 
-Some ordinary work, such as committing or installing packages from the network, cannot be approved through zrig with Codex.
+For now no Codex command can be approved through zrig, only file changes in the workspace. How Codex sessions should run is **undecided** until M1.
 
 ## Revisit when
 

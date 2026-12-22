@@ -19,4 +19,4 @@ OpenAI's App Server page, read 2026-12-22, says App Server authentication "has n
 
 ## Revisit when
 
-OpenAI answers, its terms change, or someone plans to bundle, sell or host zrig with Codex support.
+OpenAI answers, its terms change, or someone plans to bundle, sell or host zrig with Codex support. A comparison with Sign in with ChatGPT is also due before M1.
