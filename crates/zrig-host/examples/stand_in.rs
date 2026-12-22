@@ -1,8 +1,9 @@
 //! A host for trying a client: real log, sockets and authentication, with
 //! stand-in session logic and a provider that plays a script. It runs nothing.
 //!
-//! `cargo run -p zrig-host --example stand_in -- <new directory>` prints one
-//! line of JSON with what a loopback client needs, then serves until stopped.
+//! `cargo run -p zrig-host --example stand_in -- <new directory> [milliseconds]`
+//! prints one line of JSON with what a loopback client needs, then serves until
+//! stopped. The script waits that long before each step, 300 if left out.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -21,8 +22,17 @@ use zrig_store::FsDisk;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let directory = std::env::args_os().nth(1).map(PathBuf::from);
-    let directory = directory.ok_or("usage: stand_in <new directory>")?;
+    const USAGE: &str = "usage: stand_in <new directory> [milliseconds between steps]";
+    let mut arguments = std::env::args_os().skip(1);
+    let directory = PathBuf::from(arguments.next().ok_or(USAGE)?);
+    let pace = match arguments.next() {
+        Some(pace) => pace.to_str().and_then(|pace| pace.parse().ok()),
+        None => Some(300),
+    };
+    let pace = Duration::from_millis(pace.ok_or(USAGE)?);
+    if arguments.next().is_some() {
+        return Err(USAGE.into());
+    }
     if directory.exists() {
         return Err("the directory exists already; every run needs a new one".into());
     }
@@ -47,7 +57,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let _ = tell.send(effect);
     };
     let mut server = Server::start(host, &directory, true, on_effect).await?;
-    script::play(effects, server.inputs(), Duration::from_millis(300));
+    script::play(effects, server.inputs(), pace);
     let line = serde_json::json!({
         "port": server.port(),
         "device_id": "phone",

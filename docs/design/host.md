@@ -191,9 +191,9 @@ Settled in the session protocol and not built yet: either side may send a `ping`
 
 ## Trying a client
 
-`cargo run -p zrig-host --example stand_in -- <new directory>` runs a host with the real log, sockets and authentication, and with stand-in session logic. It listens in that directory and on 127.0.0.1, and prints one line of JSON with `port`, `device_id`, `key` and `session`. The key is new for every run.
+`cargo run -p zrig-host --example stand_in -- <new directory> [milliseconds]` runs a host with the real log, sockets and authentication, and with stand-in session logic. It listens in that directory and on 127.0.0.1, and prints one line of JSON with `port`, `device_id`, `key` and `session`. The key is new for every run.
 
-A script stands in for the provider and nothing is executed. Every message starts a turn with a tool, some output and an approval. The turn ends once the approval is answered. The logic refuses `interrupt`.
+A script stands in for the provider and nothing is executed. Every message starts a turn with a tool, some output and an approval. The turn ends once the approval is answered. The script waits before each step, 300 milliseconds unless another number is given, so a client can be away while something happens. The logic refuses `interrupt`.
 
 ## Open questions
 
