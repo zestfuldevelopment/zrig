@@ -14,7 +14,7 @@ The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It ru
 
 The four host jobs fail unless the runner's CPU architecture and the Rust host triple are the expected ones.
 
-The `ios` job currently passes without testing anything if `ios/ci.sh` is not in the tree, and says so in a notice. It does not check how many tests ran.
+The `ios` job passes without testing anything only while `ios/ci.sh` is neither in the tree nor on the base branch, and says so in a notice. Once the base has it, a tree without it fails. When it runs, the job also fails unless at least one package test (Swift Testing) and one UI test passed. Skipped tests do not count. The test step is limited to 25 minutes.
 
 To run the host checks locally:
 
