@@ -71,6 +71,10 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host. Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
+**A change during a run.** Codex can report new settings with `thread/settings/updated`. If they no longer match asking first in a writable workspace, the adapter cancels open requests and closes the session. Only synthetic messages test this. In earlier raw probes the message named the policy and sandbox that had been asked for.
+
+**Known limits,** accepted for M0: the interface reports the sandbox state only when the session opens, so in a session that does not ask first no event says that it changed. Codex may also change it without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
+
 `expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
 
 - The Codex version and host are the ones probed.
@@ -125,7 +129,9 @@ codex app-server generate-json-schema --out <dir>
 
 ## OpenAI's terms
 
-Read on 2026-12-22. John decides the product position. This section records the text and does not interpret it.
+**Decided by John on 2026-12-22.** M1 goes ahead on the user's own signed-in Codex, with zrig as a free, local, open-source tool. No paid or hosted product includes the Codex support until OpenAI answers the open questions below.
+
+The rest of this section records OpenAI's text, read on 2026-12-22, and does not interpret it.
 
 From [App Server][app-server], under "Auth endpoints" (undated):
 
@@ -133,7 +139,7 @@ From [App Server][app-server], under "Auth endpoints" (undated):
 
 > App-server authentication has never been permitted for commercial or hosted services.
 
-**Unknown**, because the page does not say:
+**Open questions for OpenAI**, because the page does not say:
 
 - whether a new local application may start using it
 - whether launching a CLI the user has already signed in to counts as using it

@@ -6,6 +6,7 @@
 //! `ZRIG_BLESS=1` and review the diff.
 
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
@@ -1190,4 +1191,62 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
         }
     }
     assert!(points > 500, "{points}");
+}
+
+#[test]
+fn a_resumed_run_uses_none_of_the_ids_of_the_run_before() {
+    // The checker sees one run at a time, so it cannot notice this.
+    let mut resumed = 0;
+    for (name, trace) in traces() {
+        let mut seen: BTreeMap<String, RunId> = BTreeMap::new();
+        for event in replay(&trace, usize::MAX) {
+            let id = match &event.body {
+                Body::TurnStarted { turn, .. } => format!("turn {}", turn.0),
+                Body::ItemStarted { item, .. } => format!("item {}", item.0),
+                Body::RequestOpened(request) => format!("request {}", request.id.0),
+                Body::SessionReady { resumed: true, .. } => {
+                    resumed += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let first = *seen.entry(id.clone()).or_insert(event.run);
+            assert_eq!(first, event.run, "{name} uses {id} again");
+        }
+    }
+    assert!(resumed > 0, "no trace resumes a session");
+}
+
+#[test]
+fn rig_auth_003_changed_settings_close_a_session_that_asks_first() {
+    let updated = |policy: Value, sandbox: &str| {
+        json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1",
+            "threadSettings": {"approvalPolicy": policy, "sandboxPolicy": {"type": sandbox}}}})
+    };
+    for change in [
+        updated(json!("untrusted"), "dangerFullAccess"),
+        updated(json!("untrusted"), "readOnly"),
+        updated(json!("never"), "workspaceWrite"),
+        updated(json!({"granular": {}}), "workspaceWrite"),
+        json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1"}}),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        feed(&mut *connection, &[approval(json!(0), json!({}))]);
+        // The same settings again change nothing.
+        let same = updated(json!("untrusted"), "workspaceWrite");
+        assert_eq!(feed(&mut *connection, &[same]), (vec![], vec![]));
+
+        let mut out = Vec::new();
+        connection.receive(Input::Stdout(format!("{change}\n").into_bytes()), &mut out);
+        assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
+        let (events, written) = split(out);
+        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+        assert_eq!(
+            written,
+            [json!({"id": 0, "result": {"decision": "cancel"}})]
+        );
+        let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+        assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+        assert_eq!(feed(&mut *connection, &[change]), (vec![], vec![]));
+    }
 }

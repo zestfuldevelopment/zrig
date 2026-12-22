@@ -25,7 +25,6 @@ const IGNORED: &[&str] = &[
     "thread/goal/cleared",
     "thread/name/updated",
     "thread/readState/changed",
-    "thread/settings/updated",
     "thread/started",
     "thread/status/changed",
     "turn/diff/updated",
@@ -375,13 +374,8 @@ impl CodexConnection {
                         });
                         return self.close(sink);
                     }
-                    self.policy = text(result, "/approvalPolicy").map(str::to_owned);
-                    self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
                     // The user's own configuration can override the request.
-                    if self.open.approvals == ApprovalPosture::AskFirst
-                        && (self.policy.as_deref(), self.sandbox.as_deref())
-                            != (Some("untrusted"), Some("workspaceWrite"))
-                    {
+                    if !self.agreed(result, "/sandbox/type") {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: "Codex did not agree to ask before running commands, so \
@@ -445,6 +439,16 @@ impl CodexConnection {
     fn submit(&mut self, sink: &mut Sink, thread: &str, op: OpId, text: &str) {
         let params = json!({"threadId": thread, "input": [{"type": "text", "text": text}]});
         self.request(sink, "turn/start", params, Sent::Submit(op));
+    }
+
+    /// Takes over the settings Codex reports. False if the host wants to be asked
+    /// first and these would not do that.
+    fn agreed(&mut self, settings: &Value, sandbox: &str) -> bool {
+        self.policy = text(settings, "/approvalPolicy").map(str::to_owned);
+        self.sandbox = text(settings, sandbox).map(str::to_owned);
+        self.open.approvals != ApprovalPosture::AskFirst
+            || (self.policy.as_deref(), self.sandbox.as_deref())
+                == (Some("untrusted"), Some("workspaceWrite"))
     }
 
     fn close(&mut self, sink: &mut Sink) {
@@ -715,6 +719,17 @@ impl CodexConnection {
             },
             ("item/fileChange/patchUpdated", _, Some(item)) if self.items.contains_key(&item) => {
                 self.patch_updated(sink, item, params);
+            }
+            ("thread/settings/updated", ..) => {
+                if !self.agreed(&params["threadSettings"], "/sandboxPolicy/type") && !self.closing {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: "Codex changed its approval or sandbox settings, so the session \
+                                  was closed."
+                            .into(),
+                    });
+                    self.close(sink);
+                }
             }
             ("serverRequest/resolved", ..) => {
                 let rpc_id = params.get("requestId");

@@ -80,6 +80,11 @@ const USED: &[(&str, &str, &[&str])] = &[
     ),
     (
         "ServerNotification",
+        "thread/settings/updated",
+        &["threadId", "threadSettings"],
+    ),
+    (
+        "ServerNotification",
         "item/fileChange/patchUpdated",
         &["threadId", "itemId", "changes"],
     ),
@@ -212,4 +217,15 @@ fn rig_prv_001_installed_schema_has_everything_the_adapter_uses() {
         (Some("update"), BTreeSet::from(["type", "move_path"])),
     ];
     assert_eq!(kinds, expected);
+
+    let settings = read(&dir, "v2/ThreadSettingsUpdatedNotification");
+    let required = settings["definitions"]["ThreadSettings"]["required"].as_array();
+    for name in ["approvalPolicy", "sandboxPolicy"] {
+        assert!(
+            required
+                .expect("required fields")
+                .contains(&Value::from(name)),
+            "{name}"
+        );
+    }
 }
