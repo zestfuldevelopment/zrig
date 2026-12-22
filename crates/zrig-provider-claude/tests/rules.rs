@@ -771,6 +771,89 @@ fn rig_prv_003_a_path_that_cannot_be_followed_is_unknown() {
     assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
 }
 
+/// A session whose user has their own Claude directory here.
+fn at_home(user_dir: &str) -> Run {
+    let provider = ClaudeCode {
+        user_dir: Some(user_dir.into()),
+        ..provider()
+    };
+    Run::started(
+        provider,
+        ApprovalPosture::AskFirst,
+        TESTED_VERSION,
+        "default",
+    )
+}
+
+#[test]
+fn rig_prv_003_the_users_plan_and_memory_files_are_ordinary_edits() {
+    let home = absolute("home/.claude");
+    for (rest, expected) in [
+        ("plans/a.md", outside()),
+        ("projects/p/memory/MEMORY.md", outside()),
+        ("plans/sub/a.md", Access::Expands),
+        ("plans/a.json", Access::Expands),
+        ("plans/.md", Access::Expands),
+        ("Plans/a.md", Access::Expands),
+        ("plans/a.md ", Access::Expands),
+        ("plans/a.md::$DATA", Access::Expands),
+        ("plans/x:a.md", Access::Expands),
+        ("plans/../CLAUDE.md", Access::Expands),
+        ("plans/../settings.json", Access::Expands),
+        ("plans/../commands/a.md", Access::Expands),
+        ("projects/p/a.md", Access::Expands),
+        ("projects/memory/a.md", Access::Expands),
+        ("projects/p/memory/sub/a.md", Access::Expands),
+        ("skills/x/SKILL.md", Access::Expands),
+        ("commands/a.md", Access::Expands),
+        ("agents/a.md", Access::Expands),
+        ("hooks/a.md", Access::Expands),
+        ("agent-memory/x/a.md", Access::Expands),
+        ("settings.json", Access::Expands),
+    ] {
+        let input = write_to(&format!("{home}/{rest}"));
+        assert_eq!(
+            judged(&mut at_home(&home), "Write", &input),
+            expected,
+            "{rest}"
+        );
+    }
+    let edit = json!({"file_path": format!("{home}/plans/a.md"),
+        "old_string": "a", "new_string": "b"});
+    assert_eq!(judged(&mut at_home(&home), "Edit", &edit), outside());
+
+    // A project's own `.claude` is not the user's.
+    let theirs = write_to(&absolute("p/.claude/plans/a.md"));
+    assert_eq!(
+        judged(&mut at_home(&home), "Write", &theirs),
+        Access::Expands
+    );
+
+    // Written without asking, as Claude Code does, and nothing is lost by it.
+    let mut run = at_home(&home);
+    run.calls_tool("w", "Write", &write_to(&format!("{home}/plans/a.md")));
+    run.says(&result_of("w", false));
+    assert_eq!(judged(&mut run, "Bash", &touch()), within());
+
+    // A directory the user chose by name, which is not called `.claude`.
+    let chosen = absolute("chosen");
+    let provider = ClaudeCode {
+        config_dirs: vec![chosen.clone().into()],
+        user_dir: Some(chosen.clone().into()),
+        ..provider()
+    };
+    let mut run = Run::started(
+        provider,
+        ApprovalPosture::AskFirst,
+        TESTED_VERSION,
+        "default",
+    );
+    let plan = write_to(&format!("{chosen}/plans/a.md"));
+    assert_eq!(judged(&mut run, "Write", &plan), outside());
+    let settings = write_to(&format!("{chosen}/settings.json"));
+    assert_eq!(judged(&mut run, "Write", &settings), Access::Expands);
+}
+
 #[cfg(unix)]
 mod links {
     use super::*;
@@ -850,6 +933,82 @@ mod links {
         .expect("hard link");
         let input = write_to(&project.at("hard.txt"));
         assert_eq!(alone("Write", &input), Access::Unknown);
+    }
+
+    #[test]
+    fn rig_prv_003_links_do_not_widen_the_exception_for_notes() {
+        let project = Project::new("notes");
+        let at = |rest: &str| project.0.join(rest);
+        for dir in [
+            "home/.claude/plans",
+            "home/.claude/projects/p",
+            "home/.claude/skills/x",
+            "work",
+        ] {
+            std::fs::create_dir_all(at(dir)).expect("directory");
+        }
+        std::fs::write(at("home/.claude/settings.json"), "{}").expect("settings");
+        std::fs::write(at("home/.claude/plans/real.md"), "").expect("plan");
+        let link = |target: &str, name: &str| symlink(target, at(name)).expect("link");
+        link("../settings.json", "home/.claude/plans/settings.md");
+        link("nowhere.md", "home/.claude/plans/dangling.md");
+        link("../../../work/notes.txt", "home/.claude/plans/out.md");
+        link("../skills/x", "home/.claude/projects/p/memory");
+        link("../skills", "home/.claude/plans/far");
+        link("../home/.claude/plans/real.md", "work/innocent.txt");
+        link(
+            "../home/.claude/plans/real.md",
+            "home/.claude/skills/x/SKILL.md",
+        );
+        let home = project.at("home/.claude");
+        let judge = |path: String| judged(&mut at_home(&home), "Write", &write_to(&path));
+        for (rest, expected) in [
+            ("home/.claude/plans/real.md", outside()),
+            // A link from outside the configuration lands on a note.
+            ("work/innocent.txt", outside()),
+            ("home/.claude/plans/settings.md", Access::Expands),
+            ("home/.claude/plans/dangling.md", Access::Expands),
+            ("home/.claude/plans/out.md", Access::Expands),
+            // The memory folder is a link to a skill's.
+            ("home/.claude/projects/p/memory/SKILL.md", Access::Expands),
+            // `..` after the link leads out of the plans folder.
+            ("home/.claude/plans/far/../a.md", Access::Expands),
+            // A skill that reads as whatever the plan says.
+            ("home/.claude/skills/x/SKILL.md", Access::Expands),
+        ] {
+            assert_eq!(judge(project.at(rest)), expected, "{rest}");
+        }
+        std::fs::hard_link(
+            at("home/.claude/settings.json"),
+            at("home/.claude/plans/hard.md"),
+        )
+        .expect("hard link");
+        assert_eq!(
+            judge(project.at("home/.claude/plans/hard.md")),
+            Access::Expands
+        );
+
+        // The whole directory may be a link, as when it is kept with dotfiles.
+        std::fs::create_dir_all(at("dotfiles/claude/plans")).expect("directory");
+        std::fs::create_dir_all(at("other")).expect("directory");
+        link("../dotfiles/claude", "other/.claude");
+        let home = project.at("other/.claude");
+        let plan = write_to(&format!("{home}/plans/a.md"));
+        assert_eq!(judged(&mut at_home(&home), "Write", &plan), outside());
+
+        // With no directory named there is no exception.
+        let provider = ClaudeCode {
+            user_dir: None,
+            ..provider()
+        };
+        let mut run = Run::started(
+            provider,
+            ApprovalPosture::AskFirst,
+            TESTED_VERSION,
+            "default",
+        );
+        let plan = write_to(&project.at("home/.claude/plans/real.md"));
+        assert_eq!(judged(&mut run, "Write", &plan), Access::Expands);
     }
 
     #[test]

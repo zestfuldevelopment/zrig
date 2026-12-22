@@ -133,6 +133,9 @@ pub struct ClaudeCode {
     pub resolve: Resolve,
     /// Where Claude Code's configuration is, if not only in `.claude`.
     pub config_dirs: Vec<PathBuf>,
+    /// The user's own Claude directory. Edits to the plan and memory files in
+    /// it are ordinary file edits; `None` makes no such exception.
+    pub user_dir: Option<PathBuf>,
 }
 
 impl Default for ClaudeCode {
@@ -142,12 +145,18 @@ impl Default for ClaudeCode {
             model: None,
             host: current_host(),
             resolve: |_| None,
-            config_dirs: std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .into_iter()
-                .collect(),
+            config_dirs: configured().into_iter().collect(),
+            user_dir: configured().or_else(|| {
+                let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+                std::env::var_os(home).map(|home| PathBuf::from(home).join(".claude"))
+            }),
         }
     }
+}
+
+/// The directory `CLAUDE_CONFIG_DIR` names.
+fn configured() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)
 }
 
 impl ClaudeCode {
@@ -251,6 +260,7 @@ impl Provider for ClaudeCode {
             access::Judge {
                 resolve: self.resolve,
                 config_dirs: self.config_dirs.clone(),
+                user_dir: self.user_dir.clone(),
             },
         ))
     }

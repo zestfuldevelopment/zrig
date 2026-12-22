@@ -90,6 +90,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `subagent` | A subagent's call asked and matched its tool call in the stream |
 | `access` | With a sandbox running: an unmarked command was reported within the limits, and `Write` and `Edit` as outside the sandbox. A `Write` landed where commands cannot write. The marked command and the settings edit were reported as expanding. After that edit was allowed, access was unknown, and the next command did write outside |
 | `plan-mode` | Who decides was unknown at start and the user after an allowed `ExitPlanMode` |
+| `note-files` | A header that granted `touch` and ran a hook from a skill did neither from a memory file or a plan ([which files](#which-files-are-configuration)) |
 | `mode-refused` | Launched with `acceptEdits` while asked to ask first: the adapter interrupted and closed, and the command had not run |
 | `interrupt` | Turn interrupted, the same process ran another turn |
 | `interrupt-pending` | A late answer was refused, the tool did not run, the process later exited 1 |
@@ -157,9 +158,13 @@ The model's questions grant no access and are not approvals, so they stay answer
 
 #### Which files are configuration
 
-Anything under a `.claude` directory or the directory `CLAUDE_CONFIG_DIR` names; any `.mcp.json`, `.claude.json` or `managed-settings.json`; and the managed settings directories. Names are compared without regard to letter case, trailing dots or `name:stream` suffixes. This includes the plan and memory files Claude Code keeps under `~/.claude`.
+Anything under a `.claude` directory or the directory `CLAUDE_CONFIG_DIR` names; any `.mcp.json`, `.claude.json` or `managed-settings.json`; and the managed settings directories. Names are compared without regard to letter case, trailing dots or `name:stream` suffixes.
 
-The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It reports unknown for a relative path, a link that leads nowhere, a file with a second hard link, a path with surrounding space, and anything under `/proc` or `/dev`. It follows the path again when the user allows, and replaces the request if the answer changed.
+**Except the user's own plan and memory files,** which are ordinary file edits, so that saving a plan does not end what is known. Only `plans/<name>.md` and `projects/<project>/memory/<name>.md`, spelled exactly so, in the directory `ClaudeCode::user_dir` names. The exception goes by where the write really lands: a linked plans or memory folder is not covered, nor is a configuration file that links to a note. Skills, commands, agents, hooks and everything else keep the rule, because those can grant tools. A folder moved by `plansDirectory` or `autoMemoryDirectory` gets no exception.
+
+The exception rests on the `note-files` probe. A header with `allowed-tools`, permission rules, a permission mode, a sandbox exclusion and a hook, in a skill, let `touch` run unasked and ran the hook. In a memory index, a memory topic file (including one Claude wrote) and an approved plan, each read by Claude Code, it did neither. The probe moved both folders into its scratch directory with those two settings. Other header fields and a resumed plan were not probed.
+
+The adapter follows links itself, including to files that do not exist yet, and takes `..` both before and after the link it follows. It reports unknown for a relative path, a link that leads nowhere, a file with a second hard link (on Unix), a path with surrounding space, and anything under `/proc` or `/dev`. It follows the path again when the user allows, and replaces the request if the answer changed.
 
 **Showing where a write goes.** When a file tool's real path is not the path it sent, the request's reason gives the real one as well, or says that it could not be determined. If the destination changes before the user allows, the request is replaced.
 

@@ -6,7 +6,8 @@
 //! probed: a shell command with no sign of leaving the sandbox, or an edit by a
 //! file tool, which the sandbox never limits. An edit to Claude Code's own
 //! configuration always gives more: it changes what later calls may do, and an
-//! approved one let an unmarked command out of a running sandbox.
+//! approved one let an unmarked command out of a running sandbox. Its plan and
+//! memory files are the exception.
 
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -55,6 +56,8 @@ pub(crate) struct Judge {
     /// Directories holding Claude Code's configuration under another name than
     /// `.claude`.
     pub config_dirs: Vec<PathBuf>,
+    /// The user's own Claude directory.
+    pub user_dir: Option<PathBuf>,
 }
 
 impl Judge {
@@ -122,15 +125,57 @@ impl Judge {
     /// Whether writing to `path` changes Claude Code's configuration. Both the
     /// path as written and where it leads are looked at.
     fn is_configuration(&self, path: &Path) -> Option<bool> {
-        if names_configuration(path, &self.config_dirs) {
-            return Some(true);
+        let named = names_configuration(path, &self.config_dirs);
+        let Some(real) = self.destinations(path) else {
+            return named.then_some(true);
+        };
+        if self.is_note_edit(path, named, &real) {
+            return Some(false);
         }
-        let real = self.destinations(path)?;
         // Compared as resolved, so that both are spelled the system's way.
         let dirs = self.config_dirs.iter();
         let dirs: Vec<PathBuf> = dirs.filter_map(|dir| (self.resolve)(dir)).collect();
-        Some(real.iter().any(|real| names_configuration(real, &dirs)))
+        Some(named || real.iter().any(|real| names_configuration(real, &dirs)))
     }
+
+    /// The one exception: a plan or a memory file of the user's own. Claude
+    /// Code writes these as it works, and a header in one was probed to allow
+    /// nothing. Every place the write may land has to be one. So does the path
+    /// as sent, if it names configuration: a link from some other part of the
+    /// configuration reads as whatever is written to its target.
+    fn is_note_edit(&self, sent: &Path, named: bool, real: &[PathBuf]) -> bool {
+        let Some(own) = &self.user_dir else {
+            return false;
+        };
+        let Some(resolved) = (self.resolve)(own) else {
+            return false;
+        };
+        let sent = collapsed(sent);
+        (!named || is_note(&sent, own) || is_note(&sent, &resolved))
+            && real.iter().all(|real| is_note(real, &resolved))
+    }
+}
+
+/// `plans/<name>.md` or `projects/<project>/memory/<name>.md` in `dir`,
+/// spelled exactly so. The names below `dir` are compared as they are, so a
+/// link in place of one of these folders is not covered.
+fn is_note(path: &Path, dir: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(dir) else {
+        return false;
+    };
+    let names: Option<Vec<&str>> = rest
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    let file = match names.as_deref() {
+        Some(["plans", file] | ["projects", _, "memory", file]) => file,
+        _ => return false,
+    };
+    // `name:stream` is a second set of contents on Windows.
+    file.len() > ".md".len() && file.ends_with(".md") && !file.contains(':')
 }
 
 /// `..` applied to the names as written, the way a path library does it.
