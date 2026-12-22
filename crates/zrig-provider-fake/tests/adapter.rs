@@ -153,6 +153,17 @@ impl Run {
         self.operate(Operation::Answer { request, answer })
     }
 
+    /// Answer the question as it was in the given `RequestOpened`.
+    fn reply(&mut self, opened: usize) -> OpId {
+        let request = self.requests().swap_remove(opened);
+        let Asked::Question { fields } = &request.ask else {
+            panic!("it is no question");
+        };
+        let answer = Answer::Fields([(fields[0].id.clone(), vec!["yes".into()])].into());
+        let request = request.id;
+        self.operate(Operation::Answer { request, answer })
+    }
+
     fn interrupt(&mut self) -> OpId {
         let turn = "7-t0".into();
         self.operate(Operation::Interrupt { turn })
@@ -448,6 +459,114 @@ fn an_answer_from_an_earlier_run_fits_nothing_in_the_next() {
     assert!(first.iter().all(|id| !second.contains(id)));
 }
 
+const ASKS: [(About, Capability); 3] = [
+    (About::Command, Capability::CommandApproval),
+    (About::File, Capability::FileChangeApproval),
+    (About::Question, Capability::Question),
+];
+
+#[test]
+fn a_request_needs_the_capability_to_answer_it() {
+    for (about, needs) in ASKS {
+        assert_eq!(FAKE.capabilities().support(needs), Support::Supported);
+        // Lost before it asks: nobody sees the request.
+        let ask = Ask {
+            about,
+            ..ask("make")
+        };
+        let acts = vec![Act::Lose(needs), Act::Ask(ask.clone())];
+        let mut run = Run::play(&FAKE, plan(acts), 1_000);
+        run.wait(1_000);
+        assert!(run.requests().is_empty(), "{about:?}");
+        assert_eq!(run.count(|b| matches!(b, Body::Unrecognized { .. })), 1);
+        assert_eq!(run.count(|b| matches!(b, Body::TurnEnded { .. })), 1);
+        assert!(run.process.effects().is_empty());
+
+        // Lost while it is open: it is withdrawn.
+        let during = vec![(500, During::Lose(needs))];
+        let ask = Ask { during, ..ask };
+        let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask)]), 1_000);
+        let late = match about {
+            About::Question => run.reply(0),
+            _ => run.answer(0, true),
+        };
+        assert_eq!(run.rejected(&late), Some(Rejection::RequestNotPending));
+        run.wait(1_000);
+        assert_eq!(run.closed(RequestClose::WithoutAnswer), 1, "{about:?}");
+        assert_eq!(run.count(|b| matches!(b, Body::TurnEnded { .. })), 1);
+        assert!(run.process.effects().is_empty());
+    }
+}
+
+#[test]
+fn a_late_receipt_names_the_turn_that_was_interrupted() {
+    let mut plan = plan(vec![Act::Text("one".into())]);
+    let long = Step {
+        delay: 5_000,
+        act: Act::Text("two".into()),
+    };
+    plan.turns.push(vec![long]);
+    // The first turn ends by itself before the interrupt is confirmed.
+    let mut run = Run::play(&FAKE, plan, 80);
+    let interrupt = run.interrupt();
+    run.wait(25);
+    run.submit();
+    run.wait(40);
+    let started = |b: &Body| matches!(b, Body::TurnStarted { .. });
+    assert_eq!(run.count(started), 2, "the second turn is active");
+    let named = run.seen.iter().find_map(|body| match body {
+        Body::OpAcknowledged { op, turn } if *op == interrupt => Some(turn.clone()),
+        _ => None,
+    });
+    assert_eq!(named, Some(Some("7-t0".into())));
+}
+
+#[test]
+fn a_question_cannot_be_altered() {
+    let ask = Ask {
+        about: About::Question,
+        item: AskItem::Open,
+        during: vec![(500, During::Alter("other".into()))],
+        ..ask("name")
+    };
+    // Answered before that moment, and after.
+    for time in [150, 1_000] {
+        let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask.clone())]), time);
+        let op = run.reply(0);
+        run.wait(1_000);
+        assert_eq!(run.rejected(&op), None);
+        assert_eq!(run.closed(RequestClose::AfterAnswer), 1);
+        assert_eq!(run.count(|b| matches!(b, Body::TurnEnded { .. })), 1);
+    }
+}
+
+/// The other order of the test below. The end is on its way, and the adapter
+/// cannot know. A provider that still takes the answer then acts on it.
+#[test]
+fn an_answer_can_pass_the_end_of_its_turn_or_item_on_the_way() {
+    let outlives = Ask {
+        outlives: Some(5_000),
+        ..ask("make")
+    };
+    let ended = Ask {
+        item: AskItem::Open,
+        during: vec![(500, During::EndItem)],
+        ..ask("make")
+    };
+    for (ask, interrupts) in [(outlives, true), (ended, false)] {
+        let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask)]), 150);
+        if interrupts {
+            run.interrupt();
+        }
+        // The process gets there, and nobody reads what it says.
+        run.now += 1_000;
+        let answer = run.answer(0, true);
+        run.wait(1_000);
+        assert_eq!(run.rejected(&answer), None);
+        assert_eq!(run.process.effects(), ["make"]);
+    }
+}
+
 /// The process would run the command, so only the adapter stands in the way.
 #[test]
 fn no_answer_is_taken_once_the_turn_or_item_has_ended() {
@@ -535,16 +654,8 @@ fn a_settings_change_withdraws_an_approval_and_keeps_a_question() {
         let mut run = Run::play(&FAKE, plan(acts), 1_000);
         run.wait(1_000);
         if about == About::Question {
-            let request = run.requests().swap_remove(0);
             assert_eq!(run.requests().len(), 1, "it still waits");
-            let Asked::Question { fields } = &request.ask else {
-                panic!("it was a question");
-            };
-            let fields = [(fields[0].id.clone(), vec!["yes".into()])].into();
-            let op = run.operate(Operation::Answer {
-                request: request.id,
-                answer: Answer::Fields(fields),
-            });
+            let op = run.reply(0);
             run.wait(1_000);
             assert_eq!(run.rejected(&op), None);
             assert_eq!(run.closed(RequestClose::AfterAnswer), 1);

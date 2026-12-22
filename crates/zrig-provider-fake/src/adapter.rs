@@ -22,6 +22,7 @@ impl Provider for Fake {
             Capability::Resume => self.can_resume,
             Capability::StreamText
             | Capability::CommandApproval
+            | Capability::FileChangeApproval
             | Capability::Question
             | Capability::Usage => true,
             _ => false,
@@ -75,7 +76,7 @@ impl Provider for Fake {
             settings_changed: false,
             held: None,
             submitted: false,
-            unconfirmed: BTreeSet::new(),
+            unconfirmed: BTreeMap::new(),
             turn: None,
             turns: BTreeSet::new(),
             items: BTreeMap::new(),
@@ -101,7 +102,7 @@ struct Request {
     version: u32,
     turn: u64,
     item: Option<u64>,
-    question: bool,
+    about: About,
     /// An answer or a cancellation was sent.
     settled: Option<RequestClose>,
 }
@@ -125,7 +126,8 @@ struct Adapter {
     held: Option<(OpId, String)>,
     /// A message was written and its turn has not started.
     submitted: bool,
-    unconfirmed: BTreeSet<OpId>,
+    /// Each with the turn it was for. A message has none yet.
+    unconfirmed: BTreeMap<OpId, Option<u64>>,
     turn: Option<u64>,
     turns: BTreeSet<u64>,
     /// The value says whether the item is still open.
@@ -167,10 +169,10 @@ impl Adapter {
     }
 
     /// Hand over an operation that the process may confirm.
-    fn send(&mut self, out: &mut Out, op: OpId, message: &ToProcess) {
+    fn send(&mut self, out: &mut Out, op: OpId, turn: Option<u64>, message: &ToProcess) {
         self.write(out, message);
         if self.confirms {
-            self.unconfirmed.insert(op);
+            self.unconfirmed.insert(op, turn);
         } else {
             self.emit(out, Body::OpSent { op });
         }
@@ -193,7 +195,7 @@ impl Adapter {
     fn submit(&mut self, out: &mut Out, op: OpId, text: String) {
         self.submitted = true;
         let id = op.0.clone();
-        self.send(out, op, &ToProcess::Submit { id, text });
+        self.send(out, op, None, &ToProcess::Submit { id, text });
     }
 
     /// Tell the process to stop waiting, at most once.
@@ -218,9 +220,10 @@ impl Adapter {
         let Some(request) = request.filter(|r| self.request_id(r.number) == *id) else {
             return self.reject(out, op, Rejection::RequestNotPending);
         };
-        let version = request.version;
+        let (version, turn) = (request.version, request.turn);
+        let question = request.about == About::Question;
         let allow = match answer {
-            Answer::Choice(choice) if !request.question => {
+            Answer::Choice(choice) if !question => {
                 if choice.0 == format!("{version}-allow") {
                     true
                 } else if choice.0 == format!("{version}-deny") {
@@ -230,7 +233,7 @@ impl Adapter {
                 }
             }
             Answer::Fields(fields)
-                if request.question && fields.keys().eq([&format!("{version}-text")]) =>
+                if question && fields.keys().eq([&format!("{version}-text")]) =>
             {
                 true
             }
@@ -245,7 +248,7 @@ impl Adapter {
         if let Some(request) = &mut self.request {
             request.settled = Some(RequestClose::AfterAnswer);
         }
-        self.send(out, op, &message);
+        self.send(out, op, Some(turn), &message);
     }
 
     fn close_request(&mut self, out: &mut Out, by: Option<RequestClose>) {
@@ -255,6 +258,15 @@ impl Adapter {
             let request = self.request_id(request.number);
             self.emit(out, Body::RequestClosed { request, close });
         }
+    }
+
+    fn can_answer(&self, about: About) -> bool {
+        let needs = match about {
+            About::Command => Capability::CommandApproval,
+            About::File => Capability::FileChangeApproval,
+            About::Question => Capability::Question,
+        };
+        self.capabilities.support(needs) == Support::Supported
     }
 
     /// Whether what a request belongs to is still going on.
@@ -278,7 +290,7 @@ impl Adapter {
     /// that is already on its way, and has to be told to stop waiting.
     fn altered(&mut self, out: &mut Out, item: u64) {
         let open = self.request.as_mut();
-        let Some(request) = open.filter(|r| r.item == Some(item) && !r.question) else {
+        let Some(request) = open.filter(|r| r.item == Some(item)) else {
             return self.unexpected(out, "item altered");
         };
         let cancelled = request.settled == Some(RequestClose::WithoutAnswer);
@@ -345,13 +357,14 @@ impl Adapter {
             }
             FromProcess::Took { id, ok } => {
                 let op = OpId(id);
-                if !self.unconfirmed.remove(&op) {
+                let Some(turn) = self.unconfirmed.remove(&op) else {
                     return self.unexpected(out, "receipt for nothing");
-                }
+                };
                 if ok != Some(true) {
                     return self.emit(out, Body::OpUnresolved { op });
                 }
-                let turn = self.turn.map(|turn| self.turn_id(turn));
+                // A late receipt still belongs to the turn it was sent for.
+                let turn = turn.or(self.turn).map(|turn| self.turn_id(turn));
                 self.emit(out, Body::OpAcknowledged { op, turn });
             }
             FromProcess::Turn { turn } => {
@@ -415,7 +428,11 @@ impl Adapter {
             FromProcess::Settings => {
                 self.settings_changed = true;
                 // A question grants nothing, so it stays.
-                if self.stage == Stage::Ready && self.request.as_ref().is_some_and(|r| !r.question)
+                if self.stage == Stage::Ready
+                    && self
+                        .request
+                        .as_ref()
+                        .is_some_and(|r| r.about != About::Question)
                 {
                     self.cancel(out, None);
                 }
@@ -472,6 +489,15 @@ impl Adapter {
                 self.capabilities.withdraw(capability, "lost in this run");
                 let support = self.capabilities.support_by_capability();
                 self.emit(out, Body::CapabilitiesChanged { support });
+                // Nobody can answer it now, so the process must stop waiting.
+                if self.stage == Stage::Ready
+                    && self
+                        .request
+                        .as_ref()
+                        .is_some_and(|r| !self.can_answer(r.about))
+                {
+                    self.cancel(out, None);
+                }
             }
         }
     }
@@ -524,14 +550,20 @@ impl Adapter {
         if !newer {
             return self.unexpected(out, "request asked again");
         }
-        if !self.runs(turn, item) || self.stage != Stage::Ready {
+        let answerable = self.can_answer(about);
+        if !answerable || !self.runs(turn, item) || self.stage != Stage::Ready {
             if self.request.as_ref().is_none_or(|r| r.number != number) {
                 self.refused.insert(number);
             }
             if self.stage == Stage::Ready {
                 self.write(out, &ToProcess::Cancel { request: number });
             }
-            return self.unexpected(out, "request for something that has ended");
+            let why = if answerable {
+                "request for something that has ended"
+            } else {
+                "request that cannot be answered"
+            };
+            return self.unexpected(out, why);
         }
         // An answer already on its way was for the older version. The process
         // ignores it and still waits.
@@ -540,7 +572,7 @@ impl Adapter {
             version,
             turn,
             item,
-            question: about == About::Question,
+            about,
             settled: None,
         });
         let choice = |name: &str, allows| Choice {
@@ -602,7 +634,7 @@ impl Adapter {
         if let Some((op, _)) = self.held.take() {
             self.reject(out, op, Rejection::NotReady);
         }
-        for op in std::mem::take(&mut self.unconfirmed) {
+        for op in std::mem::take(&mut self.unconfirmed).into_keys() {
             self.emit(out, Body::OpUnresolved { op });
         }
         self.close_request(out, Some(RequestClose::RunEnded));
@@ -681,7 +713,7 @@ impl Connection for Adapter {
                     }
                     Some(turn) => {
                         let id = op.0.clone();
-                        self.send(out, op, &ToProcess::Interrupt { id, turn });
+                        self.send(out, op, Some(turn), &ToProcess::Interrupt { id, turn });
                     }
                 }
             }

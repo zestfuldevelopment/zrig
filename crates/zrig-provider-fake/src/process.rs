@@ -84,11 +84,13 @@ pub enum AskItem {
 pub enum During {
     /// Asks again for this command, under the same number.
     Replace(String),
-    /// Turns the operation of the item into this one, without asking again.
+    /// Turns the operation of the item into this one, without asking again. A
+    /// question has no operation, so this does nothing to it.
     Alter(String),
     EndItem,
     /// Reports that its settings have changed.
     Settings,
+    Lose(Capability),
 }
 
 #[derive(Debug)]
@@ -344,7 +346,9 @@ impl Process {
                 self.say_open();
             }
             During::Alter(command) => {
-                if let (Some(item), true) = (open.item, open.item_open) {
+                if let (Some(item), true) = (open.item, open.item_open)
+                    && open.ask.about != About::Question
+                {
                     open.version += 1;
                     open.ask.command = command.clone();
                     self.say(&FromProcess::Altered { item, command });
@@ -357,6 +361,7 @@ impl Process {
                 }
             }
             During::Settings => self.say(&FromProcess::Settings),
+            During::Lose(capability) => self.say(&FromProcess::Lost { capability }),
             During::Replace(_) => {}
         }
     }
