@@ -85,3 +85,30 @@ The host state machine in `zrig-core` is a draft. Only its approval rules have t
 - **The digest of a command.** A plain hash of a short text can be guessed. It needs a salt, or a place that is not sent to clients.
 - **Starting from nothing.** Whether a host may answer an `attach` without `after` with events from sequence 1, or always sends a snapshot.
 - **Unreadable frames.** What a client does after it refuses one.
+
+## Checks still to write
+
+The two fixtures so far show how a client draws events that the host has already decided. They are not evidence for RIG-CMD-001 or RIG-CMD-002, which need the host state machine.
+
+Shared fixtures, run by Rust and Swift:
+
+- Refused approvals: `expands_access` true, left out, and a request whose only grant outlives the session.
+- A late `attached` for an earlier attach.
+- A conflict followed by a result, and a conflict followed by a disconnect.
+- `diverged` onto a shorter history, and a new incarnation.
+- A delta delivered twice while it is held and once more after it was applied.
+- Two interleaved sessions.
+- Unknown events, skippable and not, and unknown members at every depth.
+- An interrupt, a question, a snapshot, a viewer who may do less, and `closed` with the reason `revoked`.
+- A command record that contradicts its decision.
+- Raw text: one event written in two ways, strings that differ only in Unicode form, a repeated name hidden by an escape, a name outside ASCII, `null`, and an integer out of range.
+
+The ordered replay that these are compared with has to be kept per incarnation, and has to fail when two events claim one sequence.
+
+Host state machine, in Rust:
+
+- A lost reply and a retry: one dispatch and the same result. A reused ID with another payload, and with another actor.
+- Opposite decisions in both orders, an invalid answer followed by a valid one, a new revision, and exactly one dispatch.
+- An interrupt racing an approval and a revocation racing a command, in every order.
+- A capability lost while a request is pending, and a provider without approvals or resume.
+- A replayed log gives the same state as the live session.

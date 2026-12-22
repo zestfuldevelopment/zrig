@@ -1,6 +1,6 @@
 {
   "name": "approve-from-phone",
-  "requirements": ["RIG-REN-001", "RIG-CMD-002", "RIG-EVT-002"],
+  "requirements": ["RIG-REN-001"],
   "about": "A terminal submits a message, the provider asks for approval and a phone allows it.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1000,"kind":"session.created","skippable":false,"body":{"title":"Demo"}},
