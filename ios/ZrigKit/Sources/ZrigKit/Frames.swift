@@ -127,4 +127,8 @@ public struct CommandResult: Sendable, Equatable, Decodable {
 
 public struct Closed: Sendable, Equatable, Decodable {
     public var reason: CloseReason
+
+    public init(reason: CloseReason) {
+        self.reason = reason
+    }
 }

@@ -91,6 +91,9 @@ struct SessionScreen: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
+            if let problem = model.update.problem {
+                Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
+            }
             if let label = view.interruptLabel {
                 Text(label).font(.footnote).accessibilityIdentifier("interrupt-status")
             }

@@ -13,7 +13,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 | Wire types, projection, replica | Ported from the Rust draft (`ffac52b`, not yet reviewed), with the stricter rules below. One of its two golden fixtures is being corrected and fails until then |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
-| Connection to a host | Not written. There is no host that answers after the handshake yet |
+| Connection to a host | Written for loopback and tested against a stand-in host in the package tests. Not yet run against the real host, which does not answer after the handshake yet. No heartbeat: the contract has no ping frame |
 
 ## Replay and reconnect
 
@@ -35,11 +35,8 @@ which is being corrected:
   and says why. On other requests, a grant that outlives the session is not
   offered.
 - Host JSON is parsed strictly: no duplicate keys (after escapes are decoded),
-  fractions, out-of-range integers, or `null` where a field does not allow it.
-  Protocol strings compare byte for byte.
-- One difference: object keys that differ only in Unicode spelling are refused
-  as duplicates, because Foundation's coders would merge them. All keys the
-  protocol defines are ASCII.
+  member names outside ASCII, fractions, out-of-range integers, or `null` where
+  a field does not allow it. Protocol strings compare byte for byte.
 
 **Not met:** events of one commit should appear as one unit. Nothing on the wire
 marks where a commit ends, so a live view shows each event as it arrives.
@@ -48,6 +45,17 @@ A command with no answer is sent again unchanged (RIG-CMD-001). If the host
 says the client's position has diverged, or the incarnation changed, it is not
 sent again and its outcome is unknown. A `revoked` or `unauthorized` close is
 final, and is believed only after the host's proof has verified.
+
+## Connection
+
+One connection at a time: handshake, `hello`, `welcome`, `attach`. A drop, a gap
+or a conflict ends it, and the client connects again with a growing delay.
+`unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
+prove it holds the key is sent no proof and cannot mark the device revoked.
+
+Debug builds read `ZRIG_PORT`, `ZRIG_SESSION`, `ZRIG_DEVICE_ID` and
+`ZRIG_DEVICE_KEY` from the launch environment. These stand in for pairing. A
+release build has no way to reach a host.
 
 ## Rendering
 

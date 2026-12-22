@@ -2,8 +2,9 @@ import Foundation
 
 /// The contract's JSON, read strictly. Foundation's decoder silently accepts
 /// duplicate keys and large integers, so host bytes go through this instead.
-/// Rejected: duplicate keys, fractions and exponents, integers beyond
-/// ±(2^53 − 1), lone surrogates and anything after the value.
+/// Rejected: duplicate keys, member names that are not ASCII, fractions and
+/// exponents, integers beyond ±(2^53 − 1), lone surrogates and anything after
+/// the value.
 public struct StrictJSON {
     public struct Invalid: Error, Equatable, Sendable {
         public let reason: String
@@ -68,7 +69,9 @@ public struct StrictJSON {
             guard index < bytes.count, bytes[index] == UInt8(ascii: "\"") else { throw fail("expected a key") }
             let key = try string()
             guard take(":") else { throw fail("expected a colon") }
-            // Also refuses two spellings Swift would treat as one key.
+            // Names are ASCII on both sides, so no two of them can be spellings that
+            // Swift would treat as one and Rust as two.
+            guard key.utf8.allSatisfy({ $0 < 0x80 }) else { throw fail("member name is not ASCII") }
             guard object[key] == nil else { throw fail("duplicate key") }
             object[key] = try value(depth: depth + 1)
         } while take(",")

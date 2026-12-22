@@ -1,0 +1,304 @@
+import CryptoKit
+import Foundation
+import Network
+import Testing
+import ZrigKit
+
+// A stand-in host in this process. It follows the handshake as the host owner
+// described it and sends what each test tells it to. It is not the real host.
+
+private let keyHex = String(repeating: "0a", count: 32)
+private let port: UInt16 = 49152
+private let credential = DeviceCredential(port: port, deviceID: "phone-1", keyHex: keyHex)!
+private let session = SessionID("ses_1")!
+
+private final class Pipe: Transport, @unchecked Sendable {
+    let fromClient: AsyncStream<Data>.Continuation
+    let sent: AsyncStream<Data>
+    let toClient: AsyncStream<Data>.Continuation
+    // One consumer: the client's read loop.
+    private var replies: AsyncStream<Data>.Iterator
+
+    init() {
+        (sent, fromClient) = AsyncStream.makeStream()
+        let (stream, continuation) = AsyncStream<Data>.makeStream()
+        replies = stream.makeAsyncIterator()
+        toClient = continuation
+    }
+
+    func send(_ bytes: Data) async throws { fromClient.yield(bytes) }
+    func receive() async throws -> Data? { await replies.next() }
+    func close() {
+        toClient.finish()
+        fromClient.finish()
+    }
+}
+
+/// The host's end of one connection.
+private struct Peer {
+    let pipe: Pipe
+    var received: AsyncStream<Data>.Iterator
+    var decoder = FrameDecoder(limit: FrameLimit.toHost)
+
+    init(_ pipe: Pipe) {
+        self.pipe = pipe
+        received = pipe.sent.makeAsyncIterator()
+    }
+
+    /// Nil once the client has closed.
+    mutating func read() async throws -> JSONValue? {
+        while true {
+            if let payload = try decoder.next() { return try StrictJSON.parse(payload) }
+            guard let bytes = await received.next() else { return nil }
+            decoder.append(bytes)
+        }
+    }
+
+    mutating func expect(_ kind: String) async throws -> JSONValue {
+        let frame = try #require(try await read())
+        try #require(frame["kind"] == .string(kind))
+        return try #require(frame["body"])
+    }
+
+    func write(_ text: String) throws {
+        pipe.toClient.yield(try encodeFrame(Data(text.utf8), limit: FrameLimit.fromHost))
+    }
+
+    /// Answers the handshake with a proof made from `key`.
+    mutating func challenge(key: String = keyHex) async throws {
+        let auth = try await expect("auth")
+        guard case .string(let nonce) = auth["nonce"] else { throw CancellationError() }
+        let handshake = Handshake(
+            deviceID: "phone-1", clientNonce: try #require(Data(hex: nonce)),
+            hostNonce: Data(repeating: 7, count: 32), port: port)
+        // The host's proof differs from the client's only by label.
+        var message = Data("zrig-host-v0\u{0}phone-1\u{0}".utf8)
+        message.append(handshake.clientNonce)
+        message.append(handshake.hostNonce)
+        message.append(contentsOf: [UInt8(port >> 8), UInt8(port & 0xff)])
+        let proof = Data(
+            HMAC<SHA256>.authenticationCode(
+                for: message, using: SymmetricKey(data: try #require(Data(hex: key)))))
+        try write(
+            #"{"kind":"challenge","body":{"nonce":"\#(handshake.hostNonce.hex)","proof":"\#(proof.hex)"}}"#)
+    }
+
+    /// Authenticates and welcomes, and returns the client's attach.
+    mutating func welcome() async throws -> JSONValue {
+        try await challenge()
+        _ = try await expect("proof")
+        let hello = try await expect("hello")
+        #expect(hello["credential"] == nil)
+        try write(#"{"kind":"welcome","body":{"schema":0,"actor":"act_phone"}}"#)
+        return try await expect("attach")
+    }
+
+    func attached(head: Int, next: String = "events") throws {
+        try write(
+            #"{"kind":"attached","body":{"session":"ses_1","incarnation":"inc_1","head":\#(head),"next":"\#(next)"}}"#)
+    }
+
+    func event(_ sequence: Int, _ kind: String, _ body: String) throws {
+        try write(
+            #"{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":1,"kind":"\#(kind)","skippable":false,"body":\#(body)}}"#)
+    }
+
+    /// A session with one pending approval.
+    func history(head: Int = 3) throws {
+        try attached(head: head)
+        try event(1, "session.created", "{}")
+        try event(2, "actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
+        try event(
+            3, "request.opened",
+            #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
+    }
+
+    func drop() { pipe.toClient.finish() }
+}
+
+/// A client whose every connection is handed to the test.
+private struct Harness {
+    let client: SessionClient
+    var connections: AsyncStream<Pipe>.Iterator
+    var updates: AsyncStream<SessionUpdate>.Iterator
+
+    init() {
+        let (stream, continuation) = AsyncStream<Pipe>.makeStream()
+        client = SessionClient(
+            session: session, credential: credential,
+            connect: {
+                let pipe = Pipe()
+                continuation.yield(pipe)
+                return pipe
+            },
+            pause: { _ in })
+        connections = stream.makeAsyncIterator()
+        updates = client.updates().makeAsyncIterator()
+    }
+
+    mutating func connection() async throws -> Peer {
+        Peer(try #require(await connections.next()))
+    }
+
+    mutating func until(_ matches: (SessionUpdate) -> Bool) async throws -> SessionUpdate {
+        while let update = await updates.next() {
+            if matches(update) { return update }
+        }
+        throw CancellationError()
+    }
+}
+
+private let request = RequestID("req_1")!
+private let decide = SessionAction.decide(request, revision: 1)
+private let allow = SessionIntent.decide(request, revision: 1, digest: "d", answer: .option(OptionID("allow")!))
+
+@Test("RIG-EVT-001: a dropped connection attaches again from the last applied event", .timeLimit(.minutes(1)))
+func reconnectReplaysMissing() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    let attach = try await first.welcome()
+    #expect(attach["after"] == nil)
+    try first.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.state.requests.count == 1 }
+    #expect(live.view.allows(decide))
+
+    first.drop()
+    let dropped = try await harness.until { $0.view.sync == .closed(.disconnected) }
+    #expect(dropped.view.controls.actions.isEmpty)
+    #expect(dropped.view.state.requests.count == 1)
+
+    var second = try await harness.connection()
+    let again = try await second.welcome()
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(3))
+    #expect(again["after"]?["event"] == .string("e3"))
+    try second.attached(head: 4)
+    try second.event(4, "item.added", #"{"item":"i","kind":"agent_message","text":"missed"}"#)
+    let replayed = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 4 }
+    #expect(replayed.view.state.items.count == 1)
+    #expect(replayed.view.state.requests.count == 1)
+}
+
+@Test("RIG-CMD-001: an unanswered decision is sent again unchanged, once", .timeLimit(.minutes(1)))
+func resendsAfterReconnect() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow)
+    await harness.client.send(allow)
+    let command = try await first.expect("command")
+    #expect(command["body"]?["digest"] == .string("d"))
+    first.drop()
+
+    var second = try await harness.connection()
+    _ = try await second.welcome()
+    try second.attached(head: 3)
+    let resent = try await second.expect("command")
+    #expect(resent == command)
+    guard case .string(let id) = command["id"] else { throw CancellationError() }
+    try second.write(
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"rejected","reason":"already_decided"}}"#)
+    let answered = try await harness.until { $0.problem != nil }
+    #expect(answered.problem == .rejected(.alreadyDecided))
+    second.drop()
+
+    // Answered, so it does not go a third time: the next frame after attaching
+    // is the end of the stream.
+    var third = try await harness.connection()
+    _ = try await third.welcome()
+    try third.attached(head: 3)
+    _ = try await harness.until { $0.view.sync == .live }
+    third.drop()
+    #expect(try await third.read() == nil)
+}
+
+@Test("RIG-CMD-001: after divergence a command is not sent again and its outcome is unknown", .timeLimit(.minutes(1)))
+func divergedIsUnknown() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow)
+    _ = try await first.expect("command")
+    first.drop()
+
+    var second = try await harness.connection()
+    _ = try await second.welcome()
+    try second.attached(head: 3, next: "diverged")
+    let update = try await harness.until { $0.problem != nil }
+    #expect(update.problem == .outcomeUnknown)
+    second.drop()
+    #expect(try await second.read() == nil)
+}
+
+@Test("RIG-PRIV-001: a peer without the key is told nothing and cannot end the client", .timeLimit(.minutes(1)))
+func impostor() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    try await first.challenge(key: String(repeating: "0b", count: 32))
+    #expect(try await first.read() == nil)
+
+    var second = try await harness.connection()
+    _ = try await second.expect("auth")
+    try second.write(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+    #expect(try await second.read() == nil)
+
+    // Still trying.
+    var third = try await harness.connection()
+    _ = try await third.expect("auth")
+}
+
+@Test("RIG-AUTH-002: a revoked device is told after authenticating and stops", .timeLimit(.minutes(1)))
+func revokedStops() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    try await peer.challenge()
+    _ = try await peer.expect("proof")
+    _ = try await peer.expect("hello")
+    try peer.write(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+    let closed = try await harness.until { $0.view.sync == .closed(.revoked) }
+    #expect(closed.view.controls.actions.isEmpty)
+    // The stream ends rather than connecting again.
+    #expect(await harness.updates.next() == nil)
+}
+
+@Test("The device key is never printed")
+func keyIsHidden() {
+    var dumped = ""
+    dump(credential, to: &dumped)
+    #expect(!"\(credential)".contains("0a0a"))
+    #expect(!dumped.contains("0a0a"))
+}
+
+@Test("The loopback transport carries bytes both ways and reports the end", .timeLimit(.minutes(1)))
+func loopback() async throws {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    listener.newConnectionHandler = { connection in
+        connection.start(queue: .global())
+        connection.receive(minimumIncompleteLength: 5, maximumLength: 5) { data, _, _, _ in
+            connection.send(
+                content: data, contentContext: .finalMessage, isComplete: true,
+                completion: .contentProcessed { _ in })
+        }
+    }
+    let ready = AsyncStream<UInt16> { continuation in
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port?.rawValue { continuation.yield(port) }
+        }
+        listener.start(queue: .global())
+    }
+    var ports = ready.makeAsyncIterator()
+    let listening = try #require(await ports.next())
+    defer { listener.cancel() }
+
+    let transport = try await LoopbackTransport.connect(port: listening)
+    defer { transport.close() }
+    try await transport.send(Data("hello".utf8))
+    var echoed = Data()
+    while let bytes = try await transport.receive() { echoed.append(bytes) }
+    #expect(echoed == Data("hello".utf8))
+}
