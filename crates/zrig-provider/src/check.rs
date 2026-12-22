@@ -1,4 +1,4 @@
-use crate::{Body, Event, ItemId, OpId, RequestId, RunId, TurnId};
+use crate::{Body, Event, ItemId, OpId, RequestId, RunId, Subject, TurnId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -14,6 +14,8 @@ pub struct Checker {
     turns: BTreeMap<TurnId, bool>,
     items: BTreeMap<ItemId, bool>,
     requests: BTreeMap<RequestId, bool>,
+    /// Every choice and field ID a request has used.
+    answers: BTreeMap<RequestId, BTreeSet<String>>,
     settled: BTreeSet<OpId>,
 }
 
@@ -42,9 +44,27 @@ impl Checker {
                 fail(format!("output for an item that is not open: {item}"))
             }
             Body::ItemEnded { item, .. } => close(&mut self.items, item),
-            Body::RequestOpened(request) => open(&mut self.requests, &request.id),
+            Body::RequestOpened(request) => {
+                // Opening it again while it is open replaces it.
+                if self.requests.get(&request.id) != Some(&true) {
+                    open(&mut self.requests, &request.id)?;
+                }
+                let fields = match &request.subject {
+                    Subject::Question { fields } => fields.as_slice(),
+                    _ => &[],
+                };
+                let ids = request.choices.iter().map(|choice| &choice.id.0);
+                let used = self.answers.entry(request.id.clone()).or_default();
+                for id in ids.chain(fields.iter().map(|field| &field.id)) {
+                    if !used.insert(id.clone()) {
+                        return fail(format!("answer ID used twice: {} {id}", request.id));
+                    }
+                }
+                Ok(())
+            }
             Body::RequestClosed { request, .. } => close(&mut self.requests, request),
             Body::OpAcknowledged { op, .. }
+            | Body::OpSent { op }
             | Body::OpRejected { op, .. }
             | Body::OpUnresolved { op } => {
                 if self.settled.insert(op.clone()) {
@@ -185,6 +205,45 @@ mod tests {
         ] {
             let mut events = started();
             events.extend(extra);
+            let violation = check(events).expect_err(expected);
+            assert!(violation.0.contains(expected), "{violation:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_request_can_be_replaced_with_new_answer_ids() {
+        let request = |choice: &str| {
+            Body::RequestOpened(crate::Request {
+                id: "r".into(),
+                turn: None,
+                item: None,
+                subject: Subject::Command {
+                    command: "make".into(),
+                    cwd: None,
+                },
+                reason: None,
+                expands_access: None,
+                choices: vec![crate::Choice {
+                    id: choice.into(),
+                    label: "Allow once".into(),
+                    allows: true,
+                    scope: crate::Scope::Once,
+                    ends_turn: false,
+                }],
+            })
+        };
+        let close = || Body::RequestClosed {
+            request: "r".into(),
+            close: crate::RequestClose::WithoutAnswer,
+        };
+        assert_eq!(
+            check(vec![request("1"), request("2"), close(), run_end()]),
+            Ok(())
+        );
+        for (events, expected) in [
+            (vec![request("1"), request("1")], "used twice"),
+            (vec![request("1"), close(), request("2")], "opened twice"),
+        ] {
             let violation = check(events).expect_err(expected);
             assert!(violation.0.contains(expected), "{violation:?}");
         }

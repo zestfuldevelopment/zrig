@@ -37,8 +37,8 @@ impl Provider for Codex {
 
     // Codex applies its own trust list to a directory's hooks and settings, so
     // `trusted_workspace` needs nothing here.
-    fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> LaunchSpec {
-        LaunchSpec {
+    fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> Option<LaunchSpec> {
+        Some(LaunchSpec {
             program: self.program.clone(),
             args: ["app-server", "--listen", "stdio://"]
                 .map(OsString::from)
@@ -63,7 +63,7 @@ impl Provider for Codex {
             .map(str::to_owned)
             .to_vec(),
             set_env: Vec::new(),
-        }
+        })
     }
 
     fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection> {

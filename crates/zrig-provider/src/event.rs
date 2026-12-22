@@ -1,3 +1,4 @@
+use crate::{Capability, Support};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -53,6 +54,13 @@ pub enum Operation {
         request: RequestId,
         answer: Answer,
     },
+    /// End one request without a decision. The adapter sends whatever its
+    /// provider needs to stop waiting. It sends nothing, and rejects the
+    /// operation, when the request is closed, answered or already withdrawn. It
+    /// is therefore safe after an interrupt.
+    Withdraw {
+        request: RequestId,
+    },
     /// Names the turn, so a late interrupt cannot stop the next one.
     Interrupt {
         turn: TurnId,
@@ -80,29 +88,41 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Body {
+    /// The provider takes input. The host has its own session ID and records
+    /// this one for the run. `session` is absent when the provider has none.
     SessionReady {
-        session: ProviderSessionId,
+        session: Option<ProviderSessionId>,
         resumed: bool,
         provider_version: Option<String>,
     },
     SignIn {
         state: SignIn,
     },
+    /// What the provider supports has changed since `SessionReady`. Lists every
+    /// capability, not only the changed ones.
+    CapabilitiesChanged {
+        support: BTreeMap<Capability, Support>,
+    },
 
-    /// The provider replied to the operation, or showed that it took effect when
-    /// its protocol has no reply. For an interrupt this means the turn is ending,
-    /// not that work stopped. Answers are never
-    /// acknowledged this way. Their only signal is `RequestClosed`.
+    /// The provider confirmed that it took the operation. For an interrupt this
+    /// means the turn is ending, not that work stopped. For an answer it does not
+    /// mean the operation ran.
     OpAcknowledged {
         op: OpId,
         turn: Option<TurnId>,
     },
+    /// The operation was handed over and the provider will not confirm it. A
+    /// closed request is not a confirmation.
+    OpSent {
+        op: OpId,
+    },
+    /// It had no effect.
     OpRejected {
         op: OpId,
         reason: Rejection,
         message: String,
     },
-    /// The run ended before the provider replied. It may have acted.
+    /// The run ended before the outcome was known. The provider may have acted.
     OpUnresolved {
         op: OpId,
     },
@@ -133,6 +153,9 @@ pub enum Body {
         text: Option<String>,
     },
 
+    /// Sent again with the same ID when the provider changes a request that is
+    /// still open. The new version has new choice and field IDs, so an answer to
+    /// the old one cannot fit it.
     RequestOpened(Request),
     RequestClosed {
         request: RequestId,
@@ -325,13 +348,15 @@ impl Choice {
     }
 }
 
+/// How long an answer holds, for the same operation. An adapter does not offer a
+/// choice that also covers other operations, or that has no stated duration. It
+/// never uses the nearest scope instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Once,
     Session,
-    /// Outlives the session, for example a saved rule. Also used when the
-    /// provider remembers the answer and does not say for how long.
+    /// Outlives the session.
     Persistent,
 }
 

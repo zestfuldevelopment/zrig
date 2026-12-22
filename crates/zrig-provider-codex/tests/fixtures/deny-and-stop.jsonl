@@ -23,10 +23,18 @@
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"inProgress","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","made.txt"]}},"cancel"],"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","itemId":"item-3","kind":"command","threadId":"thread-1","turnId":"turn-1"}}}
-{"op":"op-2","operation":{"answer":{"answer":{"choice":"c2"},"request":"1-1"}}}
+{"op":"op-2","operation":{"answer":{"answer":{"choice":"c1"},"request":"1-1"}}}
 {"host":{"id":0,"result":{"decision":"cancel"}}}
 {"provider":{"method":"serverRequest/resolved","params":{"requestId":0,"threadId":"thread-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work","exitCode":null,"id":"item-3","status":"declined","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}

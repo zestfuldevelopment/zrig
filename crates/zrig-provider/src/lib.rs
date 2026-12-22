@@ -5,23 +5,32 @@
 //! turns bytes into typed [`Event`]s and operations into bytes. A simulator can
 //! therefore drive any adapter deterministically.
 //!
-//! One [`Connection`] is one provider process, called a run. Anything the
-//! provider numbers itself is only meaningful inside its run.
+//! One [`Connection`] is one run, usually one provider process. Anything the
+//! provider numbers itself is only meaningful inside its run. The host has its
+//! own session ID and maps it to the provider's, if there is one, for each run.
 //!
 //! Rules every adapter follows, checked by [`Checker`]:
 //!
-//! - An operation gets at most one of [`Body::OpAcknowledged`],
-//!   [`Body::OpRejected`] and [`Body::OpUnresolved`]. The last one is emitted
-//!   when the run ends before the provider replied. Never resend such an
-//!   operation automatically.
+//! - An operation ends as exactly one of [`Body::OpAcknowledged`],
+//!   [`Body::OpSent`], [`Body::OpRejected`] and [`Body::OpUnresolved`]. Use
+//!   `OpSent` when the provider gives no confirmation, never a guess. The last
+//!   one means the run ended first. Never resend such an operation
+//!   automatically.
+//! - An operation that needs an unsupported capability is rejected.
+//! - [`Connection::capabilities`] is settled at [`Body::SessionReady`]. A later
+//!   change is announced with [`Body::CapabilitiesChanged`].
 //! - A turn, item or request that opens also closes, exactly once. When the run
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
 //! - Events describe this run only. History that a provider replays on resume is
 //!   not emitted, because the host already has it in its own log.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
-//! - When a provider's protocol requires a reply to open requests on interrupt,
-//!   the adapter sends its "cancelled" reply, never a choice nobody made.
+//! - [`Operation::Withdraw`] ends a request without a decision. The adapter knows
+//!   what its provider needs, such as a "cancelled" reply. When a provider also
+//!   needs that for open requests on interrupt, the adapter sends it, and a later
+//!   `Withdraw` for the same request sends nothing.
+//! - A choice the interface cannot describe exactly is not offered. It is
+//!   reported as [`Body::Unrecognized`].
 //! - A closed request says only whether an answer had been sent. It is not
 //!   evidence that the provider acted on the answer.
 //! - [`Operation::Submit`] is valid as soon as the connection has started. Some
@@ -43,7 +52,7 @@ mod event;
 mod framing;
 
 pub use capability::{
-    Capability, CapabilityRecord, Entry, Evidence, Stability, Support, current_host,
+    Capability, CapabilityRecord, Entry, Evidence, Probed, Stability, Support, current_host,
 };
 pub use check::{Checker, Violation};
 pub use event::*;
@@ -56,7 +65,8 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenSession {
     pub cwd: PathBuf,
-    /// Continue this provider session instead of starting a new one.
+    /// Continue this provider session instead of starting a new one. An adapter
+    /// that cannot do so closes the run. It never starts a new session instead.
     pub resume: Option<ProviderSessionId>,
     pub approvals: ApprovalPosture,
     /// The user has agreed that this directory's own hooks and settings may run.
@@ -119,7 +129,9 @@ pub trait Provider {
 
     /// Starting and resuming may need different arguments, so the request is
     /// part of the launch. `callback` is present when `needs_callback` is true.
-    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> LaunchSpec;
+    /// `None` means there is no process to start, and the host connects the byte
+    /// stream some other way.
+    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec>;
 
     /// A command that reports the sign-in state, for providers whose connection
     /// does not. It must not start a login.
@@ -138,14 +150,14 @@ pub trait Provider {
     fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection>;
 }
 
-/// The protocol state of one provider process.
+/// The protocol state of one run.
 pub trait Connection {
     fn run(&self) -> RunId;
 
     /// The record for the provider version that answered, once known.
     fn capabilities(&self) -> &CapabilityRecord;
 
-    /// Call once, after the process has started.
+    /// Call once, after the process has started or the stream is connected.
     fn start(&mut self, out: &mut Vec<Output>);
 
     /// `op` is chosen by the host and must be unique within the run.
@@ -157,9 +169,9 @@ pub trait Connection {
 /// What the host does or publishes, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
-    /// Write these bytes to the provider's standard input and flush.
+    /// Write these bytes to the provider's standard input or stream, and flush.
     Write(Vec<u8>),
-    /// Close the provider's standard input. The provider should then exit.
+    /// Close the provider's input. The provider should then exit.
     CloseInput,
     /// Answer the held callback request. `None` means refuse it.
     CallbackReply {
@@ -169,14 +181,15 @@ pub enum Output {
     Event(Event),
 }
 
-/// What reached the host from the provider process.
+/// What reached the host from the provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// Any slice of standard output. Boundaries carry no meaning.
+    /// Any slice of standard output or the stream. Boundaries carry no meaning.
     Stdout(Vec<u8>),
     /// The body of a request to the [`Callback`]. The host holds it open until
     /// the matching [`Output::CallbackReply`]. `id` is unique within the run.
     Callback { id: u64, body: Vec<u8> },
-    /// The process has exited and its output has been read to the end.
+    /// The process has exited, or the stream has closed, and its output has been
+    /// read to the end.
     Exited(Exit),
 }

@@ -17,7 +17,8 @@
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":false,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c3","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
+{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":false,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
 {"run":1,"type":"item_ended","item":"item-3","end":"declined","exit_code":null,"text":null}
 {"run":1,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":1,"type":"op_acknowledged","op":"op-2","turn":null}
@@ -25,5 +26,5 @@
 {"run":1,"type":"request_closed","request":"1-1","close":"without_answer"}
 {"run":1,"type":"op_rejected","op":"op-3","reason":"request_not_pending","message":"the request is not pending"}
 {"run":1,"type":"op_rejected","op":"op-4","reason":"turn_not_active","message":"that turn is not running"}
-{"run":1,"type":"op_acknowledged","op":"op-5","turn":null}
+{"run":1,"type":"op_sent","op":"op-5"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}

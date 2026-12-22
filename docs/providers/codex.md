@@ -35,8 +35,11 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 6. **A pending request dies with the process.** After resume the turn is interrupted and the request is not asked again. After SIGKILL the stored history also omits the command, so it cannot replace zrig's own log.
 7. **Allowing a request can remove the sandbox.** See [Requests that expand access](#requests-that-expand-access). The host refuses these by default.
 8. **Resume did not restore the sandbox.** A session started with a writable workspace resumed read-only. The adapter sends both settings each time.
-9. **An approval can create a permanent rule.** Codex offers "always allow" for a command prefix. The adapter gives it the scope `persistent`. The host does not offer it by default, because it widens later access.
+9. **Lasting approvals are not offered.** Codex offers "always allow" for a command prefix, and its schema has one for a session cache. Both cover later commands that are not shown, and the interface cannot say which, so the adapter leaves them out.
 10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
+
+11. **The model may ask again after a refusal.** After one refused retry it asked for the same command in other words (1 of 2 runs). A host that refuses by default must expect repeats.
+12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -73,6 +76,25 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
 An allowed file change through a link that leaves the workspace failed, and nothing was written outside (2 runs).
+
+### What a user can still allow
+
+With yes and unknown refused by default, observed with codex-cli 0.179.0:
+
+| Task | Adapter default: asks first, writable workspace | `on-request`, writable workspace | `on-request`, read-only |
+| --- | --- | --- | --- |
+| Shell command writing in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
+| Edit in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
+| `cargo build --offline` | **Can be allowed**, and worked | Not tested | Not tested |
+| `git commit` | Fails, then refused | Refused | Refused |
+| Download with `curl` | Fails, then refused | Refused | Refused |
+| Write outside the workspace | Fails, then refused | Refused | Refused |
+
+The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
+
+So approvals stay useful for work inside the workspace. Committing, installing packages from the network and writing elsewhere cannot be approved through zrig.
+
+On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running the 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
 
 ### Asking first
 
@@ -139,11 +161,14 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `input-during-turn` | Input joined the running turn |
 | `file-change` | Diff shown with the request, file created after approval |
 | `expand-access` | A retry request, reported as expanding access. Allowing it created the file. An earlier prompt raised it in 3 of 5 runs |
-| `refuse-access` | An escalation, reported as unknown. After a plain refusal the turn went on. No file (1 run) |
+| `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
 | `exit-running` | Killed while a command ran. The file never appeared |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
+| `withdraw` | Request closed without an answer. The turn completed. No file (1 run) |
+| `interrupt-withdraw` | Turn interrupted, request closed once, no file (1 run) |
+| `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
 | `signed-out` | Reported signed out. The turn failed with status 401 |
 
 The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
