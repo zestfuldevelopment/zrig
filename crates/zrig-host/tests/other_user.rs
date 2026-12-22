@@ -71,6 +71,7 @@ mod system {
 mod system {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Instant;
 
     /// Users may pass through a directory that they cannot read.
     pub fn reachable() -> tempfile::TempDir {
@@ -112,20 +113,32 @@ mod system {
         refused("connect", both);
         // By default Windows lets everyone read from a pipe. The host sends
         // nothing to a client that has not spoken.
-        for _ in 0..20 {
-            if let Ok(silent) = fs::File::open(pipe) {
-                drop(silent);
+        const PIPE_BUSY: i32 = 231;
+        let start = Instant::now();
+        let silent = loop {
+            match fs::File::open(pipe) {
+                Err(error)
+                    if error.raw_os_error() == Some(PIPE_BUSY)
+                        && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => break other,
             }
-        }
-        match fs::File::open(pipe) {
-            Err(error) => println!("read only: {error}"),
+        };
+        match silent {
+            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}"),
             Ok(mut silent) => {
                 let mut heard = Vec::new();
+                let start = Instant::now();
                 let end = silent.read_to_end(&mut heard);
-                println!("read only: {end:?}, {} bytes", heard.len());
+                println!("read only: {end:?} after {:?}", start.elapsed());
                 assert_eq!(String::from_utf8_lossy(&heard), "");
             }
         }
+        // Whoever comes and goes must not break the pipe for the owner.
+        let opened = (0..200).filter(|_| fs::File::open(pipe).is_ok()).count();
+        println!("opened and left {opened} times");
     }
 }
 

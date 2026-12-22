@@ -173,7 +173,7 @@ An unknown device gets a challenge like any other and is refused after it answer
 
 The exchange must finish within 5 seconds. At most 16 connections may be in it at once.
 
-A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write.
+A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write. **Known limit:** each of these takes one of the 16 places for clients that have not proved themselves, for up to 5 seconds. A user who keeps opening the pipe can therefore delay new local clients on Windows. Clients that are already connected are not affected. Preventing it needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls.
 
 ### Closing
 
