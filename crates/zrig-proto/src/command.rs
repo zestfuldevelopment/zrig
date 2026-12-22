@@ -197,6 +197,9 @@ open_enum! {
         StaleRevision = "stale_revision",
         /// The digest does not match the request.
         OperationChanged = "operation_changed",
+        /// Allowing it would give the provider more access, or might. The host
+        /// declines such a request by itself.
+        ExpandsAccess = "expands_access",
         /// The request has no answer that can be given here.
         NotAnswerable = "not_answerable",
         InvalidAnswer = "invalid_answer",

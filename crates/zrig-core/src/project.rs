@@ -439,8 +439,20 @@ pub fn check_decide(
         return Err(Reason::StaleRevision);
     }
     check_run(state, None)?;
-    let answerable = match &request.ask {
-        Ask::Approval { options, .. } => !options.is_empty(),
+    check_ask(&request.ask)
+}
+
+/// Whether a person can answer this at all. The host closes a request that
+/// fails, so that the provider is not left waiting.
+pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
+    let answerable = match ask {
+        Ask::Approval { expands_access, .. } => {
+            if *expands_access != Some(false) {
+                return Err(Reason::ExpandsAccess);
+            }
+            let mut offered = offered(ask).into_iter();
+            offered.any(|option| option.effect == Effect::Allow)
+        }
         Ask::Question { questions } => {
             !questions.is_empty() && questions.iter().all(|question| !question.secret)
         }
@@ -450,4 +462,28 @@ pub fn check_decide(
     } else {
         Err(Reason::NotAnswerable)
     }
+}
+
+/// The approval options a person may choose, in the provider's order. Views and
+/// the host both use this, so they cannot disagree.
+///
+/// Nothing that gives the provider more access, or might, can be allowed. Nor
+/// can a grant that outlives the session.
+pub fn offered(ask: &Ask) -> Vec<&ApprovalOption> {
+    let Ask::Approval {
+        expands_access,
+        options,
+        ..
+    } = ask
+    else {
+        return Vec::new();
+    };
+    let may_allow = *expands_access == Some(false);
+    options
+        .iter()
+        .filter(|option| match option.effect {
+            Effect::Deny => true,
+            Effect::Allow => may_allow && option.scope != Scope::Persistent,
+        })
+        .collect()
 }
