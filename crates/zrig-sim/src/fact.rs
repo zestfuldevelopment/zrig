@@ -43,9 +43,8 @@ facts! {
     Command { cmd, device, op, a, b, c, outcome } = 1,
     RunStarted { run } = 2,
     TurnStarted { run, turn } = 3,
+    /// Recorded against the turn that produced it, even if that turn is over.
     Text { run, turn, item } = 4,
-    /// Output that arrived after its turn was over.
-    Late { run, turn, item } = 5,
     ToolStarted { run, turn, item } = 6,
     ToolFinished { run, turn, item, ok } = 7,
     Malformed { run, turn } = 8,
