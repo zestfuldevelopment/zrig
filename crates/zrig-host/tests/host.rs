@@ -469,6 +469,19 @@ fn a_device_that_was_never_admitted_gets_nothing() {
     );
 }
 
+/// Found by the simulator: this used to end as a protocol error.
+#[test]
+fn a_device_admitted_after_its_hello_is_still_refused_as_unknown() {
+    let mut world = world(&MemDisk::default(), 1);
+    world.connect("late").unwrap();
+    world.admit("late").unwrap();
+    world.pump().unwrap();
+    assert_eq!(closed(&world, "late"), Some(CloseReason::Unauthorized));
+    world.connect("late").unwrap();
+    world.pump().unwrap();
+    world.assert_converged(&["late"]);
+}
+
 #[test]
 fn a_device_key_survives_restart_and_revocation_and_is_never_sent() {
     // Before and after compaction.

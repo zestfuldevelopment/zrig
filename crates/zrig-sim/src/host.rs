@@ -34,6 +34,9 @@ rules! {
     FencesAfterLoss,
     /// A host starts again after any crash.
     Reopens,
+    /// It refuses to open only if no snapshot and no first record is as it was,
+    /// or if a file seems to be from a newer version (RIG-SES-002).
+    RefusesOnlyLoss,
     /// A commit fails only if the disk failed.
     CommitsWhenHealthy,
     /// Clients and the provider see only committed events (RIG-EVT-001).
@@ -361,6 +364,7 @@ impl Logic for StandIn {
                         run,
                         reason,
                         exit_code: None,
+                        detail: None,
                     }
                     .into(),
                 );
@@ -536,7 +540,7 @@ impl StandIn {
         let checked = match &command.body {
             CommandBody::Submit(_) => check_submit(&self.state, &actor),
             CommandBody::Decide(d) => check_decide(&self.state, &actor, &d.request, d.revision),
-            CommandBody::Interrupt(_) => Err(Reason::Unsupported),
+            CommandBody::Interrupt(_) | CommandBody::Other(_) => Err(Reason::Unsupported),
         };
         let outcome = match checked {
             Err(reason) => Outcome::Rejected { reason },
@@ -761,6 +765,8 @@ impl Truth {
 /// What one connection was told, as seen where the host hands over frames.
 struct Conn {
     client: usize,
+    /// Its admission was not committed when it connected.
+    unknown: bool,
     asked: Option<Option<Position>>,
     sent: Option<u64>,
     snapshot_due: bool,
@@ -788,7 +794,7 @@ impl Conn {
             self.closed = true;
             let fair = match reason {
                 CloseReason::Revoked => truth.actors.get(actor) == Some(&true),
-                CloseReason::Unauthorized => !truth.actors.contains_key(actor),
+                CloseReason::Unauthorized => self.unknown,
                 CloseReason::HostStopping => stopping,
                 other => self.rude.as_ref() == Some(other),
             };
@@ -889,6 +895,9 @@ struct Client {
     stalled: bool,
     /// Its access was taken away, though perhaps not committed yet.
     revoked: bool,
+    /// The identity it gets when it is let in again after a loss. Until then it
+    /// tries with the old one.
+    renew: Option<ActorId>,
 }
 
 struct World {
@@ -906,6 +915,8 @@ struct World {
     /// loss: that pair can look like a tail that was never synced, which
     /// `docs/design/host.md` lists as not covered.
     damage: bool,
+    /// The files before they were damaged.
+    intact: BTreeMap<String, Vec<u8>>,
     /// The first event of the last commit but one, and of the last.
     commits: [Option<EventId>; 2],
     /// The host rightly refused to open what is left.
@@ -958,6 +969,7 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
         waiting: vec![],
         stalled: false,
         revoked: false,
+        renew: None,
     };
     let mut world = World {
         rng,
@@ -970,6 +982,7 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
         conns: BTreeMap::new(),
         clients: (0..CLIENTS).map(client).collect(),
         damage,
+        intact: BTreeMap::new(),
         commits: [None, None],
         over: false,
         issued: BTreeMap::new(),
@@ -1050,7 +1063,7 @@ impl World {
                     HostError::Store(StoreError::Unrecoverable(_)) => {
                         Some("refused to open after damage")
                     }
-                    // Safe, though the message then names the wrong cause.
+                    // The version byte and something else are damaged.
                     HostError::Store(StoreError::UnsupportedVersion { .. }) => {
                         Some("damage taken for another version")
                     }
@@ -1059,7 +1072,7 @@ impl World {
                 if let (true, Some(what)) = (self.truth.damaged, refusal) {
                     self.hit(what);
                     self.over = true;
-                    return;
+                    return self.judge_refusal(&error);
                 }
                 let io = matches!(&error, HostError::Store(StoreError::Io { .. }));
                 if !io || !self.disk.0.borrow().failed {
@@ -1068,6 +1081,46 @@ impl World {
                 self.hit("open failed");
                 self.crash();
             }
+        }
+    }
+
+    /// Compares files with what they were, without decoding more than the length
+    /// of the first record.
+    fn judge_refusal(&mut self, error: &HostError) {
+        const FIRST: &str = "log-00000000000000000001";
+        const HEADERS: usize = 44 + 28;
+        let disk = self.disk.0.borrow();
+        let now = |name: &str| disk.dir.file(name).map(|file| file.read().to_vec());
+        let snapshot = self
+            .intact
+            .iter()
+            .find(|(name, bytes)| name.starts_with("snap-") && now(name).as_ref() == Some(*bytes));
+        let first = self.intact.get(FIRST).is_some_and(|bytes| {
+            let len = bytes.get(48..52).map_or(0, |len| {
+                u32::from_le_bytes(len.try_into().expect("four bytes")) as usize
+            });
+            let record = bytes.get(..HEADERS + len).filter(|_| len > 0);
+            record.is_some_and(|r| now(FIRST).is_some_and(|n| n.starts_with(r)))
+        });
+        let version = self.intact.iter().any(|(name, bytes)| {
+            now(name).is_some_and(|n| n.len() > 7 && bytes.len() > 7 && n[7] != bytes[7])
+        });
+        let snapshot = snapshot.map(|(name, _)| name.clone());
+        drop(disk);
+        let readable = snapshot.is_some() || first;
+        if matches!(
+            error,
+            HostError::Store(StoreError::UnsupportedVersion { .. })
+        ) {
+            if !version {
+                let detail = format!("no version byte was changed: {error}");
+                self.breach(Rule::RefusesOnlyLoss, detail);
+            } else if readable {
+                self.hit("refused for a version byte though older data is intact");
+            }
+        } else if readable {
+            let detail = format!("{error}, but {snapshot:?} or the first record is intact");
+            self.breach(Rule::RefusesOnlyLoss, detail);
         }
     }
 
@@ -1103,10 +1156,10 @@ impl World {
                 self.hit("new incarnation after damage");
                 self.commits = [None, None];
                 self.next += 1;
-                // Everyone pairs again, with what they had on their screens.
+                // Everyone has to pair again, with what they had on their screens.
                 for (n, client) in self.clients.iter_mut().enumerate() {
-                    client.actor = make!(ActorId, "device-{n}-{}", self.next);
-                    client.revoked = false;
+                    client.renew = Some(make!(ActorId, "device-{n}-{}", self.next));
+                    client.revoked = true;
                 }
             }
             Err((rule, detail)) => self.breach(rule, detail),
@@ -1121,6 +1174,8 @@ impl World {
         let mut disk = self.disk.0.borrow_mut();
         let Shared { dir, rng, .. } = &mut *disk;
         let names = dir.list();
+        let copy = |name: &String| Some((name.clone(), dir.file(name)?.read().to_vec()));
+        self.intact = names.iter().filter_map(copy).collect();
         // The note of what was synced is gone, as after a power loss, and a
         // batch before the last one is damaged. The last batch still proves that
         // the damaged one had been synced.
@@ -1149,6 +1204,16 @@ impl World {
         };
         let file = dir.file_mut(name).expect("it was listed");
         let len = file.read().len() as u64;
+        if rng.chance(15) && len > 7 {
+            // The rest of the file proves that it is ours. This costs nothing, so
+            // the rules for an undamaged disk still apply.
+            file.damage(7, 1, rng);
+            let text = format!("{name} has another version byte");
+            drop(disk);
+            self.truth.damaged = false;
+            self.hit("only a version byte damaged");
+            return self.note(text);
+        }
         // Often near the end, where the newest events are.
         let from = if rng.chance(50) {
             len.saturating_sub(300)
@@ -1292,6 +1357,11 @@ impl World {
 
     fn admit(&mut self, who: usize) {
         self.note(format!("admit {who}"));
+        if let Some(actor) = self.clients[who].renew.take() {
+            self.disconnect(who);
+            self.clients[who].actor = actor;
+            self.clients[who].revoked = false;
+        }
         let actor = self.clients[who].actor.clone();
         self.issued.insert(actor.clone(), Self::key(who));
         self.input(Input::Admit {
@@ -1307,10 +1377,12 @@ impl World {
         let (Some(session), Some(_)) = (self.session.clone(), &self.host) else {
             return;
         };
-        // As in the real driver, a device can prove who it is only once its
-        // admission is committed.
-        if !self.truth.actors.contains_key(&self.clients[who].actor) {
-            return;
+        let unknown = !self.truth.actors.contains_key(&self.clients[who].actor);
+        if unknown {
+            self.hit("unknown device connected");
+        }
+        if self.clients[who].renew.is_some() {
+            self.hit("device from before a loss connected");
         }
         self.next += 1;
         let conn = ConnId(self.next);
@@ -1320,6 +1392,7 @@ impl World {
         let actor = client.actor.clone();
         let state = Conn {
             client: who,
+            unknown,
             asked: None,
             sent: None,
             snapshot_due: false,

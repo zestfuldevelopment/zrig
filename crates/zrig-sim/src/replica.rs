@@ -253,6 +253,7 @@ impl History {
                     run,
                     reason: RunEnd::Exited,
                     exit_code: None,
+                    detail: None,
                 });
                 // The turn cannot be open once a new run may start.
                 if careless {

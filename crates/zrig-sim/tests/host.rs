@@ -7,22 +7,25 @@ use zrig_sim::host::{self, Counts, Plant, Rule};
 const SEEDS: u64 = 240;
 const THREADS: u64 = 4;
 
-const FAULTS: [&str; 16] = [
+const FAULTS: [&str; 19] = [
     "client broke the protocol",
     "client named an unknown position",
     "commit failed",
+    "device from before a loss connected",
     "directory sync failed",
     "killed at a disk call",
     "killed between calls",
     "killed in a write",
     "new incarnation after damage",
     "older batch damaged and mark gone",
+    "only a version byte damaged",
     "open failed",
     "power loss",
     "refused to open after damage",
     "snapshot sent",
     "stored data damaged",
     "sync failed",
+    "unknown device connected",
     "write failed",
 ];
 

@@ -50,7 +50,8 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         /// True when allowing this gives the provider more access than the
-        /// session has now. Left out when the provider does not say.
+        /// session has now. Left out when the provider does not say. Unless it is
+        /// false, the host declines the request and nobody can allow it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expands_access: Option<bool>,
         options: Vec<ApprovalOption>,
@@ -164,12 +165,18 @@ open_enum! {
         TurnEnded = "turn_ended",
         /// The provider closed it.
         Provider = "provider",
+        /// Allowing it would give the provider more access, or might.
+        ExpandsAccess = "expands_access",
+        /// It has no answer that can be given here.
+        NotAnswerable = "not_answerable",
         RunEnded = "run_ended",
     }
 }
 
 open_enum! {
     RunEnd {
+        /// The provider could not be started.
+        NotStarted = "not_started",
         /// The host saw the provider exit.
         Exited = "exited",
         /// The host lost the provider, for example because the host restarted.

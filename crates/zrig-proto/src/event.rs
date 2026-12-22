@@ -197,6 +197,7 @@ macro_rules! event_bodies {
 event_bodies! {
     SessionCreated = "session.created", skippable: false;
     SessionRestarted = "session.restarted", skippable: true;
+    HistoryLost = "history.lost", skippable: false;
     ActorAdmitted = "actor.admitted", skippable: false;
     ActorRevoked = "actor.revoked", skippable: false;
     RunStarting = "run.starting", skippable: false;
@@ -227,6 +228,12 @@ pub struct SessionCreated {
 /// the same commit close whatever the stop left open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRestarted {}
+
+/// Committed events after the previous one were lost. This is the first event of
+/// a new incarnation. No actor is admitted until the host admits it again,
+/// because a revocation may be among the lost events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryLost {}
 
 /// The actor may now see the session and submit the commands in `can`. For an
 /// actor that is already admitted this replaces `label` and `can`.
@@ -259,12 +266,15 @@ pub struct RunReady {
     pub capabilities: BTreeMap<String, Support>,
 }
 
+/// The events that follow it in the same commit close whatever the run left open.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunEnded {
     pub run: u64,
     pub reason: RunEnd,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,7 +341,8 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
     pub ask: Ask,
-    /// Identifies the exact operation or questions. A decision repeats it.
+    /// Identifies exactly what is asked, the options included. A decision
+    /// repeats it.
     pub digest: String,
 }
 

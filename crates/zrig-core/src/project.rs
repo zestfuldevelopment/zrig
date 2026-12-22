@@ -10,10 +10,13 @@ type Applied = Result<(), Inapplicable>;
 /// Apply the next event. An event that cannot be decoded or applied changes
 /// nothing except `unsupported`.
 pub fn apply(state: &mut State, event: &Event) {
-    let applied = match event.decode() {
-        Ok(body) => apply_body(state, event.cursor.sequence, body),
-        Err(_) => Err(Inapplicable),
-    };
+    apply_decoded(state, event, event.decode().ok());
+}
+
+pub(crate) fn apply_decoded(state: &mut State, event: &Event, body: Option<EventBody>) {
+    let applied = body
+        .ok_or(Inapplicable)
+        .and_then(|body| apply_body(state, event.cursor.sequence, body));
     if applied.is_err() {
         record_unsupported(state, event);
     }
@@ -44,6 +47,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             state.title = e.title;
         }
         EventBody::SessionRestarted(_) | EventBody::CommandRecorded(_) => {}
+        EventBody::HistoryLost(_) => state.actors.clear(),
 
         EventBody::ActorAdmitted(e) => match actor_mut(state, &e.actor) {
             Some(actor) => {
@@ -74,6 +78,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
                 capabilities: Default::default(),
                 reason: None,
                 exit_code: None,
+                detail: None,
             });
         }
         EventBody::RunReady(e) => {
@@ -86,6 +91,7 @@ fn apply_body(state: &mut State, sequence: u64, body: EventBody) -> Applied {
             run.status = RunStatus::Ended;
             run.reason = Some(e.reason);
             run.exit_code = e.exit_code;
+            run.detail = e.detail;
         }
 
         EventBody::TurnStarted(e) => {
@@ -331,7 +337,13 @@ pub(crate) fn list(state: &State, check: impl Fn(&Action) -> Result<(), Reason>)
     controls
 }
 
-fn check_actor(state: &State, actor: &ActorId, kind: &CommandKind) -> Result<(), Reason> {
+/// These come first and the host refuses a command that fails them. Anything
+/// later is evaluated and recorded.
+pub(crate) fn check_actor(
+    state: &State,
+    actor: &ActorId,
+    kind: &CommandKind,
+) -> Result<(), Reason> {
     let actor = state
         .actors
         .iter()
@@ -340,23 +352,29 @@ fn check_actor(state: &State, actor: &ActorId, kind: &CommandKind) -> Result<(),
     if !actor.can.contains(kind) {
         return Err(Reason::NotPermitted);
     }
-    // What an unknown required event changed cannot be known, so nothing is safe
-    // to offer.
-    if state.unsupported.iter().any(|event| !event.skippable) {
+    if is_frozen(state) {
         return Err(Reason::UnsupportedEvent);
     }
     Ok(())
 }
 
-pub fn check_submit(state: &State, actor: &ActorId) -> Result<(), Reason> {
-    check_actor(state, actor, &CommandKind::Submit)?;
-    if !state
+/// What an unknown required event changed cannot be known, so nothing is safe to
+/// offer.
+pub(crate) fn is_frozen(state: &State) -> bool {
+    state.unsupported.iter().any(|event| !event.skippable)
+}
+
+fn check_run(state: &State, id: Option<u64>) -> Result<&Run, Reason> {
+    state
         .run
         .as_ref()
-        .is_some_and(|run| run.status == RunStatus::Ready)
-    {
-        return Err(Reason::NotReady);
-    }
+        .filter(|run| run.status == RunStatus::Ready && id.is_none_or(|id| run.id == id))
+        .ok_or(Reason::NotReady)
+}
+
+pub fn check_submit(state: &State, actor: &ActorId) -> Result<(), Reason> {
+    check_actor(state, actor, &CommandKind::Submit)?;
+    check_run(state, None)?;
     let active_turn = state.turns.iter().any(|turn| turn.outcome.is_none());
     let undelivered = state.items.iter().any(|item| {
         item.dispatch
@@ -379,10 +397,8 @@ pub fn check_interrupt(state: &State, actor: &ActorId, turn: &TurnId) -> Result<
     if turn.outcome.is_some() {
         return Err(Reason::TurnEnded);
     }
-    let supported = state.run.as_ref().is_some_and(|run| {
-        run.id == turn.run && run.capabilities.get("interrupt") == Some(&Support::Supported)
-    });
-    if !supported {
+    let run = check_run(state, Some(turn.run))?;
+    if run.capabilities.get("interrupt") != Some(&Support::Supported) {
         return Err(Reason::Unsupported);
     }
     match &turn.interrupt {
@@ -422,8 +438,21 @@ pub fn check_decide(
     if request.revision != revision {
         return Err(Reason::StaleRevision);
     }
-    let answerable = match &request.ask {
-        Ask::Approval { options, .. } => !options.is_empty(),
+    check_run(state, None)?;
+    check_ask(&request.ask)
+}
+
+/// Whether a person can answer this at all. The host closes a request that
+/// fails, so that the provider is not left waiting.
+pub(crate) fn check_ask(ask: &Ask) -> Result<(), Reason> {
+    let answerable = match ask {
+        Ask::Approval { expands_access, .. } => {
+            if *expands_access != Some(false) {
+                return Err(Reason::ExpandsAccess);
+            }
+            let mut offered = offered(ask).into_iter();
+            offered.any(|option| option.effect == Effect::Allow)
+        }
         Ask::Question { questions } => {
             !questions.is_empty() && questions.iter().all(|question| !question.secret)
         }
@@ -433,4 +462,40 @@ pub fn check_decide(
     } else {
         Err(Reason::NotAnswerable)
     }
+}
+
+/// The answer the host gives when it refuses a request itself: a denial that holds
+/// once, and one that lets the turn go on if there is a choice.
+pub(crate) fn denial(ask: &Ask) -> Option<&ApprovalOption> {
+    let Ask::Approval { options, .. } = ask else {
+        return None;
+    };
+    options
+        .iter()
+        .filter(|option| option.effect == Effect::Deny && option.scope == Scope::Once)
+        .min_by_key(|option| option.ends_turn)
+}
+
+/// The approval options a person may choose, in the provider's order. Views and
+/// the host both use this, so they cannot disagree.
+///
+/// Nothing that gives the provider more access, or might, can be allowed. Nor
+/// can a grant that outlives the session.
+pub fn offered(ask: &Ask) -> Vec<&ApprovalOption> {
+    let Ask::Approval {
+        expands_access,
+        options,
+        ..
+    } = ask
+    else {
+        return Vec::new();
+    };
+    let may_allow = *expands_access == Some(false);
+    options
+        .iter()
+        .filter(|option| match option.effect {
+            Effect::Deny => true,
+            Effect::Allow => may_allow && option.scope != Scope::Persistent,
+        })
+        .collect()
 }

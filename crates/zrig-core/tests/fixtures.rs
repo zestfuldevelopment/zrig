@@ -4,8 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use zrig_core::proto::{ActorId, Event, HostFrame, SessionId, State};
-use zrig_core::{Replica, Sync, apply};
+use zrig_core::proto::{ActorId, Event, EventBody, HostFrame, SessionId, State};
+use zrig_core::{Replica, Sync, apply, digest};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,4 +174,19 @@ fn every_event_survives_a_rewrite() {
             assert_eq!(&serde_json::from_str::<Value>(&text).unwrap(), value);
         }
     }
+}
+
+/// RIG-AUTH-003: a fixture never shows a digest that its request does not have.
+#[test]
+fn every_request_has_its_own_digest() {
+    let mut checks = 0;
+    for fixture in load() {
+        for value in &fixture.events {
+            if let Ok(EventBody::RequestOpened(opened)) = event(value).decode() {
+                assert_eq!(opened.digest, digest(&opened.ask), "{}", fixture.name);
+                checks += 1;
+            }
+        }
+    }
+    assert!(checks > 0);
 }
