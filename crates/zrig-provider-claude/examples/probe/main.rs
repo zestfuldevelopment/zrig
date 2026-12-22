@@ -58,6 +58,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("hook-defer", raw::hook_defer),
     ("control-protocol", raw::control_protocol),
     ("workspace-hooks", raw::workspace_hooks),
+    ("sandbox-exits", raw::sandbox_exits),
 ];
 
 #[macro_export]
