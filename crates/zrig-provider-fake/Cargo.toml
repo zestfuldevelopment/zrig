@@ -8,5 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zrig-provider = { path = "../zrig-provider" }
+
 [lints]
 workspace = true

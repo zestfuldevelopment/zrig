@@ -4,6 +4,14 @@
 //! provider next has something to say with [`FakeProvider::next_wake`], and
 //! collect it with [`FakeProvider::poll`]. The same script and the same calls
 //! at the same times always give the same output.
+//!
+//! [`process`] and [`adapter`] are the same idea behind the `zrig-provider`
+//! interface. The process owns time and speaks JSON lines. The adapter has no
+//! clock, like every adapter.
+
+pub mod adapter;
+pub mod process;
+mod wire;
 
 use std::collections::VecDeque;
 

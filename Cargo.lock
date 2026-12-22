@@ -118,6 +118,11 @@ dependencies = [
 [[package]]
 name = "zrig-provider-fake"
 version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zrig-provider",
+]
 
 [[package]]
 name = "zrig-scaffold"
@@ -127,5 +132,6 @@ version = "0.0.0"
 name = "zrig-sim"
 version = "0.0.0"
 dependencies = [
+ "zrig-provider",
  "zrig-provider-fake",
 ]
