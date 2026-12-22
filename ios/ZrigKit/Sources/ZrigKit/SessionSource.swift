@@ -2,12 +2,13 @@
 /// with its own command ID.
 public enum SessionIntent: Equatable, Sendable {
     case submit(text: String)
-    case interrupt
-    case decide(requestID: String, revision: UInt64, optionID: String)
+    case interrupt(TurnID)
+    /// Carries the digest of the request as it was shown.
+    case decide(RequestID, revision: UInt64, digest: String, answer: Answer)
 }
 
 /// The views' only way to a session.
 public protocol SessionSource: Sendable {
-    func states() -> AsyncStream<SessionViewState>
+    func checkpoints() -> AsyncStream<Checkpoint>
     func send(_ intent: SessionIntent) async
 }

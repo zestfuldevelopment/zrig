@@ -1,32 +1,42 @@
 import XCTest
 
-/// Layout smoke test on sample data. The disconnect, reconnect and answer test
-/// needs a host and is not this one.
+/// Layout tests on sample data. The disconnect, reconnect and answer test needs a
+/// host and is not one of these.
 final class SampleShellTests: XCTestCase {
     @MainActor
     func testApprovalControlsComeOnlyFromTypedRequests() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--sample"]
-        app.launch()
+        let app = launch("--sample")
 
-        XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 10))
         let allow = app.buttons["option-r1-allow"]
-        XCTAssertTrue(allow.exists)
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
         // The approval-like message adds no buttons beyond the typed request's two.
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'option-'"))
         XCTAssertEqual(options.count, 2)
-        attach(app, named: "sample-pending-approval")
+        attach(app, named: "sample-pending")
 
         allow.tap()
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
         XCTAssertEqual(options.count, 0)
+        XCTAssertTrue(app.staticTexts["decision-r1"].waitForExistence(timeout: 5))
+        attach(app, named: "sample-decided")
+    }
+
+    @MainActor
+    func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
+        let app = launch("--sample")
+
+        let answer = app.buttons["answer-r2"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 10))
+        XCTAssertFalse(answer.isEnabled)
+        app.buttons["choice-r2-release"].tap()
+        XCTAssertTrue(answer.isEnabled)
+        answer.tap()
+        XCTAssertTrue(app.staticTexts["decision-r2"].waitForExistence(timeout: 5))
     }
 
     @MainActor
     func testRevokedViewOffersNoActions() {
-        let app = XCUIApplication()
-        app.launchArguments = ["--sample-revoked"]
-        app.launch()
+        let app = launch("--sample-revoked")
 
         XCTAssertTrue(app.staticTexts["connection"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["connection"].label, "Access revoked")
@@ -35,6 +45,15 @@ final class SampleShellTests: XCTestCase {
         XCTAssertFalse(app.buttons["interrupt"].isEnabled)
         XCTAssertFalse(app.buttons["send"].isEnabled)
         attach(app, named: "sample-revoked")
+    }
+
+    @MainActor
+    private func launch(_ argument: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [argument]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 10))
+        return app
     }
 
     @MainActor

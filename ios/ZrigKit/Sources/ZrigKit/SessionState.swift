@@ -1,0 +1,163 @@
+// Canonical state: what every client shows after applying the same events.
+// Lists are in the order their entries were committed.
+
+public struct SessionState: Equatable, Sendable, Codable {
+    public var title: String?
+    public var actors: [SessionActor] = []
+    public var run: Run?
+    public var turns: [Turn] = []
+    public var items: [Item] = []
+    public var requests: [SessionRequest] = []
+    public var unsupported: [Unsupported] = []
+
+    public init() {}
+}
+
+public struct SessionActor: Equatable, Sendable, Codable {
+    public var id: ActorID
+    public var label: String
+    public var can: [CommandKind]
+    public var revoked: Bool
+}
+
+public struct Run: Equatable, Sendable, Codable {
+    public var id: UInt64
+    public var label: String
+    public var status: RunStatus
+    public var capabilities: [String: Support]
+    public var reason: RunEnd?
+    public var exitCode: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, status, capabilities, reason
+        case exitCode = "exit_code"
+    }
+}
+
+public struct Turn: Equatable, Sendable, Codable {
+    public var id: TurnID
+    public var run: UInt64
+    /// Nil while the turn is active.
+    public var outcome: TurnOutcome?
+    public var detail: String?
+    public var interrupt: InterruptState?
+}
+
+public struct InterruptState: Equatable, Sendable, Codable {
+    public var by: ActorID
+    public var command: CommandID
+    public var dispatch: DispatchState?
+}
+
+public struct DispatchState: Equatable, Sendable, Codable {
+    public var id: DispatchID
+    public var status: DispatchStatus
+    public var detail: String?
+}
+
+public struct Item: Equatable, Sendable, Codable, Identifiable {
+    public var id: ItemID
+    public var sequence: UInt64
+    public var turn: TurnID?
+    public var kind: ItemKind
+    public var text: String
+    public var operation: ToolOperation?
+    public var outcome: ItemOutcome?
+    public var exitCode: Int64?
+    public var by: ActorID?
+    public var command: CommandID?
+    public var dispatch: DispatchState?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, sequence, turn, kind, text, operation, outcome, by, command, dispatch
+        case exitCode = "exit_code"
+    }
+}
+
+public struct SessionRequest: Equatable, Sendable, Codable, Identifiable {
+    public var id: RequestID
+    public var revision: UInt64
+    /// The sequence of the event that opened revision 1.
+    public var sequence: UInt64
+    public var turn: TurnID?
+    public var item: ItemID?
+    public var ask: Ask
+    public var digest: String
+    public var status: RequestStatus
+    public var decision: Decision?
+    public var reason: WithdrawReason?
+}
+
+public struct Decision: Equatable, Sendable, Codable {
+    public var answer: Answer
+    public var by: ActorID
+    public var command: CommandID
+    public var dispatch: DispatchState?
+}
+
+/// Events of one kind that this reader could not apply.
+public struct Unsupported: Equatable, Sendable, Codable {
+    public var kind: String
+    public var skippable: Bool
+    public var count: UInt64
+    public var first: UInt64
+    public var last: UInt64
+}
+
+/// Something the viewer can do now.
+public enum SessionAction: Hashable, Sendable, Codable {
+    case submit
+    case interrupt(TurnID)
+    case decide(RequestID, revision: UInt64)
+
+    fileprivate enum Keys: String, CodingKey { case kind, turn, request, revision }
+
+    public init(from decoder: any Decoder) throws {
+        let body = try decoder.container(keyedBy: Keys.self)
+        switch try body.decode(String.self, forKey: .kind) {
+        case "submit": self = .submit
+        case "interrupt": self = .interrupt(try body.decode(TurnID.self, forKey: .turn))
+        case "decide":
+            self = .decide(
+                try body.decode(RequestID.self, forKey: .request),
+                revision: try body.decode(UInt64.self, forKey: .revision))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind, in: body, debugDescription: "unknown action")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var body = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .submit: try body.encode("submit", forKey: .kind)
+        case .interrupt(let turn):
+            try body.encode("interrupt", forKey: .kind)
+            try body.encode(turn, forKey: .turn)
+        case .decide(let request, let revision):
+            try body.encode("decide", forKey: .kind)
+            try body.encode(request, forKey: .request)
+            try body.encode(revision, forKey: .revision)
+        }
+    }
+}
+
+public struct BlockedAction: Equatable, Sendable, Encodable {
+    public var action: SessionAction
+    public var reason: Reason
+
+    private enum Keys: String, CodingKey { case reason }
+
+    public func encode(to encoder: any Encoder) throws {
+        try action.encode(to: encoder)
+        var body = encoder.container(keyedBy: Keys.self)
+        try body.encode(reason, forKey: .reason)
+    }
+}
+
+public struct Controls: Equatable, Sendable {
+    public var actions: [SessionAction] = []
+    public var blocked: [BlockedAction] = []
+
+    public init() {}
+}

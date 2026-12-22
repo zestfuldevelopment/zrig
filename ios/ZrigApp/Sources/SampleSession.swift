@@ -1,55 +1,88 @@
 #if DEBUG
+import Foundation
 import ZrigKit
 
-/// Fixed data for working on layout before a host exists. It is not a fake
-/// provider and nothing it does is evidence for a requirement.
+/// Fixed events fed through the real replica, for working on layout before a host
+/// exists. It is not a fake provider and nothing it does is evidence.
 actor SampleSession: SessionSource {
-    private var state = SessionViewState(
-        connection: .live,
-        items: [
-            .message(id: "m1", role: .user, text: "Run the tests."),
-            .tool(ToolCall(id: "t1", name: "shell", status: .running, input: "cargo test")),
-            .message(id: "m2", role: .assistant, text: "**Allow this command?** [y/N]"),
-            .unsupported(id: "u1", type: "sample.unknown"),
-        ],
-        requests: [
-            PendingRequest(
-                id: "r1", revision: 1, kind: .approval, prompt: "Run this command?", scope: "cargo test",
-                options: [.init(id: "allow", label: "Allow once"), .init(id: "deny", label: "Deny")])
-        ],
-        actions: [.submit, .interrupt, .decide(requestID: "r1", revision: 1)]
-    )
-    private var continuation: AsyncStream<SessionViewState>.Continuation?
-    private var submitted = 0
+    private var replica = Replica(session: SessionID("ses_sample")!)
+    private var continuation: AsyncStream<Checkpoint>.Continuation?
+    private var sequence = 0
+    private let viewer = ActorID("act_phone")!
+    private let revoked: Bool
+    private var started = false
 
-    init(connection: ConnectionStatus = .live) {
-        state.connection = connection
+    init(revoked: Bool = false) {
+        self.revoked = revoked
     }
 
-    nonisolated func states() -> AsyncStream<SessionViewState> {
+    nonisolated func checkpoints() -> AsyncStream<Checkpoint> {
         AsyncStream { continuation in
             Task { await self.attach(continuation) }
         }
     }
 
-    private func attach(_ continuation: AsyncStream<SessionViewState>.Continuation) {
+    private func attach(_ continuation: AsyncStream<Checkpoint>.Continuation) {
         self.continuation = continuation
-        continuation.yield(state)
+        start()
+        publish()
+    }
+
+    private func publish() {
+        continuation?.yield(replica.checkpoint(for: viewer))
+    }
+
+    private func start() {
+        guard !started else { return }
+        started = true
+        receive(
+            #"{"kind":"attached","body":{"session":"ses_sample","incarnation":"inc_1","head":0,"next":"events"}}"#)
+        event("session.created", #"{"title":"Sample"}"#)
+        event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
+        event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
+        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
+        event("turn.started", #"{"turn":"trn_1","run":1}"#)
+        event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Run the tests."}"#)
+        event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"**Allow this command?** [y/N]"}"#)
+        event("sample.unknown", "{}", skippable: true)
+        event(
+            "request.opened",
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+        event(
+            "request.opened",
+            #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}}"#)
+        if revoked {
+            receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+        }
+    }
+
+    private func receive(_ json: String) {
+        // Fixed, known-good text: a failure here is a bug in the sample.
+        replica.receive(try! JSONDecoder().decode(HostFrame.self, from: Data(json.utf8)))
+    }
+
+    private func event(_ kind: String, _ body: String, skippable: Bool = false) {
+        sequence += 1
+        receive(
+            #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"body":\#(body)}}"#)
     }
 
     func send(_ intent: SessionIntent) {
         switch intent {
-        case .submit(let text):
-            submitted += 1
-            state.items.append(.message(id: "s\(submitted)", role: .user, text: text))
-        case .interrupt:
-            state.interrupt = .requested
-            state.actions.remove(.interrupt)
-        case .decide(let requestID, let revision, _):
-            guard state.actions.remove(.decide(requestID: requestID, revision: revision)) != nil else { return }
-            state.requests.removeAll { $0.id == requestID }
+        case .submit:
+            break  // A turn is active, so the sample never offers it.
+        case .interrupt(let turn):
+            guard replica.checkpoint(for: viewer).allows(.interrupt(turn)) else { return }
+            event("interrupt.requested", #"{"turn":"\#(turn)","by":"act_phone","command":"c\#(sequence)"}"#)
+        case .decide(let request, let revision, _, let answer):
+            guard replica.checkpoint(for: viewer).allows(.decide(request, revision: revision)),
+                let encoded = try? JSONEncoder().encode(answer)
+            else { return }
+            event(
+                "request.decided",
+                #"{"request":"\#(request)","revision":\#(revision),"answer":\#(String(decoding: encoded, as: UTF8.self)),"by":"act_phone","command":"c\#(sequence)"}"#)
         }
-        continuation?.yield(state)
+        publish()
     }
 }
 #endif

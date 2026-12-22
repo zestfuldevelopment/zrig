@@ -10,33 +10,38 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Replay ordering, command outbox | Implemented and unit tested. Rules to be reconciled with the session protocol contract |
-| View state and app shell | Provisional field names. Two UI tests on sample data passed on a hosted iOS 26.5 simulator ([run](https://github.com/zestfuldevelopment/zrig/actions/runs/51161293246), 2026-12-22); never run against a host |
-| Wire types, projection, golden fixtures | Not started: waiting on the contract draft |
-| Connection to a host | Not started: waiting on the host and its local transport |
+| Wire types, projection, replica | Ported from the Rust draft (`ffac52b`, not yet reviewed). Match its two golden fixtures when run against a copy of them |
+| Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
+| Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
+| Connection to a host | Not written. There is no host that answers after the handshake yet |
 
 ## Replay and reconnect
 
-- The client keeps `(incarnation, sequence)` for the last applied event and
-  resumes after it (RIG-EVT-001, RIG-EVT-002).
-- A repeated event is applied once. An event past a gap is held, and the client
-  asks for everything after its cursor. The held buffer is bounded.
-- A new incarnation discards the projection and starts from a snapshot.
-- One sequence with two contents, or one event ID at two sequences, stops
-  application. Comparison covers only the events still remembered (4096).
-- A command with no answer is sent again with the same command ID (RIG-CMD-001).
-  After a new incarnation it is not sent again, because the host may have lost
-  its record of the ID. The client reports the outcome as unknown.
-- Revocation is terminal: the client stops retrying and offers no action.
+The replica is a port of `crates/zrig-core`, and the shared fixtures define
+equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
+order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
+event that may not be skipped disables all of them (RIG-EVT-003).
+
+It differs from the Rust draft in three places, each reported to its owner:
+
+- A `result` frame does not return a replica in resync to live.
+- While a snapshot is due, a longer lost history does not raise the head.
+- A repeated event is compared as JSON values, not as bytes.
+
+A command with no answer is sent again unchanged (RIG-CMD-001). If the host
+says the client's position has diverged, or the incarnation changed, it is not
+sent again and its outcome is unknown. A `revoked` or `unauthorized` close is
+final, and is believed only after the host's proof has verified.
 
 ## Rendering
 
-- Text from the host is drawn verbatim. Buttons come only from typed requests
-  and the projection's list of available actions (RIG-REN-002).
-- Nothing is actionable unless the client is caught up and live, so a stale view
-  cannot answer a request.
-- An unknown event shows as unsupported. Which actions it disables is the
-  contract's decision; the views follow the available-actions list.
+- Text from the host is drawn verbatim. Controls come only from typed requests
+  and the checkpoint's actions (RIG-REN-002).
+- An approval shows the exact operation, how long each option holds, and whether
+  allowing it widens the provider's access.
+- A decision, its delivery to the provider and the operation's result are shown
+  as separate facts.
+- A question with a secret answer is shown but cannot be answered here.
 
 ## Build and test
 
@@ -54,8 +59,10 @@ does not replace running the app and its UI tests on one.
 
 CI's single entry point is `ios/ci.sh`, which runs both.
 
-Debug builds launched with `--sample` show fixed, labelled data for layout work.
-It is not evidence for any requirement.
+Debug builds launched with `--sample` feed fixed, labelled events through the
+real replica for layout work. They are not evidence for any requirement. Until
+the shared fixtures and vectors are in the checkout their tests are skipped;
+`ZRIG_FIXTURES` and `ZRIG_HANDSHAKE_VECTORS` point them at copies.
 
 ## Gaps for M3 pairing
 

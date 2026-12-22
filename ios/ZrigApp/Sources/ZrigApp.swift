@@ -21,7 +21,7 @@ struct ZrigApp: App {
             return SampleSession()
         }
         if arguments.contains("--sample-revoked") {
-            return SampleSession(connection: .revoked)
+            return SampleSession(revoked: true)
         }
         #endif
         return nil
