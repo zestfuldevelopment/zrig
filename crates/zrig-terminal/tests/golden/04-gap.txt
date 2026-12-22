@@ -1,0 +1,26 @@
+zrig · connected · turn running · cursor 7 · ‹session-1›
+! GAP: events are missing. Decisions are off until they are
+  replayed.
+you:
+│ Clean the build directory.
+assistant:
+│ I will remove it.
+approval request rev 1 ‹req-1›
+│ Run this command?
+operation (exact):
+│ rm -rf ./build
+scope:
+│ this one command
+  waiting for an answer
+
+
+
+
+== approval needed 1/1 rev 1 ‹req-1› ==
+  [1] ‹Approve once›
+  [2] ‹Decline›
+  Answering is off.
+> (sending is off)
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- actions ---
+interrupt

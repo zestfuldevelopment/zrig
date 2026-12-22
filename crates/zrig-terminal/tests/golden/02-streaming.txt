@@ -1,0 +1,27 @@
+zrig · connected · turn running · cursor 3 · ‹session-1›
+you:
+│ Clean the build directory.
+assistant (streaming):
+│ I will remo
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- actions ---
+submit
+interrupt

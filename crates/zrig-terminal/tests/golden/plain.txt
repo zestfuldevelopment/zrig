@@ -1,0 +1,74 @@
+=== 01-empty
+zrig · session ‹session-1›
+commands: say <text> · answer <request> <choice> · text
+  <request> <answer> · interrupt · detach
+> you can now: say
+=== 02-streaming
+you:
+│ Clean the build directory.
+> you can now: say · interrupt
+=== 03-approval
+assistant:
+│ I will remove it.
+== request 1 ==
+approval request rev 1 ‹req-1›
+│ Run this command?
+operation (exact):
+│ rm -rf ./build
+scope:
+│ this one command
+  [1] ‹Approve once›
+  [2] ‹Decline›
+  to answer: answer 1 <choice>
+> you can now: answer 1 · say · interrupt
+=== 04-gap
+! GAP: events are missing. Decisions are off until they are
+  replayed.
+> you can now: interrupt
+=== 05-stale
+! STALE: newer state has not arrived. Decisions are off.
+=== 06-disconnected
+! DISCONNECTED: this is the last state received. Nothing can
+  be sent.
+> you can now: nothing
+=== 07-revoked
+! REVOKED: this client's access was removed. Nothing can be
+  sent.
+=== 08-decided
+* State is current again.
+request 1:
+  answered by ‹phone›:
+  │ Approve once
+  the provider has not confirmed it
+tool ‹shell›
+ input:
+  │ cargo test --workspace
+ output:
+  │ running 3 tests
+> you can now: say · interrupt
+=== 09-interrupt-requested
+! Interrupt requested; not yet acknowledged.
+> you can now: say
+=== 10-interrupt-acknowledged
+! Interrupt acknowledged; the turn has not ended.
+=== 11-unresolved
+! Interrupt unresolved: it is not known whether the provider
+  stopped.
+! Dispatch unresolved (not retried automatically):
+  │ cargo test --workspace
+tool ‹shell› (continued)
+tool [outcome unresolved] ‹shell›
+> you can now: say · interrupt
+=== 12-unsupported
+* State is current again.
+! unsupported event ‹example.new-event›
+  Controls it may affect are off.
+> you can now: nothing
+=== 13-question
+== request 2 ==
+question request rev 1 ‹req-2›
+│ Which branch should I use?
+  [1] ‹main›
+  to answer: answer 2 <choice>
+  to type: text 2 <answer>
+> you can now: answer 2 · text 2 · say · interrupt

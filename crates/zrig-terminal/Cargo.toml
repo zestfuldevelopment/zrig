@@ -1,0 +1,16 @@
+[package]
+name = "zrig-terminal"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+crossterm = { version = "0.29", features = ["bracketed-paste"] }
+unicode-general-category = "1.1"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+
+[dev-dependencies]
+unicode-width = "0.2"
+vt100 = "0.18"

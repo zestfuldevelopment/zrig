@@ -1,0 +1,29 @@
+zrig · connected · turn running · cursor 12 · ‹session-1›
+question request rev 1 ‹req-2›
+│ Which branch should I use?
+  waiting for an answer
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+== question 1/1 rev 1 ‹req-2› ==
+  [1] ‹main›
+  [2] type an answer
+  Tab to answer.
+> _
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- actions ---
+decide req-2 rev 1 main
+answer-text req-2 rev 1
+submit
+interrupt

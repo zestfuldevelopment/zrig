@@ -1,0 +1,27 @@
+zrig · connected · turn running · cursor 9 · ‹session-1›
+you:
+│ Clean the build directory.
+assistant:
+│ I will remove it.
+approval request rev 1 ‹req-1›
+│ Run this command?
+operation (exact):
+│ rm -rf ./build
+scope:
+│ this one command
+  answered by ‹phone›:
+  │ Approve once
+  the provider has not confirmed it
+tool [running] ‹shell›
+  │ cargo test --workspace
+  (input lines: 1, output lines: 1; Ctrl-O shows them)
+
+
+
+
+
+> _
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- actions ---
+submit
+interrupt
