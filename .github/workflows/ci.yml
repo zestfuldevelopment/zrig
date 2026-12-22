@@ -77,14 +77,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # A tree without ios/ci.sh may pass only while the base does not have it either.
       - name: Look for the iOS entry point
         id: entry
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -f ios/ci.sh ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::ios/ci.sh is not in this tree, so no iOS check ran"
+            exit 0
           fi
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if [ -n "$(git ls-tree --name-only "$BASE_SHA" -- ios/ci.sh)" ]; then
+            echo "::error::ios/ci.sh exists on the base but is missing here"
+            exit 1
+          fi
+          echo "::notice::ios/ci.sh is not on the base or in this tree, so no iOS check ran"
 
       - name: Report the toolchain
         if: steps.entry.outputs.present == 'true'
@@ -95,7 +104,18 @@ jobs:
 
       - name: iOS package and simulator tests
         if: steps.entry.outputs.present == 'true'
-        run: ios/ci.sh
+        # About 10 minutes when healthy. A hung test should not use the whole job limit.
+        timeout-minutes: 25
+        # bash, not the default shell, so that a failure is not hidden by tee.
+        shell: bash
+        run: ios/ci.sh 2>&1 | tee "$RUNNER_TEMP/ios-ci.log"
+
+      - name: Require that tests ran
+        if: steps.entry.outputs.present == 'true'
+        shell: bash
+        run: |
+          xcrun xcresulttool get test-results summary --path ios/.build/ZrigApp.xcresult > "$RUNNER_TEMP/ui-summary.json"
+          python3 -I .github/scripts/require-ios-tests.py "$RUNNER_TEMP/ios-ci.log" "$RUNNER_TEMP/ui-summary.json"
 
       - name: Report the simulator device and UI test counts
         if: always() && steps.entry.outputs.present == 'true'
