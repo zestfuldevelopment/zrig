@@ -1,0 +1,196 @@
+//! What a client and the host send each other. How a frame is delimited belongs
+//! to the transport.
+
+use crate::open::open_enum;
+use crate::{
+    ActorId, Command, CommandId, Cursor, Event, EventId, IncarnationId, Outcome, SessionId, State,
+};
+use serde::de::Error as _;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
+
+macro_rules! frames {
+    ($(#[$doc:meta])* $name:ident { $($(#[$frame_doc:meta])* $variant:ident($body:ty) = $kind:literal,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$frame_doc])* $variant($body),)*
+            /// A kind this version does not know.
+            Other(String),
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut frame = serializer.serialize_struct(stringify!($name), 2)?;
+                match self {
+                    $(Self::$variant(body) => {
+                        frame.serialize_field("kind", $kind)?;
+                        frame.serialize_field("body", body)?;
+                    })*
+                    Self::Other(kind) => {
+                        frame.serialize_field("kind", kind)?;
+                        frame.serialize_field("body", &serde_json::Map::new())?;
+                    }
+                }
+                frame.end()
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                struct Frame {
+                    kind: String,
+                    body: Box<RawValue>,
+                }
+                let Frame { kind, body } = Frame::deserialize(deserializer)?;
+                match kind.as_str() {
+                    $($kind => serde_json::from_str(body.get())
+                        .map(Self::$variant)
+                        .map_err(|error| D::Error::custom(format_args!("{kind}: {error}"))),)*
+                    _ => Ok(Self::Other(kind)),
+                }
+            }
+        }
+    };
+}
+
+frames! {
+    /// The host closes the connection on a kind it does not know.
+    ClientFrame {
+        /// Always first.
+        Hello(Hello) = "hello",
+        Attach(Attach) = "attach",
+        Detach(Detach) = "detach",
+        Command(Command) = "command",
+    }
+}
+
+frames! {
+    /// A client ignores a kind it does not know.
+    HostFrame {
+        /// The answer to `hello`.
+        Welcome(Welcome) = "welcome",
+        /// The answer to `attach`. Events or a snapshot follow.
+        Attached(Attached) = "attached",
+        /// Replaces everything the client holds for the session. The host may
+        /// send one at any time, for example to a client that fell behind.
+        Snapshot(Snapshot) = "snapshot",
+        Event(Event) = "event",
+        Result(CommandResult) = "result",
+        /// The last frame on a connection.
+        Closed(Closed) = "closed",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    /// Every schema version the client can read.
+    pub schemas: Vec<u32>,
+    /// Client name and version, for display.
+    pub client: String,
+    /// What the transport requires, if anything. Never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// The version the host chose from the client's list.
+    pub schema: u32,
+    /// Who the host takes this connection to be.
+    pub actor: ActorId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attach {
+    pub session: SessionId,
+    /// The last event the client applied. Left out to start from nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Position>,
+}
+
+/// A cursor and the event found there. The event ID exposes a host whose log was
+/// replaced by an older copy without a new incarnation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position {
+    pub cursor: Cursor,
+    pub event: EventId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Detach {
+    pub session: SessionId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attached {
+    pub session: SessionId,
+    pub incarnation: IncarnationId,
+    /// The latest committed sequence. The client is current once it gets there.
+    pub head: u64,
+    pub next: Next,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Next {
+    /// Events follow the position in `attach`, or start at sequence 1 if it had
+    /// none.
+    Events,
+    /// The host knows the client's position. A snapshot follows because it is
+    /// too far back.
+    Snapshot,
+    /// The host does not have the client's position. A snapshot follows. The
+    /// client must not send an unanswered command again and shows its outcome as
+    /// unknown.
+    Diverged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub schema: u32,
+    pub session: SessionId,
+    pub cursor: Cursor,
+    /// The event at `cursor`. Left out at sequence 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventId>,
+    pub state: State,
+}
+
+/// Sent after every event up to `sequence`, so an attached client already shows
+/// the state that explains the outcome.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResult {
+    pub session: SessionId,
+    pub command: CommandId,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+    /// Where the outcome was recorded. Left out when the command was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    pub reason: CloseReason,
+}
+
+open_enum! {
+    CloseReason {
+        /// Final. The device's access was removed. Do not reconnect.
+        Revoked = "revoked",
+        /// Final. The credential was not accepted.
+        Unauthorized = "unauthorized",
+        /// Final until one side is upgraded.
+        UnsupportedSchema = "unsupported_schema",
+        /// The peer broke the protocol.
+        ProtocolError = "protocol_error",
+        /// The client took too long to read.
+        TooSlow = "too_slow",
+        HostStopping = "host_stopping",
+        /// Never sent. A client uses it when the connection dropped.
+        Disconnected = "disconnected",
+    }
+}
