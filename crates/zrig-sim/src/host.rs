@@ -359,6 +359,9 @@ enum Provider {
 enum Effect {
     Start(u64),
     Dispatch(DispatchId),
+    /// Follows every dispatch, so that commits often have two effects and their
+    /// order matters.
+    Watch(DispatchId),
 }
 
 impl Logic for StandIn {
@@ -653,6 +656,7 @@ impl StandIn {
                 };
                 let dispatch = make!(DispatchId, "{}", ids.text());
                 out.effects.push(Effect::Dispatch(dispatch.clone()));
+                out.effects.push(Effect::Watch(dispatch.clone()));
                 out.events.push(
                     DispatchIntended {
                         dispatch,
@@ -1735,6 +1739,9 @@ impl World {
                 self.breach(Rule::Faithful, detail);
             }
             let given = match &effect {
+                // Its order and number are checked above.
+                Effect::Watch(id) if self.truth.dispatches.contains_key(id) => continue,
+                Effect::Watch(_) => None,
                 Effect::Start(run) => self.truth.runs.get_mut(run),
                 Effect::Dispatch(id) => self.truth.dispatches.get_mut(id),
             };

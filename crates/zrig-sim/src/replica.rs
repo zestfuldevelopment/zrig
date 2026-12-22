@@ -492,6 +492,8 @@ impl History {
 struct InFlight {
     frame: HostFrame,
     restarts: bool,
+    /// Which of the client's attaches this answers, counted from 1.
+    answers: Option<u64>,
 }
 
 struct Client<'a> {
@@ -502,6 +504,12 @@ struct Client<'a> {
     committed: usize,
     attached: bool,
     ordered: bool,
+    asked: u64,
+    /// The answer to the latest attach has arrived, with the snapshot if one
+    /// follows. Until then the client may ignore events.
+    answered: bool,
+    /// `attached` for the latest attach has arrived.
+    told: bool,
     link: Vec<InFlight>,
     /// A conflict was reported and the client has not started again since.
     stopped: bool,
@@ -541,6 +549,9 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         committed: 1,
         attached: false,
         ordered: link == Link::Ordered,
+        asked: 0,
+        answered: false,
+        told: false,
         link: vec![],
         stopped: false,
         cleared_by: String::new(),
@@ -581,7 +592,11 @@ impl Client<'_> {
     }
 
     fn send(&mut self, frame: HostFrame, restarts: bool) {
-        self.link.push(InFlight { frame, restarts });
+        self.link.push(InFlight {
+            frame,
+            restarts,
+            answers: None,
+        });
     }
 
     /// The client asks to attach. The host answers at once, behind whatever is
@@ -591,6 +606,8 @@ impl Client<'_> {
         self.trail
             .push(format!("client attaches {:?}", attach.after));
         self.attached = true;
+        self.answered = false;
+        self.told = false;
         let known = attach.after.as_ref().is_none_or(|p| {
             let at = p.cursor.sequence as usize;
             p.cursor.incarnation.as_str() == INCARNATION
@@ -610,16 +627,22 @@ impl Client<'_> {
             head,
             next,
         };
-        self.send(
-            HostFrame::Attached(answer),
-            restarts && next == Next::Events,
-        );
+        self.asked += 1;
+        self.link.push(InFlight {
+            frame: HostFrame::Attached(answer),
+            restarts: restarts && next == Next::Events,
+            answers: Some(self.asked),
+        });
         if next == Next::Events {
             let from = attach.after.map_or(0, |p| p.cursor.sequence);
             self.send_events(from, head);
         } else {
             let snapshot = self.history.snapshot(head);
-            self.send(HostFrame::Snapshot(snapshot), true);
+            self.link.push(InFlight {
+                frame: HostFrame::Snapshot(snapshot),
+                restarts: true,
+                answers: Some(self.asked),
+            });
         }
     }
 
@@ -629,6 +652,7 @@ impl Client<'_> {
             self.link.push(InFlight {
                 frame,
                 restarts: false,
+                answers: None,
             });
         }
     }
@@ -746,10 +770,11 @@ impl Client<'_> {
         let delivery = self.deliver(InFlight {
             frame,
             restarts: false,
+            answers: None,
         });
         let now = self.replica.sync();
         let live = before != Sync::Live && *now == Sync::Live;
-        if rule == Some(Rule::SeesConflicts) && !self.stopped {
+        if rule == Some(Rule::SeesConflicts) && self.answered && !self.stopped {
             // Not taken from what the replica reports: this was a conflict.
             self.stopped = true;
             if !matches!(now, Sync::Resync { .. }) {
@@ -771,9 +796,18 @@ impl Client<'_> {
         let what = describe(&item.frame);
         let cause = what.split(' ').next().unwrap_or_default().to_owned();
         let was_stopped = matches!(self.replica.sync(), Sync::Resync { .. });
+        let next = match &item.frame {
+            HostFrame::Attached(attached) => Some(attached.next),
+            _ => None,
+        };
         let delivery = self.replica.receive(item.frame);
         let sync = self.replica.sync().clone();
         self.trail.push(format!("{what} -> {delivery:?}, {sync:?}"));
+        if item.answers == Some(self.asked) {
+            // A snapshot that overtook `attached` is no answer yet.
+            self.answered |= next.map_or(self.told, |next| next == Next::Events);
+            self.told |= next.is_some();
+        }
         if item.restarts {
             self.stopped = false;
         }
