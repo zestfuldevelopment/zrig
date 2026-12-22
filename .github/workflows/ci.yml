@@ -59,6 +59,10 @@ jobs:
           test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$EXPECTED_HOST"
 
+      - name: Every crate has a row in CONTRIBUTING.md
+        if: matrix.name == 'linux-x86_64'
+        run: python3 -I .github/scripts/require-crate-rows.py
+
       - name: Format
         run: cargo fmt --all --check
 
