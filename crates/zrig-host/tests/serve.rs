@@ -667,6 +667,42 @@ async fn a_lost_connection_is_reported_and_made_again() {
     assert_eq!(wire.receive::<ClientFrame>().await, None);
 }
 
+/// A process may exit right after it lets go of a connection. Repeated, because it
+/// depends on timing.
+#[tokio::test]
+async fn leaving_waits_until_everything_is_written() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let welcome = HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: actor("phone"),
+    });
+    for round in 0..20 {
+        let target = Target::Loopback {
+            port: listener.local_addr().unwrap().port(),
+            device: actor("phone"),
+            key: KEY,
+        };
+        let (deliver, mut incoming) = unbounded_channel();
+        let connection =
+            Connection::start(target, move |frame| deliver.send(frame).is_ok()).unwrap();
+        let mut wire = Wire::accept(&listener).await;
+        wire.send(std::slice::from_ref(&welcome)).await;
+        incoming.recv().await.unwrap();
+        for n in 0..200 {
+            connection.send(&ClientFrame::Ping(Ping { n })).unwrap();
+        }
+        drop(connection);
+        let ended = tokio::sync::mpsc::error::TryRecvError::Disconnected;
+        assert_eq!(incoming.try_recv().unwrap_err(), ended, "{round}");
+        assert!(matches!(wire.receive().await, Some(ClientFrame::Hello(_))));
+        for n in 0..200 {
+            let next = wire.receive().await;
+            assert_eq!(next, Some(ClientFrame::Ping(Ping { n })), "{round}");
+        }
+        assert_eq!(wire.receive::<ClientFrame>().await, None, "{round}");
+    }
+}
+
 /// Frames that were still waiting when the connection was lost. The view decides
 /// again what to send, so an old one must not turn up on the next connection.
 #[tokio::test]
