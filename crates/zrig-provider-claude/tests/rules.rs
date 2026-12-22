@@ -3,8 +3,9 @@
 use serde_json::{Value, json};
 use zrig_provider::{
     Answer, ApprovalPosture, Body, Callback, CallbackReply, Capability, Checker, ChoiceId,
-    Connection, Exit, Input, Level, OpId, OpenSession, Operation, Output, Provider, Rejection,
-    Request, RequestClose, RequestId, RunId, Sandbox, SignIn, Support, TurnId,
+    Connection, Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Provider,
+    ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, SignIn,
+    Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE};
 
@@ -20,6 +21,7 @@ fn open(trusted: bool) -> OpenSession {
 fn provider() -> ClaudeCode {
     ClaudeCode {
         host: TESTED_HOST.into(),
+        reads_settings: true,
         ..ClaudeCode::default()
     }
 }
@@ -43,8 +45,24 @@ impl Run {
 
     /// `opening` is the reply to the settings request made at start, if any.
     fn with_settings(version: &str, opening: Option<Value>) -> Self {
+        let mut run = Self::opened(provider(), None);
+        if let Some(settings) = opening {
+            run.sandbox(settings);
+        }
+        run.submit("go");
+        run.init("s", version);
+        run.says(
+            &json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
+            "message": {"content": [{"type": "text", "text": "go"}]}}),
+        );
+        run
+    }
+
+    fn opened(provider: ClaudeCode, resume: Option<&str>) -> Self {
+        let mut open = open(false);
+        open.resume = resume.map(|id| ProviderSessionId(id.into()));
         let mut run = Self {
-            connection: provider().connect(RunId(1), &open(false)),
+            connection: provider.connect(RunId(1), &open),
             checker: Checker::default(),
             events: Vec::new(),
             replies: Vec::new(),
@@ -55,19 +73,14 @@ impl Run {
         let mut out = Vec::new();
         run.connection.start(&mut out);
         run.take(out);
-        if let Some(settings) = opening {
-            run.sandbox(settings);
-        }
-        run.submit("go");
-        run.says(
-            &json!({"type": "system", "subtype": "init", "session_id": "s",
+        run
+    }
+
+    fn init(&mut self, session: &str, version: &str) {
+        self.says(
+            &json!({"type": "system", "subtype": "init", "session_id": session,
             "claude_code_version": version, "permissionMode": "default"}),
         );
-        run.says(
-            &json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
-            "message": {"content": [{"type": "text", "text": "go"}]}}),
-        );
-        run
     }
 
     fn take(&mut self, outputs: Vec<Output>) {
@@ -430,15 +443,27 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
         };
         assert!(args.windows(2).any(|w| w == ["--setting-sources", sources]));
         assert!(!spec.pass_env.iter().any(|name| name == "CLAUDECODE"));
+        // Each documented sign-in route needs its variables.
+        for name in [
+            "ANTHROPIC_API_KEY",
+            "AWS_REGION",
+            "ANTHROPIC_VERTEX_PROJECT_ID",
+            "ANTHROPIC_FOUNDRY_RESOURCE",
+        ] {
+            assert!(spec.pass_env.iter().any(|passed| passed == name), "{name}");
+        }
     }
 }
 
 #[test]
 fn rig_prv_001_sign_in_and_unprobed_versions() {
-    let state = |body: &str| provider().sign_in_state(Exit { code: Some(0) }, body.as_bytes());
-    assert_eq!(state(r#"{"loggedIn":true}"#), SignIn::SignedIn);
-    assert_eq!(state(r#"{"loggedIn":false}"#), SignIn::SignedOut);
-    assert_eq!(state("Please run /login"), SignIn::Unknown);
+    let state = |code, body: &str| provider().sign_in_state(Exit { code }, body.as_bytes());
+    assert_eq!(state(Some(0), "{}"), SignIn::SignedIn);
+    assert_eq!(state(Some(1), "{}"), SignIn::SignedOut);
+    // A crash, or a killed check, says nothing.
+    assert_eq!(state(Some(1), "Please run /login"), SignIn::Unknown);
+    assert_eq!(state(Some(0), ""), SignIn::Unknown);
+    assert_eq!(state(None, "{}"), SignIn::Unknown);
 
     let run = Run::start("9.9.9");
     let record = run.connection.capabilities();
@@ -449,4 +474,178 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
     let run = Run::start(TESTED_VERSION);
     assert!(run.connection.capabilities().is_probed());
     assert_eq!(provider().capabilities().unstated(), []);
+}
+
+#[test]
+fn rig_prv_003_settings_are_not_read_unless_asked_for() {
+    assert!(!ClaudeCode::default().reads_settings);
+    let mut run = Run::opened(
+        ClaudeCode {
+            host: TESTED_HOST.into(),
+            ..ClaudeCode::default()
+        },
+        None,
+    );
+    run.submit("go");
+    run.init("s", TESTED_VERSION);
+    assert_eq!(declared(&run), Some(Sandbox::Unknown));
+    run.calls("t1", &touch());
+    run.asks("t1", &touch());
+    let request = run.requests().pop().expect("shown without waiting");
+    assert_eq!(request.expands_access, None);
+    assert!(request.may_expand_access(), "a host refuses it by default");
+    assert!(run.writes.iter().all(|w| w["type"] != "control_request"));
+}
+
+#[test]
+fn rig_prv_003_an_odd_sandbox_flag_is_not_read_as_off() {
+    for settings in [
+        json!({"sandbox": {"enabled": "true"}}),
+        json!({"sandbox": {"enabled": 1}}),
+        json!({"sandbox": "on"}),
+    ] {
+        let run = Run::with_settings(TESTED_VERSION, Some(settings.clone()));
+        assert_eq!(declared(&run), Some(Sandbox::Unknown), "{settings}");
+    }
+}
+
+fn result_of(id: &str, failed: bool) -> Value {
+    json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": "x"}]}})
+}
+
+fn ended(run: &Run) -> Vec<ItemEnd> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rig_cmd_002_an_ended_call_or_turn_takes_no_answer() {
+    // The call's result arrives before its request is withdrawn.
+    let mut run = Run::start(TESTED_VERSION);
+    let (callback, request) = run.request("t1", &touch());
+    run.says(&result_of("t1", true));
+    assert!(run.denied(callback));
+    let late = run.answer(&request.id, "allow");
+    assert!(run.rejected(&late, Rejection::RequestNotPending));
+
+    // The turn ends before the permission call arrives.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &touch());
+    run.says(&json!({"type": "result", "subtype": "success", "terminal_reason": "completed"}));
+    run.asks("t1", &touch());
+    run.sandbox(json!({}));
+    assert_eq!(run.requests(), []);
+    assert!(!run.allowed());
+}
+
+#[test]
+fn rig_cmd_003_nothing_is_opened_while_interrupted() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &touch());
+    let held = run.asks("t1", &touch());
+    run.operate(Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    });
+    run.calls("t2", &touch());
+    let later = run.asks("t2", &touch());
+    assert!(run.denied(held) && run.denied(later));
+    assert_eq!(run.requests(), []);
+}
+
+#[test]
+fn rig_cmd_003_an_unusable_interrupt_reply_proves_nothing() {
+    for (reply, unresolved) in [(json!({}), true), (json!({"subtype": "error"}), false)] {
+        let mut run = Run::start(TESTED_VERSION);
+        let (_, request) = run.request("t1", &touch());
+        let op = run.operate(Operation::Interrupt {
+            turn: TurnId("1-t1".into()),
+        });
+        let mut response = reply;
+        response["request_id"] = run.writes.last().expect("sent")["request_id"].clone();
+        run.says(&json!({"type": "control_response", "response": response}));
+        assert_eq!(
+            run.events.contains(&Body::OpUnresolved { op: op.clone() }),
+            unresolved
+        );
+        assert_eq!(run.rejected(&op, Rejection::Provider), !unresolved);
+        // Answers come back only when it is known not to have stopped.
+        let answer = run.answer(&request.id, "allow");
+        assert_eq!(
+            run.rejected(&answer, Rejection::RequestNotPending),
+            unresolved
+        );
+    }
+}
+
+#[test]
+fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
+    for (failed, expected) in [(true, ItemEnd::Declined), (false, ItemEnd::Completed)] {
+        let mut run = Run::start(TESTED_VERSION);
+        let (_, request) = run.request("t1", &touch());
+        run.answer(&request.id, "deny");
+        run.says(&result_of("t1", failed));
+        assert_eq!(ended(&run), [expected]);
+    }
+}
+
+#[test]
+fn rig_prv_003_another_session_is_stopped_and_not_called_resumed() {
+    let mut run = Run::opened(provider(), Some("wanted"));
+    run.sandbox(json!({}));
+    run.submit("go");
+    run.init("other", TESTED_VERSION);
+    assert!(
+        run.events
+            .iter()
+            .any(|body| matches!(body, Body::SessionReady { resumed: false, .. }))
+    );
+    let sent: Vec<_> = run.writes.iter().rev().take(2).collect();
+    assert_eq!(sent[0], &json!("closed"));
+    assert_eq!(sent[1]["request"]["subtype"], "interrupt");
+    let more = run.operate(Operation::Submit {
+        text: "more".into(),
+    });
+    assert!(run.rejected(&more, Rejection::NotReady));
+}
+
+#[test]
+fn rig_prv_003_nothing_being_approved_is_left_out() {
+    let mut run = Run::start(TESTED_VERSION);
+    let input = json!({"command": "make", "description": "Build", "timeout": 600000});
+    let (_, request) = run.request("t1", &input);
+    assert_eq!(
+        request.reason.as_deref(),
+        Some("Build\nTime limit: 600000 ms")
+    );
+
+    let mut run = Run::start(TESTED_VERSION);
+    let input = json!({"questions": [{"question": "Which?", "options": [
+        {"label": "A", "description": "also deletes the cache", "preview": "rm -r cache"}]}]});
+    let tool = "AskUserQuestion";
+    run.says(
+        &json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+        "id": "m", "content": [{"type": "tool_use", "id": "q", "name": tool, "input": input}]}}),
+    );
+    let body = json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params":
+        {"name": "approve", "arguments": {"tool_name": tool, "tool_use_id": "q", "input": input}}});
+    let mut out = Vec::new();
+    let body = body.to_string().into_bytes();
+    run.connection
+        .receive(Input::Callback { id: 9, body }, &mut out);
+    run.take(out);
+    run.sandbox(json!({}));
+    let request = run.requests().pop().expect("a question");
+    let Subject::Question { fields } = request.subject else {
+        panic!("not a question: {:?}", request.subject);
+    };
+    assert_eq!(
+        fields[0].prompt,
+        "Which?\nA: also deletes the cache\nA: rm -r cache"
+    );
 }

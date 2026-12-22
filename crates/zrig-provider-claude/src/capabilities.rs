@@ -8,7 +8,16 @@ use zrig_provider::{CapabilityRecord, Entry, Probed};
 pub const TESTED_VERSION: &str = "2.1.356";
 pub const TESTED_HOST: &str = "linux-aarch64";
 
-pub(crate) fn record() -> CapabilityRecord {
+pub(crate) fn record(reads_settings: bool) -> CapabilityRecord {
+    let command_approval = if reads_settings {
+        "--permission-prompt-tool, arguments undocumented; the sandbox is read with the \
+         undocumented get_settings request; commands the model runs can read the callback \
+         token, so they could cancel a request but not answer one"
+    } else {
+        "--permission-prompt-tool, arguments undocumented; the sandbox is not read, so \
+         access is unknown and hosts refuse by default; commands the model runs can read \
+         the callback token, so they could cancel a request but not answer one"
+    };
     let entries = [
         (
             C::StreamText,
@@ -43,20 +52,19 @@ pub(crate) fn record() -> CapabilityRecord {
             Supported,
             Documented,
             Observed,
-            "claude auth status --json",
+            "the exit code of claude auth status",
         ),
         (
             C::CommandApproval,
             Supported,
-            Documented,
+            Undocumented,
             Observed,
-            "--permission-prompt-tool, arguments unspecified; commands the model runs can read \
-             the callback token, so they could cancel a request but not answer one",
+            command_approval,
         ),
         (
             C::FileChangeApproval,
             Supported,
-            Documented,
+            Undocumented,
             Observed,
             "arrives as a tool with its raw input, not as a diff",
         ),

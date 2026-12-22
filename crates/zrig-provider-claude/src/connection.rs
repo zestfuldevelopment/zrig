@@ -42,8 +42,8 @@ struct Waiting {
     callback: u64,
     rpc_id: Value,
     ask: Ask,
-    /// The settings request made for this call.
-    query: String,
+    /// The settings request made for this call, if settings are read.
+    query: Option<String>,
     setting: Option<Setting>,
 }
 
@@ -71,6 +71,10 @@ pub(crate) struct ClaudeConnection {
     open: OpenSession,
     capabilities: CapabilityRecord,
     host: String,
+    /// Whether to ask for the settings, which the vendor does not document.
+    reads_settings: bool,
+    /// The interrupt sent to stop a session that was not the one asked for.
+    abandoned: Option<String>,
     framer: LineFramer,
     session: Option<String>,
     turn: Option<TurnId>,
@@ -181,7 +185,9 @@ impl Connection for ClaudeConnection {
     // requests. This asks about the sandbox before `SessionReady` is due.
     fn start(&mut self, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
-        self.first_query = Some(self.query_settings(&mut sink));
+        if self.reads_settings {
+            self.first_query = Some(self.query_settings(&mut sink));
+        }
     }
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
@@ -208,6 +214,7 @@ impl Connection for ClaudeConnection {
                 let id = self.control(&mut sink, "interrupt");
                 self.interrupts.insert(id, op);
                 self.interrupting = true;
+                self.refuse_waiting(&mut sink, "The turn is interrupted.");
             }
             Operation::Withdraw { request } => self.withdraw(&mut sink, op, &request),
             // Claude Code confirms neither this nor an answer.
@@ -250,6 +257,7 @@ impl ClaudeConnection {
         open: OpenSession,
         capabilities: CapabilityRecord,
         host: String,
+        reads_settings: bool,
     ) -> Self {
         Self {
             run,
@@ -258,6 +266,8 @@ impl ClaudeConnection {
             open,
             capabilities,
             host,
+            reads_settings,
+            abandoned: None,
             framer: LineFramer::new(LINE_LIMIT),
             session: None,
             turn: None,
@@ -363,12 +373,14 @@ impl ClaudeConnection {
             self.unannounced = Some((session.to_owned(), version.map(str::to_owned)));
             self.announce(sink, false);
         }
-        let other = self.open.resume.as_ref().is_some_and(|r| r.0 != session);
-        if other && !self.closing {
+        if self.is_other_session(session) && !self.closing {
             sink.emit(Body::Notice {
                 level: Level::Warning,
                 message: "Claude Code did not resume the session asked for".into(),
             });
+            // Input sent before this was known may be running in it.
+            self.abandoned = Some(self.control(sink, "interrupt"));
+            self.interrupting = true;
             return self.close(sink);
         }
         let mode = message["permissionMode"].as_str();
@@ -382,6 +394,11 @@ impl ClaudeConnection {
             });
             self.close(sink);
         }
+    }
+
+    fn is_other_session(&self, session: &str) -> bool {
+        let asked = self.open.resume.as_ref();
+        asked.is_some_and(|asked| asked.0 != session)
     }
 
     fn stream(&mut self, sink: &mut Sink, message: &Value) {
@@ -575,7 +592,9 @@ impl ClaudeConnection {
             return sink.malformed("tool result for no open call");
         }
         let failed = block["is_error"] == json!(true);
-        let end = if self.denied.remove(tool_use) {
+        self.refuse_for_call(sink, tool_use);
+        // A refused call that nevertheless succeeded was not declined.
+        let end = if self.denied.remove(tool_use) && failed {
             ItemEnd::Declined
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
@@ -662,15 +681,21 @@ impl ClaudeConnection {
         if let Some(id) = id.filter(|id| self.is_settings_query(id)) {
             return self.settings(sink, id, response);
         }
+        if id.is_some() && id == self.abandoned.as_deref() {
+            return;
+        }
         let Some(op) = id.and_then(|id| self.interrupts.remove(id)) else {
             return sink.malformed("reply to a control request that is not open");
         };
-        if response["subtype"] == json!("success") {
-            sink.emit(Body::OpAcknowledged { op, turn: None });
-        } else {
-            self.interrupting = false;
-            let message = response["error"].as_str().unwrap_or("no message");
-            sink.reject(op, Rejection::Provider, message);
+        match response["subtype"].as_str() {
+            Some("success") => sink.emit(Body::OpAcknowledged { op, turn: None }),
+            Some("error") => {
+                self.interrupting = false;
+                let message = response["error"].as_str().unwrap_or("no message");
+                sink.reject(op, Rejection::Provider, message);
+            }
+            // It may or may not have stopped, so answers stay refused.
+            _ => sink.emit(Body::OpUnresolved { op }),
         }
     }
 
@@ -726,6 +751,18 @@ impl ClaudeConnection {
                 mcp::deny(&rpc_id, "The host is closing the session."),
             );
         }
+        if self.interrupting {
+            return sink.reply(callback, mcp::deny(&rpc_id, "The turn is interrupted."));
+        }
+        // A prompt about a network host, not a tool call. No call in the stream
+        // would ever match it, and the turn would wait.
+        if ask.tool == "SandboxNetworkAccess" {
+            sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "Network prompts are not shown."),
+            );
+            return sink.unrecognized("sandbox network prompt refused");
+        }
         // One call is asked about once. A second may be forged.
         if !self.asked.insert(ask.tool_use_id.clone()) {
             sink.reply(
@@ -734,13 +771,14 @@ impl ClaudeConnection {
             );
             return sink.unrecognized("second permission request for one call");
         }
-        let query = self.query_settings(sink);
+        let query = self.reads_settings.then(|| self.query_settings(sink));
+        let setting = query.is_none().then_some(Setting::Unreadable);
         self.waiting.push(Waiting {
             callback,
             rpc_id,
             ask,
             query,
-            setting: None,
+            setting,
         });
         self.show_waiting(sink);
     }
@@ -794,7 +832,11 @@ impl ClaudeConnection {
                 choices.push(choice(ALLOW, "Allow once", true));
                 let subject = match item_kind(&ask.tool, &ask.input) {
                     ItemKind::Command { command, cwd } => {
-                        reason = text("description");
+                        let limit = ask.input["timeout"].as_u64();
+                        let limit = limit.map(|ms| format!("Time limit: {ms} ms"));
+                        let said = text("description").into_iter().chain(limit);
+                        let said: Vec<String> = said.collect();
+                        reason = (!said.is_empty()).then(|| said.join("\n"));
                         Subject::Command { command, cwd }
                     }
                     _ => Subject::OtherTool {
@@ -917,7 +959,8 @@ impl ClaudeConnection {
     }
 
     fn is_settings_query(&self, id: &str) -> bool {
-        self.first_query.as_deref() == Some(id) || self.waiting.iter().any(|w| w.query == id)
+        self.first_query.as_deref() == Some(id)
+            || self.waiting.iter().any(|w| w.query.as_deref() == Some(id))
     }
 
     /// "Not on" counts as no sandbox only where that was checked.
@@ -932,7 +975,7 @@ impl ClaudeConnection {
     /// Sends `SessionReady` once the sandbox has been read, or now if it cannot
     /// wait any longer.
     fn announce(&mut self, sink: &mut Sink, now: bool) {
-        if self.opening.is_none() && !now {
+        if self.reads_settings && self.opening.is_none() && !now {
             return;
         }
         let Some((session, version)) = self.unannounced.take() else {
@@ -942,9 +985,10 @@ impl ClaudeConnection {
             .opening
             .map_or(Sandbox::Unknown, |setting| self.sandbox(setting));
         self.current = self.declared;
+        let resumed = self.open.resume.is_some() && !self.is_other_session(&session);
         sink.emit(Body::SessionReady {
             session: Some(ProviderSessionId(session)),
-            resumed: self.open.resume.is_some(),
+            resumed,
             provider_version: version,
             sandbox: self.declared,
         });
@@ -980,34 +1024,71 @@ impl ClaudeConnection {
     // The reply holds the user's settings. Read one flag and keep nothing else.
     fn settings(&mut self, sink: &mut Sink, id: &str, response: &Value) {
         let effective = &response["response"]["effective"];
-        let setting = if response["subtype"] != json!("success") || !effective.is_object() {
+        let sandbox = &effective["sandbox"];
+        // Only an absent or false flag says it is off. Anything odd says nothing.
+        let setting = if response["subtype"] != json!("success")
+            || !effective.is_object()
+            || !(sandbox.is_null() || sandbox.is_object())
+        {
             Setting::Unreadable
-        } else if effective["sandbox"]["enabled"] == json!(true) {
-            Setting::On
         } else {
-            Setting::NotOn
+            match &sandbox["enabled"] {
+                Value::Null | Value::Bool(false) => Setting::NotOn,
+                Value::Bool(true) => Setting::On,
+                _ => Setting::Unreadable,
+            }
         };
         if self.first_query.as_deref() == Some(id) {
             self.first_query = None;
             self.opening = Some(setting);
             self.announce(sink, false);
         }
-        if let Some(waiting) = self.waiting.iter_mut().find(|w| w.query == id) {
+        let mut waiting = self.waiting.iter_mut();
+        if let Some(waiting) = waiting.find(|w| w.query.as_deref() == Some(id)) {
             waiting.setting = Some(setting);
         }
         self.show_waiting(sink);
+    }
+
+    /// Refuses every call not yet shown.
+    fn refuse_waiting(&mut self, sink: &mut Sink, why: &str) {
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, why));
+        }
+    }
+
+    /// A call that has ended takes no more answers, whether or not Claude Code
+    /// has withdrawn its request.
+    fn refuse_for_call(&mut self, sink: &mut Sink, tool_use: &str) {
+        if let Some(at) = self
+            .waiting
+            .iter()
+            .position(|w| w.ask.tool_use_id == tool_use)
+        {
+            let waiting = self.waiting.remove(at);
+            sink.reply(
+                waiting.callback,
+                mcp::deny(&waiting.rpc_id, "The call has ended."),
+            );
+        }
+        if let Some(at) = self.pending.iter().position(|p| p.tool_use_id == tool_use) {
+            let pending = self.pending.remove(at);
+            sink.reply(
+                pending.callback,
+                mcp::deny(&pending.rpc_id, "The call has ended."),
+            );
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
+        }
     }
 
     /// Withdraws every request before closing input. Ending input alone leaves a
     /// request that can still be allowed.
     fn close(&mut self, sink: &mut Sink) {
         self.closing = true;
-        for waiting in std::mem::take(&mut self.waiting) {
-            sink.reply(
-                waiting.callback,
-                mcp::deny(&waiting.rpc_id, "The host is closing the session."),
-            );
-        }
+        self.refuse_waiting(sink, "The host is closing the session.");
         for pending in std::mem::take(&mut self.pending) {
             self.denied.insert(pending.tool_use_id);
             sink.reply(
@@ -1102,14 +1183,14 @@ fn questions(input: &Value) -> Option<Questions> {
     for (index, question) in input["questions"].as_array()?.iter().enumerate() {
         let prompt = question["question"].as_str()?.to_owned();
         let multiple = question["multiSelect"] == json!(true);
-        let options = question["options"]
-            .as_array()?
+        let listed = question["options"].as_array()?;
+        let options = listed
             .iter()
             .map(|option| option["label"].as_str().map(str::to_owned))
             .collect::<Option<Vec<_>>>()?;
         fields.push(Field {
             id: format!("q{index}"),
-            prompt: prompt.clone(),
+            prompt: explained(&prompt, listed),
             options,
             allows_other: true,
             multiple,
@@ -1118,6 +1199,21 @@ fn questions(input: &Value) -> Option<Questions> {
         asked.push((prompt, multiple));
     }
     (!asked.is_empty()).then_some((fields, asked))
+}
+
+/// The question with what it says about each option, which may matter to the
+/// answer and has no field of its own.
+fn explained(prompt: &str, options: &[Value]) -> String {
+    let mut shown = prompt.to_owned();
+    for option in options {
+        let label = option["label"].as_str().unwrap_or_default();
+        for key in ["description", "preview"] {
+            if let Some(more) = option[key].as_str().filter(|more| !more.is_empty()) {
+                shown.push_str(&format!("\n{label}: {more}"));
+            }
+        }
+    }
+    shown
 }
 
 /// The `answers` the tool expects, keyed by question text. `None` unless every
