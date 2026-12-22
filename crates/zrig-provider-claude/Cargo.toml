@@ -1,6 +1,5 @@
 [package]
 name = "zrig-provider-claude"
-description = "Drives the Claude Code CLI as a subprocess with structured JSON."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,19 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
-
 [dependencies]
-getrandom = "0.4.4"
-serde_json = "1.0.157"
-
-[target."cfg(unix)".dependencies]
-rustix = { version = "1.1.7", features = ["process"] }
-
-[[test]]
-name = "session"
-harness = false
+serde_json = "1"
+zrig-provider = { path = "../zrig-provider" }
 
 [dev-dependencies]
-serde_json = "1.0.157"
+getrandom = "0.4"
+
+[lints]
+workspace = true
