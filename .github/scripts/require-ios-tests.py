@@ -8,9 +8,11 @@ import re
 import sys
 
 # A Swift Testing line for one passed test. The "Test run with N tests" total is
-# excluded: it also counts skipped tests. XCTest's "Executed 0 tests" is ignored
-# because it is printed for a package that only uses Swift Testing.
-PASSED = re.compile(r"✔ Test (?!run with ).* passed")
+# excluded: it also counts skipped tests. The leading symbol is not matched,
+# because a Mac with SF Symbols prints a private-use glyph instead of a tick.
+# XCTest's "Executed 0 tests" is ignored because it is printed for a package that
+# only uses Swift Testing.
+PASSED = re.compile(r"^\S Test (?!run with ).* passed after ")
 
 with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
     package = sum(1 for line in log if PASSED.search(line))

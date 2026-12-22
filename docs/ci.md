@@ -10,6 +10,7 @@ The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It ru
 | `linux-x86_64` | `ubuntu-24.04` | the same |
 | `macos-arm64` | `macos-26` | the same |
 | `windows-x86_64` | `windows-2025` | the same |
+| `stand-in-simulator` | `ubuntu-24.04` | the fault simulator's fixed seeds, against a stand-in host. It does not cover `zrig-core` or `zrig-host`, and is not a required check |
 | `ios` | `macos-26` | `ios/ci.sh`: package tests, type check and simulator tests |
 
 The four host jobs fail unless the runner's CPU architecture and the Rust host triple are the expected ones.
