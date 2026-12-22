@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 49 requirements**
+**Proposed obligations · 54 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -293,6 +293,40 @@ Exclude credentials and disclose included content before session export.
 Restrict session logs and other stored session state to the owning user.
 
 [ZH-M0 · Event log](verification-matrix.md#zh-m0)
+
+### RIG-PRIV-005
+
+Send a session's content to a paired device only when policy permits that device for everything the session could read. If that is unknown, require the owner's permission, given on the host computer for that project and device. Policy can still forbid it, and the owner can withdraw it.
+
+[ZH-M3 · Content gate](verification-matrix.md#zh-m3)
+
+### RIG-PRIV-006
+
+Before zrig itself sends a session's content to a different model provider, apply the same rule to that provider. The owner's explicit choice, made on the host computer, to take the history along counts as permission for that session, provider and switch only.
+
+[ZH-M4 · Provider switch](verification-matrix.md#zh-m4)
+
+## Configuration
+
+### RIG-CFG-001
+
+Document the order in which zrig's own settings apply and report which source set each value. Combine limits to the strictest. A repository's settings never widen access, spending or isolation, and a flag that asks for more than policy allows is refused.
+
+[ZH-M2 · Settings loader](verification-matrix.md#zh-m2)
+
+### RIG-CFG-002
+
+Give stored settings and session data a format version. Refuse an unknown version without changing the data.
+
+[ZH-M1 · Session store](verification-matrix.md#zh-m1) [ZH-M3 · Protocol handshake](verification-matrix.md#zh-m3)
+
+## Release
+
+### RIG-REL-001
+
+Every released artifact names its public source commit, toolchain, locked dependencies and target, and can be rebuilt from them.
+
+[ZH-M5 · Release build](verification-matrix.md#zh-m5)
 
 ## Cross-platform requirements
 

@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**52 checks planned for 49 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**58 checks planned for 54 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -77,6 +77,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-COST-001](requirements.md#rig-cost-001) | Usage recorder | Replay missing, estimated and zero usage and compare the rendered labels. | Pending |
 | [RIG-LIFE-001](requirements.md#rig-life-001) | Process supervisor | Detach the terminal, exit the provider and check the final reason and worker inventory. | Pending |
 | [RIG-PLAT-002](requirements.md#rig-plat-002) | Process launcher | Use a recording provider with empty, quoted, Unicode and spaced arguments, a trailing backslash and a spaced working directory. Compare received values and confirm unrelated environment markers are absent. | Pending |
+| [RIG-CFG-002](requirements.md#rig-cfg-002) | Session store | Open settings and session data with an unknown version. Require a refusal and unchanged bytes. | Pending |
 
 ## ZH-M2
 
@@ -86,6 +87,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-PRV-004](requirements.md#rig-prv-004) | Capability registry | Disable resume and direct inference in a fixture and verify the UI and API both refuse them. | Pending |
 | [RIG-PLAT-003](requirements.md#rig-plat-003) | Provider registry | For each host run discovery with a missing binary and an unsupported transport. Check actionable errors and a working second adapter. Repeat a live turn for each advertised provider combination. | Pending |
 | [RIG-PLAT-004](requirements.md#rig-plat-004) | Process supervisor | Interrupt a fake provider with a child on Unix and Windows using each supported transport. Check both exit, handles close, a sibling survives and exactly one terminal event is replayed. | Pending |
+| [RIG-CFG-001](requirements.md#rig-cfg-001) | Settings loader | Set one value in every source, remove them one at a time and compare the reported source. Set different limits in two sources and require the strictest. Ask for more than policy allows in a repository file and with a flag: the file widens nothing, and the flag is refused. | Pending |
 
 ## ZH-M3
 
@@ -98,6 +100,13 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-AUTH-003](requirements.md#rig-auth-003) | Command authorization | Change the operation or session after rendering and confirm stale approval is rejected. | Pending |
 | [RIG-PRIV-002](requirements.md#rig-priv-002) | Notification service | Inspect push payloads for fixture markers and check details require authorization. | Pending |
 | [RIG-PLAT-005](requirements.md#rig-plat-005) | Mobile and terminal views | Pair the iOS client with each host, disconnect during a tool call and race a terminal response on reconnect. Require the same diff, one accepted decision and identical final state. Repeat for any additional mobile platform before claiming it. | Pending |
+| [RIG-CFG-002](requirements.md#rig-cfg-002) | Protocol handshake | Connect an older app to a newer host, and a newer app to an older host. Require a clean refusal of each. | Pending |
+| [RIG-PRIV-005](requirements.md#rig-priv-005) | Content gate | With no permission, require no content, title, project name or path to reach a phone live, on replay or in a snapshot. Allow one project and phone, and require others to stay refused. Require a phone that tries to allow itself to be refused. Let the owner allow a phone that policy forbids, and require a refusal. Withdraw permission with events queued: no new content, no accepted decision, and the terminal keeps working. | Pending |
+
+### Definitions for RIG-PRIV-005
+
+- **Session content** includes titles, project names and paths.
+- **Sandboxed sessions.** When a sandbox's policy keeps a session off a phone, zrig explains why, points to classifying the data, and never suggests turning the sandbox off.
 
 ## ZH-M4
 
@@ -107,6 +116,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-DEL-002](requirements.md#rig-del-002) | Explorer adapter | Inject a truncated exploration result and check citations and limitations in both clients. | Pending |
 | [RIG-COST-002](requirements.md#rig-cost-002) | Usage ledger | Replay duplicate usage events and compare root totals with the unique entries. | Pending |
 | [RIG-LIFE-002](requirements.md#rig-life-002) | Delegation supervisor | Cancel a parent during parallel reads and check child termination or explicit unresolved state. | Pending |
+| [RIG-PRIV-006](requirements.md#rig-priv-006) | Provider switch | Switch to a forbidden fake provider, and start a child session with it. Require zero bytes of the session to reach it. After one permitted switch, require a later one to ask again. | Pending |
 
 ## ZH-M5
 
@@ -117,6 +127,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-OBS-001](requirements.md#rig-obs-001) | Health monitor | Replay each state with a fake clock and inspect diagnostic reasons and suggested actions. | Pending |
 | [RIG-OBS-002](requirements.md#rig-obs-002) | Retry manager | Simulate persistent provider unavailability and compare attempts and final state with policy. | Pending |
 | [RIG-PRIV-003](requirements.md#rig-priv-003) | Export service | Use a fixture with synthetic secrets. Require them to be absent from both the preview and the exported record, and compare the two. | Pending |
+| [RIG-REL-001](requirements.md#rig-rel-001) | Release build | Rebuild one artifact from its record alone and list every difference without the signature and store packaging, the iPhone app included. Change one byte and require verification to fail. Due at zrig's first public release if that is earlier than this milestone. | Pending |
 
 ## ZH-M6
 
