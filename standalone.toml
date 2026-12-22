@@ -1,0 +1,15 @@
+# How to build and test this repository alone: from an anonymous clone, with no
+# account, no sibling checkout and no network once `cargo fetch` has run.
+# The build needs only Rust, Git and a C toolchain.
+#
+# Each command is an argument list and runs without a shell.
+version = 1
+
+build = [
+  ["cargo", "build", "--workspace", "--locked"],
+  ["cargo", "test", "--workspace", "--locked"],
+]
+
+# There is no install step, demonstration or baseline yet: zrig has no program a
+# user can run. A passing result shows only that the workspace builds and tests
+# alone. Tests marked `ignore` in the source are not run.
