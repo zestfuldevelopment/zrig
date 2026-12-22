@@ -124,8 +124,13 @@ fn serve(stream: TcpStream, token: &str, handler: &Handler) -> io::Result<()> {
 
 fn respond(writer: &mut TcpStream, status: &str, body: Option<&[u8]>) -> io::Result<()> {
     let body = body.unwrap_or_default();
+    let kind = if body.starts_with(b"event: ") {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
     writer.write_all(&[head.as_bytes(), body].concat())

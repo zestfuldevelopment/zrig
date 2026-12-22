@@ -47,6 +47,10 @@ pub struct Options {
     pub persists: bool,
     /// Changes the launch, to probe behavior the adapter guards against.
     pub edit: fn(&mut LaunchSpec),
+    /// Set over whatever the launch passes on.
+    pub env: Vec<(String, String)>,
+    /// Claude Code's configuration directory, where it is not the user's.
+    pub config_dir: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -56,6 +60,8 @@ impl Default for Options {
             isolated: true,
             persists: false,
             edit: |_| {},
+            env: Vec::new(),
+            config_dir: None,
         }
     }
 }
@@ -93,11 +99,15 @@ impl Host {
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
         };
-        let provider = ClaudeCode {
+        let mut provider = ClaudeCode {
             model: Some(MODEL.into()),
             resolve: resolve_path,
             ..ClaudeCode::default()
         };
+        if let Some(dir) = options.config_dir {
+            provider.config_dirs = vec![dir.clone()];
+            provider.user_dir = Some(dir);
+        }
         let (send, input) = channel();
         let mut random = [0; 32];
         getrandom::fill(&mut random).expect("random token");
@@ -129,6 +139,7 @@ impl Host {
             spec.args.push("--no-session-persistence".into());
         }
         (options.edit)(&mut spec);
+        spec.set_env.extend(options.env);
         let mut child = command(&spec)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

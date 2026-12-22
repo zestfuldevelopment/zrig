@@ -42,6 +42,8 @@ Behaviour an adapter has to expect:
 - Nothing is printed until the first input, but control requests are answered. `system/init` then repeats at the start of **every** turn.
 - One model message arrives as several `assistant` events with the same `message.id`, one per content block.
 - A non-zero exit can follow an interrupted turn. It is not by itself a crash.
+- The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, or unresolved.
+- If Claude Code opens a session other than the one asked for, the adapter reports no session, so that no host continues it, then interrupts and closes.
 
 ## Capability record
 
@@ -76,7 +78,7 @@ cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 
 Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host.
 
-**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. The check does not cover other files under the user's Claude directory: two early plan-mode runs each left a plan file in `~/.claude/plans`; those probes now keep plans in the scratch directory. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume` and `hook-defer`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
+**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. The check does not cover other files under the user's Claude directory: two early plan-mode runs each left a plan file in `~/.claude/plans`; those probes now keep plans in the scratch directory. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume`, `hook-defer` and `note-files`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
@@ -100,6 +102,8 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
 | `exit-pending` | SIGTERM, exit 143. Resumable, not asked again, no file |
 | `resume` | Same session ID, word recalled |
+| `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
+| `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
 | `token-visibility` | A command run by the model saw the token variable |
 | `signal-interrupt` | SIGINT ended the turn, then the process exited 0 |
 | `long-approval` | Allow sent after 330 s was accepted and the tool ran |
@@ -117,9 +121,13 @@ Also observed by hand:
 - A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
 - Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
 
+`forced-shell`, `forced-write` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
+
 Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. Token counts, reasoning text and subagent reports are replaced by placeholders.
 
 ## Approvals
+
+A request's reason gives what the adapter knows first. A command's `description`, which the model writes, comes last, on one line, after `Claude's description:`.
 
 The CLI calls the MCP tool and waits. The reply is one text block holding `{"behavior":"allow","updatedInput":...}` or `{"behavior":"deny","message":"..."}`, with no `structuredContent` ([documented](https://code.claude.com/docs/en/errors)). Only "allow once" and "deny" are offered. Nothing saves a rule or changes the permission mode.
 
@@ -176,12 +184,29 @@ When the real path is not the path sent, the request's reason gives the real one
 
 The file system is read through `ClaudeCode::resolve`, which by default follows nothing: every file edit is then unknown, and counts as one that may have changed the policy. A host that runs Claude Code on its own machine sets `resolve_path`. One that runs it elsewhere must not, since the adapter cannot tell by itself.
 
+#### Calls the probes chose
+
+A model that always sends a well-formed call proves little, so `forced-shell` and `forced-write` send the others. Observed on 2.1.356, Linux aarch64, with a sandbox running.
+
+| `Bash` input sent in the model's place | What Claude Code did |
+| --- | --- |
+| `dangerouslyDisableSandbox` as `true`, as `"true"`, or twice with `true` last; also in the background, or as a retry of a blocked command | Asked with the boolean `true`. Reported expanding; wrote outside when allowed |
+| The flag absent, `false` or `"false"` | Asked with no flag or `false`. Reported within; could not write outside |
+| The flag as `"TRUE"`, `1` or `null` | Refused by its own input check. Nothing asked or ran |
+| Any other field, with or without the flag, including other spellings of its name | Refused by its own input check. Nothing asked or ran |
+| An edit to the sandbox settings and a command in one message | The command was reported unknown, and did not get out |
+
+So on this version, a command that asks to leave reaches the adapter with the flag, however the model writes it. A command also leaves, with no flag, when the settings in force exclude it. The vendor [describes the flag](https://code.claude.com/docs/en/agent-sdk/typescript#permissions-fallback-for-unsandboxed-commands) as how the model asks; that nothing else in a call does is observed, and holds only for the version and host probed.
+
+Claude Code rewrites `file_path` before it asks: it expands `~`, makes a relative path absolute, folds `.` and `..`, and trims spaces. The stream keeps what the model sent, so **the adapter refuses such a request as not matching its call**, and the user never sees it. The model is told and can send the plain path. A write through a linked folder was reported unknown; Claude Code itself refused one to a linked file.
+
 #### Known limits
 
 - Hooks, MCP servers and other programs can change the settings without any request. The policy then changed by something other than an approval, and the adapter does not notice.
 - A command excluded from the sandbox can change the settings, or run a script or Git hook that an approved edit put there. A command that does not name `.claude` or `.mcp.json` is not seen to.
 - A link can be changed between the adapter's last look and the tool's write.
-- Beyond trimming and `..`, the adapter assumes Claude Code writes to the path it sends. Other rewriting of a path was not probed.
+- A file edit whose path Claude Code [rewrites](#calls-the-probes-chose) is refused unseen.
+- A permission request from a background agent that is still open when the turn ends is refused.
 - A call that never appears in the stream is not seen. Whether a background subagent's calls all appear was not probed.
 - [Network prompts](https://code.claude.com/docs/en/agent-sdk/user-input) do [not reach the permission tool](#what-leaves-a-running-sandbox). Nothing gets out, but the user is never asked and the command waits until it gives up.
 
@@ -254,12 +279,13 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | Needed | Used for | Documentation | Without it |
 | --- | --- | --- | --- |
 | Permission tool arguments `tool_name`, `input`, `tool_use_id` | Every approval | SDK only, as `canUseTool` arguments | No approvals |
-| `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed | A command that leaves could be reported as within |
+| `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed, for [every form tried](#calls-the-probes-chose) | A command that leaves could be reported as within |
+| `task_started`, `task_updated` and `task_notification` | Ending a background item when its task does | SDK only | An item ends as completed when its task has only started |
 | `permissionMode` in `system/init` and `system/status` | Who decides | SDK only | Unknown |
 | `interrupt` control request and its reply | Stopping a turn, or another session's work | Named in the [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); format not given | The documented SIGINT ends the process, and the interface cannot ask a host to send it |
 | `updatedInput.answers` through the permission tool | Questions | SDK only | No questions |
 | `notifications/cancelled` from Claude Code | Closing a withdrawn request | Standard MCP; that Claude Code sends it is observed | The request stays open until its call or turn ends |
-| The tool call appears in the stream, with the same input, no later than the turn | Matching requests | Observed | Requests are refused |
+| The tool call appears in the stream, with the same input, no later than the turn | Matching requests | Observed; a [rewritten file path](#calls-the-probes-chose) differs | Requests are refused |
 | `${VAR}` expanded in inline `--mcp-config` | Keeping the token out of arguments | Documented for `.mcp.json` files | The callback is not authorised; nothing is approved |
 | Input and output message shapes, `terminal_reason`, `modelUsage`, `isReplay` | The whole stream | SDK only | Depends on the change |
 | Replayed input repeats the text exactly | Acknowledging an input | Replay is documented; exact text is not | The input ends as unresolved |

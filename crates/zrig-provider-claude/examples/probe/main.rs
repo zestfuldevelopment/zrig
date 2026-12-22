@@ -16,6 +16,7 @@ mod host;
 mod http;
 mod raw;
 mod reduce;
+mod stand_in;
 
 use host::{Host, Options, Trace, command};
 use std::path::Path;
@@ -62,6 +63,10 @@ const PROBES: &[(&str, Probe)] = &[
     ("sandbox-exits", raw::sandbox_exits),
     ("permission-modes", raw::permission_modes),
     ("note-files", raw::note_files),
+    ("forced-shell", stand_in::forced_shell),
+    #[cfg(unix)]
+    ("forced-write", stand_in::forced_write),
+    ("background-task", stand_in::background_task),
 ];
 
 #[macro_export]
