@@ -85,6 +85,14 @@ wire_api = "responses"
 
 **A possible way to tell.** With the experimental opt-in and `experimentalRawEvents`, Codex sends the model's own call, including `require_escalated`, before the request (1 run each way). The adapter does not use it.
 
+### The user's own rules let commands out unasked
+
+Codex's own rules can allow a command prefix. With a rule that allows `touch`, `touch` wrote outside the workspace and Codex sent no request. That happened in a session that asks first, with `on-request` and with `never` (1 run each, codex-cli 0.179.0 on Linux ARM64, with the local stand-in and a rule in an isolated configuration directory). So an active sandbox does not mean that every command runs in it.
+
+App Server does not say whether such rules exist. `config/read` with its layers, `configRequirements/read` and `thread/start` gave the same answers with and without the rule (1 run each), apart from a file name with a time in it. The generated schema has no request that lists rules. `codex exec` has `--ignore-rules`, but App Server's help shows no such option.
+
+The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
+
 ### Is there a setting that stops it?
 
 Yes, but it cannot be used with asking first. OpenAI documents `approval_policy = { granular = { sandbox_approval = false, ... } }`, which rejects "sandbox escalation approval prompts" ([configuration reference][config]). Observed:

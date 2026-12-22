@@ -408,6 +408,15 @@ impl CodexConnection {
                         sandbox: self.sandbox_state(),
                         approver: self.approver(),
                     });
+                    if self.sandbox_state() == Sandbox::Active {
+                        sink.emit(Body::Notice {
+                            level: Level::Info,
+                            message: "Commands that your own Codex rules allow run outside the \
+                                      sandbox, and Codex does not ask first. Codex does not say \
+                                      whether you have such rules."
+                                .into(),
+                        });
+                    }
                     for (op, text) in std::mem::take(&mut self.held) {
                         self.submit(sink, thread, op, &text);
                     }
