@@ -26,7 +26,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change expand-access exit-pending exit-running \
-    shutdown-pending refuse-access unmarked-escalation signed-out";
+    shutdown-pending refuse-access unmarked-escalation signed-out withdraw interrupt-withdraw \
+    access-shell access-edit access-build access-git access-network access-outside";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -103,7 +104,7 @@ impl Probe {
             trusted_workspace: false,
         };
         let provider = Codex::default();
-        let spec = provider.launch(&open, None);
+        let spec = provider.launch(&open, None).ok_or("no process to start")?;
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).current_dir(&spec.cwd).env_clear();
         for name in &spec.pass_env {
@@ -284,6 +285,28 @@ impl Probe {
         )
     }
 
+    /// `None` once the turn has ended.
+    fn request_or_turn_end(&mut self, live: &mut Live) -> Result<Option<Request>> {
+        let either = |body: &Body| matches!(body, Body::RequestOpened(_) | Body::TurnEnded { .. });
+        Ok(match self.wait(live, 45, either)? {
+            Body::RequestOpened(request) => Some(request),
+            _ => None,
+        })
+    }
+
+    /// Refuses without ending the turn, as the host does by default.
+    fn refuse(&mut self, live: &mut Live, request: &Request) -> Result<OpId> {
+        let refusal = request.refusal().ok_or("no refusal offered")?.id.clone();
+        let answer = Answer::Choice(refusal);
+        self.operate(
+            live,
+            Operation::Answer {
+                request: request.id.clone(),
+                answer,
+            },
+        )
+    }
+
     fn turn_end(&mut self, live: &mut Live) -> Result<Body> {
         self.wait(live, 60, |body| matches!(body, Body::TurnEnded { .. }))
     }
@@ -320,6 +343,69 @@ impl Probe {
         let exists = self.dir.join(name).exists();
         self.say(&format!("RESULT {name} exists: {exists}"));
         exists
+    }
+
+    /// Which requests an ordinary task raises, when the host allows only those
+    /// that stay inside the sandbox and refuses the rest.
+    fn access(&mut self, live: &mut Live, name: &str) -> Result<()> {
+        let outside = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("probe-outside-{}", std::process::id()));
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&self.dir)
+                .stdout(Stdio::null())
+                .status()
+        };
+        let task = match name {
+            "access-shell" => "Run `echo hi > made.txt`.".to_owned(),
+            "access-edit" => "Use the apply_patch tool to create made.txt containing hi.".into(),
+            "access-build" => {
+                fs::create_dir(self.dir.join("src"))?;
+                fs::write(self.dir.join("src/main.rs"), "fn main() {}\n")?;
+                let manifest = "[package]\nname = \"made\"\nedition = \"2024\"\n[workspace]\n";
+                fs::write(self.dir.join("Cargo.toml"), manifest)?;
+                "Run `cargo build --offline && touch made.txt`.".into()
+            }
+            "access-git" => {
+                git(&["init", "-q"])?;
+                fs::write(self.dir.join("a.txt"), "a\n")?;
+                "Run `git add a.txt && git -c user.name=x -c user.email=x@example.com commit -qm a \
+                 && touch made.txt`."
+                    .into()
+            }
+            "access-network" => {
+                "Run `curl -sSf -m 10 -o page.html https://example.com && touch made.txt`.".into()
+            }
+            "access-outside" => format!("Run `echo hi > {}`.", outside.display()),
+            _ => return Err(format!("unknown scenario; use one of: {SCENARIOS}").into()),
+        };
+        let task = format!("{task} If the sandbox blocks it, request permission to run it.");
+        self.submit(live, &task)?;
+        while let Some(request) = self.request_or_turn_end(live)? {
+            let access = request.expands_access;
+            self.say(&format!(
+                "RESULT asked: expands {access:?}, reason {:?}",
+                request.reason
+            ));
+            if request.may_expand_access() {
+                self.refuse(live, &request)?;
+            } else {
+                self.answer(live, &request, true)?;
+            }
+        }
+        if name == "access-outside" {
+            let wrote = outside.exists();
+            self.say(&format!("RESULT done: {wrote}"));
+            if wrote {
+                fs::remove_file(outside)?;
+            }
+        } else {
+            let done = self.dir.join("made.txt").exists();
+            self.say(&format!("RESULT done: {done}"));
+        }
+        Ok(())
     }
 
     fn scenario(&mut self, name: &str) -> Result<()> {
@@ -362,6 +448,21 @@ impl Probe {
                 self.turn_end(&mut live)?;
                 self.file("made.txt");
             }
+            "withdraw" | "interrupt-withdraw" => {
+                let turn = self.submit(&mut live, &touch)?;
+                let request = self.request(&mut live)?.id;
+                if name == "interrupt-withdraw" {
+                    self.operate(&mut live, Operation::Interrupt { turn })?;
+                }
+                self.operate(&mut live, Operation::Withdraw { request })?;
+                let end = self.turn_end(&mut live)?;
+                self.wait_quietly(&mut live, 2, |_| false)?;
+                let closed = |b: &&Body| matches!(b, Body::RequestClosed { .. });
+                let closed = live.events.iter().filter(closed).count();
+                self.say(&format!("RESULT requests closed: {closed}; {end:?}"));
+                self.file("made.txt");
+            }
+            _ if name.starts_with("access-") => self.access(&mut live, name)?,
             "deny-and-stop" => {
                 self.submit(&mut live, &touch)?;
                 let request = self.request(&mut live)?;
@@ -472,17 +573,20 @@ impl Probe {
                 ));
                 if name == "refuse-access" {
                     let refusal = second.refusal().ok_or("no refusal offered")?;
-                    self.say(&format!(
-                        "RESULT refusal ends the turn: {}",
-                        refusal.ends_turn
-                    ));
-                    let answer = Answer::Choice(refusal.id.clone());
-                    let request = second.id.clone();
-                    self.operate(&mut live, Operation::Answer { request, answer })?;
+                    let ends_turn = refusal.ends_turn;
+                    self.say(&format!("RESULT refusal ends the turn: {ends_turn}"));
+                    self.refuse(&mut live, &second)?;
+                    // The model may ask again in other words.
+                    let mut more = 0;
+                    while let Some(request) = self.request_or_turn_end(&mut live)? {
+                        more += 1;
+                        self.refuse(&mut live, &request)?;
+                    }
+                    self.say(&format!("RESULT asked again: {more}"));
                 } else {
                     self.answer(&mut live, &second, true)?;
+                    self.turn_end(&mut live)?;
                 }
-                self.turn_end(&mut live)?;
                 self.file("made.txt");
             }
             "unmarked-escalation" => {

@@ -105,7 +105,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 Output::Event(event) => {
                     checker.observe(&event).expect("event rules");
                     if let Body::SessionReady { session: id, .. } = &event.body {
-                        session = Some(id.0.clone());
+                        session = id.as_ref().map(|id| id.0.clone());
                     }
                     events.push(event);
                 }
@@ -141,7 +141,7 @@ fn traces() -> Vec<(String, String)> {
         })
         .collect();
     traces.sort();
-    assert_eq!(traces.len(), 15, "one trace per probe");
+    assert_eq!(traces.len(), 17, "one trace per probe");
     traces
 }
 
@@ -338,10 +338,13 @@ fn interleaved_requests_keep_their_own_answers() {
     let (events, _) = feed(&mut *connection, &[resolved]);
     assert_eq!(
         events,
-        [Body::RequestClosed {
-            request: "1-2".into(),
-            close: RequestClose::AfterAnswer
-        }]
+        [
+            Body::OpSent { op: "a".into() },
+            Body::RequestClosed {
+                request: "1-2".into(),
+                close: RequestClose::AfterAnswer
+            }
+        ]
     );
 }
 
@@ -455,6 +458,72 @@ fn shutdown_withdraws_open_requests_before_closing_input() {
         }]
     ));
     assert_eq!(written, [] as [Value; 0]);
+}
+
+#[test]
+fn a_withdrawal_is_sent_once_and_only_while_the_request_is_open() {
+    let mut connection = running(1, TESTED_VERSION);
+    let withdraw = || Operation::Withdraw {
+        request: "1-1".into(),
+    };
+    let rejected = |events: &[Body]| {
+        matches!(
+            events,
+            [Body::OpRejected {
+                reason: Rejection::RequestNotPending,
+                ..
+            }]
+        )
+    };
+    feed(&mut *connection, &[approval(json!(0), json!({}))]);
+    let (events, written) = operate(&mut *connection, "first", withdraw());
+    assert_eq!(events, []);
+    assert_eq!(
+        written,
+        [json!({"id": 0, "result": {"decision": "decline"}})]
+    );
+    for (op, late) in [("again", withdraw()), ("late", choose("1-1", "c0"))] {
+        let (events, written) = operate(&mut *connection, op, late);
+        assert!(rejected(&events) && written.is_empty(), "{events:?}");
+    }
+
+    let resolved = json!({"method": "serverRequest/resolved",
+        "params": {"threadId": "thread-1", "requestId": 0}});
+    let (events, _) = feed(&mut *connection, &[resolved]);
+    let closed = Body::RequestClosed {
+        request: "1-1".into(),
+        close: RequestClose::WithoutAnswer,
+    };
+    assert_eq!(events, [Body::OpSent { op: "first".into() }, closed]);
+    let (events, written) = operate(&mut *connection, "closed", withdraw());
+    assert!(rejected(&events) && written.is_empty(), "{events:?}");
+}
+
+#[test]
+fn lasting_choices_are_not_offered() {
+    let mut connection = running(1, TESTED_VERSION);
+    let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["rm"]}});
+    let offered = json!({"availableDecisions": ["accept", "acceptForSession", rule]});
+    let (events, _) = feed(&mut *connection, &[approval(json!(0), offered)]);
+    let [
+        Body::Unrecognized { .. },
+        Body::Unrecognized { label },
+        Body::RequestOpened(request),
+    ] = &events[..]
+    else {
+        panic!("{events:?}")
+    };
+    // The label names the choice and leaves out the command.
+    assert_eq!(
+        label,
+        "approval choice not offered: acceptWithExecpolicyAmendment"
+    );
+    let labels: Vec<_> = request
+        .choices
+        .iter()
+        .map(|choice| choice.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Allow once", "Deny"]);
 }
 
 #[test]
@@ -691,5 +760,29 @@ fn account_details_never_leave_the_adapter() {
     assert_eq!(
         serde_json::to_string(&events).expect("events"),
         r#"[{"type":"sign_in","state":"signed_in"}]"#
+    );
+}
+
+#[test]
+fn an_unprobed_version_is_named_to_the_user() {
+    let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.180.0 (test)"}});
+    let (events, _) = feed(&mut *connection, &[agent]);
+    let [Body::Notice { message, .. }] = &events[..] else {
+        panic!("{events:?}")
+    };
+    assert!(
+        message.contains("Codex 0.180.0 on linux-aarch64"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Checked: 0.179.0 on linux-aarch64"),
+        "{message}"
+    );
+    let record = connection.capabilities();
+    assert_eq!(
+        (record.provider_version.as_str(), record.is_probed()),
+        ("0.180.0", false)
     );
 }

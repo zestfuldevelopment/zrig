@@ -10,7 +10,7 @@
 {"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":1,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":1,"type":"turn_ended","turn":"turn-1","end":"completed"}
-{"run":1,"type":"op_acknowledged","op":"op-2","turn":null}
+{"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}
 {"run":2,"type":"session_ready","session":"thread-1","resumed":true,"provider_version":"0.179.0"}
 {"run":2,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
@@ -39,9 +39,13 @@
 {"run":2,"type":"item_output","item":"item-4","text":"synthetic "}
 {"run":2,"type":"item_ended","item":"item-4","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":2,"type":"item_started","turn":"turn-2","item":"item-5","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
-{"run":2,"type":"request_opened","id":"2-1","turn":"turn-2","item":"item-5","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":false,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c3","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":2,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
+{"run":2,"type":"request_opened","id":"2-1","turn":"turn-2","item":"item-5","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":false,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":2,"type":"op_sent","op":"op-2"}
 {"run":2,"type":"request_closed","request":"2-1","close":"after_answer"}
-{"run":2,"type":"request_opened","id":"2-2","turn":"turn-2","item":"item-5","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":"command failed; retry without sandbox?","expands_access":true,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c3","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":2,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
+{"run":2,"type":"request_opened","id":"2-2","turn":"turn-2","item":"item-5","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":"command failed; retry without sandbox?","expands_access":true,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":2,"type":"op_sent","op":"op-3"}
 {"run":2,"type":"request_closed","request":"2-2","close":"after_answer"}
 {"run":2,"type":"item_ended","item":"item-5","end":"completed","exit_code":0,"text":null}
 {"run":2,"type":"usage","turn":"turn-2","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
@@ -54,5 +58,5 @@
 {"run":2,"type":"item_ended","item":"item-6","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":2,"type":"usage","turn":"turn-2","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":2,"type":"turn_ended","turn":"turn-2","end":"completed"}
-{"run":2,"type":"op_acknowledged","op":"op-4","turn":null}
+{"run":2,"type":"op_sent","op":"op-4"}
 {"run":2,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}

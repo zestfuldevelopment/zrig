@@ -48,7 +48,8 @@ struct Pending {
     rpc_id: Value,
     /// The exact decision to send for each offered choice.
     decisions: BTreeMap<ChoiceId, Value>,
-    answered_by: Option<OpId>,
+    /// The operation that replied, and how the request closes once Codex says so.
+    reply: Option<(OpId, RequestClose)>,
 }
 
 pub(crate) struct CodexConnection {
@@ -143,7 +144,7 @@ impl Connection for CodexConnection {
         }
         if matches!(operation, Operation::Shutdown) {
             self.close(&mut sink);
-            return sink.emit(Body::OpAcknowledged { op, turn: None });
+            return sink.emit(Body::OpSent { op });
         }
         let Some(thread) = self.thread.clone() else {
             return match operation {
@@ -161,7 +162,10 @@ impl Connection for CodexConnection {
                     sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
                 }
             }
-            Operation::Answer { request, answer } => self.answer(&mut sink, op, &request, &answer),
+            Operation::Answer { request, answer } => {
+                self.settle(&mut sink, op, &request, Some(&answer));
+            }
+            Operation::Withdraw { request } => self.settle(&mut sink, op, &request, None),
             Operation::Shutdown => unreachable!("handled above"),
         }
     }
@@ -230,12 +234,13 @@ impl CodexConnection {
         sink.write(&json!({"id": id, "method": method, "params": params}));
     }
 
-    fn answer(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: &Answer) {
-        // Codex silently ignores a second answer, so refuse it here.
+    /// Replies to one request. No answer means that the host withdrew it.
+    fn settle(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: Option<&Answer>) {
+        // Codex silently ignores a second reply, so refuse it here.
         let Some(pending) = self
             .pending
             .iter_mut()
-            .find(|p| p.id == *request && p.answered_by.is_none())
+            .find(|p| p.id == *request && p.reply.is_none())
         else {
             return sink.reject(
                 op,
@@ -243,9 +248,15 @@ impl CodexConnection {
                 "the request is not pending",
             );
         };
-        let decision = match answer {
-            Answer::Choice(choice) => pending.decisions.get(choice),
-            Answer::Fields(_) => None,
+        let decline = json!("decline");
+        let (decision, close) = match answer {
+            Some(Answer::Choice(choice)) => {
+                (pending.decisions.get(choice), RequestClose::AfterAnswer)
+            }
+            Some(Answer::Fields(_)) => (None, RequestClose::AfterAnswer),
+            // Codex has no reply that means "nobody decided". This one ends only
+            // the request, while `cancel` also ends the turn.
+            None => (Some(&decline), RequestClose::WithoutAnswer),
         };
         let Some(decision) = decision else {
             return sink.reject(
@@ -255,7 +266,7 @@ impl CodexConnection {
             );
         };
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
-        pending.answered_by = Some(op);
+        pending.reply = Some((op, close));
     }
 
     fn message(&mut self, sink: &mut Sink, message: &Value) {
@@ -290,8 +301,19 @@ impl CodexConnection {
                     .map(str::to_owned);
                 let version = self.version.as_deref().unwrap_or("unknown");
                 let narrowed = self.capabilities.narrowed(version, &self.host);
-                self.probed = narrowed == self.capabilities;
+                self.probed = narrowed.is_probed();
                 self.capabilities = narrowed;
+                if !self.probed {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: format!(
+                            "zrig has not checked approvals with Codex {version} on {}, so it \
+                             cannot tell which requests stay inside the sandbox. Checked: {}.",
+                            self.host,
+                            self.capabilities.probed_on(),
+                        ),
+                    });
+                }
                 sink.write(&json!({"method": "initialized"}));
                 self.request(sink, "account/read", json!({}), Sent::Account);
                 self.open_thread(sink);
@@ -325,7 +347,7 @@ impl CodexConnection {
                     }
                     self.thread = Some(thread.to_owned());
                     sink.emit(Body::SessionReady {
-                        session: ProviderSessionId(thread.to_owned()),
+                        session: Some(ProviderSessionId(thread.to_owned())),
                         resumed,
                         provider_version: self.version.clone(),
                     });
@@ -376,7 +398,7 @@ impl CodexConnection {
             sink.reject(op, Rejection::NotReady, "closed before the session opened");
         }
         // `cancel` also interrupts the turn, so the model does not carry on.
-        for pending in self.pending.iter().filter(|p| p.answered_by.is_none()) {
+        for pending in self.pending.iter().filter(|p| p.reply.is_none()) {
             sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "cancel"}}));
         }
         sink.out.push(Output::CloseInput);
@@ -445,7 +467,13 @@ impl CodexConnection {
                     decisions.insert(choice.id.clone(), decision);
                     choices.push(choice);
                 }
-                None => sink.unrecognized(format!("approval choice not offered: {decision}")),
+                None => {
+                    let name = decision
+                        .as_str()
+                        .or_else(|| Some(decision.as_object()?.keys().next()?.as_str()));
+                    let name = name.unwrap_or("unnamed");
+                    sink.unrecognized(format!("approval choice not offered: {name}"));
+                }
             }
         }
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
@@ -454,7 +482,7 @@ impl CodexConnection {
             id: id.clone(),
             rpc_id: rpc_id.clone(),
             decisions,
-            answered_by: None,
+            reply: None,
         });
         let expands_access = self.expands_access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
@@ -599,12 +627,15 @@ impl CodexConnection {
                 // Refused requests were never opened, so they resolve quietly.
                 if let Some(at) = self.pending.iter().position(|p| Some(&p.rpc_id) == rpc_id) {
                     let closed = self.pending.remove(at);
+                    let close = closed.reply.map(|(op, close)| {
+                        // Codex says the request is over, not what it did with
+                        // the reply.
+                        sink.emit(Body::OpSent { op });
+                        close
+                    });
                     sink.emit(Body::RequestClosed {
                         request: closed.id,
-                        close: match closed.answered_by {
-                            Some(_) => RequestClose::AfterAnswer,
-                            None => RequestClose::WithoutAnswer,
-                        },
+                        close: close.unwrap_or(RequestClose::WithoutAnswer),
                     });
                 }
             }
@@ -672,7 +703,7 @@ impl CodexConnection {
             }
         }
         for pending in std::mem::take(&mut self.pending) {
-            if let Some(op) = pending.answered_by {
+            if let Some((op, _)) = pending.reply {
                 sink.emit(Body::OpUnresolved { op });
             }
             sink.emit(Body::RequestClosed {
@@ -707,33 +738,21 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer)?.as_str()
 }
 
-/// `None` when the meaning is not known. Such a choice is not offered.
+/// `None` when the interface cannot say exactly what the choice grants. Codex's
+/// lasting choices cover later commands that are not shown: a command prefix, or
+/// whatever its session cache matches.
 fn choice(decision: &Value, index: usize) -> Option<Choice> {
-    let words = |key: &str| {
-        let words = decision.pointer(key)?.as_array()?.iter().map(Value::as_str);
-        Some(words.collect::<Option<Vec<_>>>()?.join(" "))
-    };
-    let (label, allows, scope, ends_turn) = match decision.as_str() {
-        Some("accept") => ("Allow once".into(), true, Scope::Once, false),
-        Some("acceptForSession") => ("Allow for this session".into(), true, Scope::Session, false),
-        Some("decline") => ("Deny".into(), false, Scope::Once, false),
-        Some("cancel") => ("Deny and stop the turn".into(), false, Scope::Once, true),
-        Some(_) => return None,
-        None => {
-            let rule = words("/acceptWithExecpolicyAmendment/execpolicy_amendment")?;
-            (
-                format!("Always allow commands starting with: {rule}"),
-                true,
-                Scope::Persistent,
-                false,
-            )
-        }
+    let (label, allows, ends_turn) = match decision.as_str()? {
+        "accept" => ("Allow once", true, false),
+        "decline" => ("Deny", false, false),
+        "cancel" => ("Deny and stop the turn", false, true),
+        _ => return None,
     };
     Some(Choice {
         id: ChoiceId(format!("c{index}")),
-        label,
+        label: label.into(),
         allows,
-        scope,
+        scope: Scope::Once,
         ends_turn,
     })
 }

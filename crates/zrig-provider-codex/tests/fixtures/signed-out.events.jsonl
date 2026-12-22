@@ -16,5 +16,5 @@
 {"run":1,"type":"notice","level":"retrying","message":"synthetic message"}
 {"run":1,"type":"notice","level":"warning","message":"synthetic message"}
 {"run":1,"type":"turn_ended","turn":"turn-1","end":{"failed":{"message":"synthetic message"}}}
-{"run":1,"type":"op_acknowledged","op":"op-2","turn":null}
+{"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}

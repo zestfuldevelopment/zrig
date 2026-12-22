@@ -2,7 +2,7 @@ use zrig_provider::Capability as C;
 use zrig_provider::Evidence::{None as NoEvidence, Observed};
 use zrig_provider::Stability::{Documented, Experimental, Undocumented};
 use zrig_provider::Support::{Supported, Unknown, Unsupported};
-use zrig_provider::{CapabilityRecord, Entry};
+use zrig_provider::{CapabilityRecord, Entry, Probed};
 
 /// The only Codex version and host these entries describe.
 pub const TESTED_VERSION: &str = "0.179.0";
@@ -101,6 +101,10 @@ pub(crate) fn record() -> CapabilityRecord {
         transport: "app-server stdio".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
+        probed: vec![Probed {
+            provider_version: TESTED_VERSION.into(),
+            host: TESTED_HOST.into(),
+        }],
         entries: entries
             .into_iter()
             .map(|(capability, support, stability, evidence, note)| {
