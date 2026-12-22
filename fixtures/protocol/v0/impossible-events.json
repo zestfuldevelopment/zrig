@@ -56,17 +56,18 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":51},"id":"e51","at":50,"kind":"dispatch.intended","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_2","command":"cmd_2","run":1,"target":{"request":"req_1"}}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":52},"id":"e52","at":51,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_3","run":1}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":53},"id":"e53","at":52,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":54},"id":"e54","at":53,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":2,"label":"Fake provider"}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":55},"id":"e55","at":54,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":2,"capabilities":{}}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":54},"id":"e54","at":53,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_4","revision":1,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:658eea695e42c3634e481298b1be2f603251d959363f2dd5c30f30b8b3423ebe"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":55},"id":"e55","at":54,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":2,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":56},"id":"e56","at":55,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":2,"capabilities":{}}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":55,"next":"events"}}},
-    {"deliver": ["e1","e2","e3","e4","e5","e6","e7","e8","e9","e10","e11","e12","e13","e14","e15","e16","e17","e18","e19","e20","e21","e22","e23","e24","e25","e26","e27","e28","e29","e30","e31","e32","e33","e34","e35","e36","e37","e38","e39","e40","e41","e42","e43","e44","e45","e46","e47","e48","e49","e50","e51","e52","e53","e54","e55"]},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":56,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6","e7","e8","e9","e10","e11","e12","e13","e14","e15","e16","e17","e18","e19","e20","e21","e22","e23","e24","e25","e26","e27","e28","e29","e30","e31","e32","e33","e34","e35","e36","e37","e38","e39","e40","e41","e42","e43","e44","e45","e46","e47","e48","e49","e50","e51","e52","e53","e54","e55","e56"]},
     {"expect": {
       "session": "ses_1",
       "viewer": "act_phone",
-      "cursor": {"incarnation":"inc_1","sequence":55},
+      "cursor": {"incarnation":"inc_1","sequence":56},
       "sync": {"status":"live"},
       "state": {
         "actors": [
@@ -94,7 +95,7 @@
           {"kind":"dispatch.updated","skippable":false,"count":2,"first":18,"last":19},
           {"kind":"item.ended","skippable":true,"count":1,"first":21,"last":21},
           {"kind":"item.delta","skippable":true,"count":2,"first":22,"last":23},
-          {"kind":"request.opened","skippable":false,"count":5,"first":24,"last":39},
+          {"kind":"request.opened","skippable":false,"count":6,"first":24,"last":54},
           {"kind":"request.decided","skippable":false,"count":3,"first":29,"last":38},
           {"kind":"request.withdrawn","skippable":false,"count":2,"first":30,"last":33},
           {"kind":"interrupt.requested","skippable":false,"count":2,"first":40,"last":43},
