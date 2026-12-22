@@ -2,10 +2,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use zrig_provider::{
-    Answer, Approval, ApprovalPosture, Ask, Body, CallbackReply, CapabilityRecord, Choice,
-    ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level,
-    LineFramer, OpId, OpenSession, Operation, Output, ProviderSessionId, Rejection, Request,
-    RequestClose, RequestId, RunId, Sandbox, Scope, SignIn, Subject, TurnEnd, TurnId,
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
+    CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
+    ItemId, ItemKind, Level, LineFramer, OpId, OpenSession, Operation, Output, Probed,
+    ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
+    Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. Resume asks for no history, so messages stay small.
@@ -405,6 +406,7 @@ impl CodexConnection {
                         resumed,
                         provider_version: self.version.clone(),
                         sandbox: self.sandbox_state(),
+                        approver: self.approver(),
                     });
                     for (op, text) in std::mem::take(&mut self.held) {
                         self.submit(sink, thread, op, &text);
@@ -576,7 +578,7 @@ impl CodexConnection {
             rpc_id: rpc_id.clone(),
             decisions,
         });
-        let expands_access = self.expands_access(&subject, params);
+        let access = self.access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
             id,
             turn,
@@ -584,16 +586,16 @@ impl CodexConnection {
             reason: text(params, "/reason").map(str::to_owned),
             ask: Ask::Approval(Approval {
                 subject,
-                expands_access,
+                access,
                 choices,
             }),
         }));
     }
 
-    /// `Some(false)` only where probes showed that an allowed operation stayed in
+    /// Within the sandbox only where probes showed that an allowed operation stayed in
     /// the sandbox. Under other policies Codex uses the same request, with no
     /// marker, to ask to run a command outside it.
-    fn expands_access(&self, subject: &Subject, params: &Value) -> Option<bool> {
+    fn access(&self, subject: &Subject, params: &Value) -> Access {
         const PLAIN: &[&str] = &[
             "availableDecisions",
             "command",
@@ -619,13 +621,14 @@ impl CodexConnection {
                 .iter()
                 .any(|key| params.get(key).is_some_and(|value| !value.is_null()))
         {
-            return Some(true);
+            return Access::Expands;
         }
         // A reason, or any field not seen in a plain request, makes it unknown.
+        let known =
+            |(key, value): (&String, &Value)| value.is_null() || PLAIN.contains(&key.as_str());
         let plain = params
-            .as_object()?
-            .iter()
-            .all(|(key, value)| value.is_null() || PLAIN.contains(&key.as_str()));
+            .as_object()
+            .is_some_and(|fields| fields.iter().all(known));
         let sandboxed = self.sandbox_state() == Sandbox::Active;
         let inside = match subject {
             Subject::Command { .. } => {
@@ -642,7 +645,15 @@ impl CodexConnection {
             Subject::OtherTool { .. } => false,
         };
         let asks_first = self.policy.as_deref() == Some("untrusted");
-        (self.probed && asks_first && plain && inside).then_some(false)
+        match &self.version {
+            Some(version) if self.probed && asks_first && plain && inside => {
+                Access::Within(Basis::ProbedCase(Probed {
+                    provider_version: version.clone(),
+                    host: self.host.clone(),
+                }))
+            }
+            _ => Access::Unknown,
+        }
     }
 
     /// Codex names the sandbox, and probes showed that these two hold. The setting
@@ -651,6 +662,16 @@ impl CodexConnection {
         match self.sandbox.as_deref() {
             Some("workspaceWrite" | "readOnly") if self.probed => Sandbox::Active,
             _ => Sandbox::Unknown,
+        }
+    }
+
+    /// Codex documents the setting. Probes saw only `user`, and then every request
+    /// came to the host.
+    fn approver(&self) -> Approver {
+        match self.settings[2].as_str() {
+            Some("user") if self.probed => Approver::User,
+            Some("auto_review" | "guardian_subagent") => Approver::Provider,
+            _ => Approver::Unknown,
         }
     }
 

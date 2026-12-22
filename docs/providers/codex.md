@@ -75,7 +75,7 @@ The adapter reports the sandbox as active when Codex names a read-only or writab
 
 **Known limit,** accepted for M0: Codex may change the sandbox without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
 
-`expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
+The adapter reports `expands` when a known marker is present. It reports `within`, with the probed version and host as the basis, only when all of these hold. Otherwise it reports `unknown`, which the host treats like `expands`:
 
 - The Codex version and host are the ones probed.
 - Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened.
@@ -109,7 +109,7 @@ On another version or host every request is unknown, so none can be allowed. The
 
 OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
 
-**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. `auto_review` was not probed.
+**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. Any other session reports who decides: the user for `user` on a probed version, the provider for `auto_review` or `guardian_subagent`, and otherwise unknown. `auto_review` was not probed.
 
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 

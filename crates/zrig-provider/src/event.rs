@@ -1,4 +1,4 @@
-use crate::{Capability, Support};
+use crate::{Capability, Probed, Support};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -90,11 +90,22 @@ pub struct Event {
 pub enum Body {
     /// The provider takes input. The host has its own session ID and records
     /// this one for the run. `session` is absent when the provider has none.
+    /// Sent at most once in a run. [`Body::LimitsChanged`] and
+    /// [`Body::CapabilitiesChanged`] report later changes.
     SessionReady {
         session: Option<ProviderSessionId>,
         resumed: bool,
         provider_version: Option<String>,
         sandbox: Sandbox,
+        approver: Approver,
+    },
+    /// The sandbox or who decides approvals has changed since `SessionReady`.
+    /// What was shown before was judged by the old state, so the adapter closes
+    /// or replaces every open approval before it sends anything else. An adapter
+    /// may end the run instead.
+    LimitsChanged {
+        sandbox: Sandbox,
+        approver: Approver,
     },
     SignIn {
         state: SignIn,
@@ -309,19 +320,15 @@ pub enum Ask {
 pub struct Approval {
     pub subject: Subject,
     /// Whether allowing this gives the provider more access than the session's
-    /// sandbox. `Some(false)` when the run reported [`Sandbox::Inactive`],
-    /// because there is no limit to expand. A view then says that the operation
-    /// runs without a sandbox. `None` means unknown. An adapter says `Some(false)`
-    /// only for a case it knows stays inside, never because a warning sign is
-    /// missing. See [`Approval::may_expand_access`].
-    pub expands_access: Option<bool>,
+    /// sandbox.
+    pub access: Access,
     /// Everything that may be answered. When this is empty, the request cannot be
     /// answered here.
     pub choices: Vec<Choice>,
 }
 
 /// Whether something other than approvals limits what the provider's tools can
-/// reach, as the run started.
+/// reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sandbox {
@@ -332,11 +339,62 @@ pub enum Sandbox {
     Unknown,
 }
 
+/// Who decides what the provider would ask about. A view shows `Unknown` as
+/// unknown, and never names the user unless this is `User`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approver {
+    /// All of it comes to the host. The provider does not ask about every action,
+    /// and rules or hooks that the user configured may settle some.
+    User,
+    /// A mode or an agent of the provider may approve in the user's place.
+    Provider,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Expands,
+    /// Counts as expansion. See [`Approval::may_expand_access`].
+    Unknown,
+    /// It gives no more access than the sandbox leaves, and this is how the
+    /// adapter knows. A missing warning sign is not enough by itself. This does
+    /// not say that the operation is harmless.
+    Within(Basis),
+}
+
+/// Where it names a version and host, the adapter checked it there. After a
+/// provider update, access is unknown until it is checked again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// The run reported [`Sandbox::Inactive`], so there is no limit to expand. A
+    /// view then says that the operation runs without a sandbox.
+    NoSandbox,
+    /// The provider documents a marker for requests that leave the sandbox, the
+    /// adapter has probed it here, and this request has none.
+    NoMarker(Probed),
+    /// This tool never runs in the sandbox, so the sandbox does not limit it
+    /// either way. A view shows the full path or address and says that the
+    /// operation runs outside the sandbox. It never presents this as safe.
+    ///
+    /// Only for a tool that the adapter knows by name and that the provider
+    /// documents, or a probe showed, to run outside. Not for an MCP tool or one
+    /// that the adapter does not recognize, which are `Unknown`. Not for an edit
+    /// to the provider's own configuration, which is `Expands`, or `Unknown` when
+    /// the real path cannot be resolved.
+    NeverSandboxed(Probed),
+    /// The run reported [`Sandbox::Active`], and requests of exactly this kind
+    /// stayed inside when they were probed.
+    ProbedCase(Probed),
+}
+
 impl Approval {
     /// Unknown counts as expansion. A host refuses these by default and tells the
     /// user why.
     pub fn may_expand_access(&self) -> bool {
-        self.expands_access != Some(false)
+        !matches!(self.access, Access::Within(_))
     }
 
     /// The choice that refuses and changes nothing else. It keeps the turn going
@@ -451,7 +509,7 @@ mod tests {
                 name: "t".into(),
                 input: String::new(),
             },
-            expands_access: None,
+            access: Access::Unknown,
             choices: vec![
                 choice("always", true, Scope::Persistent, false),
                 choice("stop", false, Scope::Once, true),
@@ -460,9 +518,9 @@ mod tests {
             ],
         };
         assert!(request.may_expand_access());
-        request.expands_access = Some(true);
+        request.access = Access::Expands;
         assert!(request.may_expand_access());
-        request.expands_access = Some(false);
+        request.access = Access::Within(Basis::NoSandbox);
         assert!(!request.may_expand_access());
 
         assert_eq!(

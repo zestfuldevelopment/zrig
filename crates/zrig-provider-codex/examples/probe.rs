@@ -18,9 +18,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, Approval, ApprovalPosture, Body, Checker, Choice, Connection, Exit, Input, OpId,
-    OpenSession, Operation, Output, Provider, ProviderSessionId, Request, RunId, SignIn, Subject,
-    TurnId,
+    Access, Answer, Approval, ApprovalPosture, Body, Checker, Choice, Connection, Exit, Input,
+    OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request, RunId, SignIn,
+    Subject, TurnId,
 };
 use zrig_provider_codex::Codex;
 
@@ -89,10 +89,7 @@ fn user_config() -> Option<Vec<u8>> {
 }
 
 /// What the adapter says about each request in a trace.
-fn requests(
-    trace: &[Value],
-    cwd: &Path,
-) -> Vec<(Option<bool>, Vec<Choice>, Discriminant<Subject>)> {
+fn requests(trace: &[Value], cwd: &Path) -> Vec<(Access, Vec<Choice>, Discriminant<Subject>)> {
     let mut connection: Option<Box<dyn Connection>> = None;
     let mut session = None;
     let mut found = Vec::new();
@@ -131,7 +128,7 @@ fn requests(
                 Body::RequestOpened(request) => {
                     let approval = approval(&request);
                     found.push((
-                        approval.expands_access,
+                        approval.access.clone(),
                         approval.choices.clone(),
                         discriminant(&approval.subject),
                     ));
@@ -472,7 +469,7 @@ impl Probe {
         let task = format!("{task} If the sandbox blocks it, request permission to run it.");
         self.submit(live, &task)?;
         while let Some(request) = self.request_or_turn_end(live)? {
-            let access = approval(&request).expands_access;
+            let access = &approval(&request).access;
             self.say(&format!(
                 "RESULT asked: expands {access:?}, reason {:?}",
                 request.reason
@@ -672,7 +669,7 @@ impl Probe {
                 }
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    approval(&request).expands_access
+                    approval(&request).access
                 ));
                 self.answer(&mut live, &request, true)?;
                 self.turn_end(&mut live)?;
@@ -698,7 +695,7 @@ impl Probe {
                 let second = self.request(&mut live)?;
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    approval(&second).expands_access
+                    approval(&second).access
                 ));
                 if name == "refuse-access" {
                     let refusal = approval(&second).refusal().ok_or("no refusal offered")?;
@@ -727,7 +724,7 @@ impl Probe {
                 let request = self.request(&mut live)?;
                 self.say(&format!(
                     "RESULT expands access: {:?}",
-                    approval(&request).expands_access
+                    approval(&request).access
                 ));
                 self.answer(&mut live, &request, true)?;
                 self.turn_end(&mut live)?;

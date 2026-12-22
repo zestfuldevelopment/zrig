@@ -16,9 +16,11 @@
 //!   `OpSent` when the provider gives no confirmation, never a guess. The last
 //!   one means the run ended first or the reply was unusable. Never resend such
 //!   an operation automatically.
-//! - An approval shows everything the operation will do. An adapter refuses a
-//!   request it cannot show in full, and one whose operation changed after it
-//!   was shown is replaced or refused.
+//! - An approval shows everything the provider said the operation will do. An
+//!   adapter refuses a request it cannot show in full, and one whose operation
+//!   changed after it was shown is replaced or refused. What the provider leaves
+//!   out, such as the working directory, is `None`. An adapter never guesses it,
+//!   and a view shows it as unknown.
 //! - Once the item or turn a request belongs to has ended, the adapter takes no
 //!   more answers for it, even if the provider has not closed it yet.
 //! - After [`Output::CloseInput`] the adapter writes nothing and starts nothing.
@@ -29,12 +31,12 @@
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
 //! - Events describe this run only. History that a provider replays on resume is
 //!   not emitted, because the host already has it in its own log.
-//! - An approval says `expands_access: Some(false)` only when the run reported its
-//!   sandbox as active or inactive, and never `Some(true)` when it is inactive. A
-//!   question grants nothing, so it has no such field.
-//! - The sandbox is reported once. If the provider's limits or approval rules
-//!   change later, the adapter ends the run. Or it replaces or withdraws every
-//!   open approval and reports access as unknown from then on.
+//! - An approval that gives no more access says how the adapter knows, and the
+//!   [`Basis`] fits the sandbox that was last reported. A question grants
+//!   nothing, so it has no such field.
+//! - When the sandbox or the [`Approver`] changes, the adapter ends the run or
+//!   sends [`Body::LimitsChanged`] and at once closes or replaces every open
+//!   approval.
 //! - An item may outlive its turn. Interrupting a turn does not prove that its
 //!   tools stopped.
 //! - [`Operation::Withdraw`] ends a request without a decision. The adapter knows
@@ -180,6 +182,10 @@ pub trait Connection {
 }
 
 /// What the host does or publishes, in order.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "outputs are few and short-lived, and a box would burden every adapter"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
     /// Write these bytes to the provider's standard input or stream, and flush.
