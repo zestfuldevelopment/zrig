@@ -849,7 +849,9 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
     let power = rng.range(0, 100);
     let limits = Limits {
         history: rng.range(1, 40) as usize,
+        history_bytes: rng.range(1, 20_000) as usize,
         records_per_snapshot: rng.range(1, 40),
+        bytes_per_snapshot: rng.range(1, 40_000) as usize,
         replies: rng.range(1, 5) as usize,
     };
     let shared = Shared {
