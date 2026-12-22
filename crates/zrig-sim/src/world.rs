@@ -52,7 +52,7 @@ faults! {
     RepeatedOutput, MalformedOutput, ProviderExited,
     InterruptIgnored, InterruptSlow, LateOutput, RequestRevised, StaleRunOutput,
     // Clients
-    DeviceRevoked, RevokedDeviceReturned, CommandRetried, CommandIdReused, StaleDecision,
+    RevocationSent, DeviceRevoked, RevokedDeviceReturned, CommandRetried, CommandIdReused, StaleDecision,
 }
 
 pub type Counts = BTreeMap<Fault, u64>;
@@ -195,7 +195,11 @@ impl<H: Host> Io<H> {
     }
 
     fn observe(&mut self) {
+        let before = self.checker.revocations();
         self.checker.on_durable(H::decode(self.disk.durable()));
+        for _ in before..self.checker.revocations() {
+            self.hit(Fault::DeviceRevoked);
+        }
     }
 }
 
@@ -293,6 +297,7 @@ impl<H: Host> Ports for Io<H> {
     fn start_run(&mut self, run: u64) {
         if !self.point(Fault::KillBeforeStart) {
             self.trace.put("start-run", &run);
+            self.checker.on_start(run);
             self.started.push(run);
             self.point(Fault::KillAfterStart);
         }
@@ -301,7 +306,7 @@ impl<H: Host> Ports for Io<H> {
     fn dispatch(&mut self, run: u64, call: Call) {
         if !self.point(Fault::KillBeforeDispatch) {
             self.trace.put("dispatch", &(run, &call));
-            self.checker.on_dispatch(&call);
+            self.checker.on_dispatch(run, &call);
             self.calls.push((run, call));
             self.point(Fault::KillAfterDispatch);
         }
@@ -897,7 +902,7 @@ impl<H: Host> World<H> {
             25..30 if self.io.mix.revoke > 0 => {
                 let target = self.rng.range(0, self.clients.len() as u64);
                 if device == OWNER && target != OWNER && self.io.roll(self.io.mix.revoke * 5) {
-                    self.io.hit(Fault::DeviceRevoked);
+                    self.io.hit(Fault::RevocationSent);
                     self.fresh(i, new, Op::Revoke { device: target });
                 } else if device != OWNER {
                     self.fresh(i, new, Op::Revoke { device: target });
