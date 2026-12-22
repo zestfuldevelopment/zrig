@@ -1044,6 +1044,11 @@ impl Work<'_> {
             return;
         }
 
+        let refused = match project::check_ask(&ask) {
+            Ok(()) => None,
+            Err(Reason::ExpandsAccess) => Some(WithdrawReason::ExpandsAccess),
+            Err(_) => Some(WithdrawReason::NotAnswerable),
+        };
         let known = self.session.names.requests.get(&name);
         let open = known.and_then(|id| {
             let mut requests = self.session.state.requests.iter().rev();
@@ -1075,7 +1080,7 @@ impl Work<'_> {
             let dispatch = turn.interrupt.as_ref()?.dispatch.as_ref()?;
             (dispatch.status != DispatchStatus::Refused).then_some(WithdrawReason::Interrupted)
         });
-        if let Some(reason) = reason {
+        if let Some(reason) = reason.or(refused) {
             let effect = self.withdraw(request, revision, reason);
             self.effects.extend(effect);
         }
@@ -1229,9 +1234,9 @@ fn is_well_formed(ask: &Ask) -> bool {
 /// Whether the request offered this answer.
 fn offers(ask: &Ask, answer: &Answer) -> bool {
     match (ask, answer) {
-        (Ask::Approval { options, .. }, Answer::Option { option }) => {
-            options.iter().any(|offered| offered.id == *option)
-        }
+        (Ask::Approval { .. }, Answer::Option { option }) => project::offered(ask)
+            .iter()
+            .any(|offered| offered.id == *option),
         (Ask::Question { questions }, Answer::Answers { answers }) => {
             answers.len() == questions.len()
                 && questions.iter().all(|question| {
@@ -1253,8 +1258,8 @@ fn offers(ask: &Ask, answer: &Answer) -> bool {
     }
 }
 
-/// `sha256:` and the hash of the canonical JSON of what is being decided: the
-/// operation of an approval, or the questions.
+/// `sha256:` and the hash of the canonical JSON of `ask`. It covers everything a
+/// decision agrees to: the operation, whether it expands access, and the options.
 ///
 /// Canonical JSON here is RFC 8785. These values hold only objects, arrays,
 /// strings and booleans.
@@ -1262,11 +1267,8 @@ pub fn digest(ask: &Ask) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
 
-    let value = match ask {
-        Ask::Approval { operation, .. } => serde_json::to_value(operation),
-        Ask::Question { questions } => serde_json::to_value(questions),
-    }
-    .expect("these types have string keys and no failing serializers");
+    let value =
+        serde_json::to_value(ask).expect("this type has string keys and no failing serializers");
     let mut text = String::new();
     canonical(&value, &mut text);
     let mut digest = "sha256:".to_owned();
