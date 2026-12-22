@@ -38,3 +38,15 @@
 # Two values, and half of one.
 {"kind":"ping","body":{"n":1}} {}
 {"kind":"ping","body":{"n":1}
+# An array where an object belongs, with the members in their usual order.
+["ping",{"n":1}]
+{"kind":"ping","body":[1]}
+{"kind":"attached","body":["ses_1",1,"inc_1",4,"events"]}
+{"kind":"event","body":[0,"ses_1",{"incarnation":"inc_1","sequence":1},"e1",1,"session.created",false,true,{}]}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":["inc_1",1],"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}}}
+# The same further inside: the state, an actor, an approval, an operation and an option.
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":[[],[],[],[],[]]}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[["act_1","Phone",["submit"],false,"e2"]],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":["approval",{"kind":"command","command":"make"},[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]],"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":["command","make"],"options":[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":{"kind":"command","command":"make"},"options":[["yes","Yes","allow","once",false]]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}

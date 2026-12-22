@@ -1,7 +1,7 @@
 {
   "name": "unknown-events",
   "requirements": ["RIG-EVT-003"],
-  "about": "Events of kinds that nobody knows yet, between known ones, with unknown members at every depth. The ones that may be skipped are counted and change nothing else. The one that may not be skipped blocks every action until a snapshot replaces the state.",
+  "about": "Events of kinds that nobody knows yet, between known ones, with unknown members at every depth. The ones that may be skipped are counted and change nothing else. The one that may not be skipped blocks every action until a snapshot replaces the state. An event of another schema counts as unknown too, even when its kind and body look familiar.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
@@ -11,7 +11,8 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":4,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_1","kind":"future_kind","text":"Shown as text","outcome":"completed","mood":{"name":"calm"}}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":4,"kind":"future.note","skippable":true,"ends_commit":true,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":5,"kind":"future.rule","skippable":false,"ends_commit":true,"body":{"stop":"everything"}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":6,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","kind":"notice","text":"Still shown","outcome":"completed"}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":6,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","kind":"notice","text":"Still shown","outcome":"completed"}},
+    {"schema":1,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":7,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_3","kind":"notice","text":"Of another schema","outcome":"completed"}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
@@ -22,7 +23,7 @@
       "cursor": {"incarnation":"inc_1","sequence":7},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [{"id":"itm_1","sequence":6,"kind":"future_kind","text":"Shown as text","outcome":"completed"}],
@@ -32,13 +33,13 @@
       "actions": [{"kind":"submit"}],
       "blocked": []
     }},
-    {"deliver": ["e8","e9"]},
+    {"deliver": ["e8","e9","e10"]},
     {"expect": {
       "session":"ses_1","viewer":"act_phone",
-      "cursor": {"incarnation":"inc_1","sequence":9},
+      "cursor": {"incarnation":"inc_1","sequence":10},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [
@@ -48,7 +49,8 @@
         "requests": [],
         "unsupported": [
           {"kind":"future.note","skippable":true,"count":2,"first":5,"last":7},
-          {"kind":"future.rule","skippable":false,"count":1,"first":8,"last":8}
+          {"kind":"future.rule","skippable":false,"count":1,"first":8,"last":8},
+          {"kind":"item.added","skippable":true,"count":1,"first":10,"last":10}
         ]
       },
       "actions": [],
@@ -56,8 +58,8 @@
     }},
     {"disconnect": "ses_1"},
     {"attach": {"session":"ses_1","attach":2}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":9,"next":"snapshot"}}},
-    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,"cursor":{"incarnation":"inc_1","sequence":9},"event":"e9","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[{"id":"itm_2","sequence":9,"kind":"notice","text":"Still shown","outcome":"completed"}],"requests":[],"unsupported":[]}}}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":9},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}}
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":10,"next":"snapshot"}}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":2,"cursor":{"incarnation":"inc_1","sequence":10},"event":"e10","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[{"id":"itm_2","sequence":9,"kind":"notice","text":"Still shown","outcome":"completed"}],"requests":[],"unsupported":[]}}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":10},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}}
   ]
 }

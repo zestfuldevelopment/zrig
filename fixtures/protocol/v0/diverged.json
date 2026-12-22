@@ -1,50 +1,70 @@
 {
   "name": "diverged",
-  "requirements": ["RIG-EVT-002", "RIG-REC-001"],
-  "about": "The host does not have the client's position. First its log is an older copy with the same incarnation, which is shorter. Then history was lost and a new incarnation began, in which nobody has access yet.",
+  "requirements": ["RIG-EVT-002", "RIG-EVT-005", "RIG-REC-001"],
+  "about": "The host does not have the client's position. First its log is an older copy with the same incarnation. Then history was lost, a new incarnation began, and a person has let the phone in again. Before each such answer the phone gets a new fence. What it knew before no longer counts, and it does not send an unanswered command again.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_tablet","label":"Tablet","can":[]}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":9},"id":"n9","at":9,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":5,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"notice","text":"Lost","outcome":"completed"}},
+
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":7},"id":"n7","at":41,"kind":"history.lost","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":8},"id":"n8","at":41,"kind":"run.ended","skippable":false,"ends_commit":true,"body":{"run":1,"reason":"lost"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":9},"id":"n9","at":42,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":10},"id":"n10","at":43,"kind":"actor.fenced","skippable":false,"ends_commit":true,"body":{"actor":"act_phone"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_2","sequence":11},"id":"n11","at":44,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_tablet","label":"Tablet","can":[]}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":5,"next":"events"}}},
-    {"deliver": ["e1","e2","e3","e4","e5"]},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":5,"next":"snapshot"}}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"},{"id":"act_tablet","label":"Tablet","can":[],"revoked":false,"fence":"e5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
+    {"deliver": ["e6"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":6},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
     {"disconnect": "ses_1"},
-
-    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5"}}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":4,"next":"diverged"}}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"catching_up","head":4},"actions":[]}},
+    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":6},"event":"e6"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":5,"next":"diverged"}}},
+    {"resend": {"session":"ses_1","allowed":false}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":6},"sync":{"status":"catching_up","head":5},"actions":[]}},
     {"disconnect": "ses_1"},
     {"attach": {"session":"ses_1","attach":3}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":4,"next":"snapshot"}}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"catching_up","head":4},"actions":[]}},
-    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":3,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
-    {"frame": {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"r5","at":7,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"notice","text":"Restored","outcome":"completed"}}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":3,"incarnation":"inc_1","head":5,"next":"snapshot"}}},
+    {"resend": {"session":"ses_1","allowed":false}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":6},"sync":{"status":"catching_up","head":5},"actions":[]}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":3,"cursor":{"incarnation":"inc_1","sequence":5},"event":"r5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"r5"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
     {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
-
+    {"frame": {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"r6","at":22,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"notice","text":"Restored","outcome":"completed"}}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":6},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
     {"disconnect": "ses_1"},
-    {"attach": {"session":"ses_1","attach":4,"after":{"cursor":{"incarnation":"inc_1","sequence":5},"event":"r5"}}},
-    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":4,"incarnation":"inc_2","head":8,"next":"diverged"}}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":5},"sync":{"status":"catching_up","head":8},"actions":[]}},
-    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":4,"cursor":{"incarnation":"inc_2","sequence":8},"event":"n8","state":{"actors":[],"run":{"id":1,"label":"Fake provider","status":"ended","capabilities":{},"reason":"lost"},"turns":[],"items":[],"requests":[],"unsupported":[]}}}},
+    {"attach": {"session":"ses_1","attach":4,"after":{"cursor":{"incarnation":"inc_1","sequence":6},"event":"r6"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":4,"incarnation":"inc_2","head":10,"next":"diverged"}}},
+    {"resend": {"session":"ses_1","allowed":false}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":6},"sync":{"status":"catching_up","head":10},"actions":[]}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":4,"cursor":{"incarnation":"inc_2","sequence":10},"event":"n10","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"n10"}],"run":{"id":1,"label":"Fake provider","status":"ended","capabilities":{},"reason":"lost"},"turns":[],"items":[{"id":"itm_1","sequence":6,"kind":"notice","text":"Restored","outcome":"completed"}],"requests":[],"unsupported":[]}}}},
     {"expect": {
-      "session":"ses_1","viewer":"act_phone",
-      "cursor": {"incarnation":"inc_2","sequence":8},
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_2","sequence":10},
       "sync": {"status":"live"},
-      "state": {"actors":[],"run":{"id":1,"label":"Fake provider","status":"ended","capabilities":{},"reason":"lost"},"turns":[],"items":[],"requests":[],"unsupported":[]},
+      "state": {
+        "actors": [
+          {"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"n10"}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ended","capabilities":{},"reason":"lost"},
+        "turns": [],
+        "items": [
+          {"id":"itm_1","sequence":6,"kind":"notice","text":"Restored","outcome":"completed"}
+        ],
+        "requests": [],
+        "unsupported": []
+      },
       "actions": [],
-      "blocked": [{"kind":"submit","reason":"not_admitted"}]
+      "blocked": [{"kind":"submit","reason":"not_ready"}]
     }},
-    {"deliver": ["n9"]},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_2","sequence":9},"sync":{"status":"live"},"actions":[]}},
+    {"deliver": ["n11"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_2","sequence":11},"sync":{"status":"live"},"actions":[]}},
     {"deliver": ["e5"]},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_2","sequence":9},"sync":{"status":"resync","reason":"incarnation"},"actions":[]}}
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_2","sequence":11},"sync":{"status":"resync","reason":"incarnation"},"actions":[]}}
   ]
 }

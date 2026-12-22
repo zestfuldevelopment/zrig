@@ -21,7 +21,7 @@
     {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"conflict"},"actions":[]}},
     {"deliver": ["e5"]},
     {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"conflict"},"actions":[]}},
-    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[{"id":"itm_1","sequence":5,"kind":"notice","text":"Hello","outcome":"completed"}],"requests":[],"unsupported":[]}}}},
+    {"frame": {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":5},"event":"e5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[{"id":"itm_1","sequence":5,"kind":"notice","text":"Hello","outcome":"completed"}],"requests":[],"unsupported":[]}}}},
     {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"resync","reason":"conflict"},"actions":[]}},
     {"disconnect": "ses_1"},
     {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}},
@@ -35,7 +35,7 @@
       "cursor": {"incarnation":"inc_1","sequence":5},
       "sync": {"status":"live"},
       "state": {
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [{"id":"itm_1","sequence":5,"kind":"notice","text":"Hello","outcome":"completed"}],

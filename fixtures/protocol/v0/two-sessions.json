@@ -24,7 +24,7 @@
       "sync": {"status":"live"},
       "state": {
         "title": "One",
-        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"a2"}],
         "turns": [],
         "items": [{"id":"itm_1","sequence":3,"kind":"notice","text":"In one","outcome":"completed"}],
         "requests": [], "unsupported": []
@@ -55,7 +55,7 @@
       "sync": {"status":"live"},
       "state": {
         "title": "Two",
-        "actors": [{"id":"act_phone","label":"Phone","can":[],"revoked":false}],
+        "actors": [{"id":"act_phone","label":"Phone","can":[],"revoked":false,"fence":"b3"}],
         "turns": [],
         "items": [
           {"id":"itm_1","sequence":2,"kind":"notice","text":"In two","outcome":"completed"},

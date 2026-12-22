@@ -1,9 +1,10 @@
+use crate::strict::{Members, optional, required};
 use crate::{
-    ActorId, Answer, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus, EventId,
-    ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunProvider, SCHEMA,
-    Sandbox, SessionId, Support, TurnId, TurnOutcome, WithdrawReason, strict,
+    ActorId, Answer, Approver, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus,
+    EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunProvider,
+    SCHEMA, Sandbox, SessionId, Support, TurnId, TurnOutcome, WithdrawReason, strict,
 };
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::Error as _;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
@@ -35,8 +36,6 @@ pub struct Event {
     unknown_in_cursor: Members,
 }
 
-type Members = BTreeMap<String, Box<RawValue>>;
-
 /// A valid envelope around a body that this version cannot use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Undecodable {
@@ -46,8 +45,16 @@ pub enum Undecodable {
 }
 
 impl Event {
-    /// An event that does not end its commit. Set `ends_commit` on the last one.
-    pub fn new(session: SessionId, cursor: Cursor, id: EventId, at: u64, body: &EventBody) -> Self {
+    /// `ends_commit` says whether this is the last event of its commit. Without one
+    /// that is, a client waits and shows nothing of the commit.
+    pub fn new(
+        session: SessionId,
+        cursor: Cursor,
+        id: EventId,
+        at: u64,
+        body: &EventBody,
+        ends_commit: bool,
+    ) -> Self {
         let raw = body.to_raw();
         debug_assert!(
             strict::check(&raw, strict::ENCLOSED - 1).is_ok(),
@@ -61,7 +68,7 @@ impl Event {
             at,
             kind: body.kind().to_owned(),
             skippable: body.skippable(),
-            ends_commit: false,
+            ends_commit,
             body: raw,
             unknown: Members::new(),
             unknown_in_cursor: Members::new(),
@@ -148,24 +155,6 @@ impl Serialize for Event {
     }
 }
 
-fn optional<T: DeserializeOwned, E: serde::de::Error>(
-    members: &mut Members,
-    name: &'static str,
-) -> Result<Option<T>, E> {
-    members
-        .remove(name)
-        .map(|raw| serde_json::from_str(raw.get()))
-        .transpose()
-        .map_err(|error| E::custom(format_args!("{name}: {error}")))
-}
-
-fn required<T: DeserializeOwned, E: serde::de::Error>(
-    members: &mut Members,
-    name: &'static str,
-) -> Result<T, E> {
-    optional(members, name)?.ok_or_else(|| E::missing_field(name))
-}
-
 impl<'de> Deserialize<'de> for Event {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = strict::read(deserializer, strict::ENCLOSED)?;
@@ -219,7 +208,7 @@ macro_rules! event_bodies {
 
             fn from_raw(kind: &str, raw: &RawValue) -> Option<serde_json::Result<Self>> {
                 match kind {
-                    $($kind => Some(serde_json::from_str(raw.get()).map(Self::$variant)),)*
+                    $($kind => Some(strict::parse(raw).map(Self::$variant)),)*
                     _ => None,
                 }
             }
@@ -238,6 +227,7 @@ event_bodies! {
     HistoryLost = "history.lost", skippable: false;
     ActorAdmitted = "actor.admitted", skippable: false;
     ActorRevoked = "actor.revoked", skippable: false;
+    ActorFenced = "actor.fenced", skippable: false;
     RunStarting = "run.starting", skippable: false;
     RunReady = "run.ready", skippable: false;
     RunEnded = "run.ended", skippable: false;
@@ -274,7 +264,8 @@ pub struct SessionRestarted {}
 pub struct HistoryLost {}
 
 /// The actor may now see the session and submit the commands in `can`. For an
-/// actor that is already admitted this replaces `label` and `can`.
+/// actor that is already admitted this replaces `label` and `can`, and its commands
+/// stay valid.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActorAdmitted {
     pub actor: ActorId,
@@ -285,6 +276,15 @@ pub struct ActorAdmitted {
 /// Final. A device that is paired again gets a new actor ID.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActorRevoked {
+    pub actor: ActorId,
+}
+
+/// A client of this actor named an event that the log does not have, so events
+/// were lost. The record that stops a second dispatch may be one of them. From
+/// here on the host refuses every command that the actor made before this, and
+/// this event's ID is the actor's new [`fence`](crate::Actor::fence).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorFenced {
     pub actor: ActorId,
 }
 
@@ -303,9 +303,12 @@ pub struct RunStarting {
 pub struct RunReady {
     pub run: u64,
     pub capabilities: BTreeMap<String, Support>,
-    /// Left out when the provider has not said.
+    /// Left out when it is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<Sandbox>,
+    /// Left out when it is not known. A view then says so and never names the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<Approver>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<RunProvider>,
 }

@@ -157,7 +157,7 @@
       "sync": {"status":"live"},
       "state": {
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["submit"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["submit"],"revoked":false,"fence":"e2"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],

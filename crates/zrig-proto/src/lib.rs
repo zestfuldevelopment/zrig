@@ -8,6 +8,7 @@
 //! - `kind` selects a shape. An event, a command and a frame put the shape's
 //!   members in `body`.
 //! - A member with no value is left out. There is no `null`.
+//! - An object is never written as an array of its values, and none is read that way.
 //! - Arrays are always present and their order is significant.
 //! - Numbers are integers from -(2^53 - 1) to 2^53 - 1. Only `exit_code` may be
 //!   negative.

@@ -20,3 +20,5 @@
 # Characters outside the basic plane, as they are and as an escaped pair.
 {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"😀"}}}
 {"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"\ud83d\ude00"}}}
+# Arrays where arrays belong. This is the snapshot that refused.txt spoils.
+{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4","state":{"actors":[{"id":"act_1","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],"turns":[],"items":[],"requests":[{"id":"req_1","revision":1,"sequence":4,"ask":{"kind":"approval","operation":{"kind":"command","command":"make"},"options":[{"id":"yes","label":"Yes","effect":"allow","scope":"once","ends_turn":false}]},"digest":"sha256:0","status":"pending"}],"unsupported":[]}}}

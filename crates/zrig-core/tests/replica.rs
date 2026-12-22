@@ -41,9 +41,7 @@ fn log(length: u64, ends: impl Fn(u64) -> bool) -> Vec<Event> {
             sequence,
         };
         let id = EventId::new(format!("e{sequence}")).unwrap();
-        let mut event = Event::new(session(), cursor, id, 0, &body(sequence));
-        event.ends_commit = ends(sequence);
-        event
+        Event::new(session(), cursor, id, 0, &body(sequence), ends(sequence))
     };
     (1..=length).map(event).collect()
 }
@@ -83,26 +81,26 @@ fn applied(replica: &Replica) -> u64 {
     replica.cursor().unwrap().sequence
 }
 
+fn orders(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.is_empty() {
+        return vec![vec![]];
+    }
+    let mut all = Vec::new();
+    for (index, first) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(index);
+        for mut order in orders(&rest) {
+            order.insert(0, *first);
+            all.push(order);
+        }
+    }
+    all
+}
+
 /// Every order of a short log, with every event repeated once, ends in the state
 /// of an ordered replay and never shows part of a commit.
 #[test]
 fn any_order_of_delivery_ends_in_the_same_state() {
-    fn orders(items: &[usize]) -> Vec<Vec<usize>> {
-        if items.is_empty() {
-            return vec![vec![]];
-        }
-        let mut all = Vec::new();
-        for (index, first) in items.iter().enumerate() {
-            let mut rest = items.to_vec();
-            rest.remove(index);
-            for mut order in orders(&rest) {
-                order.insert(0, *first);
-                all.push(order);
-            }
-        }
-        all
-    }
-
     let log = log(6, |sequence| [2, 5, 6].contains(&sequence));
     let ends = [0, 2, 5, 6];
     let orders = orders(&[0, 1, 2, 3, 4, 5]);
@@ -118,6 +116,41 @@ fn any_order_of_delivery_ends_in_the_same_state() {
         }
         assert_eq!(*replica.sync(), Sync::Live, "{order:?}");
         assert_eq!(applied(&replica), 6);
+    }
+}
+
+/// A result names the end of a commit. If the event there does not end one, no order
+/// of delivery hides it. A correct log and the same result never stop the replica.
+#[test]
+fn a_result_inside_a_commit_is_found_in_any_order() {
+    let result = |sequence| {
+        HostFrame::Result(CommandResult {
+            session: session(),
+            command: CommandId::new("cmd_1").unwrap(),
+            outcome: Outcome::Accepted,
+            sequence: Some(sequence),
+        })
+    };
+    let good = log(4, |sequence| [1, 4].contains(&sequence));
+    let mut bad = good.clone();
+    bad[3].ends_commit = false;
+    for (log, named, fits) in [(&good, 4, true), (&bad, 4, false), (&good, 3, false)] {
+        for order in orders(&[0, 1, 2, 3, 4]) {
+            let mut replica = attached(1);
+            for index in &order {
+                match log.get(*index) {
+                    Some(event) => deliver(&mut replica, event),
+                    None => replica.receive(result(named)),
+                };
+            }
+            let reason = ResyncReason::Invalid;
+            let expected = if fits {
+                Sync::Live
+            } else {
+                Sync::Resync { reason }
+            };
+            assert_eq!(*replica.sync(), expected, "{order:?}, a result at {named}");
+        }
     }
 }
 
@@ -220,6 +253,53 @@ fn an_unreadable_frame_needs_a_new_start() {
     replica.disconnected();
     assert_eq!(replica.unreadable(), Delivery::Ignored);
     assert!(replica.attach().after.is_some());
+}
+
+/// RIG-AUTH-002: a command is made only from a current view, and only by an actor
+/// that has access in it.
+#[test]
+fn only_a_live_view_makes_a_command() {
+    let phone = ActorId::new("act_phone").unwrap();
+    let admitted = ActorAdmitted {
+        actor: phone.clone(),
+        label: "Phone".to_owned(),
+        can: vec![CommandKind::Submit],
+    };
+    let revoked = ActorRevoked {
+        actor: phone.clone(),
+    };
+    let bodies: [EventBody; 3] = [
+        SessionCreated { title: None }.into(),
+        admitted.into(),
+        revoked.into(),
+    ];
+    let mut log = log(3, |_| true);
+    for (event, body) in log.iter_mut().zip(&bodies) {
+        let (cursor, id) = (event.cursor.clone(), event.id.clone());
+        *event = Event::new(session(), cursor, id, 0, body, true);
+    }
+    let made = |replica: &Replica, actor: &ActorId| {
+        let submit = Submit {
+            text: "Go".to_owned(),
+        };
+        let id = CommandId::new("cmd_1").unwrap();
+        replica.command(actor, id, CommandBody::Submit(submit))
+    };
+
+    let mut replica = attached(2);
+    assert_eq!(made(&replica, &phone), None);
+    deliver(&mut replica, &log[0]);
+    assert_eq!(made(&replica, &phone), None);
+    deliver(&mut replica, &log[1]);
+    let command = made(&replica, &phone).unwrap();
+    assert_eq!(command.fence, log[1].id);
+    assert_eq!(made(&replica, &ActorId::new("act_other").unwrap()), None);
+    let mut away = replica.clone();
+    away.disconnected();
+    assert_eq!(made(&away, &phone), None);
+    deliver(&mut replica, &log[2]);
+    assert_eq!(*replica.sync(), Sync::Live);
+    assert_eq!(made(&replica, &phone), None);
 }
 
 /// The same event written in another way is the same event.

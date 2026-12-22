@@ -3,10 +3,13 @@
 //! says and can write it again.
 
 use crate::MAX_INTEGER;
-use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// How many arrays and objects may enclose each other in a frame.
@@ -25,6 +28,59 @@ pub(crate) fn read<'de, D: Deserializer<'de>>(
 
 pub(crate) fn check(text: &RawValue, levels: u32) -> serde_json::Result<()> {
     Strict { levels }.deserialize(&mut serde_json::Deserializer::from_str(text.get()))
+}
+
+/// The members of an object, unread.
+pub(crate) type Members = BTreeMap<String, Box<RawValue>>;
+
+pub(crate) fn optional<T: DeserializeOwned, E: Error>(
+    members: &mut Members,
+    name: &'static str,
+) -> Result<Option<T>, E> {
+    members
+        .remove(name)
+        .map(|raw| serde_json::from_str(raw.get()))
+        .transpose()
+        .map_err(|error| E::custom(format_args!("{name}: {error}")))
+}
+
+pub(crate) fn required<T: DeserializeOwned, E: Error>(
+    members: &mut Members,
+    name: &'static str,
+) -> Result<T, E> {
+    optional(members, name)?.ok_or_else(|| E::missing_field(name))
+}
+
+/// Reads a type that this crate also writes.
+///
+/// `serde` takes an array for an object with fixed members and goes by their
+/// order. No other reader does. So the text must have an object wherever this
+/// crate would write one.
+pub(crate) fn parse<T: DeserializeOwned + Serialize>(text: &RawValue) -> serde_json::Result<T> {
+    let value: T = serde_json::from_str(text.get())?;
+    let (read, written) = (
+        serde_json::from_str(text.get())?,
+        serde_json::to_value(&value)?,
+    );
+    if !has_its_objects(&read, &written) {
+        return Err(Error::custom("an array stands where an object belongs"));
+    }
+    Ok(value)
+}
+
+fn has_its_objects(read: &Value, written: &Value) -> bool {
+    match (read, written) {
+        (Value::Object(read), Value::Object(written)) => written.iter().all(|(name, written)| {
+            let read = read.get(name);
+            read.is_none_or(|read| has_its_objects(read, written))
+        }),
+        (_, Value::Object(_)) => false,
+        (Value::Array(read), Value::Array(written)) => {
+            let mut pairs = read.iter().zip(written);
+            pairs.all(|(read, written)| has_its_objects(read, written))
+        }
+        _ => true,
+    }
 }
 
 #[derive(Clone, Copy)]

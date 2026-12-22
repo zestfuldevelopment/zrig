@@ -12,9 +12,13 @@ Each `.json` file has the committed events in `events` and a delivery script in 
 | `frame` | Give the replica this host frame |
 | `deliver` | Give the replica an `event` frame for each listed event ID, in this order |
 | `disconnect` | Tell the replica of the named session that its connection dropped |
+| `unreadable` | Tell the replica of the named session that the host sent a frame that cannot be read |
 | `status` | Compare the cursor, the sync status and the actions of the replica of `session`, as `viewer` sees it |
 | `controls` | Compare the actions and the blocked actions, with their reasons and in their order |
 | `offered` | Compare the IDs of the options that a person may choose for `request` |
+| `command` | Make a command with the same `id`, `kind` and `body` as `viewer`, from what the replica of its session shows, and compare all of it |
+| `resend` | Compare whether the client may now send its unanswered commands again. After `false`, the ones it has at that point are never sent again. |
+| `reconnect` | Compare whether the client connects again by itself. The replica is closed. |
 | `expect` | Compare everything: cursor, sync status, state, actions and blocked actions |
 
 A frame that names no session goes to every replica. `cursor` is left out until the host has answered the first attach.

@@ -7,8 +7,8 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","label":"Terminal","can":["decide"]}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8fd92c9c2f71bb327781d1d2b205ce151bb44b3b22a7a5edab95eadaa33ec49"}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":5,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:3f24f9003e058e86a0421ba935d44d5e0fa013a6d381fbaa7e70bfaaeaebef24"}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8b033cb1b709a846ef46283253482b0d6ba497b3152417b90361cda61107acb"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":5,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:86d8e06b0d2d53f2e8069f9a79fe45c0eef44b6d2bbeb16d242adab8c69ccfc6"}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
@@ -21,14 +21,14 @@
       "sync": {"status":"live"},
       "state": {
         "actors": [
-          {"id":"act_terminal","label":"Terminal","can":["decide"],"revoked":false}
+          {"id":"act_terminal","label":"Terminal","can":["decide"],"revoked":false,"fence":"e2"}
         ],
         "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{}},
         "turns": [],
         "items": [],
         "requests": [
-          {"id":"req_1","revision":1,"sequence":5,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8fd92c9c2f71bb327781d1d2b205ce151bb44b3b22a7a5edab95eadaa33ec49","status":"pending"},
-          {"id":"req_2","revision":1,"sequence":6,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:3f24f9003e058e86a0421ba935d44d5e0fa013a6d381fbaa7e70bfaaeaebef24","status":"pending"}
+          {"id":"req_1","revision":1,"sequence":5,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/b","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:e8b033cb1b709a846ef46283253482b0d6ba497b3152417b90361cda61107acb","status":"pending"},
+          {"id":"req_2","revision":1,"sequence":6,"ask":{"kind":"approval","operation":{"kind":"file_change","changes":[{"path":"/work/a","moved_to":"/work/c","change":"update","diff":""}]},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:86d8e06b0d2d53f2e8069f9a79fe45c0eef44b6d2bbeb16d242adab8c69ccfc6","status":"pending"}
         ],
         "unsupported": []
       },

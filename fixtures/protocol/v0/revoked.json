@@ -19,7 +19,7 @@
       "session":"ses_1","viewer":"act_phone",
       "cursor": {"incarnation":"inc_1","sequence":4},
       "sync": {"status":"closed","reason":"revoked"},
-      "state": {"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]},
+      "state": {"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"e2"}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]},
       "actions": [],
       "blocked": [{"kind":"submit","reason":"closed"}]
     }},

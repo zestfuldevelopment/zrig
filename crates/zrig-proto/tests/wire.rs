@@ -75,7 +75,7 @@ fn events_are_compared_by_value() {
 /// The host is as strict with a client, and with a log that it reads back.
 #[test]
 fn commands_and_stored_events_follow_the_same_rules() {
-    let command = r#"{"schema":0,"session":"ses_1","incarnation":"inc_1","id":"cmd_1","kind":"submit","body":{"text":"Go"}}"#;
+    let command = r#"{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_1","kind":"submit","body":{"text":"Go"}}"#;
     let event = r#"{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","body":{}}"#;
     let frame = |command: &str| format!(r#"{{"kind":"command","body":{command}}}"#);
 
@@ -96,6 +96,44 @@ fn commands_and_stored_events_follow_the_same_rules() {
         assert_eq!(frame.is_ok(), fits, "{more}");
         assert_eq!(serde_json::from_str::<Event>(&add(event)).is_ok(), fits);
     }
+}
+
+/// An array in place of an object is refused at every level that the host reads. An
+/// event with such a body is kept, but it cannot be used.
+#[test]
+fn an_array_is_not_an_object() {
+    let command = |kind: &str, body: &str| {
+        let text = format!(
+            r#"{{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_1","kind":"{kind}","body":{body}}}"#
+        );
+        serde_json::from_str::<Command>(&text).is_ok()
+    };
+    assert!(command("submit", r#"{"text":"Go"}"#));
+    assert!(!command("submit", r#"["Go"]"#));
+    assert!(!command("interrupt", r#"["trn_1"]"#));
+    let decide = |answer: &str| {
+        let body = format!(r#"{{"request":"req_1","revision":1,"digest":"d","answer":{answer}}}"#);
+        command("decide", &body)
+    };
+    assert!(decide(r#"{"kind":"option","option":"yes"}"#));
+    assert!(!decide(r#"["option","yes"]"#));
+
+    let hello = |body: &str| {
+        let text = format!(r#"{{"kind":"hello","body":{body}}}"#);
+        serde_json::from_str::<ClientFrame>(&text).is_ok()
+    };
+    assert!(hello(r#"{"schemas":[0],"client":"test"}"#));
+    assert!(!hello(r#"[[0],"test"]"#));
+
+    let event = |body: &str| {
+        let text = format!(
+            r#"{{"schema":0,"session":"ses_1","cursor":{{"incarnation":"inc_1","sequence":3}},"id":"e3","at":1,"kind":"run.starting","body":{body}}}"#
+        );
+        serde_json::from_str::<Event>(&text).unwrap().decode()
+    };
+    assert!(event(r#"{"run":1,"label":"Fake provider"}"#).is_ok());
+    let body = event(r#"[1,"Fake provider"]"#);
+    assert!(matches!(body, Err(Undecodable::Body(_))), "{body:?}");
 }
 
 /// A client that still sends a credential does not get it into a log.
