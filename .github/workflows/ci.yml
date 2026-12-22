@@ -77,6 +77,29 @@ jobs:
           cargo test -p zrig-host --locked --test other_user -- --ignored another_user | tee "$RUNNER_TEMP/other-user.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/other-user.log"
 
+      # The account and its password exist only for this step.
+      - name: Try to reach a session as another user (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $random = [Security.Cryptography.RandomNumberGenerator]::GetBytes(24)
+          $password = [Convert]::ToBase64String($random) + 'aA1!'
+          Write-Output "::add-mask::$password"
+          $secret = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name zrig-other -Password $secret | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member zrig-other
+            $env:ZRIG_OTHER_USER = 'zrig-other'
+            $env:ZRIG_OTHER_PASSWORD = $password
+            $env:ZRIG_TEST_AS_OTHER = "pwsh -NoProfile -File $PWD\crates\zrig-host\tests\as_other.ps1"
+            $log = "$env:RUNNER_TEMP\other-user.log"
+            cargo test -p zrig-host --locked --test other_user -- --ignored --nocapture another_user | Tee-Object $log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Select-String -SimpleMatch 'test result: ok. 1 passed' $log)) { throw 'the test did not run' }
+          } finally {
+            Remove-LocalUser -Name zrig-other
+          }
+
   ios:
     name: ios
     runs-on: macos-26

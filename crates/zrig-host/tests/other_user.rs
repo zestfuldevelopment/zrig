@@ -2,15 +2,13 @@
 //!
 //! It needs another account, so it runs only when asked. `ZRIG_TEST_AS_OTHER` is
 //! the start of a command that runs the rest of it as that user, such as
-//! `sudo -n -u nobody`. CI runs it, see `docs/ci.md`.
-#![cfg(unix)]
+//! `sudo -n -u nobody`. On Windows, `as_other.ps1` next to this file is one. CI
+//! runs it, see `docs/ci.md`.
 
 mod support;
 
 use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -26,12 +24,121 @@ struct Hints {
     session: PathBuf,
     files: Vec<String>,
     port: u16,
+    /// Windows only. Anyone can list the names of pipes.
+    pipe: Option<String>,
 }
 
 fn refused<T>(what: &str, result: io::Result<T>) {
     match result {
         Ok(_) => panic!("{what}: allowed"),
         Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{what}: {error}"),
+    }
+}
+
+fn whoami() -> String {
+    let output = Command::new("whoami").output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(unix)]
+mod system {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+
+    /// A directory that the other user can reach, unlike some temporary ones.
+    pub fn reachable() -> tempfile::TempDir {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+
+    /// Lets everyone read and run `path`, or do anything with it.
+    pub fn share(path: &Path, anything: bool) {
+        let mode = if anything { 0o777 } else { 0o755 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    pub fn open_up(path: &Path) -> io::Result<()> {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o777))
+    }
+
+    pub fn connect(hints: &Hints) {
+        refused("connect", UnixStream::connect(hints.session.join("sock")));
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Instant;
+
+    /// Users may pass through a directory that they cannot read.
+    pub fn reachable() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    /// Lets everyone read and run what will be in the directory `path`, or do
+    /// anything with it. The session is in such a directory too.
+    pub fn share(path: &Path, anything: bool) {
+        if !path.is_dir() {
+            return;
+        }
+        let rights = if anything { "F" } else { "RX" };
+        let output = Command::new("icacls")
+            .arg(path)
+            .args(["/grant", &format!("*S-1-1-0:(OI)(CI){rights}")])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Asks for the right to change the access list, then for ownership.
+    pub fn open_up(path: &Path) -> io::Result<()> {
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const WRITE_OWNER: u32 = 0x0008_0000;
+        /// Needed to open a directory.
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let ask = |right| {
+            let mut options = fs::OpenOptions::new();
+            options.access_mode(right).custom_flags(BACKUP_SEMANTICS);
+            options.open(path).map(drop)
+        };
+        ask(WRITE_DAC).or_else(|_| ask(WRITE_OWNER))
+    }
+
+    pub fn connect(hints: &Hints) {
+        let pipe = hints.pipe.as_ref().unwrap();
+        let both = fs::OpenOptions::new().read(true).write(true).open(pipe);
+        refused("connect", both);
+        // By default Windows lets everyone read from a pipe. The host sends
+        // nothing to a client that has not spoken.
+        const PIPE_BUSY: i32 = 231;
+        let start = Instant::now();
+        let silent = loop {
+            match fs::File::open(pipe) {
+                Err(error)
+                    if error.raw_os_error() == Some(PIPE_BUSY)
+                        && start.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                other => break other,
+            }
+        };
+        match silent {
+            Err(error) => assert_eq!(error.kind(), ErrorKind::PermissionDenied, "{error}"),
+            Ok(mut silent) => {
+                let mut heard = Vec::new();
+                let start = Instant::now();
+                let end = silent.read_to_end(&mut heard);
+                println!("read only: {end:?} after {:?}", start.elapsed());
+                assert_eq!(String::from_utf8_lossy(&heard), "");
+            }
+        }
+        // Whoever comes and goes must not break the pipe for the owner.
+        let opened = (0..200).filter(|_| fs::File::open(pipe).is_ok()).count();
+        println!("opened and left {opened} times");
     }
 }
 
@@ -46,16 +153,12 @@ fn intruder() {
     let hints = fs::read(root.join("hints")).unwrap();
     let hints: Hints = serde_json::from_slice(&hints).unwrap();
     let theirs = root.join("theirs");
-    fs::write(theirs.join("mine"), "").unwrap();
+    fs::write(theirs.join("whoami"), whoami()).unwrap();
 
     let session = &hints.session;
     refused("list", fs::read_dir(session));
     refused("add a file", fs::File::create(session.join("new")));
-    let open = fs::Permissions::from_mode(0o777);
-    refused(
-        "open up the session",
-        fs::set_permissions(session, open.clone()),
-    );
+    refused("open up the session", system::open_up(session));
     refused(
         "move the session",
         fs::rename(session, theirs.join("session")),
@@ -64,11 +167,11 @@ fn intruder() {
         let path = session.join(name);
         refused(name, fs::read(&path));
         refused(name, fs::OpenOptions::new().append(true).open(&path));
-        refused(name, fs::set_permissions(&path, open.clone()));
+        refused(name, system::open_up(&path));
         refused(name, fs::rename(&path, theirs.join(name)));
         refused(name, fs::remove_file(&path));
     }
-    refused("connect", UnixStream::connect(session.join("sock")));
+    system::connect(&hints);
 
     // Anyone can reach the loopback port. Without a key that is all.
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", hints.port)).unwrap();
@@ -100,19 +203,15 @@ fn intruder() {
 #[ignore = "needs a second user in ZRIG_TEST_AS_OTHER"]
 async fn another_user_gets_nothing_and_changes_nothing() {
     let prefix = std::env::var("ZRIG_TEST_AS_OTHER").expect("ZRIG_TEST_AS_OTHER is not set");
-    // A place that the other user can reach, unlike some temporary directories.
-    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let root = system::reachable();
     let root = root.path();
-    let mode = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
-    mode(root, 0o755);
+    system::share(root, false);
     let theirs = root.join("theirs");
     fs::create_dir(&theirs).unwrap();
-    mode(&theirs, 0o777);
-    let program = root.join("program");
+    system::share(&theirs, true);
+    let program = root.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-    mode(&program, 0o755);
+    system::share(&program, false);
 
     let session = root.join("session");
     let running = start(&session).await;
@@ -126,7 +225,10 @@ async fn another_user_gets_nothing_and_changes_nothing() {
         let mut files: Vec<_> = files
             .map(|entry| {
                 let name = entry.file_name().into_string().unwrap();
-                (name, fs::read(entry.path()).unwrap())
+                // Windows does not let even the owner read a locked file.
+                let content = fs::read(entry.path());
+                assert!(content.is_ok() || name == "lock", "{name}: {content:?}");
+                (name, content.ok())
             })
             .collect();
         files.sort();
@@ -137,14 +239,17 @@ async fn another_user_gets_nothing_and_changes_nothing() {
     for name in ["endpoint.json", "lock", "mark"] {
         assert!(files.iter().any(|file| file == name), "{files:?}");
     }
+    let endpoint = fs::read(session.join("endpoint.json")).unwrap();
+    let endpoint: serde_json::Value = serde_json::from_slice(&endpoint).unwrap();
     let hints = Hints {
         session: session.clone(),
         files,
         port: running.server.port().unwrap(),
+        pipe: endpoint["pipe"].as_str().map(str::to_owned),
     };
     let hints_file = root.join("hints");
     fs::write(&hints_file, serde_json::to_vec(&hints).unwrap()).unwrap();
-    mode(&hints_file, 0o644);
+    system::share(&hints_file, false);
 
     let mut words = prefix.split_whitespace();
     let mut command = Command::new(words.next().unwrap());
@@ -157,11 +262,10 @@ async fn another_user_gets_nothing_and_changes_nothing() {
     let said = String::from_utf8_lossy(&said);
     println!("{said}");
     let theirs = |name: &str| {
-        let found = fs::metadata(theirs.join(name));
+        let found = fs::read_to_string(theirs.join(name));
         found.unwrap_or_else(|error| panic!("{name}: {error}: {said}"))
     };
-    let me = fs::metadata(&hints_file).unwrap().uid();
-    assert_ne!(theirs("mine").uid(), me, "it ran as the same user");
+    assert_ne!(theirs("whoami"), whoami(), "it ran as the same user");
     assert!(ran.status.success());
     theirs("finished");
 
@@ -169,5 +273,7 @@ async fn another_user_gets_nothing_and_changes_nothing() {
     // The owner is still served.
     running.provider(output(" and more"));
     terminal.until_text("private and more").await;
+    let mut late = running.terminal();
+    late.until_text("private and more").await;
     running.server.stop().await.unwrap();
 }
