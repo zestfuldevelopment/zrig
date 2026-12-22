@@ -20,6 +20,7 @@ fn small() -> Limits {
         history: 5,
         records_per_snapshot: 4,
         replies: 3,
+        ..Limits::default()
     }
 }
 
@@ -502,6 +503,154 @@ fn check_key(limits: Limits) {
     let world = World::open(disk, 2, limits).unwrap();
     assert_eq!(world.host.keys().get(&actor("tablet")).copied(), Some(key));
     assert_eq!(world.host.keys().get(&actor("phone")).copied(), None);
+}
+
+/// Lost history may have held a revocation, so devices have to pair again. This
+/// has to hold however often the host is killed while it finds out.
+#[test]
+fn after_a_loss_no_device_keeps_its_access() {
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    let key = Key(Bytes32([3; 32]));
+    let admit = Input::Admit {
+        actor: actor("tablet"),
+        label: "tablet".into(),
+        can: vec![CommandKind::Submit],
+        key: Some(key),
+    };
+    first.input(admit).unwrap();
+    first.admit("terminal").unwrap();
+    first.pump().unwrap();
+    let log = "log-00000000000000000001";
+    let files = disk.files();
+    let &(_, intact) = files.iter().find(|(name, _)| *name == log).unwrap();
+    first.provider(turn_with_tool()).unwrap();
+    first.pump().unwrap();
+    first.provider(output("x")).unwrap();
+    first.pump().unwrap();
+    drop(first);
+    // The intact batch after the damage proves the loss, even if power fails
+    // as well.
+    disk.corrupt(log, |content| content[intact + 60] ^= 1);
+    let undisturbed = disk.fork();
+    drop(world(&undisturbed, 2));
+    let ops = undisturbed.ops();
+    assert!(ops > 0);
+    for op in 0..=ops {
+        for seed in 0..8 {
+            let disk = disk.fork();
+            disk.crash_at(op, 100);
+            let opened = World::open(disk.clone(), 2, Limits::default()).is_ok();
+            assert_eq!(opened, op == ops, "crash at {op}");
+            let disk = disk.after_power_loss(&mut Rng(seed));
+            let mut world = world(&disk, 3);
+            world.connect("tablet").unwrap();
+            world.connect("terminal").unwrap();
+            world.pump().unwrap();
+            let context = format!("crash at {op}, case {seed}");
+            assert_eq!(
+                closed(&world, "tablet"),
+                Some(CloseReason::Revoked),
+                "{context}"
+            );
+            // It has no key, because the operating system vouches for it.
+            world.assert_converged(&["terminal"]);
+        }
+    }
+}
+
+#[test]
+fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    two_views(&mut first);
+    first.provider(turn_with_tool()).unwrap();
+    first.pump().unwrap();
+    let old = ClientFrame::Command(first.command("phone", "c1", submit("old")));
+    drop(first);
+    disk.corrupt("log-00000000000000000001", |content| {
+        *content.last_mut().unwrap() ^= 1
+    });
+    let mut world = world(&disk, 2);
+    world.connect("phone").unwrap();
+    world.send("phone", &old).unwrap();
+    world.pump().unwrap();
+    let results = world.clients["phone"].results();
+    let refused = Outcome::Refused {
+        reason: Reason::WrongIncarnation,
+    };
+    assert_eq!((&results[0].outcome, results.len()), (&refused, 1));
+    assert_eq!(results[0].sequence, None);
+    assert_eq!(world.effects, []);
+    let stored = stored_events(&mut disk.clone()).unwrap();
+    assert!(stored.iter().all(|event| event.kind != "command.recorded"));
+}
+
+/// Large events use up the history by size long before they do by number.
+#[test]
+fn history_and_log_are_limited_by_size_too() {
+    let disk = MemDisk::default();
+    let limits = Limits {
+        history_bytes: 10_000,
+        bytes_per_snapshot: 20_000,
+        ..Limits::default()
+    };
+    let mut world = World::open(disk.clone(), 1, limits).unwrap();
+    two_views(&mut world);
+    world.provider(turn_with_tool()).unwrap();
+    world.pump().unwrap();
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    // Each is larger than a quarter of the history, and one is larger than all.
+    for size in [3_000, 3_000, 3_000, 3_000, 12_000, 3_000] {
+        world.provider(output(&"x".repeat(size))).unwrap();
+        world.pump().unwrap();
+    }
+    assert!(
+        disk.files()
+            .iter()
+            .any(|(name, _)| name.starts_with("snap-"))
+    );
+    let phone = world.clients.get_mut("phone").unwrap();
+    phone.stalled = false;
+    let before = phone.frames.len();
+    world.pump().unwrap();
+    world.assert_converged(&["terminal", "phone"]);
+    let received = &world.clients["phone"].frames[before..];
+    assert!(matches!(received, [HostFrame::Snapshot(_)]));
+    // The large ones no longer count, so a short absence is replayed again.
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    for _ in 0..2 {
+        world.provider(output("y")).unwrap();
+        world.pump().unwrap();
+    }
+    let phone = world.clients.get_mut("phone").unwrap();
+    phone.stalled = false;
+    let before = phone.frames.len();
+    world.pump().unwrap();
+    let received = &world.clients["phone"].frames[before..];
+    assert!(matches!(
+        received,
+        [HostFrame::Event(_), HostFrame::Event(_)]
+    ));
+    // The terminal kept up, so it never needed one.
+    let terminal = &world.clients["terminal"].frames;
+    assert!(
+        !terminal
+            .iter()
+            .any(|frame| matches!(frame, HostFrame::Snapshot(_)))
+    );
+}
+
+#[test]
+fn debug_output_has_no_session_content() {
+    let mut world = world(&MemDisk::default(), 1);
+    two_views(&mut world);
+    let command = world.command("phone", "c1", submit("private text"));
+    world.send("phone", &ClientFrame::Command(command)).unwrap();
+    world.pump().unwrap();
+    let debug = format!("{:?}", world.host);
+    assert!(debug.contains("head"), "{debug}");
+    assert!(!debug.contains("private"), "{debug}");
 }
 
 /// The store directory is replaced by an older copy of itself.

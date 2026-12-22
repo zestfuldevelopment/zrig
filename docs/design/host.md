@@ -48,6 +48,44 @@ A client names the last event it has by cursor and event ID. An event ID contain
 
 A diverged position affects only the client that named it. Events from before a loss of history are never replayed one by one, because they carry the old incarnation. They are part of the snapshot.
 
+### After a loss of history
+
+The lost part may have held a decision or a revocation. So the host:
+
+- starts a new incarnation and refuses commands from the old one with `wrong_incarnation`, without recording them
+- revokes every device that has a key, in the same record as the restart. A revoked device ID stays revoked, so the device pairs again under a new one. The user of this computer keeps access, because the operating system vouches for them.
+
+### Limits
+
+| What | Limit | When it is reached |
+| --- | --- | --- |
+| Events kept for replay | 10,000 or 32 MiB | A client further behind gets a snapshot |
+| Log before compaction | 5,000 records or 64 MiB | The host writes a snapshot |
+| Answers waiting for one client | 64 | The host stops reading from that client |
+| Frames from one client waiting for the host | 1 | The same |
+| Connections per listener | 64, of which 16 authenticating | Further ones wait to be accepted |
+| Provider events waiting for the host | 1,024 | The provider's reader blocks |
+| Time to take one frame | 45 seconds | The connection is dropped |
+
+A state larger than 64 MiB is not compacted and the log grows. Not handled yet: a single event or a snapshot over the 16 MiB frame limit, which makes a client disconnect each time it gets there.
+
+## Guarantees
+
+What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-host/tests/host.rs` unless another place is given. All of them use stand-in session logic for now.
+
+| Guarantee | How | Test |
+| --- | --- | --- |
+| Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash`, `nothing_is_visible_before_the_commit` |
+| A loss fences old commands and grants | See above | `after_a_loss_no_device_keeps_its_access`, `a_command_from_a_lost_history_is_refused_and_leaves_no_trace` |
+| A retry is never run again | Results are part of the snapshot and kept for the life of the session, so none is ever too old | `rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart` |
+| The actor is authorized before a stored result is returned | Checked when the frame arrives and again when the result is sent | `a_revoked_device_gets_nothing_more_and_changes_nothing_more` |
+| A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
+| Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
+| Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. The limits on connections and on waiting provider events have no test yet. |
+| Events of one commit are delivered as a unit | **Not met.** Needs a commit boundary in the event envelope. | None |
+| Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` still holds the whole of a rejected command. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content` |
+| Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
+
 ## Store
 
 One directory per session. Records are opaque bytes and one record is one atomic step.
@@ -89,8 +127,8 @@ The last two rows state what the store guarantees. How the session reports them 
 
 ### Not covered
 
-- Two faults together: power loss that drops `mark`, and corruption of a last batch that had been synced. This looks like a torn tail. Closing it would cost a second sync per commit.
-- A whole directory restored from an older copy. Nothing inside it shows this. A client whose cursor is past the end of the log is evidence.
+- Two faults together: power loss that drops `mark`, and corruption of a last batch that had been synced. This looks like a torn tail, so nothing is fenced, even if that batch held a revocation. Closing it would cost a second sync per commit.
+- A whole directory restored from an older copy. Nothing inside it shows this, so access that was revoked after the copy was made comes back. A client that names an event this log does not have is evidence, but only that client is fenced.
 - Network file systems, which may not honour the lock.
 - Windows has no directory sync, so the time at which a rename becomes durable is not known there.
 - Windows access is restricted when the directory is created. An existing directory's access list is not checked.
