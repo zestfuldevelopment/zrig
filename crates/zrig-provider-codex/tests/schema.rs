@@ -1,5 +1,6 @@
-//! Checks the installed Codex still has every message and field the adapter
-//! uses. Needs `codex` on `PATH`, no account:
+//! Checks that the installed Codex still has the messages and top-level fields the
+//! adapter uses, the exact shape of a file change, and the fields it requires in
+//! replies. It does not check other nested fields or what any field means. Needs `codex` on `PATH`, no account:
 //!
 //! ```text
 //! cargo test -p zrig-provider-codex --test schema -- --ignored
@@ -18,18 +19,12 @@ const USED: &[(&str, &str, &[&str])] = &[
     (
         "ClientRequest",
         "thread/start",
-        &["cwd", "approvalPolicy", "sandbox"],
+        &["cwd", "config", "sandbox"],
     ),
     (
         "ClientRequest",
         "thread/resume",
-        &[
-            "threadId",
-            "excludeTurns",
-            "cwd",
-            "approvalPolicy",
-            "sandbox",
-        ],
+        &["threadId", "excludeTurns", "cwd", "config", "sandbox"],
     ),
     ("ClientRequest", "turn/start", &["threadId", "input"]),
     ("ClientRequest", "turn/interrupt", &["threadId", "turnId"]),
@@ -85,6 +80,11 @@ const USED: &[(&str, &str, &[&str])] = &[
     ),
     (
         "ServerNotification",
+        "item/fileChange/patchUpdated",
+        &["threadId", "itemId", "changes"],
+    ),
+    (
+        "ServerNotification",
         "serverRequest/resolved",
         &["threadId", "requestId"],
     ),
@@ -99,6 +99,26 @@ const USED: &[(&str, &str, &[&str])] = &[
         &["error", "willRetry", "threadId", "turnId"],
     ),
 ];
+
+/// Reply, and the fields the adapter treats as proof of success.
+const REPLIES: &[(&str, &[&str])] = &[
+    ("v1/InitializeResponse", &["userAgent"]),
+    ("v2/GetAccountResponse", &["requiresOpenaiAuth"]),
+    (
+        "v2/ThreadStartResponse",
+        &["thread", "approvalPolicy", "sandbox"],
+    ),
+    (
+        "v2/ThreadResumeResponse",
+        &["thread", "approvalPolicy", "sandbox"],
+    ),
+    ("v2/TurnStartResponse", &["turn"]),
+];
+
+fn names(object: &Value) -> BTreeSet<&str> {
+    let fields = object.as_object().into_iter().flatten();
+    fields.map(|(name, _)| name.as_str()).collect()
+}
 
 fn codex(args: &[&str]) -> String {
     let output = Command::new("codex")
@@ -154,4 +174,42 @@ fn rig_prv_001_installed_schema_has_everything_the_adapter_uses() {
             );
         }
     }
+
+    for (file, needed) in REPLIES {
+        let reply = read(&dir, file);
+        let required = reply["required"].as_array().expect("required fields");
+        for name in *needed {
+            assert!(
+                required.contains(&Value::from(*name)),
+                "{file} may leave out {name}"
+            );
+        }
+    }
+
+    // The adapter refuses a change with any other field, so a new one must be
+    // looked at before it can be shown.
+    let update = read(&dir, "v2/FileChangePatchUpdatedNotification");
+    let change = &update["definitions"]["FileUpdateChange"];
+    assert_eq!(
+        names(&change["properties"]),
+        BTreeSet::from(["path", "kind", "diff"])
+    );
+    let kinds = update["definitions"]["PatchChangeKind"]["oneOf"]
+        .as_array()
+        .expect("kinds");
+    let kinds: Vec<_> = kinds
+        .iter()
+        .map(|kind| {
+            (
+                kind["properties"]["type"]["enum"][0].as_str(),
+                names(&kind["properties"]),
+            )
+        })
+        .collect();
+    let expected = [
+        (Some("add"), BTreeSet::from(["type"])),
+        (Some("delete"), BTreeSet::from(["type"])),
+        (Some("update"), BTreeSet::from(["type", "move_path"])),
+    ];
+    assert_eq!(kinds, expected);
 }

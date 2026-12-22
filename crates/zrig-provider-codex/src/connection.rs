@@ -48,8 +48,21 @@ struct Pending {
     rpc_id: Value,
     /// The exact decision to send for each offered choice.
     decisions: BTreeMap<ChoiceId, Value>,
-    /// The operation that replied, and how the request closes once Codex says so.
-    reply: Option<(OpId, RequestClose)>,
+    item: Option<ItemId>,
+    turn: Option<TurnId>,
+    state: Reply,
+}
+
+enum Reply {
+    Awaited,
+    /// The item or turn has ended, so only a withdrawal still makes sense.
+    TooLate,
+    /// Sent, by this operation if the host asked for it. `close` is how the
+    /// request closes once Codex says so.
+    Sent {
+        op: Option<OpId>,
+        close: RequestClose,
+    },
 }
 
 pub(crate) struct CodexConnection {
@@ -246,11 +259,11 @@ impl CodexConnection {
     /// Replies to one request. No answer means that the host withdrew it.
     fn settle(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: Option<&Answer>) {
         // Codex silently ignores a second reply, so refuse it here.
-        let Some(pending) = self
-            .pending
-            .iter_mut()
-            .find(|p| p.id == *request && p.reply.is_none())
-        else {
+        let Some(pending) = self.pending.iter_mut().find(|p| match p.state {
+            Reply::Awaited => p.id == *request,
+            Reply::TooLate => p.id == *request && answer.is_none(),
+            Reply::Sent { .. } => false,
+        }) else {
             return sink.reject(
                 op,
                 Rejection::RequestNotPending,
@@ -275,7 +288,10 @@ impl CodexConnection {
             );
         };
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
-        pending.reply = Some((op, close));
+        pending.state = Reply::Sent {
+            op: Some(op),
+            close,
+        };
     }
 
     fn message(&mut self, sink: &mut Sink, message: &Value) {
@@ -291,9 +307,19 @@ impl CodexConnection {
                 let Some(sent) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
                     return sink.malformed(format!("reply to a request that is not open: {id}"));
                 };
-                match (message.get("result"), message.get("error")) {
-                    (Some(result), None) => self.reply(sink, sent, result),
-                    (_, error) => self.failed_reply(sink, sent, error),
+                // Nothing new starts once the input is closed.
+                if self.closing && !matches!(sent, Sent::Submit(_) | Sent::Interrupt(_)) {
+                    return;
+                }
+                let part = |key: &str| message.get(key).filter(|value| !value.is_null());
+                match (part("result"), part("error")) {
+                    (Some(result), None) if sent.accepts(result) => self.reply(sink, sent, result),
+                    (None, Some(error))
+                        if error["code"].is_i64() && error["message"].is_string() =>
+                    {
+                        self.failed_reply(sink, sent, error);
+                    }
+                    _ => self.unusable_reply(sink, sent),
                 }
             }
             (None, None) => sink.malformed("message with neither method nor id"),
@@ -339,6 +365,16 @@ impl CodexConnection {
             }),
             Sent::Open { resumed } => match text(result, "/thread/id") {
                 Some(thread) => {
+                    let asked = self.open.resume.as_ref();
+                    if asked.is_some_and(|asked| asked.0 != thread) {
+                        sink.emit(Body::Notice {
+                            level: Level::Warning,
+                            message: "Codex opened another session than the one asked for, so it \
+                                      was closed."
+                                .into(),
+                        });
+                        return self.close(sink);
+                    }
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
                     // The user's own configuration can override the request.
@@ -375,11 +411,20 @@ impl CodexConnection {
         }
     }
 
-    fn failed_reply(&mut self, sink: &mut Sink, sent: Sent, error: Option<&Value>) {
-        let message = error
-            .and_then(|e| text(e, "/message"))
-            .unwrap_or("no message")
-            .to_owned();
+    /// The reply proves neither success nor failure.
+    fn unusable_reply(&mut self, sink: &mut Sink, sent: Sent) {
+        sink.malformed("reply without a usable result or error");
+        match sent {
+            Sent::Submit(op) | Sent::Interrupt(op) => sink.emit(Body::OpUnresolved { op }),
+            Sent::Account => sink.emit(Body::SignIn {
+                state: SignIn::Unknown,
+            }),
+            Sent::Initialize | Sent::Open { .. } => self.close(sink),
+        }
+    }
+
+    fn failed_reply(&mut self, sink: &mut Sink, sent: Sent, error: &Value) {
+        let message = text(error, "/message").unwrap_or_default().to_owned();
         match sent {
             Sent::Submit(op) | Sent::Interrupt(op) => {
                 sink.reject(op, Rejection::Provider, message);
@@ -403,13 +448,21 @@ impl CodexConnection {
     }
 
     fn close(&mut self, sink: &mut Sink) {
-        self.closing = true;
+        if std::mem::replace(&mut self.closing, true) {
+            return;
+        }
         for (op, _) in std::mem::take(&mut self.held) {
             sink.reject(op, Rejection::NotReady, "closed before the session opened");
         }
         // `cancel` also interrupts the turn, so the model does not carry on.
-        for pending in self.pending.iter().filter(|p| p.reply.is_none()) {
-            sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "cancel"}}));
+        for pending in &mut self.pending {
+            if !matches!(pending.state, Reply::Sent { .. }) {
+                sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "cancel"}}));
+                pending.state = Reply::Sent {
+                    op: None,
+                    close: RequestClose::WithoutAnswer,
+                };
+            }
         }
         sink.out.push(Output::CloseInput);
     }
@@ -435,6 +488,10 @@ impl CodexConnection {
     }
 
     fn server_request(&mut self, sink: &mut Sink, method: &str, rpc_id: &Value, params: &Value) {
+        // The input is closed, so there is no way to reply. Codex is exiting.
+        if self.closing {
+            return sink.unrecognized(format!("request during shutdown: {method}"));
+        }
         let item = text(params, "/itemId").map(ItemId::from);
         let subject = match (method, item.as_ref().and_then(|item| self.items.get(item))) {
             ("item/commandExecution/requestApproval", _) => {
@@ -488,16 +545,24 @@ impl CodexConnection {
         }
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         self.next_request += 1;
+        let turn = text(params, "/turnId").map(TurnId::from);
+        let turn_is_over = turn.as_ref().is_some_and(|turn| !self.turns.contains(turn));
         self.pending.push(Pending {
             id: id.clone(),
+            item: item.clone(),
+            turn: turn.clone(),
+            state: if turn_is_over {
+                Reply::TooLate
+            } else {
+                Reply::Awaited
+            },
             rpc_id: rpc_id.clone(),
             decisions,
-            reply: None,
         });
         let expands_access = self.expands_access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
             id,
-            turn: text(params, "/turnId").map(TurnId::from),
+            turn,
             item,
             subject,
             reason: text(params, "/reason").map(str::to_owned),
@@ -551,7 +616,9 @@ impl CodexConnection {
                 self.sandbox.as_deref() == Some("workspaceWrite")
                     && changes
                         .iter()
-                        .all(|change| self.is_plain_workspace_path(&change.path))
+                        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
+                        .flatten()
+                        .all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } | Subject::Question { .. } => false,
         };
@@ -607,6 +674,7 @@ impl CodexConnection {
             }
             ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
                 self.turns.retain(|open| *open != turn);
+                self.too_late(|pending| pending.turn.as_ref() == Some(&turn));
                 let end = match text(params, "/turn/status") {
                     Some("completed") => TurnEnd::Completed,
                     Some("interrupted") => TurnEnd::Interrupted,
@@ -626,6 +694,7 @@ impl CodexConnection {
             }
             // May arrive after the turn has ended.
             ("item/completed", _, Some(item)) if self.items.remove(&item).is_some() => {
+                self.too_late(|pending| pending.item.as_ref() == Some(&item));
                 sink.emit(item_ended(item, &params["item"]));
             }
             (
@@ -641,20 +710,26 @@ impl CodexConnection {
                 }),
                 None => sink.malformed(format!("{method} without text")),
             },
+            ("item/fileChange/patchUpdated", _, Some(item)) if self.items.contains_key(&item) => {
+                self.patch_updated(sink, item, params);
+            }
             ("serverRequest/resolved", ..) => {
                 let rpc_id = params.get("requestId");
                 // Refused requests were never opened, so they resolve quietly.
                 if let Some(at) = self.pending.iter().position(|p| Some(&p.rpc_id) == rpc_id) {
                     let closed = self.pending.remove(at);
-                    let close = closed.reply.map(|(op, close)| {
-                        // Codex says the request is over, not what it did with
-                        // the reply.
+                    let (op, close) = match closed.state {
+                        Reply::Sent { op, close } => (op, close),
+                        Reply::Awaited | Reply::TooLate => (None, RequestClose::WithoutAnswer),
+                    };
+                    // Codex says the request is over, not what it did with the
+                    // reply.
+                    if let Some(op) = op {
                         sink.emit(Body::OpSent { op });
-                        close
-                    });
+                    }
                     sink.emit(Body::RequestClosed {
                         request: closed.id,
-                        close: close.unwrap_or(RequestClose::WithoutAnswer),
+                        close,
                     });
                 }
             }
@@ -706,10 +781,44 @@ impl CodexConnection {
                 | "item/agentMessage/delta"
                 | "item/commandExecution/outputDelta"
                 | "item/reasoning/summaryTextDelta"
+                | "item/fileChange/patchUpdated"
                 | "thread/tokenUsage/updated",
                 ..,
             ) => sink.malformed(format!("{method} is a duplicate or refers to nothing open")),
             _ => sink.unrecognized(method),
+        }
+    }
+
+    fn too_late(&mut self, ended: impl Fn(&Pending) -> bool) {
+        for pending in self.pending.iter_mut().filter(|pending| ended(pending)) {
+            if matches!(pending.state, Reply::Awaited) {
+                pending.state = Reply::TooLate;
+            }
+        }
+    }
+
+    /// Documented, and never seen in a probe. A request that was already shown no
+    /// longer matches, so it is declined.
+    fn patch_updated(&mut self, sink: &mut Sink, item: ItemId, params: &Value) {
+        let kind = file_change(&params["changes"]);
+        if self.items.get(&item) == Some(&kind) {
+            return;
+        }
+        self.items.insert(item.clone(), kind);
+        for pending in &mut self.pending {
+            let shown = !matches!(pending.state, Reply::Sent { .. });
+            if shown && !self.closing && pending.item.as_ref() == Some(&item) {
+                sink.write(&json!({"id": pending.rpc_id, "result": {"decision": "decline"}}));
+                pending.state = Reply::Sent {
+                    op: None,
+                    close: RequestClose::WithoutAnswer,
+                };
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message: "The file change was altered after it was shown, so it was declined."
+                        .into(),
+                });
+            }
         }
     }
 
@@ -732,7 +841,7 @@ impl CodexConnection {
             }
         }
         for pending in std::mem::take(&mut self.pending) {
-            if let Some((op, _)) = pending.reply {
+            if let Reply::Sent { op: Some(op), .. } = pending.state {
                 sink.emit(Body::OpUnresolved { op });
             }
             sink.emit(Body::RequestClosed {
@@ -760,6 +869,22 @@ impl CodexConnection {
             .filter(|_| self.stored)
             .map(ProviderSessionId);
         sink.emit(Body::RunEnded { exit, resumable });
+    }
+}
+
+impl Sent {
+    /// Whether the result has what the schema requires and the adapter relies on.
+    fn accepts(&self, result: &Value) -> bool {
+        let has = |pointer: &str| text(result, pointer).is_some_and(|text| !text.is_empty());
+        match self {
+            Self::Initialize => has("/userAgent"),
+            Self::Account => result["requiresOpenaiAuth"].is_boolean(),
+            Self::Open { .. } => {
+                has("/thread/id") && has("/sandbox/type") && !result["approvalPolicy"].is_null()
+            }
+            Self::Submit(_) => has("/turn/id"),
+            Self::Interrupt(_) => result.is_object(),
+        }
     }
 }
 
@@ -796,21 +921,50 @@ fn item_kind(item: &Value) -> ItemKind {
             command: own("/command"),
             cwd: text(item, "/cwd").map(str::to_owned),
         },
-        Some("fileChange") => ItemKind::FileChange {
-            changes: item["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|change| FileChange {
-                    path: text(change, "/path").unwrap_or_default().to_owned(),
-                    change: text(change, "/kind/type").unwrap_or("unknown").to_owned(),
-                    diff: text(change, "/diff").unwrap_or_default().to_owned(),
-                })
-                .collect(),
-        },
+        Some("fileChange") => file_change(&item["changes"]),
         other => ItemKind::OtherTool {
             name: other.unwrap_or("unknown").to_owned(),
             input: String::new(),
+        },
+    }
+}
+
+/// A change that cannot be shown in full is kept as plain text. The adapter then
+/// refuses a request to approve it.
+fn file_change(changes: &Value) -> ItemKind {
+    let known = |value: &Value, names: &[&str]| {
+        let fields = value.as_object()?;
+        let all = fields
+            .iter()
+            .all(|(name, value)| value.is_null() || names.contains(&&**name));
+        all.then_some(())
+    };
+    let one = |change: &Value| {
+        known(change, &["path", "kind", "diff"])?;
+        known(&change["kind"], &["type", "move_path"])?;
+        let path = text(change, "/path").filter(|path| !path.is_empty())?;
+        let kind = text(change, "/kind/type")?;
+        let moved_to = match &change["kind"]["move_path"] {
+            Value::Null => None,
+            Value::String(to) if kind == "update" && !to.is_empty() => Some(to.clone()),
+            _ => return None,
+        };
+        matches!(kind, "add" | "delete" | "update").then_some(())?;
+        Some(FileChange {
+            path: path.to_owned(),
+            moved_to,
+            change: kind.to_owned(),
+            diff: text(change, "/diff")?.to_owned(),
+        })
+    };
+    let complete = changes
+        .as_array()
+        .and_then(|changes| changes.iter().map(one).collect());
+    match complete {
+        Some(changes) => ItemKind::FileChange { changes },
+        None => ItemKind::OtherTool {
+            name: "fileChange".into(),
+            input: changes.to_string(),
         },
     }
 }

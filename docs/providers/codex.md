@@ -29,7 +29,7 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 
 1. **An interrupted turn can still be working.** Codex acknowledged the interrupt and ended the turn within about 10 ms. The shell command continued, and its output and completion arrived later for the finished turn. The experimental call `thread/backgroundTerminals/clean` stopped a command in one run. The adapter does not use it.
 2. **A closed request does not say why.** `serverRequest/resolved` has no outcome. It looks the same after an answer, an interrupt or, in one run, an invalid answer.
-3. **Codex ignores late and duplicate answers without an error.** The adapter refuses them before they are sent.
+3. **Codex gave no error for a second answer, or for one sent after it had closed the request.** Neither had any visible effect. An answer sent after the command was declined or the turn ended, but before Codex closed the request, was not tried. The adapter sends none of these.
 4. **An allowed command may not run.** When an answer and an interrupt were sent together, the request closed, the command was reported as failed and the file was not created.
 5. **Request IDs repeat.** They start at 0 in each process. The adapter builds its own from the run, so an old decision cannot match a new request.
 6. **A pending request dies with the process.** After resume the turn is interrupted and the request is not asked again. After SIGKILL the stored history also omits the command, so it cannot replace zrig's own log.
@@ -40,7 +40,9 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 
 11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
 12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
-13. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
+13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both. It refuses a change with a missing or unknown field, because it could not show the whole change.
+14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
+15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -97,7 +99,7 @@ The first column is two runs of each task through the adapter. In "fails, then r
 
 So approvals stay useful for work inside the workspace. Committing, installing packages from the network and writing elsewhere cannot be approved through zrig.
 
-On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running the 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
+On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
 
 ### Asking first
 
@@ -113,7 +115,7 @@ The sign-in reply contains an email address, a plan name and account IDs. The ad
 - The schema without `--experimental` has 110 client requests, 10 server requests and 88 notifications. With it there are 196 client requests.
 - Codex sent `availableDecisions` without the experimental opt-in, but only the experimental schema lists it. When it is absent the adapter offers the documented choices.
 
-`tests/schema.rs` pins the fields the adapter uses against the installed version. To inspect the schema:
+`tests/schema.rs` checks the installed version for the methods and top-level fields the adapter uses, the exact shape of a file change, and the fields required in replies. It does not check other nested fields or what any field means. To inspect the schema:
 
 ```sh
 codex app-server generate-json-schema --out <dir>
@@ -163,7 +165,8 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `interrupt-running` | Turn ended first. The file appeared about 6 s later |
 | `input-during-turn` | Input joined the running turn |
 | `file-change` | Diff shown with the request, file created after approval |
-| `expand-access` | A retry request, reported as expanding access. Allowing it created the file. An earlier prompt raised it in 3 of 5 runs |
+| `file-move` | Both paths shown with the request, file moved after approval (1 run) |
+| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. The mix varies: the last five runs gave two retries |
 | `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
@@ -174,7 +177,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
 | `signed-out` | Reported signed out. The turn failed with status 401 |
 
-The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
+The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. Other fields of an approval request keep their names, and the probe checks that the reduced trace is classified like the original. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
 
 [app-server]: https://learn.chatgpt.com/docs/app-server
 [approvals]: https://learn.chatgpt.com/docs/agent-approvals-security

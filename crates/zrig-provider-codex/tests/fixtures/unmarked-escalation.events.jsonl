@@ -28,7 +28,8 @@
 {"run":2,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":2,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":2,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
-{"run":2,"type":"item_ended","item":"item-3","end":"failed","exit_code":1,"text":"Command denied by sandbox"}
+{"run":2,"type":"item_output","item":"item-3","text":"synthetic output\n"}
+{"run":2,"type":"item_ended","item":"item-3","end":"failed","exit_code":1,"text":"synthetic output\n"}
 {"run":2,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":2,"type":"item_started","turn":"turn-1","item":"item-4","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
 {"run":2,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
@@ -38,6 +39,9 @@
 {"run":2,"type":"item_ended","item":"item-4","end":"completed","exit_code":0,"text":null}
 {"run":2,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":2,"type":"item_started","turn":"turn-1","item":"item-5","kind":"message"}
+{"run":2,"type":"item_output","item":"item-5","text":"synthetic "}
+{"run":2,"type":"item_output","item":"item-5","text":"synthetic "}
+{"run":2,"type":"item_output","item":"item-5","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-5","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-5","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-5","text":"synthetic "}

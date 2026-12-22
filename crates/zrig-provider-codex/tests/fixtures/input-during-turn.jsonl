@@ -28,7 +28,7 @@
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'sleep 5'","cwd":"/work","exitCode":null,"id":"item-3","status":"inProgress","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
-{"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["sleep","5"]}},"cancel"],"command":"/bin/sh -lc 'sleep 5'","cwd":"/work","itemId":"item-3","kind":"command","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["sleep","5"]}},"cancel"],"command":"/bin/sh -lc 'sleep 5'","commandActions":"synthetic","cwd":"/work","environmentId":"synthetic","itemId":"item-3","kind":"command","proposedExecpolicyAmendment":"synthetic","startedAtMs":"synthetic","threadId":"thread-1","turnId":"turn-1"}}}
 {"op":"op-2","operation":{"answer":{"answer":{"choice":"c0"},"request":"1-1"}}}
 {"host":{"id":0,"result":{"decision":"accept"}}}
 {"op":"op-3","operation":{"submit":{"text":"synthetic prompt"}}}

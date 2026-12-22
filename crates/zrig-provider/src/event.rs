@@ -123,7 +123,8 @@ pub enum Body {
         reason: Rejection,
         message: String,
     },
-    /// The run ended before the outcome was known. The provider may have acted.
+    /// The outcome cannot be known, because the run ended first or the provider's
+    /// reply was unusable. The provider may have acted.
     OpUnresolved {
         op: OpId,
     },
@@ -256,6 +257,8 @@ pub enum ItemKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
+    /// Where the file ends up, when the change also moves it.
+    pub moved_to: Option<String>,
     /// The provider's word for the change, such as `add`.
     pub change: String,
     pub diff: String,

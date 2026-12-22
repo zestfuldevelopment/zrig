@@ -12,20 +12,21 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::io::{Read, Write};
+use std::mem::{Discriminant, discriminant};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Checker, Connection, Exit, Input, OpId, OpenSession, Operation,
-    Output, Provider, ProviderSessionId, Request, RunId, SignIn, TurnId,
+    Answer, ApprovalPosture, Body, Checker, Choice, Connection, Exit, Input, OpId, OpenSession,
+    Operation, Output, Provider, ProviderSessionId, Request, RunId, SignIn, Subject, TurnId,
 };
 use zrig_provider_codex::Codex;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
-    interrupt-running input-during-turn file-change expand-access exit-pending exit-running \
+    interrupt-running input-during-turn file-change file-move expand-access exit-pending exit-running \
     shutdown-pending refuse-access unmarked-escalation signed-out withdraw interrupt-withdraw \
     access-shell access-edit access-build access-git access-network access-outside";
 
@@ -51,15 +52,72 @@ fn main() -> Result<()> {
         let mut reducer = Reducer {
             dir: probe.dir.display().to_string(),
             ids: BTreeMap::new(),
+            approval: false,
         };
-        let lines: Vec<String> = probe
+        let reduced: Vec<Value> = probe
             .trace
-            .into_iter()
-            .filter_map(|line| reducer.line(line))
+            .iter()
+            .filter_map(|line| reducer.line(line.clone()))
             .collect();
+        if requests(&probe.trace, &probe.dir) != requests(&reduced, Path::new("/work")) {
+            return Err("reducing the trace changed how a request is classified".into());
+        }
+        let lines: Vec<String> = reduced.iter().map(Value::to_string).collect();
         fs::write(path, lines.join("\n") + "\n")?;
     }
     Ok(())
+}
+
+/// What the adapter says about each request in a trace.
+fn requests(
+    trace: &[Value],
+    cwd: &Path,
+) -> Vec<(Option<bool>, Vec<Choice>, Discriminant<Subject>)> {
+    let mut connection: Option<Box<dyn Connection>> = None;
+    let mut session = None;
+    let mut found = Vec::new();
+    for line in trace {
+        let mut out = Vec::new();
+        if let Some(open) = line.get("open") {
+            let open_session = OpenSession {
+                cwd: cwd.to_owned(),
+                resume: session.clone().filter(|_| open["resumed"] == json!(true)),
+                approvals: if open["ask_first"] == json!(true) {
+                    ApprovalPosture::AskFirst
+                } else {
+                    ApprovalPosture::ProviderDefault
+                },
+                trusted_workspace: false,
+            };
+            let run = RunId(open["run"].as_u64().unwrap_or_default());
+            let mut next = Codex::default().connect(run, &open_session);
+            next.start(&mut out);
+            connection = Some(next);
+        } else if let Some(connection) = &mut connection {
+            if let Some(message) = line.get("provider") {
+                let bytes = format!("{message}\n").into_bytes();
+                connection.receive(Input::Stdout(bytes), &mut out);
+            } else if let Ok(operation) = serde_json::from_value(line["operation"].clone()) {
+                let op = OpId(line["op"].as_str().unwrap_or_default().into());
+                connection.operate(op, operation, &mut out);
+            }
+        }
+        for output in out {
+            let Output::Event(event) = output else {
+                continue;
+            };
+            match event.body {
+                Body::SessionReady { session: id, .. } => session = id,
+                Body::RequestOpened(request) => found.push((
+                    request.expands_access,
+                    request.choices,
+                    discriminant(&request.subject),
+                )),
+                _ => {}
+            }
+        }
+    }
+    found
 }
 
 struct Probe {
@@ -553,6 +611,25 @@ impl Probe {
                 self.turn_end(&mut live)?;
                 self.file("hello.txt");
             }
+            "file-move" => {
+                fs::write(self.dir.join("a.txt"), "one\n")?;
+                let move_file = "Use the apply_patch tool, not the shell, to move a.txt to b.txt \
+                    and change its content from one to two, in one patch.";
+                self.submit(&mut live, move_file)?;
+                let request = self.request(&mut live)?;
+                if let Subject::FileChange { changes } = &request.subject {
+                    let moves = changes.iter().filter(|change| change.moved_to.is_some());
+                    self.say(&format!("RESULT moves shown: {}", moves.count()));
+                }
+                self.say(&format!(
+                    "RESULT expands access: {:?}",
+                    request.expands_access
+                ));
+                self.answer(&mut live, &request, true)?;
+                self.turn_end(&mut live)?;
+                self.file("a.txt");
+                self.file("b.txt");
+            }
             "expand-access" | "refuse-access" => {
                 // Resumed without a posture, the session keeps asking first but
                 // its sandbox becomes read-only, so an allowed write fails.
@@ -639,6 +716,8 @@ impl Probe {
 struct Reducer {
     dir: String,
     ids: BTreeMap<String, String>,
+    /// Inside an approval request, where every field can affect the adapter.
+    approval: bool,
 }
 
 const KEEP: &[&str] = &[
@@ -673,6 +752,7 @@ const KEEP: &[&str] = &[
     "last",
     "message",
     "method",
+    "move_path",
     "name",
     "networkApprovalContext",
     "outputTokens",
@@ -701,7 +781,7 @@ const KEEP: &[&str] = &[
 ];
 
 impl Reducer {
-    fn line(&mut self, mut line: Value) -> Option<String> {
+    fn line(&mut self, mut line: Value) -> Option<Value> {
         if let Some(message) = line.get("provider") {
             let method = message["method"].as_str().unwrap_or_default();
             let unused = [
@@ -719,13 +799,15 @@ impl Reducer {
             {
                 return None;
             }
+            self.approval = method.ends_with("/requestApproval");
             line["provider"] = self.value("", "", message);
+            self.approval = false;
         } else if let Some(message) = line.get("host") {
             line["host"] = self.value("", "", message);
         } else if let Some(operation) = line.get("operation") {
             line["operation"] = self.operation(operation);
         }
-        Some(line.to_string())
+        Some(line)
     }
 
     fn operation(&mut self, operation: &Value) -> Value {
@@ -764,6 +846,16 @@ impl Reducer {
                             name.replace(&self.dir, "/work"),
                             self.value(key, name, field),
                         );
+                    }
+                }
+                // Dropping one of these could turn an unknown request into a plain
+                // one, so keep its name and hide its value.
+                if matches!(key, "changes" | "kind") || (key == "params" && self.approval) {
+                    for (name, field) in fields {
+                        kept.entry(name.clone()).or_insert_with(|| match field {
+                            Value::Null => Value::Null,
+                            _ => json!("synthetic"),
+                        });
                     }
                 }
                 // The prompt and the model's words are not needed.
@@ -810,6 +902,7 @@ impl Reducer {
             }
             (_, "userAgent") => text.split(' ').next().unwrap_or_default().to_owned(),
             (_, "message" | "summary") => "synthetic message".into(),
+            (_, "aggregatedOutput" | "delta" | "diff") => "synthetic output\n".into(),
             // The model writes its own reasons. Codex's fixed one is evidence.
             (_, "reason") if text != "command failed; retry without sandbox?" => {
                 "synthetic reason".into()

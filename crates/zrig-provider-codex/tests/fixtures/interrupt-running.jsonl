@@ -30,7 +30,7 @@
 {"provider":{"method":"item/agentMessage/delta","params":{"delta":"synthetic ","itemId":"item-2","threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/completed","params":{"item":{"id":"item-2","text":"synthetic text","type":"agentMessage"},"threadId":"thread-1","turnId":"turn-1"}}}
 {"provider":{"method":"item/started","params":{"item":{"aggregatedOutput":null,"command":"/bin/sh -lc 'sleep 8; touch late.txt; echo finished'","cwd":"/work","exitCode":null,"id":"item-3","status":"inProgress","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
-{"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["sleep","8"]}},"cancel"],"command":"/bin/sh -lc 'sleep 8; touch late.txt; echo finished'","cwd":"/work","itemId":"item-3","kind":"command","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"id":0,"method":"item/commandExecution/requestApproval","params":{"availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["sleep","8"]}},"cancel"],"command":"/bin/sh -lc 'sleep 8; touch late.txt; echo finished'","commandActions":"synthetic","cwd":"/work","environmentId":"synthetic","itemId":"item-3","kind":"command","proposedExecpolicyAmendment":"synthetic","startedAtMs":"synthetic","threadId":"thread-1","turnId":"turn-1"}}}
 {"op":"op-2","operation":{"answer":{"answer":{"choice":"c0"},"request":"1-1"}}}
 {"host":{"id":0,"result":{"decision":"accept"}}}
 {"op":"op-3","operation":{"interrupt":{"turn":"turn-1"}}}
@@ -39,7 +39,7 @@
 {"provider":{"method":"thread/tokenUsage/updated","params":{"threadId":"thread-1","tokenUsage":{"last":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":100},"total":{"cachedInputTokens":100,"inputTokens":100,"outputTokens":100,"totalTokens":200}},"turnId":"turn-1"}}}
 {"provider":{"id":5,"result":{}}}
 {"provider":{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"error":null,"id":"turn-1","status":"interrupted"}}}}
-{"provider":{"method":"item/commandExecution/outputDelta","params":{"delta":"finished\n","itemId":"item-3","threadId":"thread-1","turnId":"turn-1"}}}
-{"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":"finished\n","command":"/bin/sh -lc 'sleep 8; touch late.txt; echo finished'","cwd":"/work","exitCode":0,"id":"item-3","status":"completed","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/commandExecution/outputDelta","params":{"delta":"synthetic output\n","itemId":"item-3","threadId":"thread-1","turnId":"turn-1"}}}
+{"provider":{"method":"item/completed","params":{"item":{"aggregatedOutput":"synthetic output\n","command":"/bin/sh -lc 'sleep 8; touch late.txt; echo finished'","cwd":"/work","exitCode":0,"id":"item-3","status":"completed","type":"commandExecution"},"threadId":"thread-1","turnId":"turn-1"}}}
 {"op":"op-4","operation":"shutdown"}
 {"exit":{"code":0}}
