@@ -177,20 +177,24 @@ mod access {
         }
         fs::create_dir_all(dir)?;
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let status = Command::new(Path::new(&root).join(r"System32\icacls.exe"))
-            .arg(dir)
-            .args(["/inheritance:r", "/grant:r", OWNER_ONLY])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other(
-                "could not restrict access to the session directory",
-            ))
+        let icacls = Path::new(&root).join(r"System32\icacls.exe");
+        // A new directory can have entries of its own, which `/inheritance:r`
+        // keeps. The reset leaves only inherited ones.
+        for arguments in [&["/reset"][..], &["/inheritance:r", "/grant:r", OWNER_ONLY]] {
+            let status = Command::new(&icacls)
+                .arg(dir)
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !status.success() {
+                return Err(io::Error::other(
+                    "could not restrict access to the session directory",
+                ));
+            }
         }
+        Ok(())
     }
 
     /// An existing directory's access list is not inspected on Windows.
