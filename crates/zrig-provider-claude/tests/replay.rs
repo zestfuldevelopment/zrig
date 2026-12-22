@@ -115,6 +115,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 serde_json::from_value(operation.clone()).expect("operation");
             let mut out = Vec::new();
             let connection = replay.connection.as_mut().expect("open");
+            replay.checker.operated(&op).expect("new operation");
             connection.operate(op, operation, &mut out);
             replay.take(out);
         } else if let Some(callback) = line.get("callback") {
