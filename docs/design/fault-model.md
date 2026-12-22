@@ -36,7 +36,7 @@ The checker reads the durable bytes on disk, what the host sends and dispatches,
 | `SilentAfterRevocation` | Once a revocation is durable, the host writes nothing to that device. | RIG-AUTH-002 |
 | `NoCommandAfterRevocation` | A revoked device commits nothing. | RIG-AUTH-002 |
 | `RequestsEnd` | A request ends with its turn, or when an interrupt of that turn commits. | None yet |
-| `TrueOutput` | Output is recorded once, against the run and turn that produced it. | None yet |
+| `TrueOutput` | Output is recorded once, against the run and turn that produced it, even if that turn is over. | None yet |
 | `OutputKept` | Output given to a host that survives is in the log. | None yet |
 | `Progress` | Once faults stop, every command gets a result and the run goes quiet. | RIG-CMD-001 |
 

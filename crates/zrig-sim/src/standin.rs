@@ -137,7 +137,7 @@ impl State {
                 self.turn = Some(turn);
                 self.interrupting = false;
             }
-            Fact::Text { item, .. } | Fact::Late { item, .. } => {
+            Fact::Text { item, .. } => {
                 self.items.insert((0, item));
             }
             Fact::ToolStarted { item, .. } => {
@@ -479,11 +479,8 @@ impl Standin {
             Output::Received { .. } => vec![],
             Output::Text { item, .. } => {
                 let item = global(run, item);
-                match (fresh(0, item), active) {
-                    (true, true) => vec![Fact::Text { run, turn, item }],
-                    (true, false) => vec![Fact::Late { run, turn, item }],
-                    (false, _) => vec![],
-                }
+                let fact = Fact::Text { run, turn, item };
+                Vec::from_iter(fresh(0, item).then_some(fact))
             }
             Output::ToolStarted { item, .. } => {
                 let item = global(run, item);

@@ -175,14 +175,11 @@ impl Checker {
                 let detail = format!("interrupt of turn {turn} acknowledged but not requested");
                 self.fail(Invariant::TrueOutput, detail);
             }
-            Fact::Text { run, turn, item } => self.item(run, turn, (0, item), true),
-            Fact::Late { run, turn, item } => self.item(run, turn, (0, item), false),
-            Fact::ToolStarted { run, turn, item } => {
-                self.item(run, turn, (1, item), self.turn == Some(turn))
-            }
+            Fact::Text { run, turn, item } => self.item(run, turn, (0, item)),
+            Fact::ToolStarted { run, turn, item } => self.item(run, turn, (1, item)),
             Fact::ToolFinished {
                 run, turn, item, ..
-            } => self.item(run, turn, (2, item), self.turn == Some(turn)),
+            } => self.item(run, turn, (2, item)),
             Fact::Opened {
                 request,
                 revision,
@@ -299,13 +296,11 @@ impl Checker {
         }
     }
 
-    fn item(&mut self, run: u64, turn: u64, item: (u8, u64), current: bool) {
+    fn item(&mut self, run: u64, turn: u64, item: (u8, u64)) {
         let problem = if self.run != Some(run) {
             "recorded for a run that is not alive"
         } else if self.produced.get(&item) != Some(&turn) {
             "recorded for a turn that did not produce it"
-        } else if current != (self.turn == Some(turn)) {
-            "wrongly marked as late or on time"
         } else if !self.items.insert(item) {
             "recorded twice"
         } else {
