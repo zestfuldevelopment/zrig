@@ -1,0 +1,328 @@
+//! Runs the golden fixtures shared with the Swift client.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use zrig_core::proto::*;
+use zrig_core::{Delivery, Replica, Sync, apply, digest, offered};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fixture {
+    name: String,
+    requirements: Vec<String>,
+    #[serde(rename = "about")]
+    _about: String,
+    events: Vec<Value>,
+    steps: Vec<Step>,
+}
+
+/// See fixtures/protocol/v0/README.md.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Step {
+    Attach(Value),
+    Frame(Value),
+    Deliver(Vec<String>),
+    Disconnect(SessionId),
+    Status(Value),
+    Controls(Value),
+    Offered(Value),
+    Expect(Value),
+}
+
+fn load() -> Vec<Fixture> {
+    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/protocol/v0");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty());
+    paths
+        .iter()
+        .map(|path| {
+            let fixture: Fixture = serde_json::from_str(&std::fs::read_to_string(path).unwrap())
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert_eq!(
+                Some(fixture.name.as_str()),
+                path.file_stem().unwrap().to_str()
+            );
+            assert!(!fixture.requirements.is_empty(), "{}", fixture.name);
+            fixture
+        })
+        .collect()
+}
+
+fn event(value: &Value) -> Event {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+fn session(value: &Value) -> SessionId {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+/// RIG-REN-001, RIG-EVT-001, RIG-EVT-002, RIG-EVT-003
+#[test]
+fn every_checkpoint_matches() {
+    for fixture in load() {
+        let log: BTreeMap<&str, &Value> = fixture
+            .events
+            .iter()
+            .map(|event| (event["id"].as_str().unwrap(), event))
+            .collect();
+        assert_eq!(log.len(), fixture.events.len(), "{}: IDs", fixture.name);
+        let mut replicas: BTreeMap<SessionId, Replica> = BTreeMap::new();
+        let mut checks = 0;
+
+        for (index, step) in fixture.steps.into_iter().enumerate() {
+            let at = format!("{} step {}", fixture.name, index + 1);
+            let (expected, actual) = match step {
+                Step::Attach(expected) => {
+                    let replica = replica(&mut replicas, session(&expected["session"]));
+                    let actual = serde_json::to_value(replica.attach()).unwrap();
+                    (expected, actual)
+                }
+                Step::Frame(frame) => {
+                    receive(&mut replicas, frame, &at);
+                    continue;
+                }
+                Step::Deliver(ids) => {
+                    for id in ids {
+                        let event = log.get(id.as_str()).unwrap_or_else(|| panic!("{at}: {id}"));
+                        receive(&mut replicas, json!({"kind": "event", "body": event}), &at);
+                    }
+                    continue;
+                }
+                Step::Disconnect(session) => {
+                    replicas.get_mut(&session).unwrap().disconnected();
+                    continue;
+                }
+                Step::Status(expected) => {
+                    let actual = checkpoint(&replicas, &expected, &["state", "blocked"]);
+                    (expected, actual)
+                }
+                Step::Controls(expected) => {
+                    let actual = checkpoint(&replicas, &expected, &["cursor", "sync", "state"]);
+                    (expected, actual)
+                }
+                Step::Offered(mut expected) => {
+                    let requests = &replicas[&session(&expected["session"])].state().requests;
+                    let request = requests
+                        .iter()
+                        .find(|r| expected["request"] == r.id.as_str());
+                    let options = offered(&request.unwrap().ask);
+                    let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
+                    (expected["options"].take(), json!(ids))
+                }
+                Step::Expect(expected) => {
+                    let actual = checkpoint(&replicas, &expected, &[]);
+                    (expected, actual)
+                }
+            };
+            assert!(
+                actual == expected,
+                "{at}\nexpected {expected:#}\nactual {actual:#}"
+            );
+            checks += 1;
+        }
+        assert!(checks > 0, "{} checks nothing", fixture.name);
+    }
+}
+
+fn replica(replicas: &mut BTreeMap<SessionId, Replica>, session: SessionId) -> &mut Replica {
+    replicas
+        .entry(session.clone())
+        .or_insert_with(|| Replica::new(session))
+}
+
+/// The replica an expectation names, as its viewer sees it, with both names and
+/// without the members in `leave_out`.
+fn checkpoint(
+    replicas: &BTreeMap<SessionId, Replica>,
+    expected: &Value,
+    leave_out: &[&str],
+) -> Value {
+    let viewer: ActorId = serde_json::from_value(expected["viewer"].clone()).unwrap();
+    let replica = &replicas[&session(&expected["session"])];
+    let mut actual = serde_json::to_value(replica.checkpoint(&viewer)).unwrap();
+    for name in ["session", "viewer"] {
+        actual[name] = expected[name].clone();
+    }
+    for name in leave_out {
+        actual.as_object_mut().unwrap().remove(*name);
+    }
+    actual
+}
+
+fn receive(replicas: &mut BTreeMap<SessionId, Replica>, frame: Value, at: &str) {
+    let frame: HostFrame =
+        serde_json::from_value(frame).unwrap_or_else(|error| panic!("{at}: {error}"));
+    let session = match &frame {
+        HostFrame::Attached(body) => &body.session,
+        HostFrame::Snapshot(body) => &body.session,
+        HostFrame::Event(body) => &body.session,
+        HostFrame::Result(body) => &body.session,
+        HostFrame::Other(kind) => panic!("{at}: unknown frame {kind}"),
+        HostFrame::Welcome(_) | HostFrame::Ping(_) | HostFrame::Pong(_) | HostFrame::Closed(_) => {
+            for replica in replicas.values_mut() {
+                replica.receive(frame.clone());
+            }
+            return;
+        }
+    }
+    .clone();
+    replica(replicas, session).receive(frame);
+}
+
+type Log = BTreeMap<u64, Event>;
+
+/// The committed events of each session and incarnation, by sequence.
+fn logs(fixture: &Fixture) -> BTreeMap<(SessionId, IncarnationId), Log> {
+    let mut logs: BTreeMap<_, Log> = BTreeMap::new();
+    for value in &fixture.events {
+        let event = event(value);
+        let (session, cursor) = (event.session.clone(), event.cursor.clone());
+        let log = logs.entry((session, cursor.incarnation)).or_default();
+        let other = log.insert(cursor.sequence, event);
+        assert_eq!(other, None, "{}: two events at one place", fixture.name);
+    }
+    // An incarnation that starts from a snapshot cannot be replayed.
+    logs.retain(|_, log| log.contains_key(&1));
+    logs
+}
+
+fn replay(log: &Log, upto: u64) -> State {
+    let mut state = State::default();
+    for sequence in 1..=upto {
+        apply(&mut state, &log[&sequence]);
+    }
+    state
+}
+
+/// RIG-EVT-002: whatever the delivery, a live replica equals an ordered replay.
+#[test]
+fn live_replicas_equal_an_ordered_replay() {
+    let mut checks = 0;
+    for fixture in load() {
+        let logs = logs(&fixture);
+        for step in &fixture.steps {
+            let Step::Expect(expected) = step else {
+                continue;
+            };
+            if expected["sync"] != serde_json::to_value(Sync::Live).unwrap() {
+                continue;
+            }
+            let cursor: Cursor = serde_json::from_value(expected["cursor"].clone()).unwrap();
+            let key = (session(&expected["session"]), cursor.incarnation);
+            let Some(log) = logs.get(&key) else { continue };
+            let state = serde_json::to_value(replay(log, cursor.sequence)).unwrap();
+            let (name, sequence) = (&fixture.name, cursor.sequence);
+            assert_eq!(state, expected["state"], "{name} at {sequence}");
+            checks += 1;
+        }
+    }
+    assert!(checks > 0);
+}
+
+/// RIG-REC-001: a client that starts from a snapshot after any commit, and gets the
+/// events after it, ends like one that got every event.
+#[test]
+fn a_snapshot_and_the_rest_equal_the_whole_log() {
+    let mut checks = 0;
+    for fixture in load() {
+        for ((session, incarnation), log) in logs(&fixture) {
+            let head = *log.keys().last().unwrap();
+            let whole = replay(&log, head);
+            for (&sequence, last) in log.iter().filter(|(_, event)| event.ends_commit) {
+                let mut replica = Replica::new(session.clone());
+                let attach = replica.attach().attach;
+                replica.receive(HostFrame::Attached(Attached {
+                    session: session.clone(),
+                    attach,
+                    incarnation: incarnation.clone(),
+                    head: sequence,
+                    next: Next::Snapshot,
+                }));
+                let snapshot = HostFrame::Snapshot(Snapshot {
+                    schema: SCHEMA,
+                    session: session.clone(),
+                    attach,
+                    cursor: last.cursor.clone(),
+                    event: last.id.clone(),
+                    state: replay(&log, sequence),
+                });
+                let text = serde_json::to_string(&snapshot).unwrap();
+                let snapshot = serde_json::from_str(&text).unwrap();
+                assert_eq!(replica.receive(snapshot), Delivery::Applied(0));
+                for event in log.range(sequence + 1..).map(|(_, event)| event) {
+                    replica.receive(HostFrame::Event(event.clone()));
+                }
+                assert_eq!(*replica.sync(), Sync::Live);
+                let name = &fixture.name;
+                assert_eq!(*replica.state(), whole, "{name} from {sequence}");
+                checks += 1;
+            }
+        }
+    }
+    assert!(checks > 0);
+}
+
+/// RIG-EVT-003: reading and writing an event keeps every member.
+#[test]
+fn every_event_survives_a_rewrite() {
+    for fixture in load() {
+        for value in &fixture.events {
+            let text = serde_json::to_string(&event(value)).unwrap();
+            assert_eq!(&serde_json::from_str::<Value>(&text).unwrap(), value);
+        }
+    }
+}
+
+/// RIG-AUTH-003: a fixture never shows a digest that its request does not have.
+#[test]
+fn every_request_has_its_own_digest() {
+    let mut checks = 0;
+    for fixture in load() {
+        for value in &fixture.events {
+            if let Ok(EventBody::RequestOpened(opened)) = event(value).decode() {
+                assert_eq!(opened.digest, digest(&opened.ask), "{}", fixture.name);
+                checks += 1;
+            }
+        }
+    }
+    assert!(checks > 0);
+}
+
+/// RIG-AUTH-003: a decision repeats the digest, so it has to change with anything
+/// the person agreed to.
+#[test]
+fn the_digest_covers_access_scope_and_options() {
+    let ask = |more: Value| -> Ask {
+        let mut ask = json!({
+            "kind": "approval",
+            "operation": {"kind": "command", "command": "make install"},
+            "expands_access": false,
+            "options": [{"id": "yes", "label": "Yes", "effect": "allow", "scope": "once", "ends_turn": false}],
+        });
+        for (name, value) in more.as_object().unwrap() {
+            ask[name] = value.clone();
+        }
+        serde_json::from_value(ask).unwrap()
+    };
+    let option = |id: &str, scope: &str| json!({"id": id, "label": "Yes", "effect": "allow", "scope": scope, "ends_turn": false});
+    let operation = json!({"kind": "command", "command": "make install", "directory": "/"});
+    let digests = [
+        digest(&ask(json!({}))),
+        digest(&ask(json!({"expands_access": true}))),
+        digest(&ask(json!({"operation": operation}))),
+        digest(&ask(json!({"options": [option("yes", "session")]}))),
+        digest(&ask(json!({"options": [option("ja", "once")]}))),
+        digest(&ask(json!({"options": []}))),
+    ];
+    for (index, one) in digests.iter().enumerate() {
+        assert!(!digests[..index].contains(one), "{index}");
+    }
+}

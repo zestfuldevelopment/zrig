@@ -1,0 +1,73 @@
+{
+  "name": "two-sessions",
+  "requirements": ["RIG-EVT-001"],
+  "about": "Two sessions on one connection, interleaved. Each has its own cursor from sequence 1, its own attach numbers and its own gap.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"a1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"One"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"a2","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"a3","at":3,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"notice","text":"In one","outcome":"completed"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_9","sequence":1},"id":"b1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Two"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_9","sequence":2},"id":"b2","at":2,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"notice","text":"In two","outcome":"completed"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_9","sequence":3},"id":"b3","at":3,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":[]}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_9","sequence":4},"id":"b4","at":4,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","kind":"notice","text":"Also in two","outcome":"completed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"attach": {"session":"ses_2","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_2","attach":1,"incarnation":"inc_9","head":2,"next":"events"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":1,"next":"events"}}},
+    {"deliver": ["a1","b1","b2","a2","b4","a3"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":3},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "One",
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],
+        "turns": [],
+        "items": [{"id":"itm_1","sequence":3,"kind":"notice","text":"In one","outcome":"completed"}],
+        "requests": [], "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"not_ready"}]
+    }},
+    {"expect": {
+      "session": "ses_2",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_9","sequence":2},
+      "sync": {"status":"gap","missing":3},
+      "state": {
+        "title": "Two",
+        "actors": [],
+        "turns": [],
+        "items": [{"id":"itm_1","sequence":2,"kind":"notice","text":"In two","outcome":"completed"}],
+        "requests": [], "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"gap"}]
+    }},
+    {"deliver": ["b3"]},
+    {"expect": {
+      "session": "ses_2",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_9","sequence":4},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Two",
+        "actors": [{"id":"act_phone","label":"Phone","can":[],"revoked":false}],
+        "turns": [],
+        "items": [
+          {"id":"itm_1","sequence":2,"kind":"notice","text":"In two","outcome":"completed"},
+          {"id":"itm_2","sequence":4,"kind":"notice","text":"Also in two","outcome":"completed"}
+        ],
+        "requests": [], "unsupported": []
+      },
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"not_permitted"}]
+    }},
+    {"disconnect": "ses_2"},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":3},"sync":{"status":"live"},"actions":[]}},
+    {"status": {"session":"ses_2","viewer":"act_phone","cursor":{"incarnation":"inc_9","sequence":4},"sync":{"status":"closed","reason":"disconnected"},"actions":[]}}
+  ]
+}

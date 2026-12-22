@@ -1,0 +1,138 @@
+{
+  "name": "approve-from-phone",
+  "requirements": ["RIG-REN-001"],
+  "about": "A terminal submits a message, the provider asks for approval and a phone allows it.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1000,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1001,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}}},
+
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":2000,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_1","kind":"user_message","text":"Remove the build directory","outcome":"completed","by":"act_terminal","command":"cmd_1"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":2000,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"item":"itm_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":2000,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","command":"cmd_1","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000001","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":2001,"kind":"turn.started","skippable":false,"ends_commit":false,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":2001,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_1","target":{"item":"itm_1"},"status":"acknowledged","turn":"trn_1"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"e11","at":2002,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","turn":"trn_1","kind":"agent_message","text":""}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"e12","at":2003,"kind":"item.delta","skippable":true,"ends_commit":true,"body":{"item":"itm_2","text":"I will "}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"e13","at":2004,"kind":"item.delta","skippable":true,"ends_commit":true,"body":{"item":"itm_2","text":"remove it."}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":14},"id":"e14","at":2005,"kind":"item.ended","skippable":true,"ends_commit":true,"body":{"item":"itm_2","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":15},"id":"e15","at":2006,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_3","turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":16},"id":"e16","at":2007,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_1","revision":1,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e"}},
+
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":17},"id":"e17","at":3000,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":18},"id":"e18","at":3000,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_2","command":"cmd_2","run":1,"target":{"request":"req_1"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":19},"id":"e19","at":3000,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_2","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000002","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":20},"id":"e20","at":3001,"kind":"dispatch.updated","skippable":false,"ends_commit":true,"body":{"dispatch":"dsp_2","target":{"request":"req_1"},"status":"closed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":21},"id":"e21","at":3002,"kind":"item.delta","skippable":true,"ends_commit":true,"body":{"item":"itm_3","text":"removed build\n"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":22},"id":"e22","at":3003,"kind":"item.ended","skippable":true,"ends_commit":true,"body":{"item":"itm_3","outcome":"completed","exit_code":0}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":23},"id":"e23","at":3004,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":5,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":5},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Demo",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
+        "turns": [],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }},
+    {"deliver": ["e6","e7","e8","e9","e10","e11","e12","e13","e14","e15","e16"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":16},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Demo",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
+        "turns": [{"id":"trn_1","run":1,"interrupts":[]}],
+        "items": [
+          {"id":"itm_1","sequence":6,"turn":"trn_1","kind":"user_message","text":"Remove the build directory","outcome":"completed","by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"acknowledged"}},
+          {"id":"itm_2","sequence":11,"turn":"trn_1","kind":"agent_message","text":"I will remove it.","outcome":"completed"},
+          {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"pending"}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_1"},{"kind":"decide","request":"req_1","revision":1}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"deliver": ["e17","e18","e19"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_terminal",
+      "cursor": {"incarnation":"inc_1","sequence":19},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Demo",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
+        "turns": [{"id":"trn_1","run":1,"interrupts":[]}],
+        "items": [
+          {"id":"itm_1","sequence":6,"turn":"trn_1","kind":"user_message","text":"Remove the build directory","outcome":"completed","by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"acknowledged"}},
+          {"id":"itm_2","sequence":11,"turn":"trn_1","kind":"agent_message","text":"I will remove it.","outcome":"completed"},
+          {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"}}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"pending"}}}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_1"}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"deliver": ["e20","e21","e22","e23"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":23},
+      "sync": {"status":"live"},
+      "state": {
+        "title": "Demo",
+        "actors": [
+          {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false},
+          {"id":"act_phone","label":"Phone","can":["submit","decide","interrupt"],"revoked":false}
+        ],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported","resume":"unknown"},"sandbox":"active","provider":{"version":"1.2.0","host":"linux-aarch64","tested":[{"version":"1.2.0","host":"linux-aarch64"}]}},
+        "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[]}],
+        "items": [
+          {"id":"itm_1","sequence":6,"turn":"trn_1","kind":"user_message","text":"Remove the build directory","outcome":"completed","by":"act_terminal","command":"cmd_1","dispatch":{"id":"dsp_1","status":"acknowledged"}},
+          {"id":"itm_2","sequence":11,"turn":"trn_1","kind":"agent_message","text":"I will remove it.","outcome":"completed"},
+          {"id":"itm_3","sequence":15,"turn":"trn_1","kind":"tool","text":"removed build\n","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"outcome":"completed","exit_code":0}
+        ],
+        "requests": [
+          {"id":"req_1","revision":1,"sequence":16,"turn":"trn_1","item":"itm_3","ask":{"kind":"approval","operation":{"kind":"command","command":"rm -r build","directory":"/work/demo"},"reason":"The command deletes files","expands_access":false,"options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:0b93c957c5fe646be3f92db957e2466176526d40270e62e917e695cf6ac5608e","status":"decided","decision":{"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_2","dispatch":{"id":"dsp_2","status":"closed"}}}
+        ],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }}
+  ]
+}

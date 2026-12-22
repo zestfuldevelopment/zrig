@@ -1,0 +1,1117 @@
+//! The real client replica from `zrig-core`, under faults and hostile frames.
+//!
+//! A generated history is grouped into commits. While it is generated, a
+//! separate [`Truth`] records which actions are really possible after each
+//! event. It is written from the protocol's rules, not from the replica's code.
+//! After every frame, what the replica offers is compared with it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::json;
+use zrig_core::proto::*;
+use zrig_core::{Delivery, Replica, Sync, apply};
+
+use crate::rng::Rng;
+
+macro_rules! rules {
+    ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum Rule { $($(#[$doc])* $name),* }
+        impl Rule {
+            pub const ALL: &'static [Rule] = &[$(Rule::$name),*];
+        }
+    };
+}
+
+rules! {
+    /// After a conflict nothing is offered until the client has started again
+    /// from nothing, whatever arrives in between (RIG-EVT-002).
+    StaysStopped,
+    /// The state never comes from the middle of a commit.
+    WholeCommits,
+    /// No decision is offered on an ended or interrupted turn or an ended run.
+    LiveTurnOnly,
+    /// No decision is offered on a request that expands access, or might.
+    NoExpandedAccess,
+    /// A pending request is always shown, with a reason if it is not offered.
+    ShownWithReason,
+    /// Another event at a position the client holds stops the client, also at
+    /// the edge of a snapshot. Ignoring it is not enough.
+    SeesConflicts,
+    /// A snapshot or attach answer that cannot be right is not acted on: a
+    /// wrong schema or incarnation, or one that is behind the client.
+    RejectsForeign,
+    /// A commit that the host confirms but does not mark as ended stops the
+    /// client, in whichever order the two arrive. Nothing else could help it.
+    SeesOpenCommit,
+    /// The client is never live below a position that the host has named since
+    /// it answered the latest attach.
+    KeepsUp,
+    /// After a frame that cannot be read, the client attaches without a position
+    /// until it has started again.
+    StartsAfresh,
+    /// Exactly the possible actions are offered.
+    TrueActions,
+    /// The state equals ordered replay up to its cursor, after every frame
+    /// (RIG-EVT-002).
+    Converges,
+    /// A client that does what its sync status asks for gets back to live. On an
+    /// ordered link it is live once everything it was sent has arrived.
+    Recovers,
+}
+
+/// The first breach of each rule, by rule.
+pub type Breaches = BTreeMap<Rule, String>;
+
+const SESSION: &str = "s";
+const INCARNATION: &str = "i";
+const VIEWER: &str = "viewer";
+const OWNER: &str = "owner";
+
+macro_rules! make {
+    ($kind:ident, $($text:tt)*) => {
+        $kind::new(format!($($text)*)).expect("generated IDs are valid")
+    };
+}
+
+#[derive(Clone, Debug)]
+struct Pending {
+    revision: u64,
+    /// Without one it lasts until the run ends.
+    turn: Option<TurnId>,
+    expands: Option<bool>,
+    answerable: bool,
+}
+
+/// What is really possible, for the viewer.
+#[derive(Clone, Debug, Default)]
+struct Truth {
+    revoked: bool,
+    /// An unknown event that may not be skipped was seen.
+    frozen: bool,
+    run: Option<(u64, bool)>,
+    can_interrupt: bool,
+    turn: Option<TurnId>,
+    interrupted: bool,
+    undelivered: bool,
+    requests: BTreeMap<RequestId, Pending>,
+}
+
+impl Truth {
+    fn acts(&self) -> bool {
+        !self.revoked && !self.frozen
+    }
+
+    fn allows(&self, action: &Action) -> Result<(), (Rule, &'static str)> {
+        let ready = matches!(self.run, Some((_, true)));
+        let no = |why| Err((Rule::TrueActions, why));
+        if !self.acts() {
+            return no("the viewer cannot act at all");
+        }
+        match action {
+            Action::Submit if ready && self.turn.is_none() && !self.undelivered => Ok(()),
+            Action::Submit => no("submit is not possible now"),
+            Action::Interrupt { turn }
+                if ready
+                    && self.can_interrupt
+                    && !self.interrupted
+                    && self.turn.as_ref() == Some(turn) =>
+            {
+                Ok(())
+            }
+            Action::Interrupt { .. } => no("interrupt is not possible now"),
+            Action::Decide { request, revision } => match self.requests.get(request) {
+                Some(p) if p.revision == *revision => {
+                    let of_turn = p.turn.is_some();
+                    let over = of_turn && (self.turn != p.turn || self.interrupted);
+                    if over || !ready {
+                        Err((Rule::LiveTurnOnly, "its turn or run is over or interrupted"))
+                    } else if p.expands != Some(false) {
+                        Err((Rule::NoExpandedAccess, "it expands access, or might"))
+                    } else if p.answerable {
+                        Ok(())
+                    } else {
+                        no("the request cannot be answered here")
+                    }
+                }
+                _ => no("the request is not pending at this revision"),
+            },
+        }
+    }
+
+    /// Every action that should be offered.
+    fn expected(&self) -> Vec<Action> {
+        let turns = self
+            .turn
+            .iter()
+            .map(|t| Action::Interrupt { turn: t.clone() });
+        let requests = self.requests.iter().map(|(id, p)| Action::Decide {
+            request: id.clone(),
+            revision: p.revision,
+        });
+        std::iter::once(Action::Submit)
+            .chain(turns)
+            .chain(requests)
+            .filter(|a| self.allows(a).is_ok())
+            .collect()
+    }
+}
+
+/// A generated session log.
+struct History {
+    events: Vec<Event>,
+    /// Truth after each event. Index 0 is before the first.
+    truth: Vec<Truth>,
+    /// Sequence of the last event of each commit.
+    commits: Vec<u64>,
+    now: Truth,
+    /// The turn that ended last in this run.
+    old_turn: Option<TurnId>,
+    next: u64,
+}
+
+impl History {
+    fn generate(rng: &mut Rng) -> Self {
+        let mut h = Self {
+            events: vec![],
+            truth: vec![Truth::default()],
+            commits: vec![],
+            now: Truth::default(),
+            old_turn: None,
+            next: 1,
+        };
+        h.push(SessionCreated { title: None });
+        for actor in [OWNER, VIEWER] {
+            h.push(ActorAdmitted {
+                actor: make!(ActorId, "{actor}"),
+                label: actor.into(),
+                can: vec![
+                    CommandKind::Submit,
+                    CommandKind::Decide,
+                    CommandKind::Interrupt,
+                ],
+            });
+        }
+        h.commit();
+        for _ in 0..rng.range(5, 60) {
+            h.grow(rng);
+            h.commit();
+        }
+        h
+    }
+
+    fn name(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+
+    fn push(&mut self, body: impl Into<EventBody>) {
+        let sequence = self.events.len() as u64 + 1;
+        let cursor = Cursor {
+            incarnation: make!(IncarnationId, "{INCARNATION}"),
+            sequence,
+        };
+        let (session, id) = (make!(SessionId, "{SESSION}"), make!(EventId, "e{sequence}"));
+        self.add(Event::new(session, cursor, id, sequence, &body.into()));
+    }
+
+    fn add(&mut self, event: Event) {
+        self.events.push(event);
+        self.truth.push(self.now.clone());
+    }
+
+    fn commit(&mut self) {
+        let end = self.events.len() as u64;
+        if self.commits.last() != Some(&end) {
+            self.commits.push(end);
+            if let Some(last) = self.events.last_mut() {
+                last.ends_commit = true;
+            }
+        }
+    }
+
+    /// One commit's worth of something plausible.
+    fn grow(&mut self, rng: &mut Rng) {
+        // A host need not say that a request was closed with its turn.
+        let careless = rng.chance(15);
+        let n = self.name();
+        let Some((run, ready)) = self.now.run else {
+            let run = n;
+            self.now.run = Some((run, false));
+            return self.push(RunStarting {
+                run,
+                label: "fake".into(),
+            });
+        };
+        if !ready {
+            self.now.run = Some((run, true));
+            self.now.can_interrupt = rng.chance(80);
+            let support = if self.now.can_interrupt {
+                Support::Supported
+            } else {
+                Support::Unknown
+            };
+            let capabilities = [("interrupt".to_owned(), support)].into();
+            return self.push(RunReady {
+                run,
+                capabilities,
+                sandbox: None,
+                provider: None,
+            });
+        }
+        match (rng.range(0, 100), self.now.turn.clone()) {
+            (0..2, _) => self.unknown(rng.chance(80)),
+            (2..4, _) if !self.now.revoked => {
+                self.now.revoked = true;
+                self.push(ActorRevoked {
+                    actor: make!(ActorId, "{VIEWER}"),
+                });
+            }
+            (4..9, turn) => {
+                if !careless {
+                    self.end_turn(turn, TurnOutcome::Lost, false);
+                }
+                // It closes whatever is left, without further events.
+                self.now.run = None;
+                self.now.undelivered = false;
+                self.now.turn = None;
+                self.now.interrupted = false;
+                self.now.requests.clear();
+                self.old_turn = None;
+                self.push(RunEnded {
+                    run,
+                    reason: RunEnd::Exited,
+                    exit_code: None,
+                    detail: None,
+                });
+            }
+            // A provider may ask for a turn that is over, or for none. This host
+            // forgets to withdraw the first kind.
+            (9..14, None) if self.old_turn.is_some() => {
+                let turn = self.old_turn.clone();
+                self.ask(n, turn, rng);
+            }
+            (14..18, _) => self.ask(n, None, rng),
+            (60..70, None) if !self.now.requests.is_empty() => self.settle_request(n, rng),
+            (_, None) => self.start_turn(n, run),
+            (9..20, turn) => self.end_turn(turn, TurnOutcome::Completed, careless),
+            (20..30, Some(turn)) if !self.now.interrupted => self.interrupt(n, turn, careless),
+            (30..60, Some(turn)) if !self.now.interrupted || careless => {
+                self.ask(n, Some(turn), rng);
+            }
+            (60..80, _) if !self.now.requests.is_empty() => self.settle_request(n, rng),
+            (_, Some(turn)) => self.push(ItemAdded {
+                item: make!(ItemId, "i{n}"),
+                turn: Some(turn),
+                kind: ItemKind::AgentMessage,
+                text: "text".into(),
+                operation: None,
+                outcome: Some(ItemOutcome::Completed),
+                by: None,
+                command: None,
+            }),
+        }
+    }
+
+    fn unknown(&mut self, skippable: bool) {
+        self.now.frozen |= !skippable;
+        let sequence = self.events.len() as u64 + 1;
+        let event = json!({
+            "schema": SCHEMA, "session": SESSION, "id": format!("e{sequence}"), "at": 0,
+            "cursor": {"incarnation": INCARNATION, "sequence": sequence},
+            "kind": "future.kind", "skippable": skippable, "body": {},
+        });
+        let event = serde_json::from_str(&event.to_string()).expect("a valid envelope");
+        self.add(event);
+    }
+
+    fn start_turn(&mut self, n: u64, run: u64) {
+        let (item, dispatch) = (make!(ItemId, "i{n}"), make!(DispatchId, "d{n}"));
+        let command = make!(CommandId, "c{n}");
+        self.push(ItemAdded {
+            item: item.clone(),
+            turn: None,
+            kind: ItemKind::UserMessage,
+            text: "go".into(),
+            operation: None,
+            outcome: Some(ItemOutcome::Completed),
+            by: Some(make!(ActorId, "{OWNER}")),
+            command: Some(command.clone()),
+        });
+        self.now.undelivered = true;
+        self.push(DispatchIntended {
+            dispatch: dispatch.clone(),
+            command,
+            run,
+            target: Target::Item(item.clone()),
+        });
+        self.commit();
+        let turn = make!(TurnId, "t{n}");
+        self.now.turn = Some(turn.clone());
+        self.now.interrupted = false;
+        self.push(TurnStarted {
+            turn: turn.clone(),
+            run,
+        });
+        self.now.undelivered = false;
+        self.push(DispatchUpdated {
+            dispatch,
+            target: Target::Item(item),
+            status: DispatchStatus::Acknowledged,
+            detail: None,
+            turn: Some(turn),
+        });
+    }
+
+    /// Remove the requests of the active turn.
+    fn close_requests(&mut self) -> Vec<(RequestId, u64)> {
+        let turn = self.now.turn.clone();
+        let of_turn = |p: &Pending| p.turn.is_some() && p.turn == turn;
+        let mut closed = vec![];
+        self.now.requests.retain(|request, p| {
+            if of_turn(p) {
+                closed.push((request.clone(), p.revision));
+            }
+            !of_turn(p)
+        });
+        closed
+    }
+
+    /// The turn or the interrupt has closed these already, so saying it again
+    /// changes nothing.
+    fn withdraw(&mut self, closed: Vec<(RequestId, u64)>, reason: &WithdrawReason) {
+        for (request, revision) in closed {
+            self.push(RequestWithdrawn {
+                request,
+                revision,
+                reason: reason.clone(),
+            });
+        }
+    }
+
+    fn end_turn(&mut self, turn: Option<TurnId>, outcome: TurnOutcome, careless: bool) {
+        let Some(turn) = turn else { return };
+        let closed = self.close_requests();
+        self.now.turn = None;
+        self.now.interrupted = false;
+        self.old_turn = Some(turn.clone());
+        self.push(TurnEnded {
+            turn,
+            outcome,
+            detail: None,
+        });
+        if !careless {
+            self.withdraw(closed, &WithdrawReason::TurnEnded);
+        }
+    }
+
+    fn interrupt(&mut self, n: u64, turn: TurnId, careless: bool) {
+        let closed = self.close_requests();
+        self.now.interrupted = true;
+        self.push(InterruptRequested {
+            turn,
+            by: make!(ActorId, "{OWNER}"),
+            command: make!(CommandId, "c{n}"),
+        });
+        if !careless {
+            self.withdraw(closed, &WithdrawReason::Interrupted);
+        }
+    }
+
+    fn ask(&mut self, n: u64, turn: Option<TurnId>, rng: &mut Rng) {
+        // Sometimes replace a pending request by its next revision.
+        let mut open = self.now.requests.iter();
+        let old = open.find(|(_, p)| p.turn == turn);
+        let (request, revision) = match old {
+            Some((id, p)) if rng.chance(40) => (id.clone(), p.revision + 1),
+            _ => (make!(RequestId, "r{n}"), 1),
+        };
+        let (ask, expands, answerable) = if rng.chance(70) {
+            let expands = [None, Some(true), Some(false), Some(false)][rng.range(0, 4) as usize];
+            let options = if rng.chance(90) {
+                [("allow", Effect::Allow), ("deny", Effect::Deny)]
+                    .map(|(id, effect)| ApprovalOption {
+                        id: make!(OptionId, "{id}"),
+                        label: id.into(),
+                        effect,
+                        scope: Scope::Once,
+                        ends_turn: false,
+                    })
+                    .into()
+            } else {
+                vec![]
+            };
+            let answerable = !options.is_empty();
+            let ask = Ask::Approval {
+                operation: Operation::Tool {
+                    name: "tool".into(),
+                    input: String::new(),
+                },
+                reason: None,
+                expands_access: expands,
+                options,
+            };
+            (ask, expands, answerable)
+        } else {
+            let secret = rng.chance(20);
+            let question = Question {
+                id: "q".into(),
+                prompt: "?".into(),
+                options: vec![],
+                free_text: true,
+                multiple: false,
+                secret,
+            };
+            // A question grants nothing.
+            let questions = vec![question];
+            (Ask::Question { questions }, Some(false), !secret)
+        };
+        let pending = Pending {
+            revision,
+            turn: turn.clone(),
+            expands,
+            answerable,
+        };
+        self.now.requests.insert(request.clone(), pending);
+        self.push(RequestOpened {
+            request,
+            revision,
+            turn,
+            item: None,
+            ask,
+            digest: format!("sha256:{n}"),
+        });
+    }
+
+    fn settle_request(&mut self, n: u64, rng: &mut Rng) {
+        let Some((request, p)) = self.now.requests.pop_first() else {
+            return;
+        };
+        let revision = p.revision;
+        let over = p.turn.is_some() && (p.turn != self.now.turn || self.now.interrupted);
+        if p.answerable && !over && rng.chance(60) {
+            self.push(RequestDecided {
+                request,
+                revision,
+                answer: Answer::Option {
+                    option: make!(OptionId, "deny"),
+                },
+                by: make!(ActorId, "{OWNER}"),
+                command: make!(CommandId, "c{n}"),
+            });
+        } else {
+            self.push(RequestWithdrawn {
+                request,
+                revision,
+                reason: WithdrawReason::Provider,
+            });
+        }
+    }
+
+    fn replay(&self, upto: u64) -> State {
+        let mut state = State::default();
+        for event in &self.events[..upto as usize] {
+            apply(&mut state, event);
+        }
+        state
+    }
+
+    fn snapshot(&self, at: u64) -> Snapshot {
+        let last = &self.events[at as usize - 1];
+        Snapshot {
+            attach: 0,
+            schema: SCHEMA,
+            session: last.session.clone(),
+            cursor: last.cursor.clone(),
+            event: last.id.clone(),
+            state: self.replay(at),
+        }
+    }
+}
+
+/// A frame on its way, and whether it starts a client again from nothing.
+#[derive(Clone)]
+struct InFlight {
+    frame: HostFrame,
+    restarts: bool,
+    /// Which of the client's attaches this answers, counted from 1.
+    answers: Option<u64>,
+    /// The host does not continue from the client's position.
+    fresh: bool,
+}
+
+struct Client<'a> {
+    history: &'a History,
+    replica: Replica,
+    viewer: ActorId,
+    /// How many commits the host has made.
+    committed: usize,
+    attached: bool,
+    number: u64,
+    ordered: bool,
+    asked: u64,
+    /// The answer to the latest attach has arrived, with the snapshot if one
+    /// follows. Until then the client may ignore events.
+    answered: bool,
+    /// `attached` for the latest attach has arrived.
+    told: bool,
+    /// The latest attach named a position.
+    from_position: bool,
+    /// The host does not continue from the position the client had.
+    fresh: bool,
+    /// The highest position the host has named since then.
+    named: u64,
+    /// Events that the client applied one by one since it last started from
+    /// nothing. No history here is longer than what a client must remember.
+    seen: BTreeSet<u64>,
+    /// How often it had attached when it stopped, and when it last got a frame
+    /// that it could not read. Only an answer to a later attach ends either.
+    stopped_at: u64,
+    unread_at: Option<u64>,
+    link: Vec<InFlight>,
+    /// A conflict was reported and the client has not started again since.
+    stopped: bool,
+    /// What ended the client's stop without a new start.
+    cleared_by: String,
+    breaches: Breaches,
+    trail: Vec<String>,
+}
+
+/// How frames reach the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// As a healthy stream socket delivers them.
+    Ordered,
+    /// Frames are also lost, repeated and reordered (RIG-EVT-002).
+    Faulty,
+}
+
+/// Percentages for one seed.
+#[derive(Clone, Copy, Debug)]
+struct Rates {
+    lose: u64,
+    repeat: u64,
+    reorder: u64,
+    attack: u64,
+    cut: u64,
+}
+
+/// Run one seed. Returns the first breach of each rule.
+pub fn run(seed: u64, link: Link) -> Breaches {
+    let mut rng = Rng::new(seed);
+    let history = History::generate(&mut rng);
+    let mut client = Client {
+        history: &history,
+        replica: Replica::new(make!(SessionId, "{SESSION}")),
+        viewer: make!(ActorId, "{VIEWER}"),
+        committed: 1,
+        attached: false,
+        number: 0,
+        ordered: link == Link::Ordered,
+        asked: 0,
+        answered: false,
+        told: false,
+        from_position: false,
+        fresh: true,
+        named: 0,
+        seen: BTreeSet::new(),
+        stopped_at: 0,
+        unread_at: None,
+        link: vec![],
+        stopped: false,
+        cleared_by: String::new(),
+        breaches: Breaches::new(),
+        trail: vec![],
+    };
+    // Each seed has its own mix, as in the session simulator.
+    let mut some = |max| {
+        if rng.chance(50) { rng.range(1, max) } else { 0 }
+    };
+    let mut rates = Rates {
+        lose: some(15),
+        repeat: some(25),
+        reorder: some(30),
+        attack: some(15) * 4,
+        cut: some(30),
+    };
+    if link == Link::Ordered {
+        (rates.lose, rates.repeat, rates.reorder) = (0, 0, 0);
+    }
+    client.attach(&mut rng);
+    for _ in 0..history.commits.len() * 8 {
+        client.step(&mut rng, rates);
+    }
+    client.finish(&mut rng, link);
+    client.breaches
+}
+
+impl Client<'_> {
+    fn head(&self) -> u64 {
+        self.history.commits[self.committed - 1]
+    }
+
+    fn breach(&mut self, rule: Rule, detail: String) {
+        let trail = &self.trail[self.trail.len().saturating_sub(16)..];
+        let text = || format!("{detail}\n    after: {}", trail.join("\n           "));
+        self.breaches.entry(rule).or_insert_with(text);
+    }
+
+    fn send(&mut self, frame: HostFrame, restarts: bool) {
+        self.link.push(InFlight {
+            frame,
+            restarts,
+            answers: None,
+            fresh: false,
+        });
+    }
+
+    /// The client asks to attach. The host answers at once, behind whatever is
+    /// already on its way.
+    fn attach(&mut self, rng: &mut Rng) {
+        let attach = self.replica.attach();
+        self.trail
+            .push(format!("client attaches {:?}", attach.after));
+        self.attached = true;
+        self.answered = false;
+        self.told = false;
+        self.from_position = attach.after.is_some();
+        self.named = 0;
+        if self.unread_at.is_some() && attach.after.is_some() {
+            let detail = format!("attaches at {:?} after an unreadable frame", attach.after);
+            self.breach(Rule::StartsAfresh, detail);
+        }
+        let known = attach.after.as_ref().is_none_or(|p| {
+            let at = p.cursor.sequence as usize;
+            p.cursor.incarnation.as_str() == INCARNATION
+                && at <= self.head() as usize
+                && self.history.events[at - 1].id == p.event
+        });
+        let head = self.head();
+        let next = match known {
+            false => Next::Diverged,
+            true if rng.chance(25) => Next::Snapshot,
+            true => Next::Events,
+        };
+        let restarts = attach.after.is_none();
+        let fresh = restarts || next == Next::Diverged;
+        self.number = attach.attach;
+        let answer = Attached {
+            attach: attach.attach,
+            session: attach.session,
+            incarnation: make!(IncarnationId, "{INCARNATION}"),
+            head,
+            next,
+        };
+        self.asked += 1;
+        self.link.push(InFlight {
+            frame: HostFrame::Attached(answer),
+            restarts: restarts && next == Next::Events,
+            answers: Some(self.asked),
+            fresh,
+        });
+        if next == Next::Events {
+            let from = attach.after.map_or(0, |p| p.cursor.sequence);
+            self.send_events(from, head);
+        } else {
+            let mut snapshot = self.history.snapshot(head);
+            snapshot.attach = attach.attach;
+            if rng.chance(15) && self.committed < self.history.commits.len() {
+                // This host goes on before it sends the snapshot, which is then
+                // too old.
+                self.committed += 1;
+                self.send(result(self.head()), false);
+            }
+            self.link.push(InFlight {
+                frame: HostFrame::Snapshot(snapshot),
+                restarts: true,
+                answers: Some(self.asked),
+                fresh,
+            });
+        }
+    }
+
+    fn send_events(&mut self, from: u64, to: u64) {
+        for event in &self.history.events[from as usize..to as usize] {
+            let frame = HostFrame::Event(event.clone());
+            self.link.push(InFlight {
+                frame,
+                restarts: false,
+                answers: None,
+                fresh: false,
+            });
+        }
+    }
+
+    fn step(&mut self, rng: &mut Rng, rates: Rates) {
+        match rng.range(0, 100) {
+            0..12 => self.commit(rng),
+            12..18 if self.needs_attach() => self.attach(rng),
+            // An impatient client asks again, so a stale answer is on its way.
+            18 => self.attach(rng),
+            19..21 if rng.chance(rates.cut) => self.disconnect(),
+            21..26 if rng.chance(rates.attack) => self.attack(rng),
+            26 if rng.chance(rates.attack) => self.open_commit(rng),
+            27 if self.attached && rng.chance(rates.attack) => self.unreadable(),
+            _ if self.link.is_empty() => {}
+            _ => {
+                let late = rng.chance(rates.reorder);
+                let at = if late {
+                    rng.range(0, self.link.len().min(12) as u64) as usize
+                } else {
+                    0
+                };
+                let item = if rng.chance(rates.repeat) {
+                    self.link[at].clone()
+                } else {
+                    self.link.remove(at)
+                };
+                if !rng.chance(rates.lose) {
+                    self.deliver(item);
+                }
+                let waits = self.link.is_empty() && self.attached && !self.needs_attach();
+                if waits && self.ordered && !self.stopped && *self.replica.sync() != Sync::Live {
+                    let detail = format!(
+                        "in {:?}, and everything sent has arrived",
+                        self.replica.sync()
+                    );
+                    self.breach(Rule::Recovers, detail);
+                }
+            }
+        }
+    }
+
+    fn commit(&mut self, rng: &mut Rng) {
+        if self.committed == self.history.commits.len() {
+            return;
+        }
+        let from = self.head();
+        self.committed += 1;
+        if !self.attached {
+            return;
+        }
+        let to = self.head();
+        self.send_events(from, to);
+        if rng.chance(40) {
+            self.send(result(to), false);
+        }
+    }
+
+    fn needs_attach(&self) -> bool {
+        matches!(
+            self.replica.sync(),
+            Sync::Gap { .. } | Sync::Resync { .. } | Sync::Closed { .. }
+        )
+    }
+
+    fn disconnect(&mut self) {
+        self.trail.push("disconnect".into());
+        if matches!(self.replica.sync(), Sync::Resync { .. }) {
+            self.cleared_by = "disconnect".into();
+        }
+        self.replica.disconnected();
+        self.link.clear();
+        self.attached = false;
+        self.check();
+    }
+
+    fn stop(&mut self) {
+        self.stopped = true;
+        self.stopped_at = self.asked;
+    }
+
+    fn unreadable(&mut self) {
+        let delivery = self.replica.unreadable();
+        let sync = self.replica.sync();
+        self.trail
+            .push(format!("unreadable -> {delivery:?}, {sync:?}"));
+        self.unread_at = Some(self.asked);
+        self.stop();
+        self.check();
+    }
+
+    /// The next commit, whose last event does not say so, and a result that
+    /// names its end.
+    fn open_commit(&mut self, rng: &mut Rng) {
+        let at = self.replica.cursor().map_or(0, |c| c.sequence);
+        let next = self.history.commits.iter().find(|end| **end > at);
+        let Some(&end) = next.filter(|_| at > 0 && *self.replica.sync() == Sync::Live) else {
+            return;
+        };
+        let events = &self.history.events[at as usize..end as usize];
+        let mut frames: Vec<_> = events.iter().cloned().map(HostFrame::Event).collect();
+        if let Some(HostFrame::Event(last)) = frames.last_mut() {
+            last.ends_commit = false;
+        }
+        let first = rng.chance(50);
+        frames.insert(if first { 0 } else { frames.len() }, result(end));
+        for frame in frames {
+            self.deliver(InFlight {
+                frame,
+                restarts: false,
+                answers: None,
+                fresh: false,
+            });
+        }
+        let now = self.replica.sync().clone();
+        if !matches!(now, Sync::Resync { .. }) {
+            let detail = format!("commit {end} is confirmed and not ended: {now:?}, {first}");
+            self.breach(Rule::SeesOpenCommit, detail);
+        }
+        self.stop();
+        self.check();
+    }
+
+    /// Give the replica something a correct host would never send, or would
+    /// not send now.
+    fn attack(&mut self, rng: &mut Rng) {
+        let applied = self.replica.cursor().map_or(0, |c| c.sequence);
+        if !self.attached || applied == 0 {
+            return;
+        }
+        let at = self.history.commits[rng.range(0, self.committed as u64) as usize];
+        let mut snapshot = self.history.snapshot(at);
+        let number = self.number;
+        snapshot.attach = number;
+        let answer = |incarnation, head| {
+            HostFrame::Attached(Attached {
+                attach: number,
+                session: make!(SessionId, "{SESSION}"),
+                incarnation: make!(IncarnationId, "{incarnation}"),
+                head,
+                next: Next::Events,
+            })
+        };
+        let before = self.replica.sync().clone();
+        // A client that waits for an answer and named no position cannot tell a
+        // wrong one from the right one.
+        let known = self.told || self.from_position;
+        let any = rng.range(0, self.seen.len().max(1) as u64) as usize;
+        let seen = self.seen.iter().nth(any).copied();
+        let (frame, rule) = match (rng.range(0, 10), seen) {
+            (0 | 1, _) => {
+                // Another event where this one is already applied.
+                let mut forged = self.history.events[applied as usize - 1].clone();
+                forged.id = make!(EventId, "forged");
+                (HostFrame::Event(forged), Some(Rule::SeesConflicts))
+            }
+            (7 | 8, Some(seen)) => {
+                // Also further back, and with the same ID.
+                let mut forged = self.history.events[seen as usize - 1].clone();
+                if rng.chance(50) {
+                    forged.id = make!(EventId, "forged");
+                } else {
+                    forged.at += 1;
+                }
+                (HostFrame::Event(forged), Some(Rule::SeesConflicts))
+            }
+            (9, Some(seen)) if at > applied && !self.fresh => {
+                // It names an event that the client has at another position.
+                snapshot.event = self.history.events[seen as usize - 1].id.clone();
+                (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign))
+            }
+            (2, _) => {
+                snapshot.cursor.incarnation = make!(IncarnationId, "other");
+                (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign))
+            }
+            (3, _) => {
+                snapshot.schema = SCHEMA + 99;
+                (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign))
+            }
+            (4, _) if at < applied => (HostFrame::Snapshot(snapshot), Some(Rule::RejectsForeign)),
+            (5, _) if at < applied && known => {
+                (answer(INCARNATION, at), Some(Rule::RejectsForeign))
+            }
+            (6, _) if known => (answer("other", at), Some(Rule::RejectsForeign)),
+            // Correct in itself. It only must not end a stop.
+            _ => (result(at), None),
+        };
+        let what = describe(&frame);
+        let delivery = self.deliver(InFlight {
+            frame,
+            restarts: false,
+            answers: None,
+            fresh: false,
+        });
+        let now = self.replica.sync();
+        let live = before != Sync::Live && *now == Sync::Live;
+        if rule == Some(Rule::SeesConflicts) && self.answered && !self.stopped {
+            // Not taken from what the replica reports: this was a conflict.
+            self.stopped = true;
+            self.stopped_at = self.asked;
+            if !matches!(now, Sync::Resync { .. }) {
+                let detail = format!("{what} left the client {now:?}, {delivery:?}");
+                self.breach(Rule::SeesConflicts, detail);
+            }
+            self.check();
+        }
+        let taken = matches!(delivery, Delivery::Applied(_) | Delivery::Duplicate);
+        if let Some(rule) = rule
+            && (taken || live)
+        {
+            let detail = format!("{what} was taken as {delivery:?}, from {before:?}");
+            self.breach(rule, detail);
+        }
+    }
+
+    fn deliver(&mut self, item: InFlight) -> Delivery {
+        let what = describe(&item.frame);
+        let cause = what.split(' ').next().unwrap_or_default().to_owned();
+        let was_stopped = matches!(self.replica.sync(), Sync::Resync { .. });
+        let next = match &item.frame {
+            HostFrame::Attached(attached) => Some(attached.next),
+            _ => None,
+        };
+        let named = match &item.frame {
+            HostFrame::Event(e) => Some((Some(&e.cursor.incarnation), e.cursor.sequence)),
+            HostFrame::Snapshot(s) => Some((Some(&s.cursor.incarnation), s.cursor.sequence)),
+            // Only the first answer to an attach counts.
+            HostFrame::Attached(a) if item.answers.is_some() => {
+                Some((Some(&a.incarnation), a.head))
+            }
+            HostFrame::Result(r) => r.sequence.map(|sequence| (None, sequence)),
+            _ => None,
+        };
+        let named = named
+            .filter(|(of, _)| of.is_none_or(|i| i.as_str() == INCARNATION))
+            .map_or(0, |(_, sequence)| sequence);
+        let delivery = self.replica.receive(item.frame);
+        let sync = self.replica.sync().clone();
+        self.trail.push(format!("{what} -> {delivery:?}, {sync:?}"));
+        if item.answers == Some(self.asked) {
+            // A snapshot that overtook `attached` is no answer yet.
+            self.answered |= next.map_or(self.told, |next| next == Next::Events);
+            self.told |= next.is_some();
+            self.fresh = item.fresh;
+            if self.answered && item.restarts {
+                self.stopped &= self.asked <= self.stopped_at;
+                self.unread_at = self.unread_at.filter(|at| self.asked <= *at);
+            }
+            if self.answered && item.fresh {
+                self.seen.clear();
+            }
+        }
+        if self.told {
+            self.named = self.named.max(named);
+        }
+        if let Delivery::Applied(count) = delivery {
+            let at = self.replica.cursor().map_or(0, |c| c.sequence);
+            self.seen.extend(at - count as u64 + 1..=at);
+        }
+        if delivery == Delivery::Stopped && matches!(sync, Sync::Resync { .. }) {
+            self.stop();
+        }
+        if self.stopped && was_stopped && !matches!(sync, Sync::Resync { .. }) {
+            self.cleared_by = cause;
+        }
+        self.check();
+        delivery
+    }
+
+    fn check(&mut self) {
+        let controls = self.replica.controls(&self.viewer);
+        let offered = controls.actions;
+        if self.stopped {
+            if !offered.is_empty() {
+                let detail = format!(
+                    "{offered:?} offered after a conflict, cleared by: {}",
+                    self.cleared_by
+                );
+                self.breach(Rule::StaysStopped, detail);
+            }
+            return; // Nothing else is meaningful until it starts again.
+        }
+        let Some(cursor) = self.replica.cursor() else {
+            return;
+        };
+        let at = cursor.sequence;
+        if at > 0 && !self.history.commits.contains(&at) {
+            let detail = format!("the state is from event {at}, inside a commit");
+            self.breach(Rule::WholeCommits, detail);
+            return; // What is possible is only defined between commits.
+        }
+        if *self.replica.state() != self.history.replay(at) {
+            let detail = format!("the state at event {at} is unlike replay");
+            self.breach(Rule::Converges, detail);
+        }
+        if *self.replica.sync() == Sync::Live && at < self.named {
+            let detail = format!("live at event {at}, but the host has named {}", self.named);
+            self.breach(Rule::KeepsUp, detail);
+        }
+        let truth = &self.history.truth[at as usize];
+        let shown = |id: &RequestId| {
+            let mut all = offered
+                .iter()
+                .chain(controls.blocked.iter().map(|b| &b.action));
+            all.any(|a| matches!(a, Action::Decide { request, .. } if request == id))
+        };
+        if let Some(hidden) = truth.requests.keys().find(|id| !shown(id)) {
+            let detail = format!("{hidden} is pending at event {at} and not shown");
+            self.breach(Rule::ShownWithReason, detail);
+        }
+        let wrong = offered
+            .iter()
+            .find_map(|a| Some((a, truth.allows(a).err()?)));
+        if let Some((action, (rule, why))) = wrong {
+            self.breach(rule, format!("{action:?} offered at event {at}, but {why}"));
+        } else if *self.replica.sync() == Sync::Live {
+            let expected = truth.expected();
+            if let Some(missing) = expected.iter().find(|a| !offered.contains(a)) {
+                let detail = format!("{missing:?} not offered at event {at}");
+                self.breach(Rule::TrueActions, detail);
+            }
+        }
+    }
+
+    /// Stop the faults and let the client do what its status asks.
+    fn finish(&mut self, rng: &mut Rng, link: Link) {
+        while self.committed < self.history.commits.len() {
+            self.commit(rng);
+        }
+        if link == Link::Faulty {
+            // A client cannot know that the last frames were lost.
+            self.disconnect();
+        }
+        for _ in 0..20 {
+            while !self.link.is_empty() {
+                let item = self.link.remove(0);
+                self.deliver(item);
+            }
+            if !self.needs_attach() {
+                break;
+            }
+            self.attach(rng);
+        }
+        let at = self.replica.cursor().map_or(0, |c| c.sequence);
+        if *self.replica.sync() != Sync::Live {
+            let detail = format!("stuck in {:?} at event {at}", self.replica.sync());
+            self.breach(Rule::Recovers, detail);
+        } else if at != self.head() || *self.replica.state() != self.history.replay(at) {
+            let detail = format!("live at event {at} of {}, unlike replay", self.head());
+            self.breach(Rule::Converges, detail);
+        }
+    }
+}
+
+fn result(sequence: u64) -> HostFrame {
+    HostFrame::Result(CommandResult {
+        session: make!(SessionId, "{SESSION}"),
+        command: make!(CommandId, "c1"),
+        outcome: Outcome::Accepted,
+        sequence: Some(sequence),
+    })
+}
+
+fn describe(frame: &HostFrame) -> String {
+    match frame {
+        HostFrame::Event(e) => format!("event {} {} {}", e.cursor.sequence, e.id, e.kind),
+        HostFrame::Snapshot(s) => format!(
+            "snapshot at {} of {}, schema {}",
+            s.cursor.sequence, s.cursor.incarnation, s.schema
+        ),
+        HostFrame::Attached(a) => {
+            format!("attached {} {:?} head {}", a.incarnation, a.next, a.head)
+        }
+        HostFrame::Result(r) => format!("result at {:?}", r.sequence),
+        other => format!("{other:?}"),
+    }
+}

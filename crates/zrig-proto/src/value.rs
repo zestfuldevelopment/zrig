@@ -1,0 +1,221 @@
+//! Values shared by events, commands and state.
+
+use crate::open::open_enum;
+use crate::{IncarnationId, OptionId};
+use serde::{Deserialize, Serialize};
+
+/// A position in one session's log. The first event has sequence 1. Sequence 0
+/// means that nothing has been applied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cursor {
+    pub incarnation: IncarnationId,
+    pub sequence: u64,
+}
+
+/// Exactly what a tool does or asks to do. All text is provider data. Show it
+/// and never interpret it.
+///
+/// When something about an operation does not fit here, a request for it leaves
+/// out `expands_access`, so that nobody approves what they cannot see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Operation {
+    Command {
+        command: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+    },
+    FileChange {
+        changes: Vec<FileChange>,
+    },
+    Tool {
+        name: String,
+        input: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    /// Where the change also moves the file to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+    /// The provider's word for the change, such as `add`.
+    pub change: String,
+    pub diff: String,
+}
+
+/// What a request asks a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Ask {
+    /// Answer with one of `options`. With no options the request can be seen but
+    /// not answered here.
+    Approval {
+        operation: Operation,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// True when allowing this gives the provider more access than the
+        /// session has now. Left out when the provider does not say. Unless it is
+        /// false, the host declines the request and nobody can allow it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expands_access: Option<bool>,
+        options: Vec<ApprovalOption>,
+    },
+    /// Answer every question. A request with a secret question can be seen but
+    /// not answered here, because answers are stored in the log.
+    Question { questions: Vec<Question> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalOption {
+    pub id: OptionId,
+    pub label: String,
+    pub effect: Effect,
+    pub scope: Scope,
+    /// Choosing this also ends the turn.
+    pub ends_turn: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Allow,
+    Deny,
+}
+
+/// How long an answer holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Once,
+    Session,
+    /// Outlives the session, for example as a saved rule.
+    Persistent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// Unique within the request.
+    pub id: String,
+    pub prompt: String,
+    pub options: Vec<String>,
+    /// Text that is not one of `options` is also accepted.
+    pub free_text: bool,
+    pub multiple: bool,
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answer {
+    Option { option: OptionId },
+    Answers { answers: Vec<QuestionAnswer> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub question: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Completed,
+    /// The provider ended the turn early. Tools it started may still be running.
+    Interrupted,
+    Failed,
+    /// The provider run ended first. What the turn did last is unknown.
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemOutcome {
+    Completed,
+    Failed,
+    /// Refused before it ran.
+    Declined,
+    /// The provider run ended first. Side effects are unknown.
+    Unresolved,
+}
+
+open_enum! {
+    /// An unknown kind is shown as plain text.
+    ItemKind {
+        UserMessage = "user_message",
+        AgentMessage = "agent_message",
+        Reasoning = "reasoning",
+        /// Has an `operation`. `text` is its output.
+        Tool = "tool",
+        /// Something the host or provider says about the session.
+        Notice = "notice",
+    }
+}
+
+open_enum! {
+    /// Whether a run supports a capability. One that it does not list is
+    /// `Unknown`. One that it loses while it runs becomes `Unsupported`.
+    Support {
+        Supported = "supported",
+        Unsupported = "unsupported",
+        Unknown = "unknown",
+    }
+}
+
+open_enum! {
+    /// Whether the provider confines what its tools can reach.
+    Sandbox {
+        Active = "active",
+        /// Whatever is allowed runs with the user's own access.
+        Inactive = "inactive",
+    }
+}
+
+/// The provider behind a run, and where its support was tested.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunProvider {
+    /// Left out when the provider has not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The operating system and CPU it runs on, such as `linux-aarch64`.
+    pub host: String,
+    /// Evidence from one host does not count for another. When this version and
+    /// host are not listed, a view says that they are untested.
+    pub tested: Vec<Tested>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tested {
+    pub version: String,
+    pub host: String,
+}
+
+open_enum! {
+    /// Why a request ended without a decision.
+    WithdrawReason {
+        /// An interrupt of its turn was committed first.
+        Interrupted = "interrupted",
+        TurnEnded = "turn_ended",
+        /// The provider closed it.
+        Provider = "provider",
+        /// Allowing it would give the provider more access, or might.
+        ExpandsAccess = "expands_access",
+        /// It has no answer that can be given here.
+        NotAnswerable = "not_answerable",
+        RunEnded = "run_ended",
+    }
+}
+
+open_enum! {
+    RunEnd {
+        /// The provider could not be started.
+        NotStarted = "not_started",
+        /// The host saw the provider exit.
+        Exited = "exited",
+        /// The host lost the provider, for example because the host restarted.
+        /// It may still have been running.
+        Lost = "lost",
+    }
+}

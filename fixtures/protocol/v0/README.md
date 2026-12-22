@@ -1,0 +1,42 @@
+# Session protocol v0 fixtures
+
+**Provisional.** Rust and Swift run every file here and must agree with it. Report an ambiguous fixture as a fault in the contract.
+
+## Sessions
+
+Each `.json` file has the committed events in `events` and a delivery script in `steps`. Start with one empty replica per session.
+
+| Step | What to do |
+| --- | --- |
+| `attach` | Ask the replica of the named session for its `attach` frame and compare the frame's body. The first attach number is 1 and each later one is 1 higher. |
+| `frame` | Give the replica this host frame |
+| `deliver` | Give the replica an `event` frame for each listed event ID, in this order |
+| `disconnect` | Tell the replica of the named session that its connection dropped |
+| `status` | Compare the cursor, the sync status and the actions of the replica of `session`, as `viewer` sees it |
+| `controls` | Compare the actions and the blocked actions, with their reasons and in their order |
+| `offered` | Compare the IDs of the options that a person may choose for `request` |
+| `expect` | Compare everything: cursor, sync status, state, actions and blocked actions |
+
+A frame that names no session goes to every replica. `cursor` is left out until the host has answered the first attach.
+
+Write the replica as JSON and compare it with the parsed fixture. Object member order means nothing and array order does. A member with no value is left out, so a missing member and `null` are different. All numbers are integers. Compare the JSON and not a decoded type, which could hide a member that was dropped.
+
+Also check two things on every file:
+
+- Read each event into your own type and write it back. The result must be the same JSON, unknown members included.
+- Start a new replica from a snapshot after each commit and give it the rest of the events. It must end with the same state as a replica that had every event.
+
+## Raw text
+
+The files in `wire` hold text, because a JSON parser would hide what they are about. Lines that start with `#` are comments and every other line is one frame from the host.
+
+| File | What must hold |
+| --- | --- |
+| `refused.txt` | A reader refuses every frame |
+| `accepted.txt` | A reader takes every frame. An event that it writes again has the same values, with `skippable` and `ends_commit` always written |
+| `same.txt` | The frames of one group are equal. Empty lines separate the groups |
+| `different.txt` | No two frames of one group are equal |
+
+## Changing them
+
+Expected values are written by hand from [the contract](../../../docs/design/session-protocol.md). When a result differs, work out which side is wrong before you change either.

@@ -1,0 +1,40 @@
+# Each line that is not a comment is one frame from the host. A reader refuses every one.
+
+# A member that has no value is left out. It is never null.
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":null}}}
+# The same in a member that nobody knows.
+{"kind":"ping","body":{"n":1,"more":[{"a":null}]}}
+# Numbers are integers, and they are written as integers.
+{"kind":"ping","body":{"n":1.5}}
+{"kind":"ping","body":{"n":1.0}}
+{"kind":"ping","body":{"n":1e2}}
+{"kind":"ping","body":{"n":1,"more":0.5}}
+{"kind":"ping","body":{"n":1,"more":-0}}
+# 2^53, and -2^53.
+{"kind":"ping","body":{"n":9007199254740992}}
+{"kind":"ping","body":{"n":1,"more":-9007199254740992}}
+# Too large for 64 bits.
+{"kind":"ping","body":{"n":1,"more":100000000000000000000}}
+# A repeated name.
+{"kind":"ping","body":{"n":1,"n":1}}
+{"kind":"ping","kind":"ping","body":{"n":1}}
+# Names are compared after decoding escapes. This is "a" twice.
+{"kind":"ping","body":{"n":1,"more":{"a":1,"\u0061":1}}}
+# A name outside ASCII, as it is and as an escape.
+{"kind":"ping","body":{"n":1,"é":1}}
+{"kind":"ping","body":{"n":1,"\u00e9":1}}
+# Half of a surrogate pair.
+{"kind":"ping","body":{"n":1,"more":"\ud83d"}}
+# 65 levels of arrays and objects. The frame itself is the first.
+{"kind":"ping","body":{"n":1,"more":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}
+# Not an ID: empty, with a space, with a letter outside ASCII, and 65 characters long.
+{"kind":"welcome","body":{"schema":0,"actor":""}}
+{"kind":"welcome","body":{"schema":0,"actor":"act phone"}}
+{"kind":"welcome","body":{"schema":0,"actor":"act_é"}}
+{"kind":"welcome","body":{"schema":0,"actor":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+# An event without its cursor, and with a sequence below zero.
+{"kind":"event","body":{"schema":0,"session":"ses_1","id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo"}}}
+{"kind":"event","body":{"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":-1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{"title":"Demo"}}}
+# Two values, and half of one.
+{"kind":"ping","body":{"n":1}} {}
+{"kind":"ping","body":{"n":1}
