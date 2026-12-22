@@ -3,8 +3,7 @@ import Testing
 import ZrigKit
 
 // The golden fixtures the Rust core also runs. This mirrors
-// crates/zrig-core/tests/fixtures.rs. The fixtures are not on main yet, so these
-// tests are reported as skipped until they are.
+// crates/zrig-core/tests/fixtures.rs.
 
 private let directory = sharedPath("ZRIG_FIXTURES", "fixtures/protocol/v0")
 
@@ -50,8 +49,7 @@ private func text(_ value: JSONValue?) throws -> String {
 }
 
 @Test(
-    "RIG-REN-001, RIG-EVT-001/002/003: every shared checkpoint matches",
-    .enabled(if: directory != nil))
+    "RIG-REN-001, RIG-EVT-001/002/003: every shared checkpoint matches")
 func everyCheckpointMatches() throws {
     for fixture in try load() {
         var log: [String: JSONValue] = [:]
@@ -195,7 +193,7 @@ private func replay(_ log: [UInt64: Event], upTo sequence: UInt64) throws -> Ses
     return state
 }
 
-@Test("RIG-EVT-002: a live replica equals an ordered replay", .enabled(if: directory != nil))
+@Test("RIG-EVT-002: a live replica equals an ordered replay")
 func liveReplicasEqualAnOrderedReplay() throws {
     var checks = 0
     for fixture in try load() {
@@ -217,8 +215,7 @@ func liveReplicasEqualAnOrderedReplay() throws {
 }
 
 @Test(
-    "RIG-REC-001: a snapshot after any commit, and the rest, equal the whole log",
-    .enabled(if: directory != nil))
+    "RIG-REC-001: a snapshot after any commit, and the rest, equal the whole log")
 func aSnapshotAndTheRestEqualTheWholeLog() throws {
     func frame(_ kind: String, _ body: [String: JSONValue]) throws -> HostFrame {
         let value = JSONValue.object(["kind": .string(kind), "body": .object(body)])
@@ -262,7 +259,7 @@ func aSnapshotAndTheRestEqualTheWholeLog() throws {
     #expect(checks > 0)
 }
 
-@Test("RIG-EVT-003: reading and writing a shared event keeps every member", .enabled(if: directory != nil))
+@Test("RIG-EVT-003: reading and writing a shared event keeps every member")
 func everySharedEventSurvivesARewrite() throws {
     for fixture in try load() {
         for value in fixture.events {
@@ -289,7 +286,7 @@ private func wire(_ name: String) throws -> [[String]] {
     return groups
 }
 
-@Test("RIG-EVT-003: the shared raw text is read or refused as the contract says", .enabled(if: directory != nil))
+@Test("RIG-EVT-003: the shared raw text is read or refused as the contract says")
 func sharedRawText() throws {
     for line in try wire("refused").joined() {
         #expect(throws: (any Error).self, "\(line)") { try HostFrame(parsing: Data(line.utf8)) }

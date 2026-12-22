@@ -10,7 +10,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the contract draft (`66c07c1`, in review) |
+| Wire types, projection, replica | A port of `crates/zrig-core` and `zrig-proto` as of `2575953`. It passes the shared fixtures |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
 | Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session) |
@@ -22,13 +22,14 @@ equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
 order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
 event that may not be skipped disables all of them (RIG-EVT-003).
 
-`docs/design/session-protocol.md` on the contract branch records the rules.
-In short, for a client:
+[The session protocol](session-protocol.md) records the rules. In short, for a
+client:
 
 - Nothing of a commit shows before its last event.
 - Only the answer to the latest attach counts.
-- While a snapshot is due, positions the host names still count, and an older
-  snapshot is an error.
+- Everything the host says in one history has to agree, also what was ignored or
+  only held. While a snapshot is due, positions the host names still count, and
+  an older snapshot is an error.
 - After a conflict, a change of history or a frame that cannot be read, nothing
   is actionable and no old position is offered until the host accepts a start
   from nothing.
@@ -114,9 +115,11 @@ shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet conne
 outlives the host's 45 seconds, by answering its pings.
 
 Debug builds launched with `--sample` feed fixed, labelled events through the
-real replica for layout work. They are not evidence for any requirement. Until
-the shared fixtures and vectors are in the checkout their tests are skipped;
-`ZRIG_FIXTURES` and `ZRIG_HANDSHAKE_VECTORS` point them at copies.
+real replica for layout work. They are not evidence for any requirement.
+
+The fixture tests read `fixtures/protocol/v0`. The handshake vector test is
+skipped until the host's vectors are in the checkout. `ZRIG_FIXTURES` and
+`ZRIG_HANDSHAKE_VECTORS` point either at a copy.
 
 ## Gaps for M3 pairing
 

@@ -33,7 +33,7 @@ public enum SyncStatus: Equatable, Sendable, Encodable {
     }
 }
 
-public enum ResyncReason: String, Sendable, Encodable {
+public enum ResyncReason: String, Error, Sendable, Encodable {
     /// One sequence with two events, or one event ID at two sequences.
     case conflict
     /// Something from another incarnation than the one attached to.
@@ -52,6 +52,8 @@ public enum Delivery: Equatable, Sendable {
     case applied(Int)
     case duplicate
     case held
+    /// Nothing was applied and nothing waits to be. What the frame said may still
+    /// count against a later one.
     case ignored
     case stopped
 }
@@ -91,8 +93,8 @@ public struct Checkpoint: Equatable, Sendable, Encodable {
 }
 
 public struct Replica: Sendable {
-    /// How many applied events, and how many ends of snapshots, are kept to
-    /// compare with what arrives later.
+    /// How many events up to the cursor, and how many ends of commits, are kept
+    /// to compare with what arrives later.
     private static let recentLimit = 256
     /// How many events are held while an earlier one is missing.
     private static let heldLimit = 1024
@@ -131,16 +133,21 @@ public struct Replica: Sendable {
     /// The highest sequence that should have arrived by now, because the host
     /// has sent it or a later one, or a result that comes after it.
     private var due: UInt64 = 0
-    /// Sequences where a commit ends, because the host said so. Those up to the
-    /// cursor no longer matter.
-    private var ends: Set<UInt64> = []
-    /// The last events up to the cursor, by sequence.
-    private var recent: [UInt64: Event] = [:]
-    /// Where the last snapshots ended. Only the ID of the event there is known.
-    private var snapshots: [UInt64: EventID] = [:]
-    /// Events after the cursor, by sequence. They wait for an earlier event or
-    /// for the end of their commit.
-    private var held: [UInt64: Event] = [:]
+    /// The events that the host sent in this history, by sequence, whether they
+    /// were applied or not. A history goes on for as long as the host confirms
+    /// the position that an attach names.
+    private var events: [UInt64: Event] = [:]
+    /// Where the host said in this history that a commit ends, in a result, in a
+    /// snapshot or as the head. A snapshot also names the event there.
+    private var ends: [UInt64: NamedEnd] = [:]
+    /// Which events after the cursor came since the last attach was answered.
+    /// They wait for an earlier one or for the end of their commit. Any others
+    /// after the cursor only serve to compare.
+    private var held: Set<UInt64> = []
+
+    private struct NamedEnd {
+        var event: EventID?
+    }
 
     public private(set) var sync = SyncStatus.closed(.disconnected)
 
@@ -188,25 +195,26 @@ public struct Replica: Sendable {
     public mutating func receive(_ frame: HostFrame) -> Delivery {
         // Final. A device that is paired again starts with a new replica.
         if case .closed(.revoked) = phase { return .ignored }
-        let delivery: Delivery
-        switch frame {
-        case .attached(let attached) where attached.session == session:
-            delivery = receive(attached)
-        case .snapshot(let snapshot) where snapshot.session == session:
-            delivery = receive(snapshot)
-        case .event(let event) where event.session == session:
-            delivery = receive(event)
-        case .result(let result) where result.session == session:
-            if let sequence = result.sequence {
-                delivery = committed(sequence)
-            } else {
-                delivery = .ignored
+        var delivery = Delivery.ignored
+        do throws(ResyncReason) {
+            switch frame {
+            case .attached(let attached) where attached.session == session:
+                delivery = try receive(attached)
+            case .snapshot(let snapshot) where snapshot.session == session:
+                delivery = try receive(snapshot)
+            case .event(let event) where event.session == session:
+                delivery = try receive(event)
+            case .result(let result) where result.session == session:
+                if let sequence = result.sequence { try committed(sequence) }
+            case .closed(let closed):
+                delivery = receive(closed.reason)
+            default:
+                break
             }
-        case .closed(let closed):
-            delivery = receive(closed.reason)
-        default:
-            delivery = .ignored
+        } catch {
+            delivery = stop(error)
         }
+        forgetOld()
         settle()
         return delivery
     }
@@ -244,11 +252,14 @@ public struct Replica: Sendable {
     /// The first sequence after the cursor that is not here.
     private var missing: UInt64 {
         var next = applied + 1
-        while held[next] != nil { next += 1 }
+        while held.contains(next) { next += 1 }
         return next
     }
 
-    private mutating func expect(_ sequence: UInt64) {
+    /// Everything up to `sequence` was committed and should be here by now.
+    private mutating func expect(_ sequence: UInt64) throws(ResyncReason) {
+        // The first event has sequence 1.
+        if sequence == 0 { throw .invalid }
         head = max(head, sequence)
         due = max(due, sequence)
     }
@@ -271,31 +282,49 @@ public struct Replica: Sendable {
         }
     }
 
-    /// A result says that a commit ends at `sequence`. It comes after the events
-    /// up to there, so any that are not here were lost.
-    private mutating func committed(_ sequence: UInt64) -> Delivery {
+    /// The incarnation that events and snapshots must have now. Nil when neither
+    /// counts.
+    private var incarnation: IncarnationID? {
         switch phase {
-        case .closed, .stopped: return .ignored
-        case .snapshot, .events: expect(sequence)
+        case .snapshot(let named): named
+        case .events: cursor?.incarnation
+        case .closed, .stopped: nil
         }
-        if let event = event(at: sequence), !event.endsCommit { return stop(.invalid) }
-        ends.insert(sequence)
-        return .ignored
-    }
-
-    private func event(at sequence: UInt64) -> Event? {
-        recent[sequence] ?? held[sequence]
     }
 
     private func id(at sequence: UInt64) -> EventID? {
-        event(at: sequence)?.id ?? snapshots[sequence]
+        events[sequence]?.id ?? ends[sequence]?.event
     }
 
-    /// Whether everything known allows this event ID at this sequence.
+    /// Whether everything the host said allows this event ID at this sequence.
     private func agrees(_ sequence: UInt64, _ id: EventID) -> Bool {
-        recent.allSatisfy { ($0.key == sequence) == ($0.value.id == id) }
-            && held.allSatisfy { ($0.key == sequence) == ($0.value.id == id) }
-            && snapshots.allSatisfy { ($0.key == sequence) == ($0.value == id) }
+        events.allSatisfy { ($0.key == sequence) == ($0.value.id == id) }
+            && ends.allSatisfy { end in end.value.event.map { (end.key == sequence) == ($0 == id) } ?? true }
+    }
+
+    /// The host says that a commit ends at `sequence`, and maybe with which event.
+    private mutating func end(at sequence: UInt64, with id: EventID?) throws(ResyncReason) {
+        if let id, !agrees(sequence, id) { throw .conflict }
+        if let event = events[sequence], !event.endsCommit { throw .invalid }
+        ends[sequence] = NamedEnd(event: ends[sequence]?.event ?? id)
+    }
+
+    /// Keep what still matters: what is held, and the last of what was said up to
+    /// the cursor. Events after it that are not held have a limit too.
+    private mutating func forgetOld() {
+        let next = applied + 1
+        held = held.filter { $0 >= next }
+        func keepLast<Value>(_ said: inout [UInt64: Value]) {
+            if said.count <= Self.recentLimit { return }
+            let old = said.keys.filter { $0 < next }.sorted().dropLast(Self.recentLimit)
+            for sequence in old { said[sequence] = nil }
+        }
+        keepLast(&events)
+        keepLast(&ends)
+        if held.isEmpty && events.count > Self.heldLimit {
+            let far = events.keys.filter { $0 >= next }.sorted().dropFirst(Self.heldLimit)
+            for sequence in far { events[sequence] = nil }
+        }
     }
 
     private mutating func receive(_ reason: CloseReason) -> Delivery {
@@ -322,134 +351,110 @@ public struct Replica: Sendable {
 
     /// Go on from another state than the one that events led to.
     private mutating func replace(_ cursor: Cursor, _ state: SessionState) {
-        ends = []
         self.state = state
         self.cursor = cursor
         continues = true
         phase = .events
     }
 
-    private mutating func receive(_ attached: Attached) -> Delivery {
+    private mutating func receive(_ attached: Attached) throws(ResyncReason) -> Delivery {
         guard attached.attach == latest, let named = asked else { return .ignored }
         asked = nil
         // `diverged` says that the host does not have the position.
         let confirmed = named && attached.next != .diverged
         continues = confirmed
-        if confirmed, let cursor {
-            if cursor.incarnation != attached.incarnation { return stop(.incarnation) }
-            // It never goes back while the incarnation stays, so events were lost.
-            if attached.head < head { return stop(.invalid) }
-        }
-        head = attached.head
-        // Whatever came before is sent again, an unfinished commit included.
-        due = 0
-        held = [:]
         if !confirmed {
             // Nothing from another history counts against this one.
-            recent = [:]
-            snapshots = [:]
+            events = [:]
+            ends = [:]
+        } else if let cursor {
+            if cursor.incarnation != attached.incarnation { throw .incarnation }
+            // It never goes back while the incarnation stays, so events were lost.
+            if attached.head < head { throw .invalid }
         }
+        head = attached.head
+        // Whatever was held is sent again, an unfinished commit included. From
+        // here on it only serves to compare.
+        due = 0
+        held = []
         if attached.next != .events {
             phase = .snapshot(attached.incarnation)
-        } else if continues {
+        } else if confirmed {
             phase = .events
         } else {
             replace(Cursor(incarnation: attached.incarnation, sequence: 0), SessionState())
         }
-        ends.insert(attached.head)
+        try end(at: attached.head, with: nil)
         return .attached(confirmed: confirmed)
     }
 
-    private mutating func receive(_ snapshot: Snapshot) -> Delivery {
-        let incarnation: IncarnationID
-        switch phase {
-        case .snapshot(let named): incarnation = named
-        case .events where cursor != nil: incarnation = cursor!.incarnation
-        default: return .ignored
-        }
+    /// A result says that a commit ends at `sequence`. It comes after the events
+    /// up to there, so any that are not here were lost.
+    private mutating func committed(_ sequence: UInt64) throws(ResyncReason) {
+        if incarnation == nil { return }
+        try end(at: sequence, with: nil)
+        try expect(sequence)
+    }
+
+    private mutating func receive(_ snapshot: Snapshot) throws(ResyncReason) -> Delivery {
+        guard let incarnation else { return .ignored }
         if snapshot.attach != latest || asked != nil { return .ignored }
-        if snapshot.cursor.incarnation != incarnation { return stop(.incarnation) }
+        if snapshot.cursor.incarnation != incarnation { throw .incarnation }
         let sequence = snapshot.cursor.sequence
-        if snapshot.schema != 0 || sequence == 0 || sequence < head { return stop(.invalid) }
-        if !agrees(sequence, snapshot.event) { return stop(.conflict) }
-        if let event = event(at: sequence), !event.endsCommit { return stop(.invalid) }
+        if snapshot.schema != 0 || sequence == 0 || sequence < head { throw .invalid }
+        try end(at: sequence, with: snapshot.event)
         // The host has named nothing after `sequence`, so the snapshot covers
         // everything that was held.
-        recent.merge(held) { kept, _ in kept }
-        held = [:]
         head = sequence
         replace(snapshot.cursor, snapshot.state)
-        snapshots[sequence] = snapshot.event
-        forgetOld()
         return .applied(0)
     }
 
-    private mutating func receive(_ event: Event) -> Delivery {
+    private mutating func receive(_ event: Event) throws(ResyncReason) -> Delivery {
+        guard let incarnation else { return .ignored }
+        if event.cursor.incarnation != incarnation { throw .incarnation }
         let sequence = event.cursor.sequence
-        let incarnation: IncarnationID
-        switch phase {
-        case .snapshot(let named): incarnation = named
-        case .events where cursor != nil: incarnation = cursor!.incarnation
-        default: return .ignored
-        }
-        if event.cursor.incarnation != incarnation { return stop(.incarnation) }
+        if !agrees(sequence, event.id) { throw .conflict }
+        if let known = events[sequence], known != event { throw .conflict }
+        if !event.endsCommit && ends[sequence] != nil { throw .invalid }
+        try expect(sequence)
+
+        let delivery: Delivery
         if case .snapshot = phase {
             // It comes again after the snapshot, which must not be older.
-            expect(sequence)
+            delivery = .ignored
+        } else if sequence <= applied || held.contains(sequence) {
+            delivery = .duplicate
+        } else if held.count >= Self.heldLimit && sequence != missing {
             return .ignored
+        } else {
+            held.insert(sequence)
+            delivery = .held
         }
-        if !agrees(sequence, event.id) { return stop(.conflict) }
-        if let known = self.event(at: sequence) { return known == event ? .duplicate : stop(.conflict) }
-        // A snapshot had it, or it is too old to compare.
-        if sequence <= applied { return .duplicate }
-        expect(sequence)
-        if !event.endsCommit && ends.contains(sequence) { return stop(.invalid) }
-        if held.count >= Self.heldLimit && sequence != missing { return .ignored }
-        held[sequence] = event
-        return applyCommits()
+        if events[sequence] == nil { events[sequence] = event }
+        return delivery == .held ? try applyCommits() : delivery
     }
 
     /// Apply every commit that is here from its first event to its last.
-    private mutating func applyCommits() -> Delivery {
-        var count = 0
-        var next = applied + 1
-        var open = 0
-        while let event = held[next] {
-            open += 1
-            if event.endsCommit {
+    private mutating func applyCommits() throws(ResyncReason) -> Delivery {
+        let before = applied
+        for next in (before + 1)..<missing {
+            if events[next]?.endsCommit == true {
                 for sequence in (applied + 1)...next {
-                    if let event = held.removeValue(forKey: sequence) {
+                    if let event = events[sequence] {
                         state.apply(event)
                         cursor = event.cursor
-                        recent[sequence] = event
                     }
                 }
-                count += open
-                open = 0
-            } else if open == Self.largestCommit {
-                return stop(.invalid)
-            }
-            next += 1
-        }
-        if count == 0 { return .held }
-        ends = ends.filter { $0 > applied }
-        forgetOld()
-        return .applied(count)
-    }
-
-    private mutating func forgetOld() {
-        func forget<Value>(_ kept: inout [UInt64: Value]) {
-            let extra = kept.count - Self.recentLimit
-            if extra > 0 {
-                for sequence in kept.keys.sorted().prefix(extra) { kept[sequence] = nil }
+            } else if next - applied == UInt64(Self.largestCommit) {
+                throw .invalid
             }
         }
-        forget(&recent)
-        forget(&snapshots)
+        return applied == before ? .held : .applied(Int(applied - before))
     }
 
     /// For the test that what is kept for comparison has a limit.
-    var kept: (recent: Int, snapshots: Int, ends: Int, held: Int) {
-        (recent.count, snapshots.count, ends.count, held.count)
+    var kept: (events: Int, ends: Int, held: Int) {
+        (events.count, ends.count, held.count)
     }
 }

@@ -6,13 +6,13 @@ import Testing
 
 private func event(
     _ sequence: Int, kind: String, body: String, id: String? = nil, skippable: Bool = false,
-    ends: Bool = true, incarnation: String = "inc_1"
+    ends: Bool = true, incarnation: String = "inc_1", at: Int = 1
 ) throws -> HostFrame {
     try frame(
         """
         {"kind":"event","body":{"schema":0,"session":"ses_1","ends_commit":\(ends),
         "cursor":{"incarnation":"\(incarnation)","sequence":\(sequence)},"id":"\(id ?? "e\(sequence)")",
-        "at":1,"kind":"\(kind)","skippable":\(skippable),"body":\(body)}}
+        "at":\(at),"kind":"\(kind)","skippable":\(skippable),"body":\(body)}}
         """)
 }
 
@@ -471,20 +471,186 @@ func commandNamesTheFence() throws {
 func keptForComparisonIsBounded() throws {
     var replica = Replica(session: SessionID("ses_1")!)
     _ = try attach(&replica, head: 1)
-    var sequence = 1
-    for _ in 0..<600 {
-        replica.receive(try event(sequence, kind: "session.restarted", body: "{}"))
+    func restarted(_ sequence: Int) throws -> HostFrame {
+        try event(sequence, kind: "session.restarted", body: "{}")
+    }
+    func result(_ sequence: Int) throws -> HostFrame {
+        try frame(
+            #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":\#(sequence)}}"#)
+    }
+    let last = 3 * 256
+    for sequence in stride(from: 1, to: last, by: 3) {
+        // One event is applied and one is held until a snapshot covers both.
+        replica.receive(try restarted(sequence))
+        replica.receive(try restarted(sequence + 2))
+        #expect(replica.kept.held == 1)
         replica.receive(
             try frame(
                 #"""
                 {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":1,
-                "cursor":{"incarnation":"inc_1","sequence":\#(sequence + 1)},"event":"e\#(sequence + 1)",
+                "cursor":{"incarnation":"inc_1","sequence":\#(sequence + 2)},"event":"e\#(sequence + 2)",
                 "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
                 """#))
-        sequence += 2
+        #expect(replica.kept.held == 0)
+        #expect(replica.kept.events <= 256 && replica.kept.ends <= 256)
     }
-    #expect(replica.kept.recent == 256)
-    #expect(replica.kept.snapshots == 256)
-    #expect(replica.kept.held == 0)
+    for sequence in 1...last { replica.receive(try result(sequence)) }
+    #expect(replica.kept.ends == 256)
+    for sequence in (last + 1)...(last + 9) {
+        replica.receive(try result(sequence))
+        replica.receive(try restarted(sequence))
+        #expect(replica.kept.events == 256 && replica.kept.ends == 256)
+    }
     #expect(replica.sync == .live)
+
+    // What was held before an attach only serves to compare. Here every attach
+    // finds other events held.
+    for round in 1...3 {
+        let head = last + 9 + 9000 * round
+        for back in 0..<1024 { replica.receive(try restarted(head - back)) }
+        #expect(replica.kept.held == 1024)
+        _ = try attach(&replica, head: head)
+        #expect(replica.kept.held == 0)
+        #expect(replica.kept.events == 256 + 1024)
+    }
+}
+
+/// What the host does next, or what it does when the client attaches.
+private enum Step {
+    case event(sequence: Int, id: String, at: Int, ends: Bool)
+    /// It ends at this sequence, where the event has this ID.
+    case snapshot(Int, String)
+    /// It names this sequence as the end of a commit.
+    case result(Int)
+    /// The client attaches, after losing the connection if `dropped`, and gets
+    /// this answer with this head.
+    case attach(String, head: Int, dropped: Bool)
+
+    /// What it says about one sequence: the ID of the event there, the event, and
+    /// whether a commit ends there.
+    var says: (sequence: Int, id: String?, at: Int?, ends: Bool) {
+        switch self {
+        case .event(let sequence, let id, let at, let ends): (sequence, id, at, ends)
+        case .snapshot(let sequence, let id): (sequence, id, nil, true)
+        case .result(let sequence), .attach(_, let sequence, _): (sequence, nil, nil, true)
+        }
+    }
+
+    func contradicts(_ other: Step) -> Bool {
+        let (one, two) = (says, other.says)
+        let same = one.sequence == two.sequence
+        if let a = one.id, let b = two.id, (a == b) != same { return true }
+        // Two events differ by their time, their ID or their end.
+        if same, let a = one.at, let b = two.at, a != b || one.id != two.id || one.ends != two.ends {
+            return true
+        }
+        return same && one.ends != two.ends
+    }
+
+    var isAttach: Bool {
+        if case .attach = self { true } else { false }
+    }
+}
+
+/// Mirrors `every_contradiction_is_found_and_nothing_else` in
+/// crates/zrig-core/tests/replica.rs.
+@Test("RIG-EVT-002: the replica stops at every contradiction and never without one")
+func everyContradictionIsFound() throws {
+    let steps: [(String, Step)] = [
+        ("e1", .event(sequence: 1, id: "e1", at: 1, ends: true)),
+        ("e2", .event(sequence: 2, id: "e2", at: 1, ends: false)),
+        ("e1 at another time", .event(sequence: 1, id: "e1", at: 99, ends: true)),
+        ("e2 at another time", .event(sequence: 2, id: "e2", at: 99, ends: false)),
+        ("e1 without an end", .event(sequence: 1, id: "e1", at: 1, ends: false)),
+        ("e2 with an end", .event(sequence: 2, id: "e2", at: 1, ends: true)),
+        ("another event at 1", .event(sequence: 1, id: "x", at: 1, ends: true)),
+        ("the ID of e1 at 2", .event(sequence: 2, id: "e1", at: 1, ends: false)),
+        ("an event at 0", .event(sequence: 0, id: "e0", at: 1, ends: true)),
+        ("snapshot at 1", .snapshot(1, "e1")),
+        ("snapshot at 2", .snapshot(2, "e2")),
+        ("snapshot at 2 with the ID of e1", .snapshot(2, "e1")),
+        ("result at 0", .result(0)),
+        ("result at 1", .result(1)),
+        ("result at 2", .result(2)),
+        ("attach, events, head 1", .attach("events", head: 1, dropped: false)),
+        ("reconnect, events, head 2", .attach("events", head: 2, dropped: true)),
+        ("reconnect, snapshot, head 1", .attach("snapshot", head: 1, dropped: true)),
+        ("attach, snapshot, head 2", .attach("snapshot", head: 2, dropped: false)),
+        ("attach, diverged, head 1", .attach("diverged", head: 1, dropped: false)),
+        ("reconnect, diverged, head 2", .attach("diverged", head: 2, dropped: true)),
+    ]
+    let contradicts = steps.map { one in steps.map { one.1.contradicts($0.1) } }
+    // Frames are read once. Only the ones with an attach number are made as they go.
+    let frames: [HostFrame?] = try steps.map { _, step in
+        switch step {
+        case .event(let sequence, let id, let at, let ends):
+            let body =
+                id == "e2" || sequence == 2
+                ? (kind: "item.added", body: #"{"item":"i","kind":"notice","text":"a"}"#)
+                : (kind: "session.created", body: "{}")
+            return try event(sequence, kind: body.kind, body: body.body, id: id, ends: ends, at: at)
+        case .result(let sequence):
+            return try frame(
+                #"{"kind":"result","body":{"session":"ses_1","command":"c","status":"accepted","sequence":\#(sequence)}}"#)
+        case .snapshot, .attach:
+            return nil
+        }
+    }
+
+    // Each path is a list of steps. What was said in the history that the replica
+    // follows starts at `since`. Its state comes from there once it is `based`.
+    var open = [(replica: Replica(session: SessionID("ses_1")!), path: [Int](), since: 0, based: false)]
+    var wrong: [String] = []
+    while let (before, path, beforeSince, beforeBased) = open.popLast() {
+        for (index, (_, step)) in steps.enumerated() {
+            // Nothing counts until an attach is answered.
+            if path.isEmpty && !step.isAttach { continue }
+            var (replica, since, based) = (before, beforeSince, beforeBased)
+            var namedWrongly = false
+            switch step {
+            case .event, .result:
+                replica.receive(try #require(frames[index]))
+            case .snapshot(let sequence, let id):
+                let number = path.filter { steps[$0].1.isAttach }.count
+                replica.receive(
+                    try frame(
+                        #"""
+                        {"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":\#(number),
+                        "cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"event":"\#(id)",
+                        "state":{"actors":[],"turns":[],"items":[],"requests":[],"unsupported":[]}}}
+                        """#))
+            case .attach(let next, let head, let dropped):
+                if dropped { replica.disconnected() }
+                let attach = replica.attach()
+                namedWrongly = attach.after != nil && !based
+                if attach.after == nil || next == "diverged" {
+                    since = path.count
+                    based = next == "events"
+                }
+                replica.receive(try attached(attach.attach, head: head, next: next))
+            }
+
+            let said = path.dropFirst(since)
+            let head = said.map { steps[$0].1.says.sequence }.max()
+            var isBounded = step.isAttach
+            if case .snapshot = step { isBounded = true }
+            let older = isBounded && head.map { step.says.sequence < $0 } == true
+            // The first event has sequence 1.
+            let nowhere = step.says.sequence == 0
+            let expected = older || nowhere || said.contains { contradicts[index][$0] }
+            var stopped = false
+            if case .resync = replica.sync { stopped = true }
+            let here = Int(replica.cursor?.sequence ?? 0)
+            let behind = here < max(head ?? 0, step.says.sequence)
+            let longer = path + [index]
+            if case .snapshot = step { based = true }
+            if stopped != expected || namedWrongly || replica.sync == .live && behind {
+                wrong.append("\(longer.map { steps[$0].0 }): \(replica.sync)")
+            } else if !stopped && longer.count < 5 {
+                open.append((replica, longer, since, based))
+            }
+        }
+    }
+    let shortest = wrong.sorted { $0.count < $1.count }.prefix(10).joined(separator: "\n")
+    #expect(wrong.isEmpty, "\(wrong.count) wrong, such as:\n\(shortest)")
 }
