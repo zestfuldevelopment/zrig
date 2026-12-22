@@ -2,7 +2,8 @@
 
 use crate::{
     ActorId, Answer, Ask, CommandId, CommandKind, DispatchId, ItemId, ItemKind, ItemOutcome,
-    Operation, RequestId, RunEnd, Support, TurnId, TurnOutcome, WithdrawReason,
+    Operation, RequestId, RunEnd, RunProvider, Sandbox, Support, TurnId, TurnOutcome,
+    WithdrawReason,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -39,6 +40,10 @@ pub struct Run {
     /// Empty until the run is ready.
     pub capabilities: BTreeMap<String, Support>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<RunProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RunEnd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
@@ -63,14 +68,14 @@ pub struct Turn {
     pub outcome: Option<TurnOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// The latest interrupt. It stays after the turn ends, so a turn that
-    /// completed first shows both facts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub interrupt: Option<InterruptState>,
+    /// Every attempt to interrupt it, the latest last. They stay after the turn
+    /// ends, so a turn that completed first shows both facts.
+    pub interrupts: Vec<InterruptState>,
 }
 
-/// Requested while `dispatch` is pending or sent, then acknowledged, refused or
-/// unresolved. None of these says that tools have stopped.
+/// One attempt. It is requested while `dispatch` is pending or sent, then
+/// acknowledged, refused or unresolved. None of these says that tools have
+/// stopped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptState {
     pub by: ActorId,
@@ -92,14 +97,16 @@ pub struct Dispatch {
 pub enum DispatchStatus {
     /// Committed. Nothing more is known yet.
     Pending,
-    /// Handed to a provider that does not confirm receipt.
+    /// Handed to the provider. There is no receipt, and there may never be one.
     Sent,
-    /// The provider confirmed it. For a decision this means only that the
-    /// provider closed the request after the answer was sent.
+    /// The provider closed the request after the answer was sent. This does not
+    /// show that it used the answer.
+    Closed,
+    /// The provider confirmed it.
     Acknowledged,
     /// The provider said no. It had no effect.
     Refused,
-    /// It may or may not have reached the provider. It is not sent again.
+    /// It may or may not have reached the provider. It is never sent again.
     Unresolved,
 }
 

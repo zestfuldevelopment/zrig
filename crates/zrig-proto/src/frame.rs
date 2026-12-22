@@ -4,6 +4,7 @@
 use crate::open::open_enum;
 use crate::{
     ActorId, Command, CommandId, Cursor, Event, EventId, IncarnationId, Outcome, SessionId, State,
+    strict,
 };
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
@@ -14,6 +15,9 @@ macro_rules! frames {
     ($(#[$doc:meta])* $name:ident { $($(#[$frame_doc:meta])* $variant:ident($body:ty) = $kind:literal,)* }) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq)]
+        // A snapshot is the largest and the rarest. Boxing it would save nothing
+        // that matters.
+        #[allow(clippy::large_enum_variant)]
         pub enum $name {
             $($(#[$frame_doc])* $variant($body),)*
             /// A kind this version does not know.
@@ -44,7 +48,9 @@ macro_rules! frames {
                     kind: String,
                     body: Box<RawValue>,
                 }
-                let Frame { kind, body } = Frame::deserialize(deserializer)?;
+                let text = strict::read(deserializer, strict::FRAME)?;
+                let Frame { kind, body } =
+                    serde_json::from_str(text.get()).map_err(D::Error::custom)?;
                 match kind.as_str() {
                     $($kind => serde_json::from_str(body.get())
                         .map(Self::$variant)
@@ -64,6 +70,8 @@ frames! {
         Attach(Attach) = "attach",
         Detach(Detach) = "detach",
         Command(Command) = "command",
+        Ping(Ping) = "ping",
+        Pong(Ping) = "pong",
     }
 }
 
@@ -79,20 +87,21 @@ frames! {
         Snapshot(Snapshot) = "snapshot",
         Event(Event) = "event",
         Result(CommandResult) = "result",
+        Ping(Ping) = "ping",
+        Pong(Ping) = "pong",
         /// The last frame on a connection.
         Closed(Closed) = "closed",
     }
 }
 
+/// It holds no credential. The transport knows who is on the connection before
+/// the first frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
     /// Every schema version the client can read.
     pub schemas: Vec<u32>,
     /// Client name and version, for display.
     pub client: String,
-    /// What the transport requires, if anything. Never logged.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credential: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +191,13 @@ pub struct CommandResult {
     pub sequence: Option<u64>,
 }
 
+/// Either side may send `ping`, at any time after `hello`. The other answers with a
+/// `pong` that has the same `n`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ping {
+    pub n: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closed {
     pub reason: CloseReason,
@@ -191,7 +207,7 @@ open_enum! {
     CloseReason {
         /// Final. The device's access was removed. Do not reconnect.
         Revoked = "revoked",
-        /// Final. The credential was not accepted.
+        /// Final. The host does not know this device.
         Unauthorized = "unauthorized",
         /// Final until one side is upgraded.
         UnsupportedSchema = "unsupported_schema",

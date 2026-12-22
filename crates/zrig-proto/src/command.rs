@@ -1,5 +1,5 @@
 use crate::open::open_enum;
-use crate::{Answer, CommandId, IncarnationId, RequestId, SessionId, TurnId};
+use crate::{Answer, CommandId, IncarnationId, RequestId, SessionId, TurnId, strict};
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -105,7 +105,8 @@ impl<'de> Deserialize<'de> for Command {
             kind: String,
             body: Box<RawValue>,
         }
-        let parts = Parts::deserialize(deserializer)?;
+        let text = strict::read(deserializer, strict::ENCLOSED)?;
+        let parts: Parts = serde_json::from_str(text.get()).map_err(D::Error::custom)?;
         Ok(Self {
             schema: parts.schema,
             session: parts.session,
@@ -185,7 +186,8 @@ open_enum! {
         NotReady = "not_ready",
         /// A turn is active or an earlier message has not been taken yet.
         Busy = "busy",
-        /// The provider does not support this, or has not said that it does.
+        /// The provider does not support this. For an interrupt, also when it has
+        /// not said that it does.
         Unsupported = "unsupported",
         UnknownTurn = "unknown_turn",
         TurnEnded = "turn_ended",
