@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use zrig_client::auth::Key;
 use zrig_proto::{
     ActorId, ActorRevoked, Attach, Attached, ClientFrame, CloseReason, Closed, Command,
-    CommandKind, CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId, Next,
-    Outcome, Position, Reason, SCHEMA, SessionId, Snapshot, State, Welcome,
+    CommandKind, CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId,
+    MAX_COMMIT, Next, Outcome, Position, Reason, SCHEMA, SessionId, Snapshot, State, Welcome,
 };
 use zrig_store::{Disk, Incarnation, MAX_RECORD, Status, Store, StoreError};
 
@@ -88,7 +88,7 @@ impl<E> Default for Decision<E> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub outcome: Outcome,
-    /// For a retry, the sequence at which the outcome was recorded. The host
+    /// For a retry, the end of the commit that recorded the outcome. The host
     /// fills it in for an outcome recorded by this step.
     pub recorded: Option<u64>,
 }
@@ -156,9 +156,10 @@ pub enum Input<P> {
 /// Limits that a test may want to lower.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Events kept in memory for clients that reconnect or read slowly.
+    /// Events kept in memory for clients that reconnect or read slowly. The
+    /// latest commit is always kept.
     pub history: usize,
-    /// The size of those events. The newest is always kept.
+    /// The size of those events.
     pub history_bytes: usize,
     /// Records after which the log is compacted into a snapshot.
     pub records_per_snapshot: u64,
@@ -293,6 +294,8 @@ struct Conn {
     greeted: bool,
     welcome_due: bool,
     attach: Option<Attach>,
+    /// The number of the latest attach that was answered.
+    answered: u64,
     /// The last sequence sent, while attached.
     sent: Option<u64>,
     snapshot_due: bool,
@@ -314,6 +317,40 @@ impl Kept {
     }
 }
 
+/// Committed events of this incarnation, ending at the head. It holds whole
+/// commits, so the event before the oldest one always ended a commit.
+#[derive(Default)]
+struct History {
+    events: VecDeque<Kept>,
+    bytes: usize,
+}
+
+impl History {
+    /// Adds the next commit. A client gives up on a commit longer than
+    /// [`MAX_COMMIT`], so such a commit is left out with all before it. Clients
+    /// then get past it with a snapshot.
+    fn add(&mut self, commit: Vec<Kept>) {
+        if commit.len() > MAX_COMMIT {
+            *self = Self::default();
+            return;
+        }
+        self.bytes += commit.iter().map(|kept| kept.bytes).sum::<usize>();
+        self.events.extend(commit);
+    }
+
+    /// Drops the oldest commits beyond the limits, but never the latest one.
+    fn trim(&mut self, limits: &Limits) {
+        while self.events.len() > limits.history || self.bytes > limits.history_bytes {
+            let end = self.events.iter().position(|kept| kept.event.ends_commit);
+            let Some(end) = end.filter(|end| end + 1 < self.events.len()) else {
+                break;
+            };
+            let dropped = self.events.drain(..=end).map(|kept| kept.bytes);
+            self.bytes -= dropped.sum::<usize>();
+        }
+    }
+}
+
 /// One session. See the [module documentation](self).
 pub struct Host<L: Logic, D> {
     store: Store<D>,
@@ -324,15 +361,13 @@ pub struct Host<L: Logic, D> {
     start: String,
     ids: Ids,
     limits: Limits,
-    /// Committed events of this incarnation, ending at the head.
-    history: VecDeque<Kept>,
-    history_bytes: usize,
+    history: History,
     conns: BTreeMap<ConnId, Conn>,
     effects: VecDeque<L::Effect>,
     unsaved: u64,
     unsaved_bytes: usize,
     staged: Vec<Vec<u8>>,
-    staged_events: Vec<Kept>,
+    staged_events: Vec<Vec<Kept>>,
     staged_effects: Vec<L::Effect>,
     failed: bool,
 }
@@ -364,10 +399,11 @@ impl<L: Logic, D: Disk> Host<L, D> {
             logic = L::load(&saved.logic).map_err(HostError::Unreadable)?;
             ledger = Some(saved.ledger);
         }
-        let mut history = VecDeque::new();
+        let mut history = History::default();
         for record in &recovery.records {
             let record: Record =
                 serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
+            let mut commit = Vec::new();
             for event in record.events {
                 let ledger = ledger.get_or_insert_with(|| Ledger::new(event.session.clone()));
                 ledger.add(&event).map_err(HostError::Unreadable)?;
@@ -375,9 +411,10 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 // A client must not mix events from two incarnations. It gets
                 // the older ones as part of a snapshot.
                 if event.cursor.incarnation == incarnation {
-                    history.push_back(Kept::new(event));
+                    commit.push(Kept::new(event));
                 }
             }
+            history.add(commit);
             if let Some(ledger) = &mut ledger {
                 ledger.keys.extend(record.keys);
             }
@@ -401,7 +438,6 @@ impl<L: Logic, D: Disk> Host<L, D> {
             start: ids.text(),
             ids,
             limits,
-            history_bytes: history.iter().map(|kept| kept.bytes).sum(),
             history,
             conns: BTreeMap::new(),
             effects: VecDeque::new(),
@@ -488,18 +524,10 @@ impl<L: Logic, D: Disk> Host<L, D> {
         self.unsaved += self.staged.len() as u64;
         self.unsaved_bytes += self.staged.iter().map(Vec::len).sum::<usize>();
         self.staged.clear();
-        for kept in self.staged_events.drain(..) {
-            self.history_bytes += kept.bytes;
-            self.history.push_back(kept);
+        for commit in self.staged_events.drain(..) {
+            self.history.add(commit);
         }
-        while self.history.len() > self.limits.history
-            || (self.history_bytes > self.limits.history_bytes && self.history.len() > 1)
-        {
-            let Some(oldest) = self.history.pop_front() else {
-                break;
-            };
-            self.history_bytes -= oldest.bytes;
-        }
+        self.history.trim(&self.limits);
         self.effects.extend(self.staged_effects.drain(..));
         if self.unsaved >= self.limits.records_per_snapshot
             || self.unsaved_bytes >= self.limits.bytes_per_snapshot
@@ -581,7 +609,7 @@ impl<L: Logic, D: Disk> Host<L, D> {
             return conn.results.remove(at).map(HostFrame::Result);
         }
         let head = self.ledger.head;
-        let oldest = head + 1 - self.history.len() as u64;
+        let oldest = head + 1 - self.history.events.len() as u64;
         if let Some(attach) = conn.attach.take() {
             let after = attach.after.as_ref();
             let known = |position: &Position| {
@@ -594,12 +622,22 @@ impl<L: Logic, D: Disk> Host<L, D> {
             } else if sent + 1 < oldest {
                 Next::Snapshot
             } else {
-                Next::Events
+                // No client is inside a commit, unless it is wrong about what
+                // it applied. Such a position is never continued.
+                let at = sent.checked_sub(oldest).and_then(|at| at.try_into().ok());
+                let kept = at.and_then(|at: usize| self.history.events.get(at));
+                if kept.is_none_or(|kept| kept.event.ends_commit) {
+                    Next::Events
+                } else {
+                    Next::Diverged
+                }
             };
+            conn.answered = attach.attach;
             conn.sent = Some(sent);
             conn.snapshot_due = next != Next::Events;
             return Some(HostFrame::Attached(Attached {
                 session: attach.session,
+                attach: attach.attach,
                 incarnation: self.incarnation.clone(),
                 head,
                 next,
@@ -607,21 +645,25 @@ impl<L: Logic, D: Disk> Host<L, D> {
         }
         let sent = conn.sent?;
         if conn.snapshot_due || sent + 1 < oldest {
+            // There is one, because every start of the host records an event.
+            let event = self.ledger.last.clone()?;
             conn.sent = Some(head);
             conn.snapshot_due = false;
             return Some(HostFrame::Snapshot(Snapshot {
                 schema: SCHEMA,
                 session: self.ledger.session.clone(),
+                attach: conn.answered,
                 cursor: Cursor {
                     incarnation: self.incarnation.clone(),
                     sequence: head,
                 },
-                event: self.ledger.last.clone(),
+                event,
                 state: self.logic.state().clone(),
             }));
         }
         let event = &self
             .history
+            .events
             .get(usize::try_from(sent + 1 - oldest).ok()?)?
             .event;
         conn.sent = Some(sent + 1);
@@ -705,8 +747,8 @@ impl<L: Logic, D: Disk> Host<L, D> {
         Ok(())
     }
 
-    /// Runs one step and stages it as one record. Returns the reply and where
-    /// this step recorded a command, if it did.
+    /// Runs one step and stages it as one record, which is one commit. Returns
+    /// the reply, and the end of this commit if it recorded a command.
     fn step(
         &mut self,
         now: u64,
@@ -738,18 +780,20 @@ impl<L: Logic, D: Disk> Host<L, D> {
             events: Vec::with_capacity(events.len()),
             keys,
         };
-        let mut recorded = None;
+        let end = self.ledger.head + events.len() as u64;
+        let recorded = events
+            .iter()
+            .any(|body| matches!(body, EventBody::CommandRecorded(_)))
+            .then_some(end);
         for body in events {
             let sequence = self.ledger.head + 1;
-            if matches!(body, EventBody::CommandRecorded(_)) {
-                recorded = Some(sequence);
-            }
             let cursor = Cursor {
                 incarnation: self.incarnation.clone(),
                 sequence,
             };
             let id = Ledger::event_id(&self.start, sequence);
-            let event = Event::new(self.ledger.session.clone(), cursor, id, now, &body);
+            let mut event = Event::new(self.ledger.session.clone(), cursor, id, now, &body);
+            event.ends_commit = sequence == end;
             self.ledger.add(&event).map_err(HostError::Unreadable)?;
             self.logic.apply(&event);
             record.events.push(event);
@@ -759,8 +803,10 @@ impl<L: Logic, D: Disk> Host<L, D> {
             self.staged
                 .push(serde_json::to_vec(&record).expect("a record has string keys"));
         }
-        self.staged_events
-            .extend(record.events.into_iter().map(Kept::new));
+        if !record.events.is_empty() {
+            let commit = record.events.into_iter().map(Kept::new).collect();
+            self.staged_events.push(commit);
+        }
         self.staged_effects.extend(effects);
         Ok((reply, recorded))
     }
@@ -785,6 +831,7 @@ impl Conn {
             greeted: false,
             welcome_due: false,
             attach: None,
+            answered: 0,
             sent: None,
             snapshot_due: false,
             results: VecDeque::new(),

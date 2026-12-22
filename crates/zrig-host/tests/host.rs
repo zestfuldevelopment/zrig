@@ -599,6 +599,157 @@ fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
     assert!(stored.iter().all(|event| event.kind != "command.recorded"));
 }
 
+/// Connects `name` by hand and returns the answer to an attach at `after`, with
+/// what follows it.
+fn attach_at(
+    world: &mut World<MemDisk>,
+    number: u64,
+    after: Option<Position>,
+) -> (Attached, Vec<HostFrame>) {
+    let conn = ConnId(1000 + number);
+    let session = world.host.session().clone();
+    let hello = ClientFrame::Hello(Hello {
+        schemas: vec![SCHEMA],
+        client: "test".into(),
+        credential: None,
+    });
+    let attach = ClientFrame::Attach(Attach {
+        session,
+        attach: number,
+        after,
+    });
+    let actor = actor("phone");
+    world.input(Input::Connected { conn, actor }).unwrap();
+    for frame in [hello, attach] {
+        let body = serde_json::to_vec(&frame).unwrap();
+        world.input(Input::Frame { conn, body }).unwrap();
+    }
+    world.host.commit().unwrap();
+    let next = |world: &mut World<MemDisk>| {
+        let body = world.host.next_frame(conn)?;
+        Some(serde_json::from_slice::<HostFrame>(&body).unwrap())
+    };
+    assert!(matches!(next(world), Some(HostFrame::Welcome(_))));
+    let Some(HostFrame::Attached(attached)) = next(world) else {
+        panic!("not attached");
+    };
+    let rest = std::iter::from_fn(|| next(world)).collect();
+    (attached, rest)
+}
+
+/// Every event says whether it ends its commit, and a result names that end.
+#[test]
+fn a_commit_is_marked_on_its_last_event_only() {
+    let disk = MemDisk::default();
+    let mut world = world(&disk, 1);
+    two_views(&mut world);
+    let command = world.command("phone", "c1", submit("go"));
+    for _ in 0..2 {
+        let frame = ClientFrame::Command(command.clone());
+        world.send("phone", &frame).unwrap();
+        world.pump().unwrap();
+    }
+    let events = world.clients["terminal"].events();
+    let from = events
+        .iter()
+        .position(|event| event.kind == "command.recorded");
+    let commit = &events[from.unwrap()..];
+    let marks: Vec<_> = commit.iter().map(|event| event.ends_commit).collect();
+    assert_eq!(marks, [false, false, true]);
+    // The retry is told the same as the first time.
+    let end = Some(commit[2].cursor.sequence);
+    let told: Vec<_> = world.clients["phone"].results();
+    assert_eq!(
+        told.iter().map(|r| r.sequence).collect::<Vec<_>>(),
+        [end; 2]
+    );
+    assert_eq!(
+        stored_events(&mut disk.clone()).unwrap().last(),
+        Some(commit[2])
+    );
+}
+
+/// For every position in the log and every size of the history: events go on
+/// only from the end of a commit, and they begin with a whole commit.
+#[test]
+fn no_position_inside_a_commit_is_continued() {
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    two_views(&mut first);
+    first.provider(turn_with_tool()).unwrap();
+    first.provider(output("a")).unwrap();
+    first.provider(approval()).unwrap();
+    first.pump().unwrap();
+    let answer = first.command("phone", "c1", answer("yes"));
+    first.send("phone", &ClientFrame::Command(answer)).unwrap();
+    first.pump().unwrap();
+    let events = stored_events(&mut disk.clone()).unwrap();
+    drop(first);
+    let mut answers = std::collections::BTreeMap::new();
+    for history in 0..=events.len() + 2 {
+        let limits = Limits {
+            history,
+            ..Limits::default()
+        };
+        let mut world = World::open(disk.fork(), 2, limits).unwrap();
+        for (number, event) in (1..).zip(&events) {
+            let after = Position {
+                cursor: event.cursor.clone(),
+                event: event.id.clone(),
+            };
+            let (attached, rest) = attach_at(&mut world, number, Some(after));
+            assert_eq!(attached.attach, number);
+            let context = format!("history {history}, after {number}");
+            match (&rest[..], attached.next) {
+                ([HostFrame::Event(next), ..], Next::Events) => {
+                    assert!(event.ends_commit, "{context}");
+                    assert_eq!(next.cursor.sequence, event.cursor.sequence + 1, "{context}");
+                }
+                ([HostFrame::Snapshot(snapshot)], next) => {
+                    assert_ne!(next, Next::Events, "{context}");
+                    assert_eq!(snapshot.attach, number, "{context}");
+                    assert_eq!(snapshot.cursor.sequence, attached.head, "{context}");
+                    assert!(next == Next::Snapshot || !event.ends_commit, "{context}");
+                }
+                other => panic!("{context}: {other:?}"),
+            }
+            *answers.entry(format!("{:?}", attached.next)).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(answers.len(), 3, "{answers:?}");
+}
+
+/// A client gives up on a commit of more than 256 events, so it must get past
+/// one without seeing it as events.
+#[test]
+fn a_commit_that_is_too_long_for_clients_does_not_stop_them() {
+    for (length, replaced) in [(MAX_COMMIT, false), (MAX_COMMIT + 1, true)] {
+        let disk = MemDisk::default();
+        let mut world = world(&disk, 1);
+        two_views(&mut world);
+        world.provider(turn_with_tool()).unwrap();
+        world.pump().unwrap();
+        world.disconnect("phone").unwrap();
+        world.provider(vec![output("x").remove(0); length]).unwrap();
+        world.pump().unwrap();
+        world.provider(output("y")).unwrap();
+        world.connect("phone").unwrap();
+        world.pump().unwrap();
+        world.assert_converged(&["terminal", "phone"]);
+        for client in world.clients.values() {
+            let snapshot = |frame: &HostFrame| matches!(frame, HostFrame::Snapshot(_));
+            let context = format!("{length} events, {}", client.actor);
+            assert_eq!(client.frames.iter().any(snapshot), replaced, "{context}");
+        }
+        // The same holds for a host that finds it in the log.
+        drop(world);
+        let mut world = World::open(disk, 2, Limits::default()).unwrap();
+        world.connect("phone").unwrap();
+        world.pump().unwrap();
+        world.assert_converged(&["phone"]);
+    }
+}
+
 /// Large events use up the history by size long before they do by number.
 #[test]
 fn history_and_log_are_limited_by_size_too() {

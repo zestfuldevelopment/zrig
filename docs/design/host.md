@@ -32,19 +32,22 @@ Only direct replies are queued per connection. That queue is bounded, and readin
 
 ### Session logic
 
-The host calls the session logic through one trait. `decide` turns an input into events, effects and an optional reply without changing anything. `apply` folds an event into the state. One decision is one log record, so its events are kept or lost together. The snapshot is the logic's own serialized state plus the host's position and device keys. Command results are part of that state and are kept for the life of the session in v0.
+The host calls the session logic through one trait. `decide` turns an input into events, effects and an optional reply without changing anything. `apply` folds an event into the state. One decision is one log record and one commit, so its events are kept or lost together. The host marks the last one with `ends_commit`. The snapshot is the logic's own serialized state plus the host's position and device keys. Command results are part of that state and are kept for the life of the session in v0.
 
 Device keys are in the same log, in a field outside the events, so no client receives them. They are protected by the permissions of the session directory and are not encrypted.
 
 ### Attaching
 
-A client names the last event it has by cursor and event ID. An event ID contains a random value chosen at each start of the host, and the host keeps the first sequence of every start. It can therefore check any position, including one older than its retained events.
+A client names the last event it has by cursor and event ID. An event ID contains a random value chosen at each start of the host, and the host keeps the first sequence of every start. It can therefore check any position, including one older than its retained events. The history always starts with a whole commit.
 
 | The client's position | Answer |
 | --- | --- |
 | None, or an event this log has, with everything after it retained | `events` |
 | None, or an event this log has, with later events no longer retained | `snapshot` |
 | Another incarnation, or an event this log does not have | `diverged`, then a snapshot |
+| Inside a commit | `diverged` while that commit is retained, otherwise `snapshot`. Never `events`. |
+
+`attached` and every snapshot repeat the number of the attach they answer. A client gives up on a commit of more than 256 events, so the host drops such a commit from the history, with everything before it. Clients then get past it with a snapshot.
 
 A diverged position affects only the client that named it. Events from before a loss of history are never replayed one by one, because they carry the old incarnation. They are part of the snapshot.
 
@@ -82,7 +85,7 @@ What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-h
 | A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
 | Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
-| Events of one commit are delivered as a unit | **Not met.** One input already makes one record. The `ends_commit` mark is settled in the session protocol and not in its types yet. | None |
+| Events of one commit are delivered as a unit | One input makes one record, whose last event has the mark. No position inside a commit is continued. The client holds events until the mark. | `a_commit_is_marked_on_its_last_event_only`, `no_position_inside_a_commit_is_continued`, `a_commit_that_is_too_long_for_clients_does_not_stop_them` |
 | Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` still holds the whole of a rejected command. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content` |
 | Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
 
@@ -184,7 +187,7 @@ A local client reads the session ID from `endpoint.json` before it connects, and
 
 ### Liveness
 
-Proposed to the session protocol: either side may send a `ping` and the other answers with a `pong`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
+Settled in the session protocol and not built yet: either side may send a `ping` and the other answers with a `pong`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
 
 ## Trying a client
 

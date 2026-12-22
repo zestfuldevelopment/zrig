@@ -21,6 +21,8 @@ use zrig_store::Disk;
 pub struct StandIn {
     state: State,
     receipts: BTreeMap<CommandId, (ActorId, Command, Outcome, u64)>,
+    /// Recorded by the commit that is being applied.
+    recorded: Option<CommandId>,
     pending: Vec<(DispatchId, Target)>,
 }
 
@@ -55,12 +57,18 @@ impl Logic for StandIn {
         apply(&mut self.state, event);
         match event.decode().unwrap() {
             EventBody::CommandRecorded(e) => {
-                let receipt = (e.actor, e.command.clone(), e.outcome, event.cursor.sequence);
+                self.recorded = Some(e.command.id.clone());
+                let receipt = (e.actor, e.command.clone(), e.outcome, 0);
                 self.receipts.insert(e.command.id, receipt);
             }
             EventBody::DispatchIntended(e) => self.pending.push((e.dispatch, e.target)),
             EventBody::DispatchUpdated(e) => self.pending.retain(|(id, _)| *id != e.dispatch),
             _ => {}
+        }
+        if event.ends_commit
+            && let Some(id) = self.recorded.take()
+        {
+            self.receipts.get_mut(&id).unwrap().3 = event.cursor.sequence;
         }
     }
 
@@ -181,7 +189,8 @@ impl StandIn {
             command,
             outcome: outcome.clone(),
         };
-        decision.events.push(recorded.into());
+        // Not the last event, so that it differs from the end of the commit.
+        decision.events.insert(0, recorded.into());
         decision.reply = Some(Reply {
             outcome,
             recorded: None,
@@ -338,8 +347,11 @@ impl<D: Disk> World<D> {
         for client in self.clients.values_mut().filter(|client| !client.stalled) {
             while let Some(body) = self.host.next_frame(client.conn) {
                 let frame: HostFrame = serde_json::from_slice(&body).unwrap();
+                // A revoked replica takes nothing more, not even another `closed`.
+                let reason = CloseReason::Revoked;
+                let revoked = *client.replica.sync() == Sync::Closed { reason };
                 let delivery = client.replica.receive(frame.clone());
-                let expected_stop = matches!(frame, HostFrame::Closed(_));
+                let expected_stop = matches!(frame, HostFrame::Closed(_)) && !revoked;
                 assert_eq!(delivery == Delivery::Stopped, expected_stop, "{frame:?}");
                 client.frames.push(frame);
             }
