@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json = "1"
+zrig-core = { path = "../zrig-core" }
 zrig-provider-fake = { path = "../zrig-provider-fake" }
 
 [lints]
