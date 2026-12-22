@@ -91,6 +91,7 @@ fn a_killed_process_releases_the_session_and_keeps_its_records() {
     assert_eq!(recovery.records[0].payload, b"from the child");
 }
 
+/// RIG-PRIV-004.
 #[cfg(unix)]
 #[test]
 fn only_the_owner_can_read_a_session() {
@@ -117,6 +118,7 @@ fn only_the_owner_can_read_a_session() {
 }
 
 /// Reports the access list so the run shows what was granted.
+/// RIG-PRIV-004.
 #[cfg(windows)]
 #[test]
 fn only_the_owner_can_read_a_session() {

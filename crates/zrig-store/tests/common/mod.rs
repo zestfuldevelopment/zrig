@@ -188,6 +188,13 @@ impl MemDisk {
             .collect()
     }
 
+    // Not every test binary reads it.
+    #[allow(dead_code)]
+    pub fn content(&self, name: &str) -> Vec<u8> {
+        let state = self.0.borrow();
+        state.inodes[state.dir[name]].now.clone()
+    }
+
     /// Changes durable content behind the store's back.
     pub fn corrupt(&self, name: &str, change: impl Fn(&mut Vec<u8>)) {
         let mut state = self.0.borrow_mut();

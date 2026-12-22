@@ -93,6 +93,7 @@ fn check_after_crash(disk: &MemDisk, model: &Model, context: &str) -> Vec<Vec<u8
     found
 }
 
+/// RIG-EVT-004.
 #[test]
 fn every_crash_point_keeps_acknowledged_records() {
     const BATCHES: usize = 14;
@@ -137,6 +138,7 @@ fn every_crash_point_keeps_acknowledged_records() {
 
 /// After a failed sync the records can still be read back, and a second sync
 /// can succeed without writing them. Recovery must not trust either.
+/// RIG-EVT-004.
 #[test]
 fn records_from_a_failed_sync_are_written_again_before_use() {
     const BATCHES: usize = 14;
@@ -175,6 +177,7 @@ fn records_from_a_failed_sync_are_written_again_before_use() {
     assert!(readable > 0, "no case read back an unsynced record");
 }
 
+/// RIG-EVT-004.
 #[test]
 fn a_crash_during_recovery_is_recoverable() {
     const BATCHES: usize = 9;
@@ -236,6 +239,7 @@ fn check_after_corruption(disk: &MemDisk, model: &Model, context: &str) -> bool 
     }
 }
 
+/// RIG-EVT-005.
 #[test]
 fn every_corrupted_byte_is_repaired_or_reported() {
     let disk = MemDisk::default();
@@ -321,6 +325,7 @@ fn an_unreadable_newest_snapshot_costs_nothing() {
 }
 
 /// While recovery replaces files, the proof of the loss must survive a crash.
+/// RIG-EVT-005.
 #[test]
 fn a_crash_while_recording_a_loss_does_not_hide_it() {
     let disk = MemDisk::default();
@@ -353,6 +358,7 @@ fn a_crash_while_recording_a_loss_does_not_hide_it() {
 
 /// The mark can be lost with the power. Damage before the last batch must still
 /// be recognized, because a later batch proves the damaged one was synced.
+/// RIG-EVT-005.
 #[test]
 fn damage_before_the_last_batch_is_reported_without_the_mark() {
     let disk = MemDisk::default();
@@ -389,6 +395,7 @@ fn damage_before_the_last_batch_is_reported_without_the_mark() {
     assert!(matches!(recovery.status, Status::Torn { .. }));
 }
 
+/// RIG-EVT-005.
 #[test]
 fn a_loss_is_reported_until_the_caller_appends() {
     let disk = MemDisk::default();
@@ -456,6 +463,7 @@ fn reading_changes_nothing_and_matches_recovery() {
 }
 
 /// A failed sync ends the store, and is not retried.
+/// RIG-EVT-004.
 #[test]
 fn any_storage_error_poisons_the_store() {
     let disk = MemDisk::default();

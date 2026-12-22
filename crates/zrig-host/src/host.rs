@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use zrig_client::auth::Key;
+use sha2::Sha256;
+use zrig_client::auth::{Bytes32, Key};
 use zrig_proto::{
-    ActorId, ActorRevoked, Attach, Attached, ClientFrame, CloseReason, Closed, Command,
-    CommandKind, CommandResult, Cursor, Event, EventBody, EventId, HostFrame, IncarnationId,
-    MAX_COMMIT, Next, Outcome, Position, Reason, SCHEMA, SessionId, Snapshot, State, Welcome,
+    ActorId, Attach, Attached, ClientFrame, CloseReason, Closed, Command, CommandKind,
+    CommandResult, Cursor, Event, EventBody, EventId, HistoryLost, HostFrame, IncarnationId,
+    MAX_COMMIT, Next, Outcome, Ping, Position, Reason, SCHEMA, SessionId, Snapshot, State, Welcome,
 };
 use zrig_store::{Disk, Incarnation, MAX_RECORD, Status, Store, StoreError};
 
@@ -44,8 +46,8 @@ pub enum Cause<P> {
     /// The first step of a new session.
     Created,
     /// The first step after a stop. `lost_from` is set when committed events
-    /// from that sequence on are gone. Commands and grants from the lost
-    /// history must then be fenced.
+    /// from that sequence on are gone. The host then puts `history.lost` before
+    /// the events of this step. No actor is admitted after it.
     Restarted {
         lost_from: Option<u64>,
     },
@@ -61,6 +63,8 @@ pub enum Cause<P> {
     Command {
         actor: ActorId,
         command: Command,
+        /// For `command.recorded`. The same command has the same digest.
+        digest: String,
     },
     Provider(P),
     Tick,
@@ -228,6 +232,9 @@ struct Record {
     events: Vec<Event>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<ActorId, Key>,
+    /// Only in the first record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest_key: Option<Key>,
 }
 
 /// Everything but the logic's own state.
@@ -241,8 +248,10 @@ struct Ledger {
     /// part of its event IDs. This is enough to check any position a client
     /// names, however old, and a restored copy of the store has other IDs.
     starts: Vec<(u64, String)>,
-    /// Kept after revocation, so a revoked device can be told so.
+    /// Kept after revocation and after lost history, so a device can be told
+    /// that it has no access.
     keys: BTreeMap<ActorId, Key>,
+    digest_key: Key,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -300,6 +309,8 @@ struct Conn {
     sent: Option<u64>,
     snapshot_due: bool,
     results: VecDeque<CommandResult>,
+    /// Pings to answer.
+    pings: VecDeque<Ping>,
     closing: Option<CloseReason>,
     closed: bool,
 }
@@ -403,9 +414,18 @@ impl<L: Logic, D: Disk> Host<L, D> {
         for record in &recovery.records {
             let record: Record =
                 serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
+            let ledger = match &mut ledger {
+                Some(ledger) => ledger,
+                None => {
+                    let created = record.events.first().zip(record.digest_key);
+                    let (event, key) = created.ok_or_else(|| {
+                        HostError::Unreadable("the log does not start with a session".into())
+                    })?;
+                    ledger.insert(Ledger::new(event.session.clone(), key))
+                }
+            };
             let mut commit = Vec::new();
             for event in record.events {
-                let ledger = ledger.get_or_insert_with(|| Ledger::new(event.session.clone()));
                 ledger.add(&event).map_err(HostError::Unreadable)?;
                 logic.apply(&event);
                 // A client must not mix events from two incarnations. It gets
@@ -415,9 +435,7 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 }
             }
             history.add(commit);
-            if let Some(ledger) = &mut ledger {
-                ledger.keys.extend(record.keys);
-            }
+            ledger.keys.extend(record.keys);
         }
         let cause = match (&ledger, recovery.status) {
             (None, _) => Cause::Created,
@@ -428,7 +446,13 @@ impl<L: Logic, D: Disk> Host<L, D> {
         };
         let ledger = match ledger {
             Some(ledger) => ledger,
-            None => Ledger::new(SessionId::new(ids.text()).expect("hexadecimal is valid")),
+            None => {
+                let session = SessionId::new(ids.text()).expect("hexadecimal is valid");
+                let mut key = [0; 32];
+                key[..16].copy_from_slice(&(ids.0)());
+                key[16..].copy_from_slice(&(ids.0)());
+                Ledger::new(session, Key(Bytes32(key)))
+            }
         };
         let mut host = Self {
             store,
@@ -563,7 +587,8 @@ impl<L: Logic, D: Disk> Host<L, D> {
     /// while the client leaves its answers unread.
     pub fn accepts_input(&self, conn: ConnId) -> bool {
         self.conns.get(&conn).is_some_and(|conn| {
-            conn.closing.is_none() && !conn.closed && conn.results.len() < self.limits.replies
+            let waiting = conn.results.len() + conn.pings.len();
+            conn.closing.is_none() && !conn.closed && waiting < self.limits.replies
         })
     }
 
@@ -597,6 +622,9 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 schema: SCHEMA,
                 actor: conn.actor.clone(),
             }));
+        }
+        if let Some(ping) = conn.pings.pop_front() {
+            return Some(HostFrame::Pong(ping));
         }
         // An attached client must first have every event that explains a result.
         let explained = |result: &CommandResult| match (result.sequence, conn.sent) {
@@ -713,6 +741,9 @@ impl<L: Logic, D: Disk> Host<L, D> {
                 conn.sent = None;
                 conn.snapshot_due = false;
             }
+            ClientFrame::Ping(ping) => conn.pings.push_back(ping),
+            // Its arrival was all that mattered.
+            ClientFrame::Pong(_) => {}
             // The history it was meant for is gone, and with it the answer to
             // whether it was carried out.
             ClientFrame::Command(command)
@@ -731,7 +762,12 @@ impl<L: Logic, D: Disk> Host<L, D> {
             ClientFrame::Command(command) if command.session == self.ledger.session => {
                 let actor = conn.actor.clone();
                 let (session, id_of_command) = (command.session.clone(), command.id.clone());
-                let cause = Cause::Command { actor, command };
+                let digest = digest(&self.ledger.digest_key, &command);
+                let cause = Cause::Command {
+                    actor,
+                    command,
+                    digest,
+                };
                 let (reply, recorded) = self.step(now, cause, BTreeMap::new())?;
                 if let (Some(reply), Some(conn)) = (reply, self.conns.get_mut(&id)) {
                     conn.results.push_back(CommandResult {
@@ -765,20 +801,15 @@ impl<L: Logic, D: Disk> Host<L, D> {
             reply,
         } = self.logic.decide(cause, &mut self.ids);
         if lost {
-            // A revocation may be among what was lost, so no device keeps its
-            // access. This has to be in the same record as the restart, or a
-            // crash between the two would leave the access in place unnoticed.
-            let actors = self.logic.state().actors.iter();
-            let devices = actors
-                .filter(|known| !known.revoked && self.ledger.keys.contains_key(&known.id))
-                .map(|known| ActorRevoked {
-                    actor: known.id.clone(),
-                });
-            events.extend(devices.map(EventBody::from));
+            // It clears the list of actors, because a revocation may be among
+            // what was lost. It has to be in the same record as the restart, or
+            // a crash between the two would leave the access in place unnoticed.
+            events.insert(0, HistoryLost {}.into());
         }
         let mut record = Record {
             events: Vec::with_capacity(events.len()),
             keys,
+            digest_key: (self.ledger.head == 0).then_some(self.ledger.digest_key),
         };
         let end = self.ledger.head + events.len() as u64;
         let recorded = events
@@ -812,14 +843,24 @@ impl<L: Logic, D: Disk> Host<L, D> {
     }
 }
 
+/// Tells a retry from another command with the same ID. Clients see it, and a
+/// plain hash of a short text could be guessed.
+fn digest(key: &Key, command: &Command) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key.0.0).expect("HMAC accepts any key length");
+    mac.update(&serde_json::to_vec(command).expect("a command has string keys"));
+    let mac = Bytes32(mac.finalize().into_bytes().into());
+    format!("hmac-sha256:{}", String::from(mac))
+}
+
 impl Ledger {
-    fn new(session: SessionId) -> Self {
+    fn new(session: SessionId, digest_key: Key) -> Self {
         Self {
             session,
             head: 0,
             last: None,
             starts: Vec::new(),
             keys: BTreeMap::new(),
+            digest_key,
         }
     }
 }
@@ -835,6 +876,7 @@ impl Conn {
             sent: None,
             snapshot_due: false,
             results: VecDeque::new(),
+            pings: VecDeque::new(),
             closing: None,
             closed: false,
         }
@@ -844,6 +886,7 @@ impl Conn {
     fn close(&mut self, reason: CloseReason) {
         self.closing.get_or_insert(reason);
         self.results.clear();
+        self.pings.clear();
     }
 }
 

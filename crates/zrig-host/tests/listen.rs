@@ -36,6 +36,7 @@ async fn receive(stream: &mut (impl AsyncReadExt + Unpin)) -> Option<FromHost> {
     }
 }
 
+/// RIG-AUTH-004.
 #[tokio::test]
 async fn loopback_admits_only_a_device_that_holds_its_key() {
     let listener = Loopback::bind().await.unwrap();
@@ -92,6 +93,7 @@ async fn loopback_admits_only_a_device_that_holds_its_key() {
     }
 }
 
+/// RIG-AUTH-004.
 #[tokio::test]
 async fn a_web_page_learns_nothing_from_the_loopback_port() {
     let listener = Loopback::bind().await.unwrap();
@@ -121,6 +123,7 @@ async fn a_web_page_learns_nothing_from_the_loopback_port() {
     assert_eq!(error.kind(), ErrorKind::InvalidData);
 }
 
+/// RIG-AUTH-004.
 #[tokio::test(start_paused = true)]
 async fn a_silent_connection_is_dropped() {
     let listener = Loopback::bind().await.unwrap();
@@ -142,6 +145,7 @@ async fn a_silent_connection_is_dropped() {
     assert_eq!(closed.unwrap(), None);
 }
 
+/// RIG-AUTH-004.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_local_client_is_admitted_by_its_user() {
@@ -173,6 +177,7 @@ async fn a_local_client_is_admitted_by_its_user() {
     assert!(!root.path().join("sock").exists());
 }
 
+/// RIG-AUTH-004.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {

@@ -6,6 +6,8 @@ mod common;
 mod support;
 
 use common::{MemDisk, Rng};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
 use support::*;
 use zrig_client::auth::{Bytes32, Key};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
@@ -106,6 +108,7 @@ fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
     );
 }
 
+/// RIG-EVT-004, RIG-CMD-004.
 #[test]
 fn nothing_is_visible_before_the_commit() {
     let disk = MemDisk::default();
@@ -128,6 +131,7 @@ fn nothing_is_visible_before_the_commit() {
 }
 
 /// The batch is durable but compaction fails. The process is finished anyway.
+/// RIG-EVT-004.
 #[test]
 fn nothing_is_sent_after_a_failed_compaction() {
     let disk = MemDisk::default();
@@ -205,6 +209,7 @@ fn a_reconnecting_client_is_told_what_will_follow() {
     );
 }
 
+/// RIG-CMD-001, RIG-CMD-005.
 #[test]
 fn rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart() {
     let disk = MemDisk::default();
@@ -301,6 +306,7 @@ fn snapshot_replay_and_live_delivery_join_without_loss() {
     }
 }
 
+/// RIG-EVT-006.
 #[test]
 fn a_stalled_client_delays_nobody_and_catches_up_from_a_snapshot() {
     let mut world = World::open(MemDisk::default(), 1, small()).unwrap();
@@ -326,6 +332,7 @@ fn a_stalled_client_delays_nobody_and_catches_up_from_a_snapshot() {
     assert!(matches!(received, [HostFrame::Snapshot(_)]), "{received:?}");
 }
 
+/// RIG-EVT-006.
 #[test]
 fn a_client_that_ignores_its_answers_is_not_read_from() {
     let mut world = World::open(MemDisk::default(), 1, small()).unwrap();
@@ -344,6 +351,124 @@ fn a_client_that_ignores_its_answers_is_not_read_from() {
     world.clients.get_mut("phone").unwrap().stalled = false;
     world.pump().unwrap();
     assert_eq!(closed(&world, "phone"), Some(CloseReason::TooSlow));
+}
+
+/// RIG-EVT-006: answers to pings share the limit of the other answers.
+#[test]
+fn a_ping_is_answered_and_counts_as_an_answer() {
+    let mut world = World::open(MemDisk::default(), 1, small()).unwrap();
+    two_views(&mut world);
+    let before = world.clients["phone"].frames.len();
+    let conn = world.clients["phone"].conn;
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    for n in 7..10 {
+        assert!(world.host.accepts_input(conn));
+        world.send("phone", &ClientFrame::Ping(Ping { n })).unwrap();
+    }
+    assert!(!world.host.accepts_input(conn));
+    world.clients.get_mut("phone").unwrap().stalled = false;
+    world.pump().unwrap();
+    // An answer to a ping of the host asks for nothing.
+    world
+        .send("phone", &ClientFrame::Pong(Ping { n: 1 }))
+        .unwrap();
+    world.pump().unwrap();
+    let pongs = [7, 8, 9].map(|n| HostFrame::Pong(Ping { n }));
+    assert_eq!(world.clients["phone"].frames[before..], pongs);
+}
+
+/// The log and the other clients learn that a command was rejected and not what
+/// it said. A changed command under the same ID is still told apart, also after
+/// compaction and a restart.
+/// RIG-CMD-005.
+#[test]
+fn a_rejected_command_leaves_no_content() {
+    let disk = MemDisk::default();
+    let mut first = World::open(disk.clone(), 1, small()).unwrap();
+    two_views(&mut first);
+    first.provider(turn_with_tool()).unwrap();
+    first.pump().unwrap();
+    // The turn is active, so this is not taken.
+    let secret = first.command("phone", "c1", submit("my secret plan"));
+    let other = first.command("phone", "c1", submit("another plan"));
+    let secret = ClientFrame::Command(secret);
+    first.send("phone", &secret).unwrap();
+    first.pump().unwrap();
+    let absent = |disk: &MemDisk| {
+        for (name, _) in disk.files() {
+            let content = disk.content(&name);
+            let found = content.windows(9).any(|part| part == b"my secret");
+            assert!(!found, "{name} holds the command");
+        }
+    };
+    absent(&disk);
+    for _ in 0..5 {
+        first.provider(output("x")).unwrap();
+        first.pump().unwrap();
+    }
+    drop(first);
+    let mut world = World::open(disk.clone(), 2, small()).unwrap();
+    world.connect("phone").unwrap();
+    world.send("phone", &secret).unwrap();
+    world.pump().unwrap();
+    world.send("phone", &ClientFrame::Command(other)).unwrap();
+    world.pump().unwrap();
+    absent(&disk);
+    assert!(
+        disk.files()
+            .iter()
+            .any(|(name, _)| name.starts_with("snap-"))
+    );
+    let results = world.clients["phone"].results();
+    let outcomes: Vec<_> = results.iter().map(|result| &result.outcome).collect();
+    let (busy, reused) = (Reason::Busy, Reason::IdReused);
+    assert_eq!(
+        outcomes,
+        [
+            &Outcome::Rejected { reason: busy },
+            &Outcome::Refused { reason: reused }
+        ]
+    );
+}
+
+/// Without its key, a client could guess a short command from the digest.
+#[test]
+fn the_digest_of_a_command_has_a_key_that_no_client_sees() {
+    let [first, second] = [1, 2].map(|seed| {
+        let disk = MemDisk::default();
+        let mut world = world(&disk, seed);
+        two_views(&mut world);
+        let command = world.command("phone", "c1", submit("yes"));
+        world
+            .send("phone", &ClientFrame::Command(command.clone()))
+            .unwrap();
+        world.pump().unwrap();
+        let recorded = world.clients["terminal"]
+            .events()
+            .into_iter()
+            .find_map(|event| match event.decode().unwrap() {
+                EventBody::CommandRecorded(record) => Some(record.digest),
+                _ => None,
+            });
+        let recorded = recorded.unwrap();
+        let log = String::from_utf8_lossy(&disk.content("log-00000000000000000001")).into_owned();
+        let (_, key) = log.split_once(r#""digest_key":""#).unwrap();
+        let key = key[..64].to_owned();
+        let bytes = Bytes32::try_from(key.clone()).unwrap().0;
+        let mut mac = Hmac::<Sha256>::new_from_slice(&bytes).unwrap();
+        mac.update(&serde_json::to_vec(&command).unwrap());
+        let expected = Bytes32(mac.finalize().into_bytes().into());
+        assert_eq!(recorded, format!("hmac-sha256:{}", String::from(expected)));
+        for client in world.clients.values() {
+            assert!(
+                !serde_json::to_string(&client.frames)
+                    .unwrap()
+                    .contains(&key)
+            );
+        }
+        key
+    });
+    assert_ne!(first, second, "each session has its own key");
 }
 
 #[test]
@@ -455,6 +580,7 @@ fn a_revoked_device_gets_nothing_more_and_changes_nothing_more() {
     }
 }
 
+/// RIG-AUTH-004.
 #[test]
 fn a_device_that_was_never_admitted_gets_nothing() {
     let mut world = world(&MemDisk::default(), 1);
@@ -470,6 +596,7 @@ fn a_device_that_was_never_admitted_gets_nothing() {
 }
 
 /// Found by the simulator: this used to end as a protocol error.
+/// RIG-AUTH-004.
 #[test]
 fn a_device_admitted_after_its_hello_is_still_refused_as_unknown() {
     let mut world = world(&MemDisk::default(), 1);
@@ -520,6 +647,7 @@ fn check_key(limits: Limits) {
 
 /// Lost history may have held a revocation, so devices have to pair again. This
 /// has to hold however often the host is killed while it finds out.
+/// RIG-EVT-005, RIG-AUTH-002.
 #[test]
 fn after_a_loss_no_device_keeps_its_access() {
     let disk = MemDisk::default();
@@ -561,17 +689,24 @@ fn after_a_loss_no_device_keeps_its_access() {
             world.connect("terminal").unwrap();
             world.pump().unwrap();
             let context = format!("crash at {op}, case {seed}");
-            assert_eq!(
-                closed(&world, "tablet"),
-                Some(CloseReason::Revoked),
-                "{context}"
-            );
-            // It has no key, because the operating system vouches for it.
-            world.assert_converged(&["terminal"]);
+            let refused = Some(CloseReason::Unauthorized);
+            assert_eq!(closed(&world, "tablet"), refused, "{context}");
+            assert_eq!(closed(&world, "terminal"), refused, "{context}");
+            let events = stored_events(&mut disk.clone()).unwrap();
+            let fence = events.iter().position(|event| event.kind == "history.lost");
+            let old = &events[fence.unwrap() - 1].cursor.incarnation;
+            let first = &events[fence.unwrap()].cursor.incarnation;
+            assert_ne!(old, first, "{context}");
+            // Access can be given again, also under the same name.
+            world.admit("tablet").unwrap();
+            world.connect("tablet").unwrap();
+            world.pump().unwrap();
+            world.assert_converged(&["tablet"]);
         }
     }
 }
 
+/// RIG-EVT-005.
 #[test]
 fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
     let disk = MemDisk::default();
@@ -585,6 +720,8 @@ fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
         *content.last_mut().unwrap() ^= 1
     });
     let mut world = world(&disk, 2);
+    // Even if the phone has been let in again.
+    world.admit("phone").unwrap();
     world.connect("phone").unwrap();
     world.send("phone", &old).unwrap();
     world.pump().unwrap();
@@ -611,7 +748,6 @@ fn attach_at(
     let hello = ClientFrame::Hello(Hello {
         schemas: vec![SCHEMA],
         client: "test".into(),
-        credential: None,
     });
     let attach = ClientFrame::Attach(Attach {
         session,
@@ -653,7 +789,7 @@ fn a_commit_is_marked_on_its_last_event_only() {
     let from = events
         .iter()
         .position(|event| event.kind == "command.recorded");
-    let commit = &events[from.unwrap()..];
+    let commit = &events[from.unwrap() - 1..];
     let marks: Vec<_> = commit.iter().map(|event| event.ends_commit).collect();
     assert_eq!(marks, [false, false, true]);
     // The retry is told the same as the first time.
@@ -751,6 +887,7 @@ fn a_commit_that_is_too_long_for_clients_does_not_stop_them() {
 }
 
 /// Large events use up the history by size long before they do by number.
+/// RIG-EVT-006.
 #[test]
 fn history_and_log_are_limited_by_size_too() {
     let disk = MemDisk::default();
@@ -818,6 +955,7 @@ fn debug_output_has_no_session_content() {
 }
 
 /// The store directory is replaced by an older copy of itself.
+/// RIG-EVT-005.
 #[test]
 fn a_client_from_a_future_that_was_rolled_back_is_told_and_others_are_not() {
     let disk = MemDisk::default();
@@ -869,6 +1007,7 @@ fn clone(client: &Client) -> Client {
     }
 }
 
+/// RIG-EVT-005.
 #[test]
 fn a_loss_starts_a_new_incarnation_that_old_positions_do_not_match() {
     let disk = MemDisk::default();
@@ -888,6 +1027,9 @@ fn a_loss_starts_a_new_incarnation_that_old_positions_do_not_match() {
     let mut world = world(&disk, 2);
     world.clients.insert("phone", phone);
     world.clients.insert("terminal", clone(&terminal));
+    for name in ["terminal", "phone"] {
+        world.admit(name).unwrap();
+    }
     world.connect("phone").unwrap();
     world.connect("terminal").unwrap();
     world.provider(output("x")).unwrap();
@@ -1026,6 +1168,7 @@ fn scenario(
 
 /// Kill the host at every storage operation, with and without power loss.
 /// Whatever a client saw or the driver was told to do must still be on record.
+/// RIG-EVT-004, RIG-CMD-004.
 #[test]
 fn everything_published_or_dispatched_survives_every_crash() {
     let whole = MemDisk::default();

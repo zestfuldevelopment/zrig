@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use zrig_proto::{ActorId, ClientFrame, CloseReason, Hello, HostFrame, SCHEMA, SessionId};
 
 use crate::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
@@ -24,6 +24,8 @@ use crate::frame::{Decoder, MAX_TO_CLIENT, MAX_TO_HOST, MAX_UNAUTHENTICATED, enc
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long frames that were handed over may still take when leaving.
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long the host may be silent. It sends a ping more often than this.
+const SILENCE: Duration = Duration::from_secs(45);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(2);
 
@@ -57,7 +59,8 @@ impl Target {
 
 #[derive(Debug)]
 pub enum Incoming {
-    /// `welcome` is the first one of every connection.
+    /// `welcome` is the first one of every connection. Pings are answered here
+    /// and not delivered.
     Frame(Box<HostFrame>),
     /// The connection was lost without a `closed` frame.
     Disconnected,
@@ -201,7 +204,6 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
         let hello = ClientFrame::Hello(Hello {
             schemas: vec![SCHEMA],
             client: concat!("zrig ", env!("CARGO_PKG_VERSION")).into(),
-            credential: None,
         });
         let body = serde_json::to_vec(&hello).expect("a frame has string keys");
         // Never waited for on its own, because the host may stop reading until
@@ -209,9 +211,12 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
         let mut out = encode(&body, MAX_TO_HOST).expect("a hello is small");
         let (mut from, mut to) = split(stream);
         let mut buffer = vec![0; 64 * 1024];
+        let mut heard = Instant::now();
         loop {
             tokio::select! {
+                () = sleep_until(heard + SILENCE) => return End::Lost,
                 read = from.read(&mut buffer) => {
+                    heard = Instant::now();
                     match read {
                         Ok(read) if read > 0 => decoder.push(&buffer[..read]),
                         _ => return End::Lost,
@@ -223,6 +228,16 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                             Err(_) => return End::Lost,
                         };
                         let Ok(frame) = frame else { return End::Lost };
+                        match frame {
+                            HostFrame::Ping(ping) => {
+                                let pong = serde_json::to_vec(&ClientFrame::Pong(ping));
+                                let pong = pong.expect("a frame has string keys");
+                                out.extend(encode(&pong, MAX_TO_HOST).expect("a pong is small"));
+                                continue;
+                            }
+                            HostFrame::Pong(_) => continue,
+                            _ => {}
+                        }
                         let end = match &frame {
                             HostFrame::Closed(closed) => Some(match closed.reason {
                                 CloseReason::Revoked
@@ -336,4 +351,74 @@ async fn prove(
     stream.write_all(&frame(proof)?).await?;
     decoder.set_limit(MAX_TO_CLIENT);
     Ok(decoder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::DuplexStream;
+    use zrig_proto::{Detach, Ping, Welcome};
+
+    async fn say(to: &mut DuplexStream, frame: &HostFrame) {
+        let body = serde_json::to_vec(frame).unwrap();
+        let bytes = encode(&body, MAX_TO_CLIENT).unwrap();
+        to.write_all(&bytes).await.unwrap();
+    }
+
+    async fn hear(from: &mut DuplexStream) -> ClientFrame {
+        let len = from.read_u32().await.unwrap();
+        let mut body = vec![0; len as usize];
+        from.read_exact(&mut body).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Pings are answered without the view. A host that stops sending them is
+    /// gone, even if this client still has something to say.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_host_is_given_up() {
+        let (stream, mut host) = tokio::io::duplex(1024);
+        let (frames, to_send) = unbounded_channel();
+        let (delivered, mut incoming) = unbounded_channel();
+        let session = SessionId::new("s").unwrap();
+        let mut worker = Worker {
+            target: Target::Directory {
+                directory: PathBuf::new(),
+                session: session.clone(),
+            },
+            deliver: move |incoming| delivered.send(incoming).is_ok(),
+            frames: to_send,
+            open: Arc::new(AtomicBool::new(true)),
+        };
+        let start = Instant::now();
+        let connection = tokio::spawn(async move {
+            let end = worker.connection(Box::new(stream), Decoder::new(MAX_TO_CLIENT));
+            (matches!(end.await, End::Lost), start.elapsed().as_secs())
+        });
+        assert!(matches!(hear(&mut host).await, ClientFrame::Hello(_)));
+        let welcome = HostFrame::Welcome(Welcome {
+            schema: SCHEMA,
+            actor: ActorId::new("phone").unwrap(),
+        });
+        say(&mut host, &welcome).await;
+        for n in 1..4 {
+            sleep(Duration::from_secs(40)).await;
+            say(&mut host, &HostFrame::Ping(Ping { n })).await;
+            assert_eq!(hear(&mut host).await, ClientFrame::Pong(Ping { n }));
+        }
+        say(&mut host, &HostFrame::Pong(Ping { n: 1 })).await;
+        let detach = ClientFrame::Detach(Detach { session });
+        let talking = tokio::spawn(async move {
+            let bytes = encode(&serde_json::to_vec(&detach).unwrap(), MAX_TO_HOST).unwrap();
+            while frames.send(bytes.clone()).is_ok() {
+                sleep(Duration::from_secs(10)).await;
+            }
+        });
+        assert_eq!(connection.await.unwrap(), (true, 3 * 40 + 45));
+        talking.await.unwrap();
+        let Some(Incoming::Frame(first)) = incoming.recv().await else {
+            panic!("no welcome");
+        };
+        assert_eq!(*first, welcome);
+        assert!(incoming.recv().await.is_none(), "a ping was delivered");
+    }
 }

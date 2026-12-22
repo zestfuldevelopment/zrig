@@ -4,7 +4,7 @@
 
 Covers RIG-SES-001, RIG-SES-002, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets, except for the liveness checks. The session protocol has settled `ping` and `pong` for them, and its types do not have them yet. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
+Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
 
 ## Shape
 
@@ -55,8 +55,8 @@ A diverged position affects only the client that named it. Events from before a 
 
 The lost part may have held a decision or a revocation. So the host:
 
-- starts a new incarnation and refuses commands from the old one with `wrong_incarnation`, without recording them
-- revokes every device that has a key, in the same record as the restart. A revoked device ID stays revoked, so the device pairs again under a new one. The user of this computer keeps access, because the operating system vouches for them.
+- starts a new incarnation with `history.lost` and refuses commands from the old one with `wrong_incarnation`, without recording them
+- lets nobody in until access is given again. `history.lost` clears the list of actors, in the same record as the restart. A device that comes back is told `unauthorized`, and it can be admitted again under the same name. The user of this computer gets access again when the host starts, because the operating system vouches for them.
 
 ### Limits
 
@@ -86,7 +86,7 @@ What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-h
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
 | Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
 | Events of one commit are delivered as a unit | One input makes one record, whose last event has the mark. No position inside a commit is continued. The client holds events until the mark. | `a_commit_is_marked_on_its_last_event_only`, `no_position_inside_a_commit_is_continued`, `a_commit_that_is_too_long_for_clients_does_not_stop_them` |
-| Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` still holds the whole of a rejected command. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content` |
+| Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` has a digest in place of the content. The digest is keyed, because a short command could be guessed from a plain hash, and no client gets the key. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content`, `a_rejected_command_leaves_no_content`, `the_digest_of_a_command_has_a_key_that_no_client_sees` |
 | Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
 
 ## Store
@@ -169,7 +169,7 @@ A proof is `HMAC-SHA256(key, label 00 device_id 00 client_nonce host_nonce endpo
 
 [Test vectors](../../crates/zrig-client/fixtures/handshake-v0.json) come from a separate implementation.
 
-An unknown device gets a challenge like any other and is refused after it answers. A revoked device completes the exchange and gets `revoked` in answer to `hello`, so its key is kept.
+An unknown device gets a challenge like any other and is refused after it answers. A device that was revoked, or that lost its access with lost history, completes the exchange and is told so in answer to `hello`. That is why its key is kept.
 
 The exchange must finish within 5 seconds. At most 16 connections may be in it at once.
 
@@ -187,7 +187,7 @@ A local client reads the session ID from `endpoint.json` before it connects, and
 
 ### Liveness
 
-Settled in the session protocol and not built yet: either side may send a `ping` and the other answers with a `pong`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
+Either side may send a `ping` and the other answers with a `pong`. After `welcome` the host sends one every 15 seconds, also to a client that is busy reading. Either side drops the connection after 45 seconds without receiving anything. `zrig-client` answers pings itself, does not deliver them to the view, and sends none.
 
 ## Trying a client
 

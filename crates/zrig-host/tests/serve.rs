@@ -175,6 +175,7 @@ async fn a_revoked_client_is_told_and_does_not_come_back() {
 }
 
 /// The phone's connection stops reading for good while a lot happens.
+/// RIG-EVT-006.
 #[tokio::test]
 async fn a_client_that_does_not_read_holds_nobody_up() {
     let root = tempfile::tempdir().unwrap();
@@ -227,6 +228,7 @@ async fn a_client_that_does_not_read_holds_nobody_up() {
 /// Long enough for a client to attach if anything lets it.
 const A_WHILE: Duration = Duration::from_millis(300);
 
+/// RIG-AUTH-004.
 #[tokio::test]
 async fn strangers_who_say_nothing_do_not_keep_a_local_client_out() {
     let root = tempfile::tempdir().unwrap();
@@ -274,6 +276,7 @@ async fn a_device_cannot_open_connections_without_limit() {
 }
 
 /// The host is held up in its effects callback, as it would be by a slow disk.
+/// RIG-EVT-006.
 #[tokio::test]
 async fn a_provider_that_is_faster_than_the_host_is_slowed_down() {
     let root = tempfile::tempdir().unwrap();
@@ -343,6 +346,7 @@ async fn a_device_admitted_while_running_can_connect() {
 }
 
 /// More commands at once than the host queues answers for.
+/// RIG-EVT-006.
 #[tokio::test]
 async fn a_burst_of_commands_is_answered_without_closing() {
     let root = tempfile::tempdir().unwrap();
@@ -373,7 +377,6 @@ fn hello() -> ClientFrame {
     ClientFrame::Hello(Hello {
         schemas: vec![SCHEMA],
         client: "test".into(),
-        credential: None,
     })
 }
 
@@ -464,6 +467,7 @@ async fn a_provider_is_not_left_waiting_when_the_host_stops() {
 
 /// Another process took over the port. It holds no key, so nothing it says
 /// counts, not even that the phone was revoked.
+/// RIG-AUTH-004.
 #[tokio::test]
 async fn an_impostor_cannot_make_a_client_give_up() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

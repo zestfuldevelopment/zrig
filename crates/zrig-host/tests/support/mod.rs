@@ -20,7 +20,7 @@ use zrig_store::Disk;
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct StandIn {
     state: State,
-    receipts: BTreeMap<CommandId, (ActorId, Command, Outcome, u64)>,
+    receipts: BTreeMap<CommandId, (ActorId, String, Outcome, u64)>,
     /// Recorded by the commit that is being applied.
     recorded: Option<CommandId>,
     pending: Vec<(DispatchId, Target)>,
@@ -57,9 +57,9 @@ impl Logic for StandIn {
         apply(&mut self.state, event);
         match event.decode().unwrap() {
             EventBody::CommandRecorded(e) => {
-                self.recorded = Some(e.command.id.clone());
-                let receipt = (e.actor, e.command.clone(), e.outcome, 0);
-                self.receipts.insert(e.command.id, receipt);
+                self.recorded = Some(e.command.clone());
+                let receipt = (e.actor, e.digest, e.outcome, 0);
+                self.receipts.insert(e.command, receipt);
             }
             EventBody::DispatchIntended(e) => self.pending.push((e.dispatch, e.target)),
             EventBody::DispatchUpdated(e) => self.pending.retain(|(id, _)| *id != e.dispatch),
@@ -109,17 +109,27 @@ impl Logic for StandIn {
             Cause::Revoke { actor } => decision.events.push(ActorRevoked { actor }.into()),
             Cause::Provider(events) => decision.events = events,
             Cause::Tick => {}
-            Cause::Command { actor, command } => return self.command(actor, command, ids),
+            Cause::Command {
+                actor,
+                command,
+                digest,
+            } => return self.command(actor, command, digest, ids),
         }
         decision
     }
 }
 
 impl StandIn {
-    fn command(&self, actor: ActorId, command: Command, ids: &mut Ids) -> Decision<Task> {
+    fn command(
+        &self,
+        actor: ActorId,
+        command: Command,
+        digest: String,
+        ids: &mut Ids,
+    ) -> Decision<Task> {
         let mut decision = Decision::default();
         if let Some((by, earlier, outcome, at)) = self.receipts.get(&command.id) {
-            let same = *by == actor && *earlier == command;
+            let same = *by == actor && *earlier == digest;
             let refused = Outcome::Refused {
                 reason: Reason::IdReused,
             };
@@ -186,11 +196,14 @@ impl StandIn {
         };
         let recorded = CommandRecorded {
             actor,
-            command,
+            command: command.id,
+            digest,
             outcome: outcome.clone(),
         };
-        // Not the last event, so that it differs from the end of the commit.
-        decision.events.insert(0, recorded.into());
+        // After what the command caused, and before the dispatch, so that it is
+        // not the end of the commit.
+        let at = usize::from(outcome == Outcome::Accepted);
+        decision.events.insert(at, recorded.into());
         decision.reply = Some(Reply {
             outcome,
             recorded: None,
@@ -302,7 +315,6 @@ impl<D: Disk> World<D> {
         let hello = Hello {
             schemas: vec![SCHEMA],
             client: "test".into(),
-            credential: None,
         };
         self.input(Input::Connected {
             conn,
@@ -378,6 +390,8 @@ pub fn ready() -> Vec<EventBody> {
         RunReady {
             run: 1,
             capabilities: BTreeMap::new(),
+            sandbox: None,
+            provider: None,
         }
         .into(),
     ]

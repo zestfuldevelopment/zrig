@@ -10,17 +10,17 @@ use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf, split};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use zrig_client::auth::Key;
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
-use zrig_proto::{ActorId, CommandKind};
+use zrig_proto::{ActorId, CommandKind, HostFrame, Ping};
 use zrig_store::Disk;
 
 use crate::host::{ConnId, Host, HostError, Input, Logic};
-use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending, Stream};
+use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending};
 
 /// Peers of one listener that may be authenticating at once.
 const AUTHENTICATING: usize = 16;
@@ -30,6 +30,10 @@ const CONNECTIONS: usize = 64;
 const WAITING: usize = 1024;
 /// How long a client may take to read one frame.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How often a client is asked for a sign of life.
+const PING_EVERY: Duration = Duration::from_secs(15);
+/// How long a client may be silent.
+const SILENCE: Duration = Duration::from_secs(45);
 /// How long clients get to read why the host is stopping.
 const STOP_TIMEOUT: Duration = Duration::from_secs(1);
 /// Inputs that may share one commit.
@@ -492,7 +496,7 @@ impl<P: Send + 'static> Door<P> {
 
 /// Passes on one frame at a time, so a client cannot fill the host's queue.
 async fn read<P>(
-    from: &mut ReadHalf<Box<dyn Stream>>,
+    from: &mut (impl AsyncRead + Unpin),
     mut decoder: Decoder,
     conn: ConnId,
     reads: Arc<Semaphore>,
@@ -518,8 +522,8 @@ async fn read<P>(
                     return;
                 }
             }
-            Ok(None) => match from.read(&mut buffer).await {
-                Ok(read) if read > 0 => decoder.push(&buffer[..read]),
+            Ok(None) => match timeout(SILENCE, from.read(&mut buffer)).await {
+                Ok(Ok(read)) if read > 0 => decoder.push(&buffer[..read]),
                 _ => return,
             },
             Err(_) => return,
@@ -527,14 +531,38 @@ async fn read<P>(
     }
 }
 
+/// Writes frames, and a ping from time to time. `welcome` comes before any ping.
 async fn write<P>(
-    to: &mut WriteHalf<Box<dyn Stream>>,
+    to: &mut (impl AsyncWrite + Unpin),
     mut frames: mpsc::Receiver<Vec<u8>>,
     conn: ConnId,
     inputs: &std_mpsc::Sender<Message<P>>,
 ) {
-    // Ends when the host thread drops its side.
-    while let Some(body) = frames.recv().await {
+    let mut pings = interval(PING_EVERY);
+    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut sent_pings = None;
+    loop {
+        let (body, from_host) = tokio::select! {
+            body = frames.recv() => match body {
+                Some(body) => (body, true),
+                // The host thread has dropped its side.
+                None => return,
+            },
+            _ = pings.tick(), if sent_pings.is_some() => {
+                // `closed` was the last frame.
+                if frames.is_closed() {
+                    continue;
+                }
+                let n = sent_pings.unwrap_or(0) + 1;
+                sent_pings = Some(n);
+                let ping = HostFrame::Ping(Ping { n });
+                (serde_json::to_vec(&ping).expect("a frame has string keys"), false)
+            }
+        };
+        if sent_pings.is_none() {
+            sent_pings = Some(0);
+            pings.reset();
+        }
         let Ok(frame) = encode(&body, MAX_TO_CLIENT) else {
             return;
         };
@@ -542,8 +570,88 @@ async fn write<P>(
             to.write_all(&frame).await?;
             to.flush().await
         });
-        if !matches!(sent.await, Ok(Ok(()))) || inputs.send(Message::Writable(conn)).is_err() {
+        if !matches!(sent.await, Ok(Ok(()))) {
             return;
         }
+        if from_host && inputs.send(Message::Writable(conn)).is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{DuplexStream, duplex};
+    use tokio::time::Instant;
+
+    const CONN: ConnId = ConnId(1);
+
+    async fn frame(from: &mut DuplexStream) -> HostFrame {
+        let len = from.read_u32().await.unwrap();
+        let mut body = vec![0; len as usize];
+        from.read_exact(&mut body).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// RIG-SES-002: a client that vanished without a word does not hold its
+    /// connection for ever, and one that says anything keeps it.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_client_is_let_go() {
+        let (mut client, mut host) = duplex(1024);
+        let (inputs, received) = std_mpsc::channel::<Message<()>>();
+        let start = Instant::now();
+        let reads = Arc::new(Semaphore::new(9));
+        let reading = tokio::spawn(async move {
+            read(&mut host, Decoder::new(1024), CONN, reads, &inputs).await;
+            start.elapsed()
+        });
+        for _ in 0..3 {
+            sleep(Duration::from_secs(40)).await;
+            client
+                .write_all(&encode(b"{}", 1024).unwrap())
+                .await
+                .unwrap();
+        }
+        let ended = reading.await.unwrap().as_secs();
+        assert_eq!(ended, 3 * 40 + 45);
+        assert_eq!(received.iter().count(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_is_asked_for_a_sign_of_life_after_its_welcome() {
+        let (mut client, mut host) = duplex(1024);
+        let (inputs, received) = std_mpsc::channel::<Message<()>>();
+        let (frames, to_write) = mpsc::channel(1);
+        let writing = tokio::spawn(async move {
+            write(&mut host, to_write, CONN, &inputs).await;
+        });
+        let welcome = HostFrame::Welcome(zrig_proto::Welcome {
+            schema: 0,
+            actor: ActorId::new("phone").unwrap(),
+        });
+        // However long the client takes to say hello, `welcome` is the first.
+        sleep(Duration::from_secs(100)).await;
+        let body = serde_json::to_vec(&welcome).unwrap();
+        frames.send(body.clone()).await.unwrap();
+        assert_eq!(frame(&mut client).await, welcome);
+        let start = Instant::now();
+        for n in 1..4 {
+            // A client that is busy reading is asked too.
+            sleep(Duration::from_secs(10)).await;
+            frames.send(body.clone()).await.unwrap();
+            assert_eq!(frame(&mut client).await, welcome);
+            assert_eq!(frame(&mut client).await, HostFrame::Ping(Ping { n }));
+            assert_eq!(start.elapsed().as_secs(), 15 * n);
+        }
+        // Nothing follows the last frame.
+        frames.send(body).await.unwrap();
+        drop(frames);
+        assert_eq!(frame(&mut client).await, welcome);
+        writing.await.unwrap();
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        // Each frame makes room for one more. After a ping the host would send
+        // one too many, and it would be lost.
+        assert_eq!(received.iter().count(), 5);
     }
 }
