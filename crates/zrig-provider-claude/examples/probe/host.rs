@@ -45,6 +45,8 @@ pub struct Options {
     pub isolated: bool,
     /// Leaves the settings unread, as the adapter does unless asked.
     pub default_settings: bool,
+    /// Saves the session, for a probe that resumes it.
+    pub persists: bool,
     /// Changes the launch, to probe behavior the adapter guards against.
     pub edit: fn(&mut LaunchSpec),
 }
@@ -55,6 +57,7 @@ impl Default for Options {
             resume: None,
             isolated: true,
             default_settings: false,
+            persists: false,
             edit: |_| {},
         }
     }
@@ -124,6 +127,9 @@ impl Host {
         if options.isolated {
             let at = spec.args.iter().position(|a| a == "--setting-sources");
             spec.args[at.expect("a settings flag") + 1] = "".into();
+        }
+        if !options.persists {
+            spec.args.push("--no-session-persistence".into());
         }
         (options.edit)(&mut spec);
         let mut child = command(&spec)

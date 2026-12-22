@@ -6,9 +6,12 @@
 //!
 //! Each runs in an empty temporary directory with no settings files loaded, on
 //! the smallest model, with short prompts. They use the existing sign-in and
-//! never change it. Output can name local paths, so do not commit it. With
+//! never change it. The user's configuration is compared before and after each
+//! probe, and a change stops the run. Sessions are saved only where a probe
+//! resumes one. Output can name local paths, so do not commit it. With
 //! `ZRIG_TRACE_DIR` set, each probe also writes a reduced trace there.
 
+mod config;
 mod host;
 mod http;
 mod raw;
@@ -83,7 +86,17 @@ fn main() {
         std::fs::create_dir_all(&dir).expect("scratch directory");
         let started = Instant::now();
         let mut trace = Trace::default();
+        let configuration = config::paths();
+        let resolved = std::fs::canonicalize(&dir).expect("scratch directory");
+        let before = config::snapshot(&configuration);
         probe(&dir, &mut trace);
+        let after = config::snapshot(&configuration);
+        let changed = config::changes(&before, &after, &resolved);
+        if !changed.is_empty() {
+            println!("   CONFIGURATION CHANGED: {}", changed.join(", "));
+            std::process::exit(1);
+        }
+        observed!("configuration unchanged");
         println!("   ({:.1}s)", started.elapsed().as_secs_f32());
         if let Some(out) = std::env::var_os("ZRIG_TRACE_DIR").filter(|_| !trace.0.is_empty()) {
             let dir = std::fs::canonicalize(&dir).expect("scratch directory");
@@ -548,7 +561,11 @@ fn signal(host: &Host, name: &str) {
 }
 
 fn exit_pending(dir: &Path, trace: &mut Trace) {
-    let mut host = start(dir, trace);
+    let options = Options {
+        persists: true,
+        ..Options::default()
+    };
+    let mut host = Host::start(dir, 1, options, trace);
     host.say(&run_tool("touch killed.txt"), trace);
     if host.request(trace).is_none() {
         return observed!("no permission request");
@@ -566,6 +583,7 @@ fn exit_pending(dir: &Path, trace: &mut Trace) {
     observed!("exit {code:?}, resumable");
     let options = Options {
         resume: Some(session),
+        persists: true,
         ..Options::default()
     };
     let mut host = Host::start(dir, 2, options, trace);
@@ -581,7 +599,11 @@ fn exit_pending(dir: &Path, trace: &mut Trace) {
 }
 
 fn resume(dir: &Path, trace: &mut Trace) {
-    let mut first = start(dir, trace);
+    let options = Options {
+        persists: true,
+        ..Options::default()
+    };
+    let mut first = Host::start(dir, 1, options, trace);
     first.say("Remember the word OMEGA. Reply OK.", trace);
     observed!("turn: {}", first.turn_ended(trace));
     first.close(trace);
@@ -591,6 +613,7 @@ fn resume(dir: &Path, trace: &mut Trace) {
     });
     let options = Options {
         resume: session.clone(),
+        persists: true,
         ..Options::default()
     };
     let mut second = Host::start(dir, 2, options, trace);
