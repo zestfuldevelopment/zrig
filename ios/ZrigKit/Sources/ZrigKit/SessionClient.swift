@@ -38,6 +38,11 @@ public actor SessionClient: SessionSource {
     private var transport: (any Transport)?
     private var continuation: AsyncStream<SessionUpdate>.Continuation?
     private var retries = 0
+    private var active = true
+    private var activated: AsyncStream<Void>.Continuation?
+    private var open: (any Transport)?
+    private var attaches = 0
+    private var behind: UInt64 = 0
 
     public init(
         session: SessionID, credential: DeviceCredential, patience: Duration = .seconds(10),
@@ -63,7 +68,7 @@ public actor SessionClient: SessionSource {
         let view =
             actor.map { replica.checkpoint(for: $0) }
             ?? Checkpoint(cursor: replica.cursor, sync: replica.sync, state: replica.state)
-        continuation?.yield(SessionUpdate(view: view, problem: problem))
+        continuation?.yield(SessionUpdate(view: view, problem: problem, attaches: attaches, behind: behind))
     }
 
     /// A reason the host will not get past by asking again.
@@ -75,23 +80,52 @@ public actor SessionClient: SessionSource {
         self.continuation = continuation
         publish()
         while !Task.isCancelled && !isOver {
+            if !active {
+                await untilActive()
+                continue
+            }
             do {
                 let transport = try await connect()
+                open = transport
                 defer {
                     transport.close()
+                    open = nil
                     self.transport = nil
                 }
-                try await serve(transport)
+                // It may have been set aside while connecting.
+                if active { try await serve(transport) }
             } catch {
                 // Every failure ends the connection the same way.
             }
             replica.disconnected()
             publish()
             if isOver { break }
+            // Closed on purpose, so there is nothing to back off from.
+            if !active {
+                retries = 0
+                continue
+            }
             do { try await pause(retries) } catch { break }
             retries += 1
         }
         continuation.finish()
+    }
+
+    // `async` so that this, and not the protocol's default, is chosen in async code.
+    public func setActive(_ active: Bool) async {
+        self.active = active
+        if active {
+            activated?.finish()
+        } else {
+            open?.close()
+        }
+    }
+
+    private func untilActive() async {
+        let (signal, continuation) = AsyncStream<Void>.makeStream()
+        activated = continuation
+        // Ends when `setActive` finishes it, or the task is cancelled.
+        for await _ in signal {}
     }
 
     private struct Drop: Error {}
@@ -169,11 +203,14 @@ public actor SessionClient: SessionSource {
 
         while !Task.isCancelled {
             let frame = try HostFrame(try await reader.next())
+            let applied = replica.cursor?.sequence ?? 0
             replica.receive(frame)
             var resend: [Command] = []
             switch frame {
             case .attached(let attached) where attached.session == replica.session:
                 watchdog.cancel()
+                attaches += 1
+                behind = attached.head > applied ? attached.head - applied : 0
                 let pending = outbox.attached(attached)
                 if !pending.unknown.isEmpty { problem = .outcomeUnknown }
                 resend = pending.resend

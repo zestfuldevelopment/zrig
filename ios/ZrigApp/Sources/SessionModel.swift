@@ -24,6 +24,11 @@ final class SessionModel {
         }
     }
 
+    func setActive(_ active: Bool) {
+        guard let source else { return }
+        Task { await source.setActive(active) }
+    }
+
     func send(_ intent: SessionIntent) {
         guard let source else { return }
         Task { await source.send(intent) }

@@ -13,7 +13,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 | Wire types, projection, replica | Ported from the Rust draft (`98f7a2c`, not yet reviewed), with the stricter rules below |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
-| Connection to a host | Written for loopback and tested against a stand-in host in the package tests. Not yet run against the real host, which does not answer after the handshake yet. No heartbeat: the contract has no ping frame |
+| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session). No heartbeat yet |
 
 ## Replay and reconnect
 
@@ -53,6 +53,9 @@ or a conflict ends it, and the client connects again with a growing delay.
 `unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
 prove it holds the key is sent no proof and cannot mark the device revoked.
 
+iOS does not keep a socket for a suspended app, so the client closes it when the
+app goes to the background and attaches again from its last event on return.
+
 Debug builds read `ZRIG_PORT`, `ZRIG_SESSION`, `ZRIG_DEVICE_ID` and
 `ZRIG_DEVICE_KEY` from the launch environment. These stand in for pairing. A
 release build has no way to reach a host.
@@ -82,6 +85,14 @@ ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
 does not replace running the app and its UI tests on one.
 
 CI's single entry point is `ios/ci.sh`, which runs both.
+
+`ZRIG_HOST=<program> ios/scripts/host-test.sh` also runs the disconnect,
+reconnect and answer test against a host on the same Mac. The program takes a
+new directory and prints the port, device ID, key and session; today that is the
+host draft's `stand_in` example. Without it that test is skipped, as in CI.
+The test shows that the app attaches again. Whether events were missed while it
+was away depends on the host's timing, so it records that number and does not
+require it.
 
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement. Until

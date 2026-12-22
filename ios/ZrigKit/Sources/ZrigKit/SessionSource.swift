@@ -20,10 +20,19 @@ public enum CommandProblem: Equatable, Sendable {
 public struct SessionUpdate: Equatable, Sendable {
     public var view: Checkpoint
     public var problem: CommandProblem?
+    /// How many times the host has answered an attach, and how far behind it
+    /// said this client was the last time.
+    public var attaches: Int
+    public var behind: UInt64
 
-    public init(view: Checkpoint = Checkpoint(), problem: CommandProblem? = nil) {
+    public init(
+        view: Checkpoint = Checkpoint(), problem: CommandProblem? = nil, attaches: Int = 0,
+        behind: UInt64 = 0
+    ) {
         self.view = view
         self.problem = problem
+        self.attaches = attaches
+        self.behind = behind
     }
 }
 
@@ -32,4 +41,11 @@ public protocol SessionSource: Sendable {
     /// One consumer. Ending the iteration ends the connection.
     func updates() -> AsyncStream<SessionUpdate>
     func send(_ intent: SessionIntent) async
+    /// False while the app is in the background: iOS will not keep a socket, so
+    /// it is closed, and opened again on return.
+    func setActive(_ active: Bool) async
+}
+
+extension SessionSource {
+    public func setActive(_ active: Bool) async {}
 }

@@ -70,6 +70,10 @@ struct SessionScreen: View {
             Text(view.connectionLabel)
                 .font(.footnote.weight(.semibold))
                 .accessibilityIdentifier("connection")
+                #if DEBUG
+                    // For the UI test: that the app really did attach again.
+                    .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
+                #endif
             if view.state.run?.status == .ended {
                 Text("The provider has stopped").font(.caption2)
                 if let detail = view.state.run?.detail {

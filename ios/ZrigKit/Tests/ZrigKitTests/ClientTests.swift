@@ -276,6 +276,30 @@ func newIncarnation() async throws {
     #expect(try await second.read() == nil)
 }
 
+@Test("A client set aside closes, and on return resumes from what it applied", .timeLimit(.minutes(1)))
+func setAside() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    _ = try await harness.until { $0.view.sync == .live && $0.attaches == 1 }
+
+    await harness.client.setActive(false)
+    #expect(try await first.read() == nil)
+    let away = try await harness.until { $0.view.sync == .closed(.disconnected) }
+    #expect(away.view.controls.actions.isEmpty)
+
+    await harness.client.setActive(true)
+    var second = try await harness.connection()
+    let again = try await second.welcome()
+    #expect(again["after"]?["cursor"]?["sequence"] == .integer(5))
+    try second.attached(head: 6)
+    try second.event(6, "item.added", #"{"item":"i","kind":"notice","text":"while away"}"#)
+    let back = try await harness.until { $0.view.sync == .live && $0.attaches == 2 }
+    #expect(back.view.cursor?.sequence == 6)
+    #expect(back.behind == 1)
+}
+
 @Test("RIG-PRIV-001: a peer without the key is told nothing and cannot end the client", .timeLimit(.minutes(1)))
 func impostor() async throws {
     var harness = Harness()

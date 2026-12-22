@@ -4,11 +4,16 @@ import ZrigKit
 @main
 struct ZrigApp: App {
     @State private var model = SessionModel(source: ZrigApp.source())
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             SessionScreen(model: model)
                 .task { await model.follow() }
+                .onChange(of: phase) { _, phase in
+                    // `inactive` is a passing state, such as a notification pulled down.
+                    if phase != .inactive { model.setActive(phase == .active) }
+                }
         }
     }
 
