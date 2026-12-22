@@ -496,12 +496,12 @@ impl<D: Disk> Store<D> {
     /// in for the segment that says that the loss has not been recorded yet.
     pub fn snapshot(&mut self, payload: &[u8]) -> Result<(), StoreError> {
         self.guard()?;
+        if self.loss_pending() {
+            return Err(StoreError::LossPending);
+        }
         let index = self.last;
         if self.snapshot == Some(index) || index == 0 {
             return Ok(());
-        }
-        if self.loss_pending() {
-            return Err(StoreError::LossPending);
         }
         self.poisoned = true;
         self.replace(

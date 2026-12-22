@@ -622,6 +622,20 @@ fn a_snapshot_cannot_hide_a_loss_that_is_not_recorded_yet() {
     let again = Store::open(disk.after_kill(), inc(3)).unwrap().1;
     assert_eq!(again.status, lost);
 
+    // The same when there is a snapshot at this position already.
+    let twice = MemDisk::default();
+    let (mut other, _) = Store::open(twice.clone(), inc(1)).unwrap();
+    other.append(&["one"]).unwrap();
+    other.snapshot(b"one").unwrap();
+    other.append(&["two"]).unwrap();
+    twice.corrupt("log-00000000000000000002", |content| {
+        content.pop();
+    });
+    let (mut other, recovery) = Store::open(twice, inc(2)).unwrap();
+    assert_eq!(recovery.status, lost);
+    let early = other.snapshot(b"one");
+    assert!(matches!(early, Err(StoreError::LossPending)));
+
     // The store is still usable, and a snapshot is fine after the fence.
     store.append(&["fence"]).unwrap();
     let begin = disk.ops();
