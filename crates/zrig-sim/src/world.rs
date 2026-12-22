@@ -52,7 +52,7 @@ faults! {
     RepeatedOutput, MalformedOutput, ProviderExited,
     InterruptIgnored, InterruptSlow, LateOutput, RequestRevised, StaleRunOutput,
     // Clients
-    DeviceRevoked, RevokedDeviceReturned, CommandRetried, CommandIdReused, StaleDecision,
+    RevocationSent, DeviceRevoked, RevokedDeviceReturned, CommandRetried, CommandIdReused, StaleDecision,
 }
 
 pub type Counts = BTreeMap<Fault, u64>;
@@ -195,7 +195,11 @@ impl<H: Host> Io<H> {
     }
 
     fn observe(&mut self) {
+        let before = self.checker.revocations();
         self.checker.on_durable(H::decode(self.disk.durable()));
+        for _ in before..self.checker.revocations() {
+            self.hit(Fault::DeviceRevoked);
+        }
     }
 }
 
@@ -293,6 +297,7 @@ impl<H: Host> Ports for Io<H> {
     fn start_run(&mut self, run: u64) {
         if !self.point(Fault::KillBeforeStart) {
             self.trace.put("start-run", &run);
+            self.checker.on_start(run);
             self.started.push(run);
             self.point(Fault::KillAfterStart);
         }
@@ -301,7 +306,7 @@ impl<H: Host> Ports for Io<H> {
     fn dispatch(&mut self, run: u64, call: Call) {
         if !self.point(Fault::KillBeforeDispatch) {
             self.trace.put("dispatch", &(run, &call));
-            self.checker.on_dispatch(&call);
+            self.checker.on_dispatch(run, &call);
             self.calls.push((run, call));
             self.point(Fault::KillAfterDispatch);
         }
@@ -706,10 +711,10 @@ impl<H: Host> World<H> {
                     beat(rng, Action::ToolEnd { ok });
                 }
                 10..15 => {
-                    let kind = if rng.chance(50) {
-                        AskKind::Approval
-                    } else {
-                        AskKind::Question
+                    let kind = match rng.range(0, 4) {
+                        0..2 => AskKind::Approval,
+                        2 => AskKind::Question,
+                        _ => AskKind::Secret,
                     };
                     let revise = rng.chance(30);
                     let revise_after = revise.then(|| rng.range(MS, 20 * MS));
@@ -890,21 +895,26 @@ impl<H: Host> World<H> {
                 });
                 if let Some(cmd) = other {
                     self.io.hit(Fault::CommandIdReused);
-                    self.submit(i, cmd, Op::Interrupt);
+                    let op = if self.rng.chance(50) {
+                        Op::Interrupt
+                    } else {
+                        Op::Prompt { text: new }
+                    };
+                    self.submit(i, cmd, op);
                 }
             }
             15..25 => self.fresh(i, new, Op::Interrupt),
             25..30 if self.io.mix.revoke > 0 => {
                 let target = self.rng.range(0, self.clients.len() as u64);
                 if device == OWNER && target != OWNER && self.io.roll(self.io.mix.revoke * 5) {
-                    self.io.hit(Fault::DeviceRevoked);
+                    self.io.hit(Fault::RevocationSent);
                     self.fresh(i, new, Op::Revoke { device: target });
                 } else if device != OWNER {
                     self.fresh(i, new, Op::Revoke { device: target });
                 }
             }
             30..65 => {
-                let text = self.rng.range(0, 1000);
+                let text = self.rng.draw();
                 self.fresh(i, new, Op::Prompt { text });
             }
             _ => self.decide(i, new),
@@ -918,27 +928,31 @@ impl<H: Host> World<H> {
         for (_, fact) in &self.clients[i].view {
             match *fact {
                 Fact::Opened {
-                    request, revision, ..
+                    request,
+                    revision,
+                    secret,
+                    ..
                 } => {
-                    open.insert((request, revision));
-                    seen.push((request, revision));
+                    open.insert((request, revision, secret));
+                    seen.push((request, revision, secret));
                 }
                 Fact::Decided {
                     request, revision, ..
                 }
                 | Fact::Withdrawn { request, revision } => {
-                    open.remove(&(request, revision));
+                    open.retain(|(r, v, _)| (*r, *v) != (request, revision));
                 }
                 _ => {}
             }
         }
         let stale = self.rng.chance(20);
         let target = if stale { seen.last() } else { open.last() };
-        if let Some(&(request, revision)) = target {
-            if !open.contains(&(request, revision)) {
+        if let Some(&(request, revision, secret)) = target {
+            if !open.contains(&(request, revision, secret)) {
                 self.io.hit(Fault::StaleDecision);
             }
             let option = self.rng.range(0, 2);
+            let secret = if secret == 0 { 0 } else { self.rng.draw() };
             self.fresh(
                 i,
                 cmd,
@@ -946,6 +960,7 @@ impl<H: Host> World<H> {
                     request,
                     revision,
                     option,
+                    secret,
                 },
             );
         }

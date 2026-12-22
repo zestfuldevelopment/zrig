@@ -36,17 +36,19 @@ rules! {
     NoExpandedAccess,
     /// A pending request is always shown, with a reason if it is not offered.
     ShownWithReason,
-    /// Another event at a position the client holds is reported as a conflict,
-    /// also at the edge of a snapshot.
+    /// Another event at a position the client holds stops the client, also at
+    /// the edge of a snapshot. Ignoring it is not enough.
     SeesConflicts,
     /// A snapshot or attach answer that cannot be right is not acted on: a
     /// wrong schema or incarnation, or one that is behind the client.
     RejectsForeign,
     /// Exactly the possible actions are offered.
     TrueActions,
-    /// The final state equals ordered replay (RIG-EVT-002).
+    /// The state equals ordered replay up to its cursor, after every frame
+    /// (RIG-EVT-002).
     Converges,
-    /// A client that does what its sync status asks for gets back to live.
+    /// A client that does what its sync status asks for gets back to live. On an
+    /// ordered link it is live once everything it was sent has arrived.
     Recovers,
 }
 
@@ -499,6 +501,7 @@ struct Client<'a> {
     /// How many commits the host has made.
     committed: usize,
     attached: bool,
+    ordered: bool,
     link: Vec<InFlight>,
     /// A conflict was reported and the client has not started again since.
     stopped: bool,
@@ -537,6 +540,7 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         viewer: make!(ActorId, "{VIEWER}"),
         committed: 1,
         attached: false,
+        ordered: link == Link::Ordered,
         link: vec![],
         stopped: false,
         cleared_by: String::new(),
@@ -653,6 +657,14 @@ impl Client<'_> {
                 if !rng.chance(rates.lose) {
                     self.deliver(item);
                 }
+                let waits = self.link.is_empty() && self.attached && !self.needs_attach();
+                if waits && self.ordered && !self.stopped && *self.replica.sync() != Sync::Live {
+                    let detail = format!(
+                        "in {:?}, and everything sent has arrived",
+                        self.replica.sync()
+                    );
+                    self.breach(Rule::Recovers, detail);
+                }
             }
         }
     }
@@ -735,7 +747,17 @@ impl Client<'_> {
             frame,
             restarts: false,
         });
-        let live = before != Sync::Live && *self.replica.sync() == Sync::Live;
+        let now = self.replica.sync();
+        let live = before != Sync::Live && *now == Sync::Live;
+        if rule == Some(Rule::SeesConflicts) && !self.stopped {
+            // Not taken from what the replica reports: this was a conflict.
+            self.stopped = true;
+            if !matches!(now, Sync::Resync { .. }) {
+                let detail = format!("{what} left the client {now:?}, {delivery:?}");
+                self.breach(Rule::SeesConflicts, detail);
+            }
+            self.check();
+        }
         let taken = matches!(delivery, Delivery::Applied(_) | Delivery::Duplicate);
         if let Some(rule) = rule
             && (taken || live)
@@ -786,6 +808,10 @@ impl Client<'_> {
             let detail = format!("the state is from event {at}, inside a commit");
             self.breach(Rule::WholeCommits, detail);
             return; // What is possible is only defined between commits.
+        }
+        if *self.replica.state() != self.history.replay(at) {
+            let detail = format!("the state at event {at} is unlike replay");
+            self.breach(Rule::Converges, detail);
         }
         let truth = &self.history.truth[at as usize];
         let shown = |id: &RequestId| {

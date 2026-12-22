@@ -5,20 +5,22 @@
 //! sync: the pages are then clean, so a later sync succeeds without writing
 //! them. Only writing the same bytes again makes them durable.
 
+use std::collections::BTreeSet;
+
 use crate::rng::Rng;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct IoError;
 
-/// Unit of partial write-back. Smaller than a real sector, because the
-/// simulated records are small too.
-const SECTOR: usize = 48;
+/// The unit that is dirty or clean, and is written back whole. Smaller than a
+/// real page, because the simulated records are small too.
+const PAGE: usize = 48;
 
 #[derive(Debug, Default)]
 pub struct Disk {
     cache: Vec<u8>,
     durable: Vec<u8>,
-    dirty_from: Option<usize>,
+    dirty: BTreeSet<usize>,
 }
 
 impl Disk {
@@ -38,7 +40,7 @@ impl Disk {
             self.cache.resize(end, 0);
         }
         self.cache[offset..end].copy_from_slice(bytes);
-        self.dirty_from = Some(self.dirty_from.map_or(from, |d| d.min(from)));
+        self.dirty.extend(from / PAGE..end.div_ceil(PAGE));
     }
 
     /// Modelled as durable at once. If power fails first, a real file could
@@ -46,7 +48,7 @@ impl Disk {
     pub fn truncate(&mut self, len: usize) {
         self.cache.truncate(len);
         self.durable.truncate(len);
-        self.dirty_from = self.dirty_from.filter(|d| *d < len);
+        self.dirty.retain(|page| page * PAGE < len);
     }
 
     /// Change stored bytes, as failing hardware or another program could.
@@ -62,14 +64,14 @@ impl Disk {
     }
 
     pub fn sync(&mut self) {
-        if let Some(from) = self.dirty_from.take() {
-            self.persist(from, self.cache.len());
+        for page in std::mem::take(&mut self.dirty) {
+            self.persist(page * PAGE, (page + 1) * PAGE);
         }
     }
 
     /// Report failure and forget which pages were dirty.
     pub fn fail_sync(&mut self) {
-        self.dirty_from = None;
+        self.dirty.clear();
     }
 
     /// Keep an arbitrary subset of what was never synced, as the kernel may
@@ -77,17 +79,20 @@ impl Disk {
     /// as zeros if the file had already grown past them. Returns true if
     /// anything that could be read before is gone.
     pub fn power_loss(&mut self, rng: &mut Rng) -> bool {
-        if let Some(from) = self.dirty_from.take() {
-            let upto = rng.range(from as u64, self.cache.len() as u64 + 1) as usize;
-            let mut at = from;
-            while at < upto {
-                let end = (at + SECTOR).min(upto);
+        let dirty = std::mem::take(&mut self.dirty);
+        if let Some(first) = dirty.first() {
+            let from = (first * PAGE) as u64;
+            let upto = rng.range(from, self.cache.len() as u64 + 1) as usize;
+            for at in dirty.into_iter().map(|page| page * PAGE) {
+                let end = (at + PAGE).min(upto);
+                if at >= end {
+                    break;
+                }
                 if rng.chance(80) {
                     self.persist(at, end);
                 } else if self.durable.len() < end {
                     self.durable.resize(end, 0);
                 }
-                at = end;
             }
         }
         let lost = self.cache != self.durable;
@@ -96,6 +101,7 @@ impl Disk {
     }
 
     fn persist(&mut self, from: usize, upto: usize) {
+        let upto = upto.min(self.cache.len());
         if self.durable.len() < upto {
             // Bytes between the old end and `from` were lost by a failed sync.
             self.durable.resize(upto, 0);
@@ -118,6 +124,20 @@ mod tests {
         d.write(0, b"abc");
         d.sync();
         assert_eq!(d.durable(), b"abc", "rewriting does");
+    }
+
+    #[test]
+    fn a_later_write_elsewhere_does_not_repair_a_failed_sync() {
+        let mut d = Disk::default();
+        d.write(0, &[0; 4 * PAGE]);
+        d.sync();
+        d.write(2 * PAGE, b"lost");
+        d.fail_sync();
+        d.write(0, b"first");
+        d.sync();
+        assert_eq!(&d.read()[2 * PAGE..][..4], b"lost");
+        assert_eq!(&d.durable()[2 * PAGE..][..4], [0; 4]);
+        assert!(d.durable().starts_with(b"first"));
     }
 
     #[test]

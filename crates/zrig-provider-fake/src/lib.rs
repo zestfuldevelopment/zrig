@@ -44,6 +44,8 @@ pub enum Action {
 pub enum AskKind {
     Approval,
     Question,
+    /// Wants an answer that nobody else may see.
+    Secret,
 }
 
 /// What the provider does when interrupted.
@@ -77,6 +79,7 @@ pub enum Op {
         request: u64,
         revision: u32,
         option: u8,
+        secret: Option<String>,
     },
     Interrupt,
 }
@@ -132,13 +135,14 @@ pub struct FakeProvider {
     phase: Phase,
     turn: u64,
     pc: usize,
-    /// When the current step, revision or late output is due.
+    /// When the current step or revision is due.
     due: Option<Micros>,
     ack_at: Option<Micros>,
-    late: u8,
+    /// Output still to come for turns that are over: when, and which turn.
+    late: Vec<(Micros, u64)>,
     next_item: u64,
     open_tool: Option<u64>,
-    last: Option<Output>,
+    last: Option<Emitted>,
     ready: VecDeque<Emitted>,
     received: Vec<Call>,
 }
@@ -155,7 +159,7 @@ impl FakeProvider {
             pc: 0,
             due: None,
             ack_at: None,
-            late: 0,
+            late: vec![],
             next_item: 1,
             open_tool: None,
             last: None,
@@ -179,14 +183,15 @@ impl FakeProvider {
         if self.has_exited() {
             return false;
         }
+        if matches!(call.op, Op::Prompt(_)) && self.phase == Phase::Idle {
+            self.turn = call.id;
+        }
         self.push(Output::Received { call: call.id });
         match &call.op {
             Op::Prompt(_) => {
                 if self.phase == Phase::Idle {
                     self.phase = Phase::Running;
-                    self.turn = call.id;
                     self.pc = 0;
-                    self.late = 0;
                     self.arm(now);
                 }
             }
@@ -228,10 +233,15 @@ impl FakeProvider {
 
     /// Stop at once, as if the process was killed. Undelivered output is lost.
     pub fn kill(&mut self) {
-        self.phase = Phase::Exited;
+        self.exit();
         self.ready.clear();
+    }
+
+    fn exit(&mut self) {
+        self.phase = Phase::Exited;
         self.due = None;
         self.ack_at = None;
+        self.late.clear();
     }
 
     /// The earliest time at which [`poll`](Self::poll) returns something.
@@ -239,16 +249,32 @@ impl FakeProvider {
         if !self.ready.is_empty() {
             return Some(now);
         }
-        [self.due, self.ack_at].into_iter().flatten().min()
+        let late = self.late.first().map(|(at, _)| *at);
+        [self.due, self.ack_at, late].into_iter().flatten().min()
     }
 
     /// Take everything due by `now`.
     pub fn poll(&mut self, now: Micros) -> Vec<Emitted> {
         while !self.has_exited() {
-            match (self.ack_at, self.due) {
-                (Some(ack), due) if ack <= now && due.is_none_or(|d| ack <= d) => self.ack(ack),
-                (_, Some(due)) if due <= now => self.advance(due),
-                _ => break,
+            let Some(next) = [self.due, self.ack_at, self.late.first().map(|(at, _)| *at)]
+                .into_iter()
+                .flatten()
+                .min()
+                .filter(|next| *next <= now)
+            else {
+                break;
+            };
+            if self.ack_at == Some(next) {
+                self.ack(next);
+            } else if self.due == Some(next) {
+                self.advance(next);
+            } else {
+                // Output the provider sends although that turn is over.
+                let (_, turn) = self.late.remove(0);
+                let item = self.item();
+                let text = "late".into();
+                let output = Output::Text { item, text };
+                self.ready.push_back(Emitted { turn, output });
             }
         }
         self.ready.drain(..).collect()
@@ -265,8 +291,10 @@ impl FakeProvider {
         self.open_tool = None;
         self.push(Output::InterruptAcked);
         if let OnInterrupt::Ack { late, .. } = self.script.on_interrupt {
-            self.late = late;
-            self.due = (late > 0).then_some(now + LATE_GAP);
+            let turn = self.turn;
+            let times = (1..=u64::from(late)).map(|n| (now + n * LATE_GAP, turn));
+            self.late.extend(times);
+            self.late.sort_unstable();
         }
     }
 
@@ -277,8 +305,8 @@ impl FakeProvider {
     }
 
     fn emit(&mut self, output: Output) {
-        self.last = Some(output.clone());
         self.push(output);
+        self.last = self.ready.back().cloned();
     }
 
     fn push(&mut self, output: Output) {
@@ -288,16 +316,6 @@ impl FakeProvider {
 
     fn advance(&mut self, now: Micros) {
         match self.phase {
-            Phase::Idle => {
-                // Output the provider sends although the turn is over.
-                let item = self.item();
-                self.emit(Output::Text {
-                    item,
-                    text: "late".into(),
-                });
-                self.late -= 1;
-                self.due = (self.late > 0).then_some(now + LATE_GAP);
-            }
             Phase::Waiting { request, revision } => {
                 self.phase = Phase::Waiting {
                     request,
@@ -318,7 +336,7 @@ impl FakeProvider {
                 }
             }
             Phase::Running => self.play(now),
-            Phase::Exited => self.due = None,
+            Phase::Idle | Phase::Exited => self.due = None,
         }
     }
 
@@ -367,14 +385,12 @@ impl FakeProvider {
             }
             Action::RepeatLast => {
                 if let Some(last) = self.last.clone() {
-                    self.push(last);
+                    self.ready.push_back(last);
                 }
             }
             Action::Malformed(bytes) => self.push(Output::Malformed(bytes)),
             Action::Exit => {
-                self.phase = Phase::Exited;
-                self.due = None;
-                self.ack_at = None;
+                self.exit();
                 self.push(Output::Exited);
                 return;
             }
@@ -438,6 +454,7 @@ mod tests {
                     request: 2,
                     revision: 1,
                     option: 0,
+                    secret: None,
                 },
             },
         );
@@ -452,6 +469,7 @@ mod tests {
             request: 1,
             revision: 1,
             option: 0,
+            secret: None,
         };
         p.call(1_000, Call { id: 2, op: stale });
         assert_eq!(outputs(&mut p, 5_000), [Output::Received { call: 2 }]);
@@ -471,6 +489,21 @@ mod tests {
         let out = outputs(&mut p, 5_000);
         assert_eq!(out[1], Output::InterruptAcked);
         assert_eq!(out.len(), 4, "receipt, acknowledgement and two late items");
+    }
+
+    #[test]
+    fn a_new_prompt_does_not_cancel_late_output() {
+        let mut p = start(vec![step(Action::Text("a".into()))], ACK);
+        let op = Op::Interrupt;
+        p.call(1, Call { id: 2, op });
+        outputs(&mut p, 51);
+        let op = Op::Prompt("next".into());
+        p.call(52, Call { id: 3, op });
+        let out = p.poll(5_000);
+        assert_eq!(out[0].turn, 3, "a receipt belongs to the turn it starts");
+        let late = |e: &&Emitted| matches!(&e.output, Output::Text { text, .. } if text == "late");
+        let turns: Vec<u64> = out.iter().filter(late).map(|e| e.turn).collect();
+        assert_eq!(turns, [1, 1]);
     }
 
     #[test]

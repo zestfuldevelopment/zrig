@@ -37,6 +37,10 @@ rules! {
     /// It refuses to open only if no snapshot and no first record is as it was,
     /// or if a file seems to be from a newer version (RIG-SES-002).
     RefusesOnlyLoss,
+    /// The session logic gets every input once and unchanged. Exactly what it
+    /// decides is stored, and handed to the driver, in order (RIG-EVT-001,
+    /// RIG-CMD-001/002).
+    Faithful,
     /// A commit fails only if the disk failed.
     CommitsWhenHealthy,
     /// Clients and the provider see only committed events (RIG-EVT-001).
@@ -277,6 +281,64 @@ fn history(dir: &Dir) -> Result<Vec<Event>, String> {
 
 // ---- the stand-in session logic ----
 
+/// What the logic was asked, and what it decided, since this was last taken. The
+/// logic keeps it to itself, so the host under test cannot make it up.
+#[derive(Default)]
+struct Notes {
+    causes: Vec<String>,
+    events: Vec<EventBody>,
+    effects: Vec<String>,
+}
+
+thread_local! {
+    static NOTES: RefCell<Notes> = RefCell::default();
+}
+
+fn note_of(cause: &Cause<Provider>) -> String {
+    match cause {
+        Cause::Created => "created".into(),
+        Cause::Restarted { .. } => "restarted".into(),
+        Cause::Admit { actor, label, can } => format!("admit {actor} {label} {can:?}"),
+        Cause::Revoke { actor } => format!("revoke {actor}"),
+        Cause::Command { actor, command } => {
+            let command = serde_json::to_string(command).expect("a command has string keys");
+            format!("{actor} sent {command}")
+        }
+        Cause::Provider(provider) => format!("{provider:?}"),
+        Cause::Tick => "tick".into(),
+    }
+}
+
+/// Whether `stored` is all of `decided`, after some of what an earlier process
+/// left unacknowledged. After a loss the host adds revocations of its own.
+fn is_decided(stored: &[Event], left: &[EventBody], decided: &[EventBody], lost: bool) -> bool {
+    let mut decided = decided.iter().rev();
+    let mut left = left.iter().rev();
+    let mut next = decided.next();
+    for event in stored.iter().rev() {
+        let Ok(body) = event.decode() else {
+            return false;
+        };
+        let expected = match next {
+            Some(expected) => *expected == body,
+            None => {
+                let mut rest = left.clone();
+                let found = rest.any(|l| *l == body);
+                if found {
+                    left = rest;
+                }
+                found
+            }
+        };
+        if expected {
+            next = decided.next();
+        } else if !(lost && matches!(body, EventBody::ActorRevoked(_))) {
+            return false;
+        }
+    }
+    next.is_none()
+}
+
 #[derive(Debug, Default)]
 struct StandIn {
     state: State,
@@ -343,6 +405,19 @@ impl Logic for StandIn {
     }
 
     fn decide(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
+        NOTES.with_borrow_mut(|notes| notes.causes.push(note_of(&cause)));
+        let out = self.answer(cause, ids);
+        NOTES.with_borrow_mut(|notes| {
+            notes.events.extend(out.events.iter().cloned());
+            let effects = out.effects.iter().map(|e| format!("{e:?}"));
+            notes.effects.extend(effects);
+        });
+        out
+    }
+}
+
+impl StandIn {
+    fn answer(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
         let mut out = Decision::default();
         let known = |actor: &ActorId| self.state.actors.iter().find(|a| a.id == *actor);
         match cause {
@@ -764,6 +839,7 @@ impl Truth {
 
 /// What one connection was told, as seen where the host hands over frames.
 struct Conn {
+    id: ConnId,
     client: usize,
     /// Its admission was not committed when it connected.
     unknown: bool,
@@ -860,12 +936,19 @@ impl Conn {
                     let reason = Reason::WrongIncarnation;
                     r.outcome == Outcome::Refused { reason } && r.sequence.is_none()
                 } else {
+                    // Another device's command ID gives nothing away.
+                    let reused = Outcome::Refused {
+                        reason: Reason::IdReused,
+                    };
                     recorded.is_some_and(|(by, outcome, at)| {
-                        by == actor && *outcome == r.outcome && Some(*at) == r.sequence
+                        let own = *outcome == r.outcome && Some(*at) == r.sequence;
+                        let others = r.outcome == reused && r.sequence.is_none();
+                        if by == actor { own } else { others }
                     })
                 };
                 let covered = |s| !self.snapshot_due && r.sequence.is_some_and(|at| at <= s);
-                let explained = stale || self.sent.is_none_or(covered);
+                let foreign = recorded.is_some_and(|(by, ..)| by != actor);
+                let explained = stale || foreign || self.sent.is_none_or(covered);
                 if asked.is_none() || !same || !explained {
                     let detail = format!(
                         "{r:?}: asked {}, as recorded {same}, explained {explained}",
@@ -878,6 +961,13 @@ impl Conn {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn frame_of(input: &Input<Provider>) -> Option<ConnId> {
+    match input {
+        Input::Frame { conn, .. } => Some(*conn),
+        _ => None,
     }
 }
 
@@ -923,6 +1013,10 @@ struct World {
     over: bool,
     /// The key of every device that was ever let in.
     issued: BTreeMap<ActorId, Key>,
+    /// What dead processes decided and nobody acknowledged.
+    left: Vec<EventBody>,
+    /// Effects of commits that the host has not handed over yet.
+    owed: VecDeque<String>,
     /// Dispatches the provider holds. They die with the host.
     given: Vec<DispatchId>,
     stopping: bool,
@@ -986,12 +1080,15 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
         commits: [None, None],
         over: false,
         issued: BTreeMap::new(),
+        left: vec![],
+        owed: VecDeque::new(),
         given: vec![],
         stopping: false,
         next: 0,
         breaches: Breaches::new(),
         trail: VecDeque::new(),
     };
+    NOTES.take();
     for _ in 0..300 {
         world.step();
         if world.over || !world.breaches.is_empty() {
@@ -1144,6 +1241,28 @@ impl World {
             Ok(events) => self.truth.advance(events),
             Err(error) => Err((Rule::KeepsHistory, format!("cannot read the disk: {error}"))),
         };
+        let notes = NOTES.take();
+        if let Ok(kept) = &advanced {
+            let events = &self.truth.events;
+            let new = match (kept, self.truth.incarnation()) {
+                (Kept::Part, Some(now)) => {
+                    let old = |e: &&Event| e.cursor.incarnation != *now;
+                    events.iter().take_while(old).count()
+                }
+                _ => before,
+            };
+            let lost = *kept == Kept::Part;
+            if !is_decided(&events[new..], &self.left, &notes.events, lost) {
+                let stored: Vec<_> = events[new..].iter().map(|e| e.kind.to_string()).collect();
+                let detail = format!("stored {stored:?}, not what was decided");
+                self.breach(Rule::Faithful, detail);
+            }
+            self.left.clear();
+            if notes.effects.len() > 1 {
+                self.hit("two effects in one commit");
+            }
+            self.owed.extend(notes.effects);
+        }
         match advanced {
             Ok(Kept::All) => {
                 if let Some(first) = self.truth.events.get(before) {
@@ -1247,6 +1366,8 @@ impl World {
         self.host = None;
         self.conns.clear();
         self.given.clear();
+        self.owed.clear();
+        self.left.extend(NOTES.take().events);
         for client in &mut self.clients {
             client.disconnect();
         }
@@ -1265,7 +1386,40 @@ impl World {
     fn input(&mut self, input: Input<Provider>) {
         let Some(host) = &mut self.host else { return };
         self.next += 1;
-        if let Err(error) = host.input(self.next, input) {
+        // For a frame, the caller knows what it may cause.
+        let expected = match &input {
+            Input::Provider(Provider::Acts(roll)) => vec![format!("{:?}", Provider::Acts(*roll))],
+            Input::Provider(Provider::Took(id)) => {
+                vec![format!("{:?}", Provider::Took(id.clone()))]
+            }
+            Input::Tick => vec!["tick".into()],
+            Input::Revoke { actor } => vec![format!("revoke {actor}")],
+            Input::Admit {
+                actor, label, can, ..
+            } => vec![format!("admit {actor} {label} {can:?}")],
+            Input::Frame { body, .. } => {
+                let conn = self.conns.values().find(|c| Some(c.id) == frame_of(&input));
+                let actor = conn.map(|c| self.clients[c.client].actor.clone());
+                match (actor, serde_json::from_slice(body)) {
+                    (Some(actor), Ok(ClientFrame::Command(command))) => {
+                        vec![note_of(&Cause::Command { actor, command })]
+                    }
+                    _ => vec![],
+                }
+            }
+            _ => vec![],
+        };
+        let optional = matches!(input, Input::Frame { .. });
+        NOTES.with_borrow_mut(|notes| notes.causes.clear());
+        let done = host.input(self.next, input);
+        let causes = NOTES.with_borrow_mut(|notes| std::mem::take(&mut notes.causes));
+        // A command may be refused before it gets to the logic. The answer to it
+        // is checked elsewhere.
+        if causes != expected && !(optional && causes.is_empty()) {
+            let detail = format!("the logic was asked {causes:?}, not {expected:?}");
+            self.breach(Rule::Faithful, detail);
+        }
+        if let Err(error) = done {
             let detail = format!("input failed: {error}");
             self.breach(Rule::CommitsWhenHealthy, detail);
         }
@@ -1391,6 +1545,7 @@ impl World {
         client.replica.get_or_insert_with(|| Replica::new(session));
         let actor = client.actor.clone();
         let state = Conn {
+            id: conn,
             client: who,
             unknown,
             asked: None,
@@ -1473,8 +1628,12 @@ impl World {
             return;
         };
         let requests = replica.state().requests.iter();
-        let mut open = requests.filter(|r| r.status == RequestStatus::Pending);
-        let body = match open.next_back() {
+        let open: Vec<_> = requests
+            .filter(|r| r.status == RequestStatus::Pending)
+            .collect();
+        // Any of them, so that one commit can hold two decisions.
+        let one = self.rng.range(0, open.len() as u64) as usize;
+        let body = match open.get(one) {
             Some(request) => CommandBody::Decide(Decide {
                 request: request.id.clone(),
                 revision: request.revision,
@@ -1499,7 +1658,27 @@ impl World {
 
     /// Repeat something on the same connection.
     fn again(&mut self, who: usize) {
-        match self.rng.range(0, 5) {
+        match self.rng.range(0, 6) {
+            5 => {
+                // The ID of a command that another device sent.
+                let own = &self.clients[who].actor;
+                let mut receipts = self.truth.receipts.iter();
+                let other = receipts.find(|(_, (by, ..))| by != own);
+                let at = self.truth.incarnation().cloned();
+                if let (Some((id, _)), Some(incarnation), Some(session)) =
+                    (other, at, self.session.clone())
+                {
+                    let command = Command {
+                        schema: SCHEMA,
+                        session,
+                        incarnation,
+                        id: id.clone(),
+                        body: CommandBody::Submit(Submit { text: "go".into() }),
+                    };
+                    self.hit("another device's command ID used");
+                    self.send(who, &ClientFrame::Command(command));
+                }
+            }
             4 => {
                 // A position from a log that this host does not have.
                 let replica = self.clients[who].replica.as_ref();
@@ -1549,6 +1728,12 @@ impl World {
 
     fn effects(&mut self) {
         while let Some(effect) = self.host.as_mut().and_then(Host::next_effect) {
+            let text = format!("{effect:?}");
+            let owed = self.owed.pop_front();
+            if owed.as_ref() != Some(&text) {
+                let detail = format!("{text} handed over, but {owed:?} was next");
+                self.breach(Rule::Faithful, detail);
+            }
             let given = match &effect {
                 Effect::Start(run) => self.truth.runs.get_mut(run),
                 Effect::Dispatch(id) => self.truth.dispatches.get_mut(id),
@@ -1564,6 +1749,10 @@ impl World {
             if let Effect::Dispatch(id) = effect {
                 self.given.push(id);
             }
+        }
+        if let Some(kept) = self.owed.front() {
+            let detail = format!("{kept} was committed and is not handed over");
+            self.breach(Rule::Faithful, detail);
         }
     }
 

@@ -1,0 +1,42 @@
+# Continuous integration
+
+The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It runs on every pull request and on every push to `main`.
+
+## Jobs
+
+| Job | Runner | What it runs |
+| --- | --- | --- |
+| `linux-arm64` | `ubuntu-24.04-arm` | fmt, clippy with warnings denied, tests |
+| `linux-x86_64` | `ubuntu-24.04` | the same |
+| `macos-arm64` | `macos-26` | the same |
+| `windows-x86_64` | `windows-2025` | the same |
+| `ios` | `macos-26` | `ios/ci.sh`: package tests, type check and simulator tests |
+
+The four host jobs fail unless the runner's CPU architecture and the Rust host triple are the expected ones.
+
+The `ios` job currently passes without testing anything if `ios/ci.sh` is not in the tree, and says so in a notice. It does not check how many tests ran.
+
+To run the host checks locally:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+## Branch protection on `main`
+
+A change reaches `main` only through a pull request whose branch is up to date and on which `linux-arm64`, `linux-x86_64`, `macos-arm64`, `windows-x86_64` and `ios` all pass. This applies to administrators too. Force pushes to `main` and deleting it are blocked.
+
+## Changing the workflow
+
+- **Do not rename or remove any of the five jobs** without first agreeing it with whoever maintains branch protection. The rule refers to jobs by name, so a missing name blocks every merge.
+- **Do not add path or branch filters that stop the workflow running on a pull request.** A required job must always report a result.
+- A new job is not required until it is added to the branch protection rule.
+- Use standard GitHub-hosted runners only. They are [free for public repositories](https://docs.github.com/en/actions/reference/runners/github-hosted-runners); larger runners are billed.
+- Pin third-party actions by commit SHA. Keep permissions read-only and use no secrets.
+- The workflow uploads no artifacts.
+
+## What CI does not show
+
+A green run is not verification evidence for a requirement by itself. In particular, hosted runners give redirected streams only, so they do not cover native terminal behaviour for [RIG-PLAT-001](requirements.md#rig-plat-001). Results are recorded in the [verification matrix](verification-matrix.md).

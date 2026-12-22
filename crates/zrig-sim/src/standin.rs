@@ -8,7 +8,7 @@ use std::hash::{BuildHasher, RandomState};
 
 use crate::fact::{self, Entry, Fact, Op, Outcome};
 use crate::ports::{Conn, Device, Fatal, Host, Ports, Step, ToClient, ToHost, global, split};
-use zrig_provider_fake::{Call, Emitted, Op as ProviderOp, Output};
+use zrig_provider_fake::{AskKind, Call, Emitted, Op as ProviderOp, Output};
 
 /// The device that may revoke others.
 pub const OWNER: Device = 0;
@@ -71,6 +71,38 @@ plants! {
     SkipOnResume,
     /// Drop the last committed record on restart.
     LoseLastRecord,
+    /// Say that a decision was accepted when it was not.
+    AcceptStaleDecision,
+    /// Withdraw a request that was decided, but still dispatch the answer.
+    WithdrawInsteadOfDecide,
+    /// Accept a revocation and do nothing, for every other command ID.
+    ForgetRevocation,
+    /// Send decisions to a run that does not exist.
+    DispatchToWrongRun,
+    /// Accept decisions and never dispatch them.
+    DropDecisions,
+    /// Start the provider before the log says so.
+    StartBeforeLog,
+    /// Record a failed tool as a success and the reverse.
+    SwapToolOutcome,
+    /// Offer an option the provider did not.
+    InventOption,
+    /// Discard a request without a trace.
+    LoseRequest,
+    /// Do not record that a turn ended.
+    LoseTurnEnd,
+    /// End the turn when a tool finishes.
+    EndTurnEarly,
+    /// Withdraw a request when somebody answers it wrongly.
+    WithdrawUnasked,
+    /// Call a command unresolved as soon as it is accepted.
+    GiveUpAtOnce,
+    /// Record an interrupt as acknowledged when it is requested.
+    PretendAck,
+    /// Record what a rejected prompt said.
+    RecordRejectedPrompt,
+    /// Record a secret answer.
+    RecordSecret,
     /// Take event IDs from a source the seed does not control.
     Unseeded,
 }
@@ -78,7 +110,7 @@ plants! {
 #[derive(Debug)]
 struct Command {
     device: Device,
-    op: [u64; 4],
+    digest: u64,
     outcome: Outcome,
 }
 
@@ -94,6 +126,7 @@ struct Request {
 struct State {
     commands: BTreeMap<u64, Command>,
     undelivered: BTreeSet<u64>,
+    said: BTreeMap<u64, u64>,
     requests: BTreeMap<u64, Request>,
     items: BTreeSet<(u8, u64)>,
     revoked: BTreeSet<Device>,
@@ -109,22 +142,15 @@ impl State {
             Fact::Command {
                 cmd,
                 device,
-                op,
-                a,
-                b,
-                c,
+                digest,
                 outcome,
             } => {
                 let outcome = Outcome::from_code(outcome).unwrap_or(Outcome::Conflict);
-                if outcome == Outcome::Accepted && op != 4 {
-                    self.undelivered.insert(cmd);
-                }
-                let op = [op, a, b, c];
                 self.commands.insert(
                     cmd,
                     Command {
                         device,
-                        op,
+                        digest,
                         outcome,
                     },
                 );
@@ -136,6 +162,7 @@ impl State {
             Fact::TurnStarted { turn, .. } => {
                 self.turn = Some(turn);
                 self.interrupting = false;
+                self.undelivered.insert(turn);
             }
             Fact::Text { item, .. } => {
                 self.items.insert((0, item));
@@ -166,8 +193,14 @@ impl State {
                 if let Some(r) = self.requests.get_mut(&request) {
                     r.open = false;
                 }
+                if let Fact::Decided { cmd, .. } = *fact {
+                    self.undelivered.insert(cmd);
+                }
             }
-            Fact::InterruptRequested { .. } => self.interrupting = true,
+            Fact::InterruptRequested { cmd, .. } => {
+                self.interrupting = true;
+                self.undelivered.insert(cmd);
+            }
             Fact::TurnEnded { .. } => {
                 self.turn = None;
                 self.interrupting = false;
@@ -178,6 +211,9 @@ impl State {
             }
             Fact::Revoked { device, .. } => {
                 self.revoked.insert(device);
+            }
+            Fact::Said { cmd, text } => {
+                self.said.insert(cmd, text);
             }
             Fact::Malformed { .. } | Fact::InterruptAcked { .. } | Fact::Restarted {} => {}
         }
@@ -357,7 +393,7 @@ impl Standin {
             return Ok(());
         };
         if let Some(first) = self.state.commands.get(&cmd) {
-            let same = first.device == device && first.op == op.words();
+            let same = first.device == device && first.digest == op.digest();
             let outcome = if same || self.has(Plant::RevealResult) {
                 first.outcome
             } else {
@@ -375,12 +411,19 @@ impl Standin {
         let outcome = match op {
             Op::Prompt { text } => {
                 if self.state.turn.is_some() {
+                    if self.has(Plant::RecordRejectedPrompt) {
+                        facts.push(Fact::Said { cmd, text });
+                    }
                     Outcome::Busy
                 } else {
                     if self.state.run.is_none() {
+                        if self.has(Plant::StartBeforeLog) {
+                            ports.start_run(run);
+                        }
                         facts.push(Fact::RunStarted { run });
                         effects.push(Effect::StartRun(run));
                     }
+                    facts.push(Fact::Said { cmd, text });
                     facts.push(Fact::TurnStarted { run, turn: cmd });
                     let op = ProviderOp::Prompt(text.to_string());
                     effects.push(Effect::Dispatch(run, Call { id: cmd, op }));
@@ -391,6 +434,7 @@ impl Standin {
                 request,
                 revision,
                 option,
+                secret,
             } => {
                 let valid = self.state.requests.get(&request).is_some_and(|r| {
                     (r.open || self.has(Plant::DecideTwice))
@@ -398,26 +442,49 @@ impl Standin {
                         && option < r.options
                 });
                 if valid && self.state.run.is_some() {
-                    facts.push(Fact::Decided {
-                        cmd,
-                        request,
-                        revision,
-                        option,
+                    facts.push(if self.has(Plant::WithdrawInsteadOfDecide) {
+                        Fact::Withdrawn { request, revision }
+                    } else {
+                        Fact::Decided {
+                            cmd,
+                            request,
+                            revision,
+                            option,
+                        }
                     });
+                    if self.has(Plant::RecordSecret) && secret != 0 {
+                        facts.push(Fact::Said { cmd, text: secret });
+                    }
+                    let run = if self.has(Plant::DispatchToWrongRun) {
+                        99_999
+                    } else {
+                        run
+                    };
                     let op = ProviderOp::Decide {
                         request: split(request).1,
                         revision: revision as u32,
                         option: option as u8,
+                        secret: (secret != 0).then(|| secret.to_string()),
                     };
-                    effects.push(Effect::Dispatch(run, Call { id: cmd, op }));
+                    if !self.has(Plant::DropDecisions) {
+                        effects.push(Effect::Dispatch(run, Call { id: cmd, op }));
+                    }
+                    Outcome::Accepted
+                } else if self.has(Plant::AcceptStaleDecision) {
                     Outcome::Accepted
                 } else {
+                    if self.has(Plant::WithdrawUnasked) {
+                        facts.extend(self.state.withdraw_open());
+                    }
                     Outcome::Stale
                 }
             }
             Op::Interrupt => match self.state.turn {
                 Some(turn) if !self.state.interrupting => {
                     facts.push(Fact::InterruptRequested { turn, cmd });
+                    if self.has(Plant::PretendAck) {
+                        facts.push(Fact::InterruptAcked { turn });
+                    }
                     if !self.has(Plant::InterruptKeepsRequests) {
                         facts.extend(self.state.withdraw_open());
                     }
@@ -429,7 +496,8 @@ impl Standin {
             },
             Op::Revoke { device: target } => {
                 if device == OWNER && target != OWNER {
-                    if !self.state.revoked.contains(&target) {
+                    let forget = self.has(Plant::ForgetRevocation) && cmd % 2 == 1;
+                    if !self.state.revoked.contains(&target) && !forget {
                         facts.push(Fact::Revoked {
                             device: target,
                             cmd,
@@ -442,16 +510,15 @@ impl Standin {
                 }
             }
         };
-        let [tag, a, b, c] = op.words();
+        if self.has(Plant::GiveUpAtOnce) && !effects.is_empty() {
+            facts.push(Fact::Unresolved { cmd });
+        }
         facts.insert(
             0,
             Fact::Command {
                 cmd,
                 device,
-                op: tag,
-                a,
-                b,
-                c,
+                digest: op.digest(),
                 outcome: outcome.code(),
             },
         );
@@ -489,20 +556,25 @@ impl Standin {
             }
             Output::ToolFinished { item, ok } => {
                 let item = global(run, item);
-                let ok = u64::from(ok);
+                let ok = u64::from(ok != self.has(Plant::SwapToolOutcome));
                 let fact = Fact::ToolFinished {
                     run,
                     turn,
                     item,
                     ok,
                 };
-                Vec::from_iter(fresh(2, item).then_some(fact))
+                let mut facts = Vec::from_iter(fresh(2, item).then_some(fact));
+                if active && self.has(Plant::EndTurnEarly) {
+                    facts.extend(self.end_turn());
+                }
+                facts
             }
+            Output::Request { .. } if self.has(Plant::LoseRequest) => vec![],
             Output::Request {
                 request,
                 revision,
                 options,
-                ..
+                kind,
             } => {
                 let request = global(run, request);
                 let revision = u64::from(revision);
@@ -522,7 +594,8 @@ impl Standin {
                     turn,
                     request,
                     revision,
-                    options: options.len() as u64,
+                    options: options.len() as u64 + u64::from(self.has(Plant::InventOption)),
+                    secret: u64::from(kind == AskKind::Secret),
                 });
                 if !active || (s.interrupting && !self.has(Plant::InterruptKeepsRequests)) {
                     facts.push(Fact::Withdrawn { request, revision });
@@ -535,7 +608,7 @@ impl Standin {
                 facts
             }
             Output::InterruptAcked => vec![],
-            Output::TurnEnded if active => self.end_turn(),
+            Output::TurnEnded if active && !self.has(Plant::LoseTurnEnd) => self.end_turn(),
             Output::TurnEnded => vec![],
             Output::Malformed(_) => vec![Fact::Malformed { run, turn }],
             Output::Exited => self.end_run(run),
@@ -569,10 +642,7 @@ impl Standin {
         let run = self.state.last_run + 1;
         self.staged.push(Effect::StartRun(run));
         for cmd in &self.state.undelivered {
-            if let Some(Command {
-                op: [1, text, ..], ..
-            }) = self.state.commands.get(cmd)
-            {
+            if let Some(text) = self.state.said.get(cmd) {
                 let op = ProviderOp::Prompt(text.to_string());
                 self.staged
                     .push(Effect::Dispatch(run, Call { id: *cmd, op }));
@@ -616,7 +686,7 @@ impl Host for Standin {
         if host.has(Plant::ForgetCommands) {
             host.state.commands.clear();
         }
-        if host.has(Plant::Redispatch) {
+        if host.has(Plant::Redispatch) && !host.log.is_empty() {
             host.redispatch();
         }
         if !host.log.is_empty() {
@@ -625,6 +695,10 @@ impl Host for Standin {
                 None => vec![],
             };
             facts.push(Fact::Restarted {});
+            if host.has(Plant::Redispatch) {
+                let run = host.state.last_run + 1;
+                facts.push(Fact::RunStarted { run });
+            }
             // With this plant the restart record is synced late as well, so
             // that the recovered tail is really published unsynced.
             host.write(ports, &facts)?;

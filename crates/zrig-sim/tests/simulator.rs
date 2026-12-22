@@ -33,10 +33,10 @@ fn digests_match_the_pinned_ones() {
 }
 
 const PINNED: [&str; 4] = [
-    "3ae997c55b9e7a7a",
-    "d42d637970e53d95",
-    "2333e20658ed4ccf",
-    "3638ba12bff6e447",
+    "15ce1b58ba882ff6",
+    "48bcd442fb6ee6fc",
+    "2882beed3ed8b7ef",
+    "dc1a68e56651afc6",
 ];
 
 #[test]
@@ -118,6 +118,8 @@ fn healthy_runs_exercise_every_kind_of_event() {
         "Delivered",
         "Unresolved",
         "Revoked",
+        "Said",
+        "secret: Some",
         "Restarted",
         "Accepted",
         "Busy",

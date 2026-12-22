@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::fact::{Entry, Fact, Op, Outcome};
 use crate::ports::{Device, ToClient, global};
 use crate::standin::OWNER;
-use zrig_provider_fake::{Call, Emitted, Op as ProviderOp, Output};
+use zrig_provider_fake::{AskKind, Call, Emitted, Op as ProviderOp, Output};
 
 macro_rules! invariants {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {
@@ -34,9 +34,23 @@ invariants! {
     ValidDecision,
     /// RIG-CMD-001: the provider receives each command at most once.
     OneDispatch,
-    /// RIG-CMD-001: each command has one durable result, given only to the
-    /// device that sent it.
+    /// RIG-CMD-001: each command has one durable result. The shared log shows it
+    /// to every device, but a direct answer gives it only to the sender.
     OneResult,
+    /// The shared log never holds what a rejected command said, or a secret
+    /// answer.
+    Private,
+    /// RIG-CMD-001/002, RIG-AUTH-002: every accepted command has the change it
+    /// asked for, recorded in the same commit.
+    Effective,
+    /// Every other recorded change has a cause: an accepted command, provider
+    /// output or a restart.
+    Justified,
+    /// RIG-CMD-001/002: a command accepted by a host that survives is
+    /// dispatched, and ends as delivered, or as unresolved if its run is over.
+    Settled,
+    /// A provider starts once for each recorded run, after it is recorded.
+    OneStart,
     /// Nothing is sent to a client or the provider before it is durable.
     DurableFirst,
     /// Durable events are never changed or removed.
@@ -47,7 +61,8 @@ invariants! {
     NoCommandAfterRevocation,
     /// A request does not outlive its turn, or an interrupt of that turn.
     RequestsEnd,
-    /// Output is recorded once, against the run and turn that produced it.
+    /// Output is recorded once, as the provider produced it, against its run
+    /// and turn.
     TrueOutput,
     /// Output given to a host that survives is in the log.
     OutputKept,
@@ -64,12 +79,18 @@ pub struct Violation {
 #[derive(Debug)]
 struct Recorded {
     device: Device,
-    op: [u64; 4],
+    /// What the client sent. The log has only its digest.
+    op: Op,
     outcome: u64,
+    /// The run it has to be dispatched to.
+    run: Option<u64>,
+    /// Recorded as delivered or unresolved.
+    settled: bool,
 }
 
 #[derive(Debug)]
 struct Request {
+    turn: u64,
     options: u64,
     open: bool,
     decided: bool,
@@ -92,22 +113,87 @@ pub struct Checker {
     run: Option<u64>,
     turn: Option<u64>,
     interrupted: bool,
-    items: BTreeSet<(u8, u64)>,
-    submitted: BTreeMap<(Device, u64), BTreeSet<[u64; 4]>>,
-    /// Every item the provider really produced, with its turn.
-    produced: BTreeMap<(u8, u64), u64>,
+    items: BTreeSet<Item>,
+    malformed: BTreeMap<(u64, u64), u64>,
+    runs: BTreeSet<u64>,
+    /// Effects of accepted commands that are not recorded yet.
+    owed: BTreeMap<u64, Fact>,
+    /// Changes in this commit whose cause depends on how the commit ends.
+    unproven: Vec<Fact>,
+    restarts: usize,
+    said: BTreeSet<u64>,
+    /// Every form of a command that a device sent, by digest.
+    submitted: BTreeMap<(Device, u64), BTreeMap<u64, Op>>,
+    /// Texts and secret answers that clients sent. They are random, so finding
+    /// one in the log means that it was recorded.
+    contents: BTreeSet<u64>,
+    /// The texts of accepted prompts.
+    public: BTreeSet<u64>,
+    /// What the providers really did.
+    produced: Produced,
+    started: BTreeSet<u64>,
+    dispatched: BTreeSet<u64>,
     received: BTreeSet<u64>,
-    /// Items handed to the current host process.
-    handed: BTreeSet<(u8, u64)>,
+    /// Output handed to the current host process.
+    handed: Produced,
+    /// Commands accepted by the current host process.
+    accepted: BTreeSet<u64>,
+    exits: usize,
     violation: Option<Violation>,
 }
 
-fn item_of(run: u64, output: &Output) -> Option<(u8, u64)> {
-    match output {
-        Output::Text { item, .. } => Some((0, global(run, *item))),
-        Output::ToolStarted { item, .. } => Some((1, global(run, *item))),
-        Output::ToolFinished { item, .. } => Some((2, global(run, *item))),
-        _ => None,
+/// The kind of item and its number.
+type Item = (u8, u64);
+
+#[derive(Debug, Default)]
+struct Produced {
+    /// The run and turn of each item, and how a tool ended.
+    items: BTreeMap<Item, (u64, u64, Option<bool>)>,
+    /// The run, turn and number of options of each request and revision, and
+    /// whether it asks for a secret.
+    requests: BTreeMap<(u64, u64), (u64, u64, u64, bool)>,
+    malformed: BTreeMap<(u64, u64), u64>,
+    acks: BTreeSet<(u64, u64)>,
+    /// Turns that ended, acknowledged interrupts included.
+    ends: BTreeSet<(u64, u64)>,
+    exits: BTreeSet<u64>,
+}
+
+impl Produced {
+    fn add(&mut self, run: u64, emitted: &Emitted) {
+        let turn = emitted.turn;
+        let mut item = |kind, item: &u64, ok| {
+            let item = (kind, global(run, *item));
+            self.items.insert(item, (run, turn, ok));
+        };
+        match &emitted.output {
+            Output::Text { item: id, .. } => item(0, id, None),
+            Output::ToolStarted { item: id, .. } => item(1, id, None),
+            Output::ToolFinished { item: id, ok } => item(2, id, Some(*ok)),
+            Output::Request {
+                request,
+                revision,
+                options,
+                kind,
+            } => {
+                let key = (global(run, *request), u64::from(*revision));
+                let secret = *kind == AskKind::Secret;
+                let request = (run, turn, options.len() as u64, secret);
+                self.requests.insert(key, request);
+            }
+            Output::Malformed(_) => *self.malformed.entry((run, turn)).or_default() += 1,
+            Output::InterruptAcked => {
+                self.acks.insert((run, turn));
+                self.ends.insert((run, turn));
+            }
+            Output::TurnEnded => {
+                self.ends.insert((run, turn));
+            }
+            Output::Exited => {
+                self.exits.insert(run);
+            }
+            Output::Received { .. } => {}
+        }
     }
 }
 
@@ -118,6 +204,11 @@ impl Checker {
 
     pub fn durable(&self) -> &[Entry] {
         &self.durable
+    }
+
+    /// How many devices are durably revoked.
+    pub fn revocations(&self) -> usize {
+        self.revoked.len()
     }
 
     /// Keep the first violation. Later ones are usually its consequences.
@@ -144,6 +235,7 @@ impl Checker {
             self.durable.push((id, fact));
             self.absorb(fact);
         }
+        self.end_commit();
         if (self.turn.is_none() || self.interrupted)
             && let Some((request, _)) = self.requests.iter().find(|(_, r)| r.open)
         {
@@ -152,41 +244,165 @@ impl Checker {
         }
     }
 
+    /// Judge what could only be judged with the whole commit.
+    fn end_commit(&mut self) {
+        let mut accepted = self.commands.iter();
+        let mute = accepted.find(|(cmd, c)| {
+            let accepted = c.outcome == Outcome::Accepted.code();
+            accepted && matches!(c.op, Op::Prompt { .. }) && !self.said.contains(*cmd)
+        });
+        if let Some((cmd, _)) = mute {
+            let detail = format!("command {cmd} was accepted without its text");
+            self.fail(Invariant::Effective, detail);
+        }
+        if let Some((cmd, fact)) = self.owed.pop_first() {
+            let detail = format!("command {cmd} was accepted without {fact:?}");
+            self.fail(Invariant::Effective, detail);
+        }
+        for fact in std::mem::take(&mut self.unproven) {
+            let caused = match fact {
+                Fact::TurnEnded { turn } => {
+                    let run = self.commands.get(&turn).and_then(|c| c.run);
+                    run.is_some_and(|run| {
+                        self.run != Some(run) || self.produced.ends.contains(&(run, turn))
+                    })
+                }
+                Fact::Withdrawn { request, revision } => {
+                    let later = (request, revision + 1)..=(request, u64::MAX);
+                    let r = &self.requests[&(request, revision)];
+                    self.interrupted
+                        || self.turn != Some(r.turn)
+                        || self.requests.range(later).next().is_some()
+                }
+                Fact::Unresolved { cmd } => self.run != self.commands[&cmd].run,
+                _ => false,
+            };
+            if !caused {
+                self.fail(Invariant::Justified, format!("{fact:?} has no cause"));
+            }
+        }
+    }
+
+    /// `fact` is the effect of command `cmd`.
+    fn effect(&mut self, cmd: u64, fact: Fact) {
+        if self.owed.remove(&cmd) != Some(fact) {
+            let detail = format!("{fact:?} is not what command {cmd} asked for");
+            self.fail(Invariant::Justified, detail);
+        }
+        let command = self.commands.get_mut(&cmd);
+        // A revocation does not go to the provider.
+        if let Some(command) = command.filter(|c| !matches!(c.op, Op::Revoke { .. })) {
+            command.run = self.run;
+        }
+    }
+
+    fn settle(&mut self, cmd: u64) {
+        let command = self.commands.get_mut(&cmd);
+        let open = command.filter(|c| c.run.is_some() && !c.settled);
+        let Some(command) = open else {
+            let detail = format!("command {cmd} settled twice, or never dispatched");
+            return self.fail(Invariant::Settled, detail);
+        };
+        command.settled = true;
+    }
+
     fn absorb(&mut self, fact: Fact) {
+        let mut values = fact.values().into_iter();
+        if values.any(|v| self.contents.contains(&v) && !self.public.contains(&v)) {
+            let detail = format!("{fact:?} shows a rejected command or a secret answer");
+            self.fail(Invariant::Private, detail);
+        }
         match fact {
             Fact::Command {
                 cmd,
                 device,
-                op,
-                a,
-                b,
-                c,
+                digest,
                 outcome,
-            } => self.command(cmd, device, [op, a, b, c], outcome),
-            Fact::RunStarted { run } => self.run = Some(run),
-            Fact::RunExited { .. } => self.run = None,
-            Fact::TurnStarted { turn, .. } => {
+            } => self.command(cmd, device, digest, outcome),
+            Fact::Said { cmd, text } => {
+                let command = self.commands.get(&cmd);
+                let said = command.is_some_and(|c| c.op == Op::Prompt { text });
+                if !said || !self.said.insert(cmd) {
+                    let detail = format!("{fact:?} is not what command {cmd} says, or twice");
+                    self.fail(Invariant::Justified, detail);
+                }
+            }
+            Fact::RunStarted { run } => {
+                if self.run.is_some() || !self.runs.insert(run) {
+                    let detail = format!("run {run} recorded over another, or twice");
+                    self.fail(Invariant::OneStart, detail);
+                }
+                self.run = Some(run);
+            }
+            Fact::RunExited { run } => {
+                // A restart is recorded together with the end of the old run.
+                let restarted = self.restarts < self.exits;
+                if self.run != Some(run) || !(restarted || self.produced.exits.contains(&run)) {
+                    self.fail(Invariant::Justified, format!("{fact:?} has no cause"));
+                }
+                self.run = None;
+            }
+            Fact::TurnStarted { run, turn } => {
+                if self.run != Some(run) || self.turn.is_some() {
+                    let detail = format!("turn {turn} started in run {run}, or over another");
+                    self.fail(Invariant::Justified, detail);
+                }
                 self.turn = Some(turn);
                 self.interrupted = false;
+                self.effect(turn, Fact::TurnStarted { run: 0, turn });
             }
-            Fact::TurnEnded { .. } => self.turn = None,
-            Fact::InterruptRequested { .. } => self.interrupted = true,
-            Fact::InterruptAcked { turn } if !self.interrupted || self.turn != Some(turn) => {
-                let detail = format!("interrupt of turn {turn} acknowledged but not requested");
-                self.fail(Invariant::TrueOutput, detail);
+            Fact::TurnEnded { turn } => {
+                if self.turn != Some(turn) {
+                    let detail = format!("turn {turn} ended, but it was not active");
+                    self.fail(Invariant::Justified, detail);
+                }
+                self.turn = None;
+                self.unproven.push(fact);
             }
-            Fact::Text { run, turn, item } => self.item(run, turn, (0, item)),
-            Fact::ToolStarted { run, turn, item } => self.item(run, turn, (1, item)),
+            Fact::InterruptRequested { cmd, .. } => {
+                self.interrupted = true;
+                self.effect(cmd, fact);
+            }
+            Fact::InterruptAcked { turn } => {
+                let said = |run| self.produced.acks.contains(&(run, turn));
+                let true_ack = self.run.is_some_and(said) && self.turn == Some(turn);
+                if !true_ack || !self.interrupted {
+                    let detail = format!("no interrupt of turn {turn} was acknowledged");
+                    self.fail(Invariant::TrueOutput, detail);
+                }
+            }
+            Fact::Text { run, turn, item } => self.item(run, turn, (0, item), None),
+            Fact::ToolStarted { run, turn, item } => self.item(run, turn, (1, item), None),
             Fact::ToolFinished {
-                run, turn, item, ..
-            } => self.item(run, turn, (2, item)),
+                run,
+                turn,
+                item,
+                ok,
+            } => self.item(run, turn, (2, item), Some(ok != 0)),
+            Fact::Malformed { run, turn } => {
+                let n = self.malformed.entry((run, turn)).or_default();
+                *n += 1;
+                if self.produced.malformed.get(&(run, turn)).unwrap_or(&0) < n {
+                    let detail = format!("malformed output {n} of turn {turn} never came");
+                    self.fail(Invariant::TrueOutput, detail);
+                }
+            }
             Fact::Opened {
+                run,
+                turn,
                 request,
                 revision,
                 options,
-                ..
+                secret,
             } => {
+                let secret = secret != 0;
+                let offered = self.produced.requests.get(&(request, revision));
+                if offered != Some(&(run, turn, options, secret)) || self.run != Some(run) {
+                    let detail = format!("{fact:?}, but the provider asked {offered:?}");
+                    self.fail(Invariant::TrueOutput, detail);
+                }
                 let new = Request {
+                    turn,
                     options,
                     open: true,
                     decided: false,
@@ -200,8 +416,15 @@ impl Checker {
                 self.requests.insert((request, revision), new);
             }
             Fact::Withdrawn { request, revision } => {
-                if let Some(r) = self.requests.get_mut(&(request, revision)) {
-                    r.open = false;
+                match self.requests.get_mut(&(request, revision)) {
+                    Some(r) if r.open => {
+                        r.open = false;
+                        self.unproven.push(fact);
+                    }
+                    _ => {
+                        let detail = format!("{fact:?}, but it was not open");
+                        self.fail(Invariant::Justified, detail);
+                    }
                 }
             }
             Fact::Decided {
@@ -209,23 +432,40 @@ impl Checker {
                 request,
                 revision,
                 option,
-            } => self.decided(cmd, request, revision, option),
-            Fact::Delivered { cmd } if !self.received.contains(&cmd) => {
-                let detail = format!("command {cmd} recorded as delivered, but it was not");
-                self.fail(Invariant::OneDispatch, detail);
+            } => {
+                self.decided(cmd, request, revision, option);
+                self.effect(cmd, fact);
             }
-            Fact::Revoked { device, .. } => {
+            Fact::Delivered { cmd } => {
+                if !self.received.contains(&cmd) {
+                    let detail = format!("command {cmd} recorded as delivered, but it was not");
+                    self.fail(Invariant::OneDispatch, detail);
+                }
+                self.settle(cmd);
+            }
+            Fact::Unresolved { cmd } => {
+                self.settle(cmd);
+                if self.commands.contains_key(&cmd) {
+                    self.unproven.push(fact);
+                }
+            }
+            Fact::Revoked { device, cmd } => {
                 self.revoked.insert(device);
+                self.effect(cmd, fact);
             }
-            Fact::InterruptAcked { .. }
-            | Fact::Delivered { .. }
-            | Fact::Unresolved { .. }
-            | Fact::Malformed { .. }
-            | Fact::Restarted {} => {}
+            Fact::Restarted {} => {
+                self.restarts += 1;
+                if self.restarts > self.exits {
+                    let detail = "a restart is recorded, but there was none".into();
+                    self.fail(Invariant::Justified, detail);
+                }
+                // The last process accepted these, and may not have got further.
+                self.accepted.clear();
+            }
         }
     }
 
-    fn command(&mut self, cmd: u64, device: Device, op: [u64; 4], outcome: u64) {
+    fn command(&mut self, cmd: u64, device: Device, digest: u64, outcome: u64) {
         if self.revoked.contains(&device) {
             let detail = format!("command {cmd} from revoked device {device}");
             self.fail(Invariant::NoCommandAfterRevocation, detail);
@@ -237,25 +477,67 @@ impl Checker {
             );
         }
         let asked = self.submitted.get(&(device, cmd));
-        if !asked.is_some_and(|ops| ops.contains(&op)) {
-            let detail = format!("device {device} never sent command {cmd} as {op:?}");
-            self.fail(Invariant::OneResult, detail);
-        }
+        let Some(op) = asked.and_then(|ops| ops.get(&digest)).copied() else {
+            let detail = format!("device {device} never sent command {cmd} like that");
+            return self.fail(Invariant::OneResult, detail);
+        };
         let expected = match op {
-            [1, ..] if self.turn.is_some() => Outcome::Busy,
-            [2, request, revision, option] if !self.decidable(request, revision, option) => {
-                Outcome::Stale
+            Op::Prompt { .. } if self.turn.is_some() => Outcome::Busy,
+            Op::Decide {
+                request,
+                revision,
+                option,
+                ..
+            } if !self.decidable(request, revision, option) => Outcome::Stale,
+            Op::Interrupt if self.turn.is_none() || self.interrupted => Outcome::NoTurn,
+            Op::Revoke { device: target } if device != OWNER || target == OWNER => {
+                Outcome::Forbidden
             }
-            [3, ..] if self.turn.is_none() || self.interrupted => Outcome::NoTurn,
-            [4, target, ..] if device != OWNER || target == OWNER => Outcome::Forbidden,
             _ => Outcome::Accepted,
         };
-        // An invalid decision that was accepted is judged at its Decided fact.
-        let judged_later = op[0] == 2 && outcome == Outcome::Accepted.code();
-        if outcome != expected.code() && !judged_later {
+        let accepted = outcome == Outcome::Accepted.code();
+        if outcome != expected.code() {
             let got = Outcome::from_code(outcome);
             let detail = format!("command {cmd} {op:?} got {got:?}, expected {expected:?}");
-            self.fail(Invariant::OneResult, detail);
+            let invariant = match op {
+                Op::Decide {
+                    request, revision, ..
+                } if accepted => match self.requests.get(&(request, revision)) {
+                    Some(r) if r.decided => Invariant::OneDecision,
+                    _ => Invariant::ValidDecision,
+                },
+                _ => Invariant::OneResult,
+            };
+            self.fail(invariant, detail);
+        }
+        if accepted {
+            let effect = match op {
+                // The run may only be recorded after the command, so it is judged there.
+                Op::Prompt { text } => {
+                    self.public.insert(text);
+                    Some(Fact::TurnStarted { run: 0, turn: cmd })
+                }
+                Op::Decide {
+                    request,
+                    revision,
+                    option,
+                    ..
+                } => Some(Fact::Decided {
+                    cmd,
+                    request,
+                    revision,
+                    option,
+                }),
+                Op::Interrupt => self.turn.map(|turn| Fact::InterruptRequested { turn, cmd }),
+                Op::Revoke { device } => {
+                    let new = !self.revoked.contains(&device);
+                    new.then_some(Fact::Revoked { device, cmd })
+                }
+            };
+            self.owed.extend(effect.map(|effect| (cmd, effect)));
+            if !matches!(op, Op::Revoke { .. }) {
+                self.accepted.insert(cmd);
+            }
         }
         self.commands.insert(
             cmd,
@@ -263,6 +545,8 @@ impl Checker {
                 device,
                 op,
                 outcome,
+                run: None,
+                settled: false,
             },
         );
     }
@@ -275,8 +559,19 @@ impl Checker {
 
     fn decided(&mut self, cmd: u64, request: u64, revision: u64, option: u64) {
         let what = format!("command {cmd} on request {request} revision {revision}");
-        let named = self.commands.get(&cmd).map(|c| c.op);
-        if named != Some([2, request, revision, option]) {
+        let named = self.commands.get(&cmd).is_some_and(|c| {
+            let Op::Decide { secret, .. } = c.op else {
+                return false;
+            };
+            let asked = Op::Decide {
+                request,
+                revision,
+                option,
+                secret,
+            };
+            c.op == asked
+        });
+        if !named {
             let detail = format!("{what}: the decision is not what the command asked for");
             self.fail(Invariant::ValidDecision, detail);
         }
@@ -296,11 +591,11 @@ impl Checker {
         }
     }
 
-    fn item(&mut self, run: u64, turn: u64, item: (u8, u64)) {
+    fn item(&mut self, run: u64, turn: u64, item: Item, ok: Option<bool>) {
         let problem = if self.run != Some(run) {
             "recorded for a run that is not alive"
-        } else if self.produced.get(&item) != Some(&turn) {
-            "recorded for a turn that did not produce it"
+        } else if self.produced.items.get(&item) != Some(&(run, turn, ok)) {
+            "not what the run and turn produced"
         } else if !self.items.insert(item) {
             "recorded twice"
         } else {
@@ -311,8 +606,18 @@ impl Checker {
     }
 
     pub fn on_submit(&mut self, device: Device, cmd: u64, op: Op) {
+        match op {
+            Op::Prompt { text: content }
+            | Op::Decide {
+                secret: content @ 1..,
+                ..
+            } => {
+                self.contents.insert(content);
+            }
+            _ => {}
+        }
         let ops = self.submitted.entry((device, cmd)).or_default();
-        ops.insert(op.words());
+        ops.insert(op.digest(), op);
     }
 
     /// The host wrote `message` to a client's transport.
@@ -343,7 +648,7 @@ impl Checker {
         let owns = first.device == device;
         let ok = if outcome == Outcome::Conflict {
             // Right if this device sent something other than what was recorded.
-            !owns || asked.is_some_and(|ops| ops.iter().any(|op| *op != first.op))
+            !owns || asked.is_some_and(|ops| ops.values().any(|op| *op != first.op))
         } else {
             owns && first.outcome == outcome.code()
         };
@@ -353,8 +658,16 @@ impl Checker {
         }
     }
 
-    /// The host handed `call` to the provider's transport.
-    pub fn on_dispatch(&mut self, call: &Call) {
+    /// The host started a provider process.
+    pub fn on_start(&mut self, run: u64) {
+        if self.run != Some(run) || !self.started.insert(run) {
+            let detail = format!("run {run} started before it was durable, or twice");
+            self.fail(Invariant::OneStart, detail);
+        }
+    }
+
+    /// The host handed `call` to the transport of provider `run`.
+    pub fn on_dispatch(&mut self, run: u64, call: &Call) {
         let accepted = self
             .commands
             .get(&call.id)
@@ -363,19 +676,36 @@ impl Checker {
             let detail = format!("command {} dispatched, but it is not durable", call.id);
             return self.fail(Invariant::DurableFirst, detail);
         };
+        if command.run != Some(run) || !self.dispatched.insert(call.id) {
+            let detail = format!(
+                "command {} dispatched to run {run}, was for {:?}, or twice",
+                call.id, command.run
+            );
+            return self.fail(Invariant::OneDispatch, detail);
+        }
         let same = match (&call.op, command.op) {
-            (ProviderOp::Prompt(text), [1, t, ..]) => *text == t.to_string(),
+            (ProviderOp::Prompt(said), Op::Prompt { text }) => *said == text.to_string(),
             (
                 ProviderOp::Decide {
                     request,
                     revision,
                     option,
+                    secret,
                 },
-                [2, r, v, o],
+                asked @ Op::Decide { .. },
             ) => {
-                r & 0xFFFF_FFFF == *request && v == u64::from(*revision) && o == u64::from(*option)
+                let secret = secret.as_ref().map_or(Some(0), |s| s.parse().ok());
+                secret.is_some_and(|secret| {
+                    let given = Op::Decide {
+                        request: global(run, *request),
+                        revision: u64::from(*revision),
+                        option: u64::from(*option),
+                        secret,
+                    };
+                    given == asked
+                })
             }
-            (ProviderOp::Interrupt, [3, ..]) => true,
+            (ProviderOp::Interrupt, Op::Interrupt) => true,
             _ => false,
         };
         if !same {
@@ -394,21 +724,20 @@ impl Checker {
 
     /// The provider produced this, whether or not it reaches a host.
     pub fn on_produce(&mut self, run: u64, emitted: &Emitted) {
-        if let Some(item) = item_of(run, &emitted.output) {
-            self.produced.insert(item, emitted.turn);
-        }
+        self.produced.add(run, emitted);
     }
 
     /// A live host was given this output.
     pub fn on_hand(&mut self, run: u64, emitted: &Emitted) {
         if self.run == Some(run) {
-            self.handed.extend(item_of(run, &emitted.output));
+            self.handed.add(run, emitted);
         }
     }
 
     /// The host process ended. What it had not made durable may be gone.
     pub fn on_host_exit(&mut self) {
-        self.handed.clear();
+        self.handed = Produced::default();
+        self.exits += 1;
     }
 
     /// A client applied `entry` as its event number `at + 1`.
@@ -425,11 +754,43 @@ impl Checker {
         self.fail(Invariant::Progress, detail);
     }
 
+    fn lost_output(&self) -> Vec<String> {
+        let mut lost = Vec::new();
+        let handed = &self.handed;
+        let items = handed.items.keys().filter(|i| !self.items.contains(i));
+        lost.extend(items.map(|item| format!("item {item:?}")));
+        let requests = handed.requests.keys();
+        let requests = requests.filter(|r| !self.requests.contains_key(r));
+        lost.extend(requests.map(|request| format!("request {request:?}")));
+        let malformed = handed.malformed.iter();
+        let malformed = malformed.filter(|(k, n)| self.malformed.get(k).unwrap_or(&0) < n);
+        lost.extend(malformed.map(|(turn, _)| format!("malformed output of {turn:?}")));
+        if let (Some(run), Some(turn)) = (self.run, self.turn)
+            && handed.ends.contains(&(run, turn))
+        {
+            lost.push(format!("the end of turn {turn}"));
+        }
+        if let Some(run) = self.run.filter(|run| handed.exits.contains(run)) {
+            lost.push(format!("the exit of run {run}"));
+        }
+        lost
+    }
+
     /// Everything is quiet, connected and working.
     pub fn finish(&mut self, views: &[View]) {
-        if let Some(item) = self.handed.iter().find(|i| !self.items.contains(i)) {
-            let detail = format!("item {item:?} reached the host and is not in the log");
+        for problem in self.lost_output() {
+            let detail = format!("{problem} reached the host and is not in the log");
             self.fail(Invariant::OutputKept, detail);
+        }
+        let undone = |cmd: &&u64| !self.dispatched.contains(*cmd);
+        if let Some(cmd) = self.accepted.iter().find(undone) {
+            let detail = format!("command {cmd} was accepted and never dispatched");
+            self.fail(Invariant::Settled, detail);
+        }
+        let mut commands = self.commands.iter();
+        if let Some((cmd, _)) = commands.find(|(_, c)| c.run.is_some() && !c.settled) {
+            let detail = format!("command {cmd} is neither delivered nor unresolved");
+            self.fail(Invariant::Settled, detail);
         }
         for view in views {
             let device = view.device;
