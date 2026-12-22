@@ -405,9 +405,17 @@ fn every_contradiction_is_found_and_nothing_else() {
             "the ID of e1 at 2",
             but(1, &|e| e.id = EventId::new("e1").unwrap()),
         ),
+        (
+            "an event at 0",
+            but(0, &|e| {
+                e.id = EventId::new("e0").unwrap();
+                e.cursor.sequence = 0;
+            }),
+        ),
         ("snapshot at 1", Step::Snapshot(1, "e1")),
         ("snapshot at 2", Step::Snapshot(2, "e2")),
         ("snapshot at 2 with the ID of e1", Step::Snapshot(2, "e1")),
+        ("result at 0", Step::Result(0)),
         ("result at 1", Step::Result(1)),
         ("result at 2", Step::Result(2)),
         ("attach, events, head 1", Step::Attach(Next::Events, 1)),
@@ -496,7 +504,9 @@ fn every_contradiction_is_found_and_nothing_else() {
             let head = said.iter().map(|at| steps[*at].1.says().0).max();
             let older = (attaches(step) || matches!(step, Step::Snapshot(..)))
                 && head.is_some_and(|head| step.says().0 < head);
-            let expected = older || said.iter().any(|at| contradicts[index][*at]);
+            // The first event has sequence 1.
+            let nowhere = step.says().0 == 0;
+            let expected = older || nowhere || said.iter().any(|at| contradicts[index][*at]);
             let stopped = matches!(replica.sync(), Sync::Resync { .. });
             let here = replica.cursor().map(|cursor| cursor.sequence);
             let behind = here < head.max(Some(step.says().0));

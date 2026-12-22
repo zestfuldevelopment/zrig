@@ -289,9 +289,15 @@ impl Replica {
         next
     }
 
-    fn expect(&mut self, sequence: u64) {
+    /// Everything up to `sequence` was committed and should be here by now.
+    fn expect(&mut self, sequence: u64) -> Result<(), ResyncReason> {
+        if sequence == 0 {
+            // The first event has sequence 1.
+            return Err(ResyncReason::Invalid);
+        }
         self.head = self.head.max(sequence);
         self.due = self.due.max(sequence);
+        Ok(())
     }
 
     /// The incarnation that events and snapshots must have now. `None` when neither
@@ -453,7 +459,7 @@ impl Replica {
     fn committed(&mut self, sequence: u64) -> Result<Delivery, ResyncReason> {
         if self.incarnation().is_some() {
             self.ends_at(sequence, None)?;
-            self.expect(sequence);
+            self.expect(sequence)?;
         }
         Ok(Delivery::Ignored)
     }
@@ -495,7 +501,7 @@ impl Replica {
         if !event.ends_commit && self.ends.contains_key(&sequence) {
             return Err(ResyncReason::Invalid);
         }
-        self.expect(sequence);
+        self.expect(sequence)?;
 
         let delivery = if matches!(self.phase, Phase::Snapshot(_)) {
             // It comes again after the snapshot, which must not be older.
