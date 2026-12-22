@@ -14,8 +14,14 @@
 //! - An operation ends as exactly one of [`Body::OpAcknowledged`],
 //!   [`Body::OpSent`], [`Body::OpRejected`] and [`Body::OpUnresolved`]. Use
 //!   `OpSent` when the provider gives no confirmation, never a guess. The last
-//!   one means the run ended first. Never resend such an operation
-//!   automatically.
+//!   one means the run ended first or the reply was unusable. Never resend such
+//!   an operation automatically.
+//! - An approval shows everything the operation will do. An adapter refuses a
+//!   request it cannot show in full, and one whose operation changed after it
+//!   was shown is replaced or refused.
+//! - Once the item or turn a request belongs to has ended, the adapter takes no
+//!   more answers for it, even if the provider has not closed it yet.
+//! - After [`Output::CloseInput`] the adapter writes nothing and starts nothing.
 //! - An operation that needs an unsupported capability is rejected.
 //! - [`Connection::capabilities`] is settled at [`Body::SessionReady`]. A later
 //!   change is announced with [`Body::CapabilitiesChanged`].

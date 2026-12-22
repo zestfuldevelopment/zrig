@@ -57,6 +57,9 @@
 {"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
+{"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
+{"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
+{"run":2,"type":"item_output","item":"item-6","text":"synthetic "}
 {"run":2,"type":"item_ended","item":"item-6","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":2,"type":"usage","turn":"turn-2","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":2,"type":"turn_ended","turn":"turn-2","end":"completed"}

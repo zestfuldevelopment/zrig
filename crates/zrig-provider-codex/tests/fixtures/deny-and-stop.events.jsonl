@@ -15,14 +15,6 @@
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
-{"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
 {"run":1,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
