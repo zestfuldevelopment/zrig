@@ -972,22 +972,22 @@ mod links {
             let input = write_to(&project.at(path));
             assert_eq!(alone("Write", &input), expected, "{path}");
         }
-        // Where this leads depends on who is asking.
+        // Unix only: Windows has no `/proc`, and does not say that a file has a
+        // second name, so there one is not caught.
         #[cfg(unix)]
-        let input = write_to("/proc/self/cwd/plain.txt");
-        #[cfg(unix)]
-        assert_eq!(alone("Write", &input), Access::Unknown);
-        // A second name for the settings file. Windows does not say that a
-        // file has one, so there it is not caught.
-        #[cfg(not(unix))]
-        return;
-        std::fs::hard_link(
-            project.0.join(".claude/settings.json"),
-            project.0.join("hard.txt"),
-        )
-        .expect("hard link");
-        let input = write_to(&project.at("hard.txt"));
-        assert_eq!(alone("Write", &input), Access::Unknown);
+        {
+            // Where this leads depends on who is asking.
+            let input = write_to("/proc/self/cwd/plain.txt");
+            assert_eq!(alone("Write", &input), Access::Unknown);
+            // A second name for the settings file.
+            std::fs::hard_link(
+                project.0.join(".claude/settings.json"),
+                project.0.join("hard.txt"),
+            )
+            .expect("hard link");
+            let input = write_to(&project.at("hard.txt"));
+            assert_eq!(alone("Write", &input), Access::Unknown);
+        }
     }
 
     #[test]
