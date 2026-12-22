@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Write};
 
-use crate::check::{Checker, View, Violation};
+use crate::check::{Case, Checker, View, Violation};
 use crate::disk::{Disk, IoError};
 use crate::fact::{Entry, Fact, Op};
 use crate::ports::{Conn, Device, Fatal, Host, Ports, Step, ToClient, ToHost};
@@ -12,7 +12,7 @@ use crate::rng::Rng;
 use crate::standin::OWNER;
 use zrig_provider_fake::{
     Action, AskKind, Call, Emitted, FakeProvider, Micros, OnInterrupt, Op as ProviderOp, Script,
-    Step as Beat,
+    Step as Beat, Unanswered,
 };
 
 const MS: Micros = 1_000;
@@ -68,6 +68,7 @@ pub enum ClientPlant {
 pub struct Outcome {
     pub violation: Option<Violation>,
     pub faults: Counts,
+    pub cases: BTreeMap<Case, u64>,
     /// Hash of every line of the run log.
     pub digest: u64,
     /// The run log, if it was asked for.
@@ -425,6 +426,7 @@ pub fn run<H: Host>(
     let io = world.io;
     Outcome {
         violation: io.checker.violation().cloned(),
+        cases: io.checker.cases().clone(),
         faults: io.counts,
         digest: io.trace.digest,
         log: io.trace.text,
@@ -716,15 +718,19 @@ impl<H: Host> World<H> {
                         2 => AskKind::Question,
                         _ => AskKind::Secret,
                     };
-                    let revise = rng.chance(30);
-                    let revise_after = revise.then(|| rng.range(MS, 20 * MS));
+                    let unanswered = match rng.range(0, 10) {
+                        0..3 => Some(Unanswered::Revise),
+                        3 => Some(Unanswered::EndTurn),
+                        _ => None,
+                    };
+                    let unanswered = unanswered.map(|what| (rng.range(MS, 20 * MS), what));
                     let options = vec!["yes".into(), "no".into()];
                     beat(
                         rng,
                         Action::Ask {
                             kind,
                             options,
-                            revise_after,
+                            unanswered,
                         },
                     );
                 }
