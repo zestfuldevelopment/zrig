@@ -1,0 +1,191 @@
+use crate::{Body, Event, ItemId, OpId, RequestId, RunId, TurnId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+
+/// Checks one run's events against the rules in the crate documentation.
+///
+/// A fake provider may break the rules on purpose to test the host. This then
+/// says which rule it broke.
+#[derive(Debug, Default)]
+pub struct Checker {
+    run: Option<RunId>,
+    ended: bool,
+    // The value says whether the entry is still open.
+    turns: BTreeMap<TurnId, bool>,
+    items: BTreeMap<ItemId, bool>,
+    requests: BTreeMap<RequestId, bool>,
+    settled: BTreeSet<OpId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Violation(pub String);
+
+impl Checker {
+    pub fn observe(&mut self, event: &Event) -> Result<(), Violation> {
+        let fail = |text: String| Err(Violation(text));
+        if self.ended {
+            return fail(format!("event after the run ended: {:?}", event.body));
+        }
+        if *self.run.get_or_insert(event.run) != event.run {
+            return fail(format!("event from another run: {:?}", event.run));
+        }
+        match &event.body {
+            Body::TurnStarted { turn } => open(&mut self.turns, turn),
+            Body::TurnEnded { turn, .. } => close(&mut self.turns, turn),
+            Body::ItemStarted { turn, item, .. } => {
+                if !self.turns.contains_key(turn) {
+                    return fail(format!("item in an unknown turn: {turn}"));
+                }
+                open(&mut self.items, item)
+            }
+            Body::ItemOutput { item, .. } if self.items.get(item) != Some(&true) => {
+                fail(format!("output for an item that is not open: {item}"))
+            }
+            Body::ItemEnded { item, .. } => close(&mut self.items, item),
+            Body::RequestOpened(request) => open(&mut self.requests, &request.id),
+            Body::RequestClosed { request, .. } => close(&mut self.requests, request),
+            Body::OpAcknowledged { op, .. }
+            | Body::OpRejected { op, .. }
+            | Body::OpUnresolved { op } => {
+                if self.settled.insert(op.clone()) {
+                    Ok(())
+                } else {
+                    fail(format!("operation settled twice: {op}"))
+                }
+            }
+            Body::RunEnded { .. } => {
+                self.ended = true;
+                still_open("turn", &self.turns)?;
+                still_open("item", &self.items)?;
+                still_open("request", &self.requests)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn open<K: Ord + Clone + Debug>(map: &mut BTreeMap<K, bool>, key: &K) -> Result<(), Violation> {
+    match map.insert(key.clone(), true) {
+        None => Ok(()),
+        Some(_) => Err(Violation(format!("opened twice: {key:?}"))),
+    }
+}
+
+fn close<K: Ord + Debug>(map: &mut BTreeMap<K, bool>, key: &K) -> Result<(), Violation> {
+    match map.get_mut(key) {
+        Some(is_open) if *is_open => {
+            *is_open = false;
+            Ok(())
+        }
+        Some(_) => Err(Violation(format!("closed twice: {key:?}"))),
+        None => Err(Violation(format!("closed but never opened: {key:?}"))),
+    }
+}
+
+fn still_open<K: Debug>(what: &str, map: &BTreeMap<K, bool>) -> Result<(), Violation> {
+    match map.iter().find(|(_, is_open)| **is_open) {
+        None => Ok(()),
+        Some((key, _)) => Err(Violation(format!(
+            "{what} still open when the run ended: {key:?}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Exit, ItemEnd, ItemKind, TurnEnd};
+
+    fn check(bodies: Vec<Body>) -> Result<(), Violation> {
+        let mut checker = Checker::default();
+        bodies.into_iter().try_for_each(|body| {
+            checker.observe(&Event {
+                run: RunId(1),
+                body,
+            })
+        })
+    }
+
+    fn started() -> Vec<Body> {
+        vec![
+            Body::TurnStarted { turn: "t".into() },
+            Body::ItemStarted {
+                turn: "t".into(),
+                item: "i".into(),
+                kind: ItemKind::Message,
+            },
+        ]
+    }
+
+    fn turn_end() -> Body {
+        Body::TurnEnded {
+            turn: "t".into(),
+            end: TurnEnd::Interrupted,
+        }
+    }
+
+    fn item_end() -> Body {
+        Body::ItemEnded {
+            item: "i".into(),
+            end: ItemEnd::Completed,
+            exit_code: None,
+            text: None,
+        }
+    }
+
+    fn run_end() -> Body {
+        Body::RunEnded {
+            exit: Exit { code: Some(0) },
+        }
+    }
+
+    #[test]
+    fn an_item_may_outlive_its_turn() {
+        let mut events = started();
+        events.extend([turn_end(), item_end(), run_end()]);
+        assert_eq!(check(events), Ok(()));
+    }
+
+    #[test]
+    fn each_rule_can_fail() {
+        for (extra, expected) in [
+            (vec![turn_end(), run_end()], "item still open"),
+            (vec![item_end(), run_end()], "turn still open"),
+            (vec![item_end(), item_end()], "closed twice"),
+            (
+                vec![Body::RequestClosed {
+                    request: "r".into(),
+                    close: crate::RequestClose::RunEnded,
+                }],
+                "never opened",
+            ),
+            (vec![Body::TurnStarted { turn: "t".into() }], "opened twice"),
+            (
+                vec![item_end(), turn_end(), run_end(), run_end()],
+                "after the run ended",
+            ),
+            (
+                vec![
+                    item_end(),
+                    Body::ItemOutput {
+                        item: "i".into(),
+                        text: "x".into(),
+                    },
+                ],
+                "not open",
+            ),
+            (
+                vec![
+                    Body::OpUnresolved { op: "o".into() },
+                    Body::OpUnresolved { op: "o".into() },
+                ],
+                "settled twice",
+            ),
+        ] {
+            let mut events = started();
+            events.extend(extra);
+            let violation = check(events).expect_err(expected);
+            assert!(violation.0.contains(expected), "{violation:?}");
+        }
+    }
+}
