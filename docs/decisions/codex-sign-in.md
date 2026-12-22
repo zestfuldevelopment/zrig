@@ -5,7 +5,7 @@ Decided 2026-12-22 by the project owner.
 ## Decision
 
 - M1 goes ahead on the user's own signed-in Codex, with zrig as a free, local, open-source tool.
-- No paid or hosted product includes zrig's Codex support until OpenAI answers.
+- zrig's Codex support is for local, open-source use. It isn't offered for commercial or hosted use. zrig's own licence doesn't change OpenAI's terms, so anyone who builds on zrig has to check them.
 - zrig launches the user's own Codex. It never starts a login or handles tokens.
 
 ## Reason
@@ -19,4 +19,4 @@ OpenAI's App Server page, read 2026-12-22, says App Server authentication "has n
 
 ## Revisit when
 
-OpenAI answers, its terms change, or someone plans to bundle, sell or host zrig with Codex support. Any such plan needs a new decision first.
+OpenAI answers, its terms change, or someone plans to bundle, sell or host zrig with Codex support.
