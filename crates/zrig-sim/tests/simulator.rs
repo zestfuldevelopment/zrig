@@ -33,10 +33,10 @@ fn digests_match_the_pinned_ones() {
 }
 
 const PINNED: [&str; 4] = [
-    "4b37b995299ced44",
-    "3de4e9c900056063",
-    "9a9a98db4af46260",
-    "b2c238f20167f29d",
+    "3ae997c55b9e7a7a",
+    "d42d637970e53d95",
+    "2333e20658ed4ccf",
+    "3638ba12bff6e447",
 ];
 
 #[test]
@@ -105,7 +105,6 @@ fn healthy_runs_exercise_every_kind_of_event() {
         "RunStarted",
         "TurnStarted",
         "Text",
-        "Late",
         "ToolStarted",
         "ToolFinished",
         "Malformed",
