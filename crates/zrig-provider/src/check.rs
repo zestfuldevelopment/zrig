@@ -104,8 +104,11 @@ impl Checker {
                         (Access::Within(_), None) => false,
                         (Access::Within(basis), Some(sandbox)) => match basis {
                             Basis::NoSandbox => sandbox == Sandbox::Inactive,
-                            Basis::NoMarker => sandbox != Sandbox::Inactive,
-                            Basis::NeverSandboxed => true,
+                            Basis::NoMarker(probed) => {
+                                sandbox != Sandbox::Inactive
+                                    && probed_here(&probed.provider_version)
+                            }
+                            Basis::NeverSandboxed(probed) => probed_here(&probed.provider_version),
                             Basis::ProbedCase(probed) => {
                                 sandbox == Sandbox::Active && probed_here(&probed.provider_version)
                             }
@@ -356,14 +359,13 @@ mod tests {
 
     #[test]
     fn a_basis_must_fit_the_reported_sandbox() {
-        let probed = |version: &str| {
-            Access::Within(Basis::ProbedCase(crate::Probed {
-                provider_version: version.into(),
-                host: "h".into(),
-            }))
+        let on = |version: &str| crate::Probed {
+            provider_version: version.into(),
+            host: "h".into(),
         };
         let (unknown, active, inactive) = (Sandbox::Unknown, Sandbox::Active, Sandbox::Inactive);
-        // Which of: not ready, unknown, active and inactive.
+        let never = [false, false, false, false];
+        // Which of: not ready, unknown, active and inactive. Version 2 is running.
         for (access, allowed) in [
             (Access::Unknown, [true, true, true, true]),
             (Access::Expands, [true, true, true, false]),
@@ -371,14 +373,21 @@ mod tests {
                 Access::Within(Basis::NoSandbox),
                 [false, false, false, true],
             ),
-            (Access::Within(Basis::NoMarker), [false, true, true, false]),
             (
-                Access::Within(Basis::NeverSandboxed),
+                Access::Within(Basis::NoMarker(on("2"))),
+                [false, true, true, false],
+            ),
+            (Access::Within(Basis::NoMarker(on("1"))), never),
+            (
+                Access::Within(Basis::NeverSandboxed(on("2"))),
                 [false, true, true, true],
             ),
-            (probed("2"), [false, false, true, false]),
-            // Probed on another version than the one that is running.
-            (probed("1"), [false, false, false, false]),
+            (Access::Within(Basis::NeverSandboxed(on("1"))), never),
+            (
+                Access::Within(Basis::ProbedCase(on("2"))),
+                [false, false, true, false],
+            ),
+            (Access::Within(Basis::ProbedCase(on("1"))), never),
         ] {
             let states = [None, Some(unknown), Some(active), Some(inactive)];
             for (sandbox, expected) in states.into_iter().zip(allowed) {

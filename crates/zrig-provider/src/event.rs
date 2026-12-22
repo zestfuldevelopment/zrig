@@ -356,11 +356,14 @@ pub enum Access {
     Expands,
     /// Counts as expansion. See [`Approval::may_expand_access`].
     Unknown,
-    /// It gives no more access, and this is how the adapter knows. A missing
-    /// warning sign is not enough by itself.
+    /// It gives no more access than the sandbox leaves, and this is how the
+    /// adapter knows. A missing warning sign is not enough by itself. This does
+    /// not say that the operation is harmless.
     Within(Basis),
 }
 
+/// Where it names a version and host, the adapter checked it there. After a
+/// provider update, access is unknown until it is checked again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
@@ -368,16 +371,20 @@ pub enum Basis {
     /// view then says that the operation runs without a sandbox.
     NoSandbox,
     /// The provider documents a marker for requests that leave the sandbox, the
-    /// adapter has probed it, and this request has none.
-    NoMarker,
-    /// The provider documents that this tool never runs in the sandbox, and the
-    /// adapter has probed it, so the sandbox does not limit it either way. A view
-    /// says that the operation runs outside the sandbox. Never used for an
-    /// operation that could change the provider's own settings or limits.
-    NeverSandboxed,
+    /// adapter has probed it here, and this request has none.
+    NoMarker(Probed),
+    /// This tool never runs in the sandbox, so the sandbox does not limit it
+    /// either way. A view shows the full path or address and says that the
+    /// operation runs outside the sandbox. It never presents this as safe.
+    ///
+    /// Only for a tool that the adapter knows by name and that the provider
+    /// documents, or a probe showed, to run outside. Not for an MCP tool or one
+    /// that the adapter does not recognize, which are `Unknown`. Not for an edit
+    /// to the provider's own configuration, which is `Expands`, or `Unknown` when
+    /// the real path cannot be resolved.
+    NeverSandboxed(Probed),
     /// The run reported [`Sandbox::Active`], and requests of exactly this kind
-    /// stayed inside when they were probed on this version and host. After an
-    /// update that is unknown again.
+    /// stayed inside when they were probed.
     ProbedCase(Probed),
 }
 
@@ -511,7 +518,7 @@ mod tests {
         assert!(request.may_expand_access());
         request.access = Access::Expands;
         assert!(request.may_expand_access());
-        request.access = Access::Within(Basis::NoMarker);
+        request.access = Access::Within(Basis::NoSandbox);
         assert!(!request.may_expand_access());
 
         assert_eq!(
