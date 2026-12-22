@@ -4,7 +4,7 @@
 
 Covers RIG-SES-001, RIG-SES-002, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication and listeners exist with tests. The host shell, the client connection, the connection limit and the liveness checks are designed here and not built yet. Windows code has been compiled but not run.
+Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver, the client connection, the connection limit and the liveness checks are designed here and not built yet. Windows code has been compiled but not run.
 
 ## Shape
 
@@ -26,7 +26,27 @@ Time is an argument. IDs and incarnations come from an entropy source passed to 
 - Snapshot, replay and live delivery join without a gap, because all three are one cursor.
 - A stalled client holds one frame and its cursor. It cannot delay another client.
 
-Only direct replies are queued per connection. That queue is bounded, and reading from the client stops while it is full.
+Only direct replies are queued per connection. That queue is bounded, and reading from the client stops while it is full. While a client is attached, a command's result waits until the client has every event up to the result's sequence.
+
+`next_frame` and `next_effect` return nothing after a failed commit. `next_frame` also returns nothing while input is staged, because the state is then ahead of what is durable.
+
+### Session logic
+
+The host calls the session logic through one trait. `decide` turns an input into events, effects and an optional reply without changing anything. `apply` folds an event into the state. One decision is one log record, so its events are kept or lost together. The snapshot is the logic's own serialized state plus the host's position and device keys. Command results are part of that state and are kept for the life of the session in v0.
+
+Device keys are in the same log, in a field outside the events, so no client receives them. They are protected by the permissions of the session directory and are not encrypted.
+
+### Attaching
+
+A client names the last event it has by cursor and event ID. An event ID contains a random value chosen at each start of the host, and the host keeps the first sequence of every start. It can therefore check any position, including one older than its retained events.
+
+| The client's position | Answer |
+| --- | --- |
+| None, or an event this log has, with everything after it retained | `events` |
+| None, or an event this log has, with later events no longer retained | `snapshot` |
+| Another incarnation, or an event this log does not have | `diverged`, then a snapshot |
+
+A diverged position affects only the client that named it. Events from before a loss of history are never replayed one by one, because they carry the old incarnation. They are part of the snapshot.
 
 ## Store
 
@@ -124,5 +144,4 @@ Proposed to the session protocol: either side may send a `ping` and the other an
 
 ## Open questions
 
-- What the host does when a client's cursor is past the end of the log in the current incarnation. Proposal: that client resyncs and the host reports it. One client's claim should not fence every other client.
-- How long command results are kept. They must be part of the snapshot state, and need a retention rule.
+- Where a diverged client is reported. The client is told, but nothing tells the user on the host's side yet.
