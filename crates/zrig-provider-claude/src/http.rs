@@ -8,12 +8,15 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+/// An unauthenticated caller may not hold a connection slot for longer.
+const UNAUTHENTICATED_READ: Duration = Duration::from_secs(10);
 
 /// Returns the JSON reply, or `None` to answer `202 Accepted` with no body.
 pub type Handler = Arc<dyn Fn(Value) -> Option<Value> + Send + Sync>;
@@ -66,6 +69,7 @@ impl Drop for Server {
 
 fn serve(stream: TcpStream, token: &str, handler: &Handler) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
+    stream.set_read_timeout(Some(UNAUTHENTICATED_READ))?;
     let mut reader = BufReader::new(stream);
     let expected = format!("Bearer {token}");
     loop {
@@ -99,8 +103,14 @@ fn serve(stream: TcpStream, token: &str, handler: &Handler) -> io::Result<()> {
         }
         // Refuse before reading a body from an unauthenticated caller.
         if !authorized {
-            return respond(&mut writer, "401 Unauthorized", None);
+            respond(&mut writer, "401 Unauthorized", None)?;
+            // Closing with the body unread can reset the connection before the
+            // caller sees the reply.
+            io::copy(&mut reader.take(length as u64), &mut io::sink())?;
+            return Ok(());
         }
+        // The CLI may leave an authenticated connection idle for a long time.
+        reader.get_ref().set_read_timeout(None)?;
         let mut body = vec![0; length];
         reader.read_exact(&mut body)?;
         if !request_line.starts_with("POST ") {
