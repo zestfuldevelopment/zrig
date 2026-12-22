@@ -17,7 +17,7 @@
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_ended","item":"item-2","end":"completed","exit_code":null,"text":"synthetic text"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-3","kind":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":null,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true}]}
+{"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-3","subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"reason":null,"expands_access":false,"choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Always allow commands starting with: touch made.txt","allows":true,"scope":"persistent","ends_turn":false},{"id":"c2","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c3","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
 {"run":1,"type":"op_acknowledged","op":"op-2","turn":null}
 {"run":1,"type":"request_closed","request":"1-1","close":"run_ended"}
 {"run":1,"type":"item_ended","item":"item-3","end":"unresolved","exit_code":null,"text":null}

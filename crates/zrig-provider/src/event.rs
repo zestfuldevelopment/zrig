@@ -220,6 +220,7 @@ pub enum ItemKind {
     },
     OtherTool {
         name: String,
+        input: String,
     },
 }
 
@@ -249,12 +250,31 @@ pub struct Request {
     pub item: Option<ItemId>,
     pub subject: Subject,
     pub reason: Option<String>,
-    /// True when allowing this gives the provider more access than the session's
-    /// sandbox. `None` when the provider does not say.
+    /// Whether allowing this gives the provider more access than the session's
+    /// sandbox. `None` means unknown. An adapter says `Some(false)` only for a
+    /// case it knows stays inside, never because a warning sign is missing. See
+    /// [`Request::may_expand_access`].
     pub expands_access: Option<bool>,
     /// Everything that may be answered with [`Answer::Choice`]. When this is
     /// empty and there are no fields, the request cannot be answered here.
     pub choices: Vec<Choice>,
+}
+
+impl Request {
+    /// Unknown counts as expansion. A host refuses these by default and tells the
+    /// user why.
+    pub fn may_expand_access(&self) -> bool {
+        self.expands_access != Some(false)
+    }
+
+    /// The choice that refuses and changes nothing else. It keeps the turn going
+    /// when the provider allows that.
+    pub fn refusal(&self) -> Option<&Choice> {
+        self.choices
+            .iter()
+            .filter(|choice| !choice.allows && choice.scope == Scope::Once)
+            .min_by_key(|choice| choice.ends_turn)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,16 +317,22 @@ pub struct Choice {
     pub ends_turn: bool,
 }
 
+impl Choice {
+    /// Allows later operations that nobody has seen yet. A host does not offer
+    /// these by default.
+    pub fn widens_later_access(&self) -> bool {
+        self.allows && self.scope != Scope::Once
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Once,
     Session,
-    /// Outlives the session, for example a saved rule.
+    /// Outlives the session, for example a saved rule. Also used when the
+    /// provider remembers the answer and does not say for how long.
     Persistent,
-    /// Remembered, but the provider does not say for how long. Present it as no
-    /// weaker than `Persistent`.
-    Unspecified,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,4 +357,55 @@ pub enum Level {
 pub struct Exit {
     /// Absent when a signal ended the process or the code is not known.
     pub code: Option<i32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(id: &str, allows: bool, scope: Scope, ends_turn: bool) -> Choice {
+        Choice {
+            id: id.into(),
+            label: id.into(),
+            allows,
+            scope,
+            ends_turn,
+        }
+    }
+
+    #[test]
+    fn unknown_access_counts_as_expansion() {
+        let mut request = Request {
+            id: "r".into(),
+            turn: None,
+            item: None,
+            subject: Subject::OtherTool {
+                name: "t".into(),
+                input: String::new(),
+            },
+            reason: None,
+            expands_access: None,
+            choices: vec![
+                choice("always", true, Scope::Persistent, false),
+                choice("stop", false, Scope::Once, true),
+                choice("never", false, Scope::Persistent, false),
+                choice("no", false, Scope::Once, false),
+            ],
+        };
+        assert!(request.may_expand_access());
+        request.expands_access = Some(true);
+        assert!(request.may_expand_access());
+        request.expands_access = Some(false);
+        assert!(!request.may_expand_access());
+
+        assert_eq!(
+            request.refusal().map(|choice| choice.id.0.as_str()),
+            Some("no")
+        );
+        let widening = request
+            .choices
+            .iter()
+            .filter(|choice| choice.widens_later_access());
+        assert_eq!(widening.count(), 1);
+    }
 }

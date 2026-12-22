@@ -3,7 +3,7 @@
 {"provider":{"id":1,"result":{"userAgent":"zrig/0.179.0"}}}
 {"host":{"method":"initialized"}}
 {"host":{"id":2,"method":"account/read","params":{}}}
-{"host":{"id":3,"method":"thread/start","params":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":"workspace-write"}}}
+{"host":{"id":3,"method":"thread/start","params":{"config":{"projects":{"/work":{"trust_level":"untrusted"}}},"cwd":"/work","sandbox":"workspace-write"}}}
 {"provider":{"id":3,"result":{"approvalPolicy":"untrusted","cwd":"/work","sandbox":{"type":"workspaceWrite"},"thread":{"cwd":"/work","id":"thread-1","name":null,"status":{"type":"idle"}}}}}
 {"provider":{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}}
 {"op":"op-1","operation":{"submit":{"text":"synthetic prompt"}}}

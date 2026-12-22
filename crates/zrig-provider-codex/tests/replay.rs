@@ -141,7 +141,7 @@ fn traces() -> Vec<(String, String)> {
         })
         .collect();
     traces.sort();
-    assert_eq!(traces.len(), 13, "one trace per probe");
+    assert_eq!(traces.len(), 15, "one trace per probe");
     traces
 }
 
@@ -180,6 +180,16 @@ fn traces_hold_only_synthetic_values() {
             "/home/", "/Users/", "/tmp/", "@", "http", "msg_", "exec-", "req_",
         ] {
             assert!(!trace.contains(private), "{name} contains {private}");
+        }
+        for reason in trace.split("\"reason\":\"").skip(1) {
+            let fixed = [
+                "synthetic reason\"",
+                "command failed; retry without sandbox?\"",
+            ];
+            assert!(
+                fixed.iter().any(|known| reason.starts_with(known)),
+                "{name}"
+            );
         }
         // Codex IDs are UUIDs. The reducer replaces them with short names.
         let long_id = trace
@@ -221,19 +231,49 @@ fn operate(
     split(out)
 }
 
-/// A session with one running turn.
+/// A session with one running turn, asking first in a writable workspace.
 fn running(run: u64, version: &str) -> Box<dyn Connection> {
-    let mut connection = connect(run, None, ApprovalPosture::AskFirst);
+    running_as(
+        run,
+        version,
+        ApprovalPosture::AskFirst,
+        "untrusted",
+        "workspaceWrite",
+    )
+}
+
+fn running_as(
+    run: u64,
+    version: &str,
+    approvals: ApprovalPosture,
+    policy: &str,
+    sandbox: &str,
+) -> Box<dyn Connection> {
+    let mut connection = connect(run, None, approvals);
     connection.start(&mut Vec::new());
-    feed(
-        &mut *connection,
-        &[
-            json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
-            json!({"id": 3, "result": {"thread": {"id": "thread-1"}}}),
-            json!({"method": "turn/started", "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
-        ],
-    );
+    let turn = json!({"method": "turn/started",
+        "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+    let messages = [
+        json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
+        opened(policy, sandbox),
+        turn,
+    ];
+    feed(&mut *connection, &messages);
     connection
+}
+
+fn opened(policy: &str, sandbox: &str) -> Value {
+    json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
+        "sandbox": {"type": sandbox}}})
+}
+
+/// What the adapter says about one command request.
+fn access(connection: &mut dyn Connection, extra: Value) -> Option<bool> {
+    let (events, _) = feed(connection, &[approval(json!(0), extra)]);
+    match events.last() {
+        Some(Body::RequestOpened(request)) => request.expands_access,
+        other => panic!("{other:?}"),
+    }
 }
 
 fn approval(rpc_id: Value, extra: Value) -> Value {
@@ -282,7 +322,7 @@ fn interleaved_requests_keep_their_own_answers() {
             approval(json!("0"), json!({})),
         ],
     );
-    let (_, text_id) = operate(&mut *connection, "a", choose("1-2", "c1"));
+    let (_, text_id) = operate(&mut *connection, "a", choose("1-2", "c2"));
     let (_, number_id) = operate(&mut *connection, "b", choose("1-1", "c0"));
     assert_eq!(
         text_id,
@@ -370,7 +410,7 @@ fn input_before_the_session_opens_is_held_then_sent_once() {
             .iter()
             .all(|message| message["method"] != json!("turn/start"))
     );
-    let ready = json!({"id": 3, "result": {"thread": {"id": "thread-1"}}});
+    let ready = opened("untrusted", "workspaceWrite");
     let (_, written) = feed(&mut *connection, &[ready]);
     assert_eq!(written.len(), 1);
     assert_eq!(written[0]["params"]["input"][0]["text"], json!("hello"));
@@ -480,7 +520,9 @@ fn a_choice_with_an_unknown_meaning_is_not_offered() {
     let Some(Body::RequestOpened(request)) = events.last() else {
         panic!("{events:?}")
     };
-    assert_eq!(request.choices.len(), 1);
+    // The known one, and the refusal the adapter always adds.
+    assert_eq!(request.choices.len(), 2);
+    assert!(request.refusal().is_some_and(|refusal| !refusal.ends_turn));
     assert_eq!(
         events
             .iter()
@@ -488,6 +530,139 @@ fn a_choice_with_an_unknown_meaning_is_not_offered() {
             .count(),
         2
     );
+}
+
+#[test]
+fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
+    use ApprovalPosture::{AskFirst, ProviderDefault};
+    let plain = || json!({"kind": "command", "commandActions": [], "startedAtMs": 1});
+    let ask = |version, posture, policy, sandbox, extra| {
+        access(
+            &mut *running_as(1, version, posture, policy, sandbox),
+            extra,
+        )
+    };
+    let writable = "workspaceWrite";
+    assert_eq!(
+        ask(TESTED_VERSION, AskFirst, "untrusted", writable, plain()),
+        Some(false)
+    );
+
+    // Each of these differs from the known case in one way.
+    assert_eq!(
+        ask("0.180.0", AskFirst, "untrusted", writable, plain()),
+        None
+    );
+    assert_eq!(
+        ask(
+            TESTED_VERSION,
+            ProviderDefault,
+            "on-request",
+            writable,
+            plain()
+        ),
+        None
+    );
+    let full = "dangerFullAccess";
+    assert_eq!(
+        ask(TESTED_VERSION, ProviderDefault, "untrusted", full, plain()),
+        None
+    );
+    for extra in [
+        json!({"reason": "May I run this outside the sandbox?"}),
+        json!({"kind": "humanCommand"}),
+        json!({"newField": true}),
+    ] {
+        let label = extra.to_string();
+        assert_eq!(
+            ask(TESTED_VERSION, AskFirst, "untrusted", writable, extra),
+            None,
+            "{label}"
+        );
+    }
+    let network = json!({"networkApprovalContext": {"host": "example.com"}});
+    assert_eq!(
+        ask(TESTED_VERSION, AskFirst, "untrusted", writable, network),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_sandbox_retry_without_its_marker_is_never_called_safe() {
+    let retry =
+        |id: Value| json!({"approvalId": id, "reason": "command failed; retry without sandbox?"});
+    let mut connection = running(1, TESTED_VERSION);
+    assert_eq!(
+        access(&mut *connection, retry(json!("sandbox-retry:synthetic"))),
+        Some(true)
+    );
+    // Codex renames the prefix, drops the ID, or drops the reason as well.
+    for changed in [
+        retry(json!("retry:synthetic")),
+        retry(Value::Null),
+        json!({"approvalId": "retry:synthetic"}),
+    ] {
+        let label = changed.to_string();
+        assert_eq!(
+            access(&mut *running(1, TESTED_VERSION), changed),
+            None,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_file_change_outside_the_workspace_is_unknown() {
+    for (path, expected) in [
+        ("/work/src/main.rs", Some(false)),
+        ("/elsewhere/main.rs", None),
+        ("/work/../elsewhere", None),
+        ("/workspace/main.rs", None),
+        ("/work/.git/config", None),
+        ("relative.rs", None),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "item": {"id": "item-1", "type": "fileChange", "changes":
+                [{"path": path, "kind": {"type": "add"}, "diff": "x"}]}}});
+        let request = json!({"id": 0, "method": "item/fileChange/requestApproval", "params":
+            {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1"}});
+        let (events, _) = feed(&mut *connection, &[item, request]);
+        let Some(Body::RequestOpened(request)) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(request.expands_access, expected, "{path}");
+    }
+}
+
+#[test]
+fn a_session_that_will_not_ask_first_does_not_open() {
+    // The user's own configuration can override what the adapter asked for.
+    for (policy, sandbox) in [
+        ("never", "workspaceWrite"),
+        ("untrusted", "dangerFullAccess"),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        operate(
+            &mut *connection,
+            "early",
+            Operation::Submit {
+                text: "hello".into(),
+            },
+        );
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (events, written) = feed(&mut *connection, &[agent, opened(policy, sandbox)]);
+        assert!(
+            matches!(events[..], [Body::Notice { .. }, Body::OpRejected { .. }]),
+            "{events:?}"
+        );
+        assert!(
+            written
+                .iter()
+                .all(|message| message["method"] != json!("turn/start"))
+        );
+    }
 }
 
 #[test]

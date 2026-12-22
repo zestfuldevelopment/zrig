@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 use zrig_provider::{
     Answer, ApprovalPosture, Body, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit,
     FileChange, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession,
@@ -61,6 +62,11 @@ pub(crate) struct CodexConnection {
     sent: BTreeMap<u64, Sent>,
     version: Option<String>,
     thread: Option<String>,
+    /// The approval policy and sandbox Codex says are in force.
+    policy: Option<String>,
+    sandbox: Option<String>,
+    /// The version and host are the ones that were probed.
+    probed: bool,
     turns: Vec<TurnId>,
     /// The thread has had a turn, so Codex should be able to resume it.
     stored: bool,
@@ -205,6 +211,9 @@ impl CodexConnection {
             sent: BTreeMap::new(),
             version: None,
             thread: None,
+            policy: None,
+            sandbox: None,
+            probed: false,
             turns: Vec::new(),
             items: BTreeMap::new(),
             pending: Vec::new(),
@@ -280,7 +289,9 @@ impl CodexConnection {
                     .and_then(|(_, rest)| rest.split_whitespace().next())
                     .map(str::to_owned);
                 let version = self.version.as_deref().unwrap_or("unknown");
-                self.capabilities = self.capabilities.narrowed(version, &self.host);
+                let narrowed = self.capabilities.narrowed(version, &self.host);
+                self.probed = narrowed == self.capabilities;
+                self.capabilities = narrowed;
                 sink.write(&json!({"method": "initialized"}));
                 self.request(sink, "account/read", json!({}), Sent::Account);
                 self.open_thread(sink);
@@ -297,6 +308,21 @@ impl CodexConnection {
             }),
             Sent::Open { resumed } => match text(result, "/thread/id") {
                 Some(thread) => {
+                    self.policy = text(result, "/approvalPolicy").map(str::to_owned);
+                    self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
+                    // The user's own configuration can override the request.
+                    if self.open.approvals == ApprovalPosture::AskFirst
+                        && (self.policy.as_deref(), self.sandbox.as_deref())
+                            != (Some("untrusted"), Some("workspaceWrite"))
+                    {
+                        sink.emit(Body::Notice {
+                            level: Level::Warning,
+                            message: "Codex did not agree to ask before running commands, so \
+                                      the session was closed."
+                                .into(),
+                        });
+                        return self.close(sink);
+                    }
                     self.thread = Some(thread.to_owned());
                     sink.emit(Body::SessionReady {
                         session: ProviderSessionId(thread.to_owned()),
@@ -358,9 +384,12 @@ impl CodexConnection {
 
     fn open_thread(&mut self, sink: &mut Sink) {
         let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
-        // The sandbox was not carried over on resume, so send these both times.
+        // Codex asks before each command in a project marked untrusted. The policy
+        // named `untrusted` did the same and is retired. The sandbox was not
+        // carried over on resume, so send both settings each time.
         if self.open.approvals == ApprovalPosture::AskFirst {
-            params["approvalPolicy"] = json!("untrusted");
+            let cwd = self.open.cwd.to_string_lossy();
+            params["config"] = json!({"projects": {cwd: {"trust_level": "untrusted"}}});
             params["sandbox"] = json!("workspace-write");
         }
         match self.open.resume.clone() {
@@ -399,10 +428,15 @@ impl CodexConnection {
             }}));
             return sink.unrecognized(format!("request refused: {method}"));
         };
-        let offered = match params.get("availableDecisions").and_then(Value::as_array) {
+        let mut offered = match params.get("availableDecisions").and_then(Value::as_array) {
             Some(offered) => offered.clone(),
-            None => vec![json!("accept"), json!("decline"), json!("cancel")],
+            None => vec![json!("accept"), json!("cancel")],
         };
+        // Always documented, and the only refusal that lets the turn go on. Codex
+        // accepts it even when its list leaves it out.
+        if !offered.contains(&json!("decline")) {
+            offered.push(json!("decline"));
+        }
         let mut choices = Vec::new();
         let mut decisions = BTreeMap::new();
         for decision in offered {
@@ -422,24 +456,83 @@ impl CodexConnection {
             decisions,
             answered_by: None,
         });
-        // Undocumented prefix, seen in 0.179.0.
-        let retry = text(params, "/approvalId").is_some_and(|id| id.starts_with("sandbox-retry:"));
-        let extra = [
-            "/networkApprovalContext",
-            "/additionalPermissions",
-            "/grantRoot",
-        ]
-        .iter()
-        .any(|key| params.pointer(key).is_some_and(|value| !value.is_null()));
+        let expands_access = self.expands_access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
             id,
             turn: text(params, "/turnId").map(TurnId::from),
             item,
             subject,
             reason: text(params, "/reason").map(str::to_owned),
-            expands_access: (retry || extra).then_some(true),
+            expands_access,
             choices,
         }));
+    }
+
+    /// `Some(false)` only where probes showed that an allowed operation stayed in
+    /// the sandbox. Under other policies Codex uses the same request, with no
+    /// marker, to ask to run a command outside it.
+    fn expands_access(&self, subject: &Subject, params: &Value) -> Option<bool> {
+        const PLAIN: &[&str] = &[
+            "availableDecisions",
+            "command",
+            "commandActions",
+            "cwd",
+            "environmentId",
+            "itemId",
+            "kind",
+            "proposedExecpolicyAmendment",
+            "startedAtMs",
+            "threadId",
+            "turnId",
+        ];
+        // Undocumented prefix, so its absence proves nothing.
+        let retry = text(params, "/approvalId").is_some_and(|id| id.starts_with("sandbox-retry:"));
+        let extra = [
+            "networkApprovalContext",
+            "additionalPermissions",
+            "grantRoot",
+        ];
+        if retry
+            || extra
+                .iter()
+                .any(|key| params.get(key).is_some_and(|value| !value.is_null()))
+        {
+            return Some(true);
+        }
+        // A reason, or any field not seen in a plain request, makes it unknown.
+        let plain = params
+            .as_object()?
+            .iter()
+            .all(|(key, value)| value.is_null() || PLAIN.contains(&key.as_str()));
+        let sandboxed = self.sandbox.as_deref() == Some("workspaceWrite")
+            || self.sandbox.as_deref() == Some("readOnly");
+        let inside = match subject {
+            Subject::Command { .. } => {
+                sandboxed && params.get("kind").is_none_or(|kind| kind == "command")
+            }
+            Subject::FileChange { changes } => {
+                self.sandbox.as_deref() == Some("workspaceWrite")
+                    && changes
+                        .iter()
+                        .all(|change| self.is_plain_workspace_path(&change.path))
+            }
+            Subject::OtherTool { .. } | Subject::Question { .. } => false,
+        };
+        let asks_first = self.policy.as_deref() == Some("untrusted");
+        (self.probed && asks_first && plain && inside).then_some(false)
+    }
+
+    /// Under the workspace, with no `..` and no dot folder. Codex protects some
+    /// dot folders, such as `.git`, even in a writable workspace.
+    fn is_plain_workspace_path(&self, path: &str) -> bool {
+        Path::new(path)
+            .strip_prefix(&self.open.cwd)
+            .is_ok_and(|inside| {
+                inside.components().all(|part| match part {
+                    Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                    _ => false,
+                })
+            })
     }
 
     fn is_ours(&self, params: &Value) -> bool {
@@ -669,6 +762,7 @@ fn item_kind(item: &Value) -> ItemKind {
         },
         other => ItemKind::OtherTool {
             name: other.unwrap_or("unknown").to_owned(),
+            input: String::new(),
         },
     }
 }
