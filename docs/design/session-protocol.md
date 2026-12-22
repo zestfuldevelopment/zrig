@@ -9,8 +9,9 @@ For now this page records what has been settled, so that everything built on the
 ## Built
 
 - Events, commands, frames, canonical state, available actions and the client replica.
-- An approval is offered only when `expands_access` is false. Otherwise the host declines it, and views list the decision as blocked with the reason `expands_access`.
+- An approval is offered only when `expands_access` is false. Otherwise the host refuses it, and views list the decision as blocked with the reason `expands_access`.
 - A grant that outlives the session is never offered. `offered()` in `zrig-core` lists the options that are.
+- A refusal by the host reaches the provider as a denial that holds once, if the request has one. Otherwise, and whenever the turn was interrupted or is over, the host withdraws the request and the adapter cancels it in the provider's own way. The log gives the host's reason and never names a person.
 - A request's digest is `sha256:` and the SHA-256, in hex, of its `ask` as canonical JSON (RFC 8785). A decision repeats it.
 
 The host state machine in `zrig-core` is a draft. Only its approval rules have tests. Do not build on it yet.
