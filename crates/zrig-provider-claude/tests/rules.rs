@@ -108,6 +108,7 @@ impl Run {
         self.next_op += 1;
         let op = OpId(format!("op-{}", self.next_op));
         let mut out = Vec::new();
+        self.checker.operated(&op).expect("new operation");
         self.connection.operate(op.clone(), operation, &mut out);
         self.take(out);
         op
