@@ -14,7 +14,8 @@ OpenAI's App Server page, read 2026-12-22, says App Server authentication "has n
 
 ## Rejected
 
-Other options considered are not recorded here.
+- **Using Sign in with ChatGPT now.** It needs a waitlist, and zrig would handle user tokens itself, which adds security work and could delay M1. It is the route OpenAI names for commercial use, so it is what a later review would look at.
+- **Holding live Codex work until OpenAI clarifies.** Lowest risk, but M1 would wait or another provider would have to go first.
 
 ## Revisit when
 

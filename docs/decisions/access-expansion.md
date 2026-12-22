@@ -2,7 +2,11 @@
 
 ## Decision
 
-An approval never expands the sandbox policy ([architecture](../architecture.md)). An adapter reports whether allowing a request would give the provider more access. It says no only when it can tell, and unknown counts as yes. The host refuses such requests by default and tells the user.
+An approval never expands the sandbox policy ([architecture](../architecture.md)). An adapter reports whether allowing a request would give the provider more access. It says no only when it can tell, and unknown counts as yes. The host refuses such requests and tells the user. M0 offers the user no override, and none has been decided: adding one would change what the architecture requires and needs the project owner's approval.
+
+This rule covers approvals only. A question grants nothing.
+
+What happens to approvals after a provider update is **undecided**.
 
 ## Reason
 
@@ -12,6 +16,14 @@ A provider can ask, through an ordinary-looking approval, to run outside its san
 
 - **Trusting markers alone.** One run used an unmarked request where a marked one was expected.
 - **Codex's `granular` policy, which rejects these prompts.** It cannot be combined with asking before each command.
+- **Refusing everything whenever the sandbox state is unknown.** Too broad: it would have blocked every request from Claude Code, questions included.
+- **Reading Claude Code's sandbox state, or getting network questions, through an undocumented interface.** It could change without notice.
+
+Whether to show such a request with a warning and let the user choose: not recorded as considered.
+
+## Tools that never run in a sandbox
+
+**Proposed**, until the Claude Code adapter is reviewed and on `main`. Claude Code's file and web tools never run in its sandbox, so a missing marker says nothing about them. The interface gives them their own basis for access, and the view has to say so. That basis is never used for the provider's own settings, MCP tools or unknown tools. A probe showed commands leaving Claude Code's sandbox without a marker after an approved settings edit, so such edits count as expanding access.
 
 ## Cost
 

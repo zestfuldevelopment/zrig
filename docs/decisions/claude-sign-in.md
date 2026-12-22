@@ -10,11 +10,14 @@ Decided 2026-12-22 by the project owner.
 
 ## Reason
 
-Anthropic's published terms point third-party developers to API keys. They do not address a local tool that launches a user's own signed-in Claude Code. Whether subscription use is allowed is **unconfirmed**.
+Anthropic's page [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), read 2026-12-22 and showing no date, says developers building products on Claude "should use API key authentication through Claude Console or a supported cloud provider."
+
+The same page also says its restrictions do not "prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription". It does not name a local tool like zrig. Whether that sentence covers zrig is **unconfirmed**, so zrig makes no claim.
 
 ## Rejected
 
-Other options considered are not recorded here.
+- **Refusing to start on a subscription sign-in.** Lowest risk, but it shuts out people who have only a subscription.
+- **Advertising subscription use now.** Most attractive, but it relies on a reading of the terms that Anthropic has not confirmed.
 
 ## Revisit when
 
