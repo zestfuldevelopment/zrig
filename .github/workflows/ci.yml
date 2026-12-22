@@ -67,3 +67,49 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+  ios:
+    name: ios
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Look for the iOS entry point
+        id: entry
+        run: |
+          if [ -f ios/ci.sh ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::ios/ci.sh is not in this tree, so no iOS check ran"
+          fi
+
+      - name: Report the toolchain
+        if: steps.entry.outputs.present == 'true'
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun simctl list runtimes
+
+      - name: iOS package and simulator tests
+        if: steps.entry.outputs.present == 'true'
+        run: ios/ci.sh
+
+      - name: Report the simulator device and UI test counts
+        if: always() && steps.entry.outputs.present == 'true'
+        run: |
+          xcrun simctl list devices -j | python3 -I -c '
+          import json, sys
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              for d in devices:
+                  if d["name"] == "zrig-m0":
+                      print("device:", d["name"], d.get("deviceTypeIdentifier"), "runtime:", runtime)
+          '
+          result=ios/.build/ZrigApp.xcresult
+          if [ -d "$result" ]; then
+            xcrun xcresulttool get test-results summary --path "$result"
+          else
+            echo "no result bundle"
+          fi
