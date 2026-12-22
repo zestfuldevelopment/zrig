@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**41 checks planned. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**44 checks planned for 41 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -21,20 +21,37 @@ Record results separately for each applicable requirement, release revision, OS 
 
 ## ZH-M0
 
+Each part of the [ZH-M0 demonstration](milestones.md) is checked by these rows.
+
+| Demonstration item | Rows |
+| --- | --- |
+| Prototype both provider transports in Rust | RIG-PRV-001 |
+| Fake provider drives one session on a terminal and an iPhone simulator | RIG-SES-001, RIG-REN-001, linked run |
+| Replay events | RIG-EVT-002, linked run |
+| Duplicate delivery | RIG-EVT-002, RIG-CMD-001 |
+| Interruption | RIG-CMD-003 (simulated), linked run |
+| Conflicting decisions | RIG-CMD-002, linked run |
+| Revocation | RIG-AUTH-002 (simulated), linked run |
+
+The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session only. They do not accept either requirement: live acceptance stays at [ZH-M1](#zh-m1) and [ZH-M3](#zh-m3).
+
 | Requirement | Component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [RIG-SES-001](requirements.md#rig-ses-001) | Session host | Attach two views to a fake session and confirm one provider start and one shared ID. | Pending |
 | [RIG-SES-002](requirements.md#rig-ses-002) | Session host | Detach the active client during a tool call and complete it from the other view. | Pending |
 | [RIG-EVT-001](requirements.md#rig-evt-001) | Event log | Interleave two fixture streams and verify independent cursor sequences. | Pending |
-| [RIG-EVT-002](requirements.md#rig-evt-002) | Replay engine | Deliver events 1, 3, 3, 2 and compare the final state with ordered replay. | Pending |
+| [RIG-EVT-002](requirements.md#rig-evt-002) | Replay engine | Deliver events 1, 3, 3, 2. Require applied cursors of 1, 1, 1 and 3 after each delivery, and a final state equal to ordered replay. | Pending |
 | [RIG-EVT-003](requirements.md#rig-evt-003) | Schema reader | Insert an unknown event between valid ones and require an explicit unsupported indication. | Pending |
 | [RIG-CMD-001](requirements.md#rig-cmd-001) | Command dispatcher | Lose the response to a committed command, retry it and count one provider dispatch. | Pending |
-| [RIG-CMD-002](requirements.md#rig-cmd-002) | Decision store | Race opposite responses from two clients and require one committed result visible to both. | Pending |
+| [RIG-CMD-002](requirements.md#rig-cmd-002) | Decision store | Race opposite responses from two clients, including after one reconnects and with the two actors reversed. Require one committed result visible to both. | Pending |
 | [RIG-REN-001](requirements.md#rig-ren-001) | Terminal and mobile views | Replay a shared fixture in a terminal and iOS simulator and compare state at every checkpoint. | Pending |
 | [RIG-REN-002](requirements.md#rig-ren-002) | Output renderer | Display an approval-like text fixture and verify no approval command is available. | Pending |
-| [RIG-PRV-001](requirements.md#rig-prv-001) | Adapter probes | Run a probe for each operation against Claude Code and Codex. Record unsupported or unknown states explicitly. | Pending |
+| [RIG-PRV-001](requirements.md#rig-prv-001) | Adapter probes | Run a probe for each operation against Claude Code and Codex through its Rust transport prototype. Record unsupported or unknown states explicitly. | Pending |
 | [RIG-PRIV-001](requirements.md#rig-priv-001) | Local host | Start locally with a fake provider and check no relay connection or push occurs. | Pending |
 | [RIG-PLAT-001](requirements.md#rig-plat-001) | Session protocol | Build the host and replay one fake provider log per target through a native terminal and redirected streams. Compare semantic state and decision IDs with the mobile fixture after resize and reconnect. | Pending |
+| [RIG-CMD-003](requirements.md#rig-cmd-003) (simulated) | Session host | Interrupt a fake turn with the acknowledgement delayed, absent and late, and with the turn completing first. Require both views to show the same requested, acknowledged or unresolved state at each point. | Pending |
+| [RIG-AUTH-002](requirements.md#rig-auth-002) (simulated) | Session host | Revoke one attached view of a fake session while events are streaming. Require no further events to it, a refused reconnect and no committed command from it, while the other view remains usable. | Pending |
+| Linked run: [RIG-SES-001](requirements.md#rig-ses-001), [RIG-REN-001](requirements.md#rig-ren-001) | Terminal and mobile views | Attach a terminal and an iPhone simulator to the same running fake session, not to separate fixture replays. Disconnect the phone during a tool call, reconnect it, answer a pending question from it while the terminal competes, interrupt, then revoke it. Repeat with the terminal detached. Require one provider start and matching state until revocation. | Pending |
 
 ## ZH-M1
 
@@ -85,7 +102,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | [RIG-REC-003](requirements.md#rig-rec-003) | Retry manager | Drop the provider link after dispatch and verify no automatic repeat of the side effect. | Pending |
 | [RIG-OBS-001](requirements.md#rig-obs-001) | Health monitor | Replay each state with a fake clock and inspect diagnostic reasons and suggested actions. | Pending |
 | [RIG-OBS-002](requirements.md#rig-obs-002) | Retry manager | Simulate persistent provider unavailability and compare attempts and final state with policy. | Pending |
-| [RIG-PRIV-003](requirements.md#rig-priv-003) | Export service | Use a fixture with synthetic secrets and compare the preview with the exported record. | Pending |
+| [RIG-PRIV-003](requirements.md#rig-priv-003) | Export service | Use a fixture with synthetic secrets. Require them to be absent from both the preview and the exported record, and compare the two. | Pending |
 
 ## ZH-M6
 
