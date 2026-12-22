@@ -314,6 +314,7 @@ struct PrivateDir(PathBuf);
 impl PrivateDir {
     fn create() -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!("zrig-claude-{}", &random_hex()?[..24]));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

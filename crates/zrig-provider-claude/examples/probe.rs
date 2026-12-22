@@ -650,8 +650,8 @@ fn workspace_hooks(dir: &Path) {
         {"type": "command", "command": "echo ran > hook-ran.txt"},
     ]}]}});
     std::fs::write(dir.join(".claude/settings.json"), hooks.to_string()).expect("settings");
-    for sources in ["project", ""] {
-        let marker = dir.join("hook-ran.txt");
+    let marker = dir.join("hook-ran.txt");
+    for sources in ["project", "user", ""] {
         let _ = std::fs::remove_file(&marker);
         let status = Command::new("claude")
             .args(["-p", "Reply OK", "--model", MODEL, "--strict-mcp-config"])
@@ -661,6 +661,8 @@ fn workspace_hooks(dir: &Path) {
             .envs(env())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
+            // It can quote the user's own settings.
+            .stderr(Stdio::null())
             .status();
         observed!(
             "--setting-sources {sources:?}: exit {:?}, directory hook ran: {}",
@@ -668,6 +670,15 @@ fn workspace_hooks(dir: &Path) {
             marker.exists()
         );
     }
+    // The adapter's default, including the user's own settings.
+    let _ = std::fs::remove_file(&marker);
+    let mut defaults = LaunchOptions::new("claude", dir, env());
+    defaults.model = Some(MODEL.into());
+    let mut session = start(&defaults);
+    session.send_user("Reply OK").expect("send");
+    observed!("adapter default: {:?}", turn(&session).1.map(|e| e.outcome));
+    close(session);
+    observed!("adapter default: directory hook ran: {}", marker.exists());
 }
 
 /// The CLI without the adapter, for behaviour the adapter does not use.
