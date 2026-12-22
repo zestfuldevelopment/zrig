@@ -14,7 +14,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::{sleep, timeout};
 use zrig_client::auth::{Bytes32, FromClient, FromHost};
 use zrig_client::connect::{Connection, Incoming, Target};
-use zrig_core::{Replica, Sync};
+use zrig_core::{Replica, Sync, check_submit};
 use zrig_host::host::Input;
 use zrig_proto::*;
 
@@ -58,8 +58,47 @@ async fn two_clients_share_a_session_over_different_transports() {
     let effects: Vec<_> = running.effects.try_iter().collect();
     assert!(matches!(
         effects[..],
-        [Task::StartRun(1), Task::Dispatch(_)]
+        [Task::StartRun(1), Task::Dispatch(..)]
     ));
+    running.server.stop().await.unwrap();
+}
+
+/// What `examples/stand_in.rs` serves to somebody who tries a client.
+#[tokio::test]
+async fn the_scripted_provider_plays_whole_turns() {
+    let root = tempfile::tempdir().unwrap();
+    let running = start(&root.path().join("s")).await;
+    let mut phone = running.phone();
+    script::play(running.effects, running.server.inputs(), Duration::ZERO);
+    for (turn, option, said) in [(1, "yes", "Installed."), (2, "no", "Not installed.")] {
+        phone
+            .until("a turn can start", |replica, _| {
+                *replica.sync() == Sync::Live
+                    && check_submit(replica.state(), &actor("phone")).is_ok()
+            })
+            .await;
+        let say = phone.command(&format!("say-{turn}"), submit("build it"));
+        phone.commands.send(say).unwrap();
+        phone
+            .until("the request", |replica, _| {
+                replica.state().requests.len() == turn
+            })
+            .await;
+        let answer = CommandBody::Decide(Decide {
+            request: RequestId::new(format!("request-{turn}")).unwrap(),
+            revision: 1,
+            digest: format!("digest-{turn}"),
+            answer: Answer::Option {
+                option: OptionId::new(option).unwrap(),
+            },
+        });
+        let decide = phone.command(&format!("decide-{turn}"), answer);
+        phone.commands.send(decide).unwrap();
+        phone.until_text(said).await;
+    }
+    let accepted = |result: &CommandResult| result.outcome == Outcome::Accepted;
+    assert_eq!(phone.results.len(), 4);
+    assert!(phone.results.iter().all(accepted));
     running.server.stop().await.unwrap();
 }
 

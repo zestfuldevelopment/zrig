@@ -186,6 +186,12 @@ A local client reads the session ID from `endpoint.json` before it connects, and
 
 Proposed to the session protocol: either side may send a `ping` and the other answers with a `pong`. The host pings after 15 seconds without sending anything. Either side closes after 45 seconds without receiving anything.
 
+## Trying a client
+
+`cargo run -p zrig-host --example stand_in -- <new directory>` runs a host with the real log, sockets and authentication, and with stand-in session logic. It listens in that directory and on 127.0.0.1, and prints one line of JSON with `port`, `device_id`, `key` and `session`. The key is new for every run.
+
+A script stands in for the provider and nothing is executed. Every message starts a turn with a tool, some output and an approval. The turn ends once the approval is answered. The logic refuses `interrupt`.
+
 ## Open questions
 
 - Where a diverged client is reported. The client is told, but nothing tells the user on the host's side yet.

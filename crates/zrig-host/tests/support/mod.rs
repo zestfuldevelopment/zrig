@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod running;
+pub mod script;
 
 use std::collections::BTreeMap;
 
@@ -26,7 +27,8 @@ pub struct StandIn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
     StartRun(u64),
-    Dispatch(DispatchId),
+    /// With the answer, if it delivers a decision.
+    Dispatch(DispatchId, Target, Option<Answer>),
 }
 
 impl Logic for StandIn {
@@ -158,7 +160,12 @@ impl StandIn {
                     CommandBody::Interrupt(_) | CommandBody::Other(_) => unreachable!(),
                 };
                 let dispatch = DispatchId::new(ids.text()).unwrap();
-                decision.effects.push(Task::Dispatch(dispatch.clone()));
+                let answer = match &command.body {
+                    CommandBody::Decide(decide) => Some(decide.answer.clone()),
+                    _ => None,
+                };
+                let task = Task::Dispatch(dispatch.clone(), target.clone(), answer);
+                decision.effects.push(task);
                 let intent = DispatchIntended {
                     dispatch,
                     command: id,

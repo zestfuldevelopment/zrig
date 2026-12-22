@@ -236,7 +236,7 @@ fn rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart() {
         world
             .effects
             .iter()
-            .filter(|effect| matches!(effect, Task::Dispatch(_)))
+            .filter(|effect| matches!(effect, Task::Dispatch(..)))
             .count()
     };
     assert_eq!(dispatches(&world), 1);
@@ -919,7 +919,7 @@ fn everything_published_or_dispatched_survives_every_crash() {
                 }
             }
             for effect in &effects {
-                let Task::Dispatch(id) = effect else {
+                let Task::Dispatch(id, ..) = effect else {
                     continue;
                 };
                 let on_items = state.items.iter().filter_map(|item| item.dispatch.as_ref());
