@@ -17,6 +17,12 @@ reason = "rig_prv_001_installed_schema_has_everything_the_adapter_uses needs cod
 runs_on = "by hand: last passed 2026-12-22 on Ubuntu 24.04, Linux ARM64, with codex-cli 0.179.0"
 blocked_in_ci = "codex is not installed on the CI runners"
 
+[[omitted_tests]]
+file = "crates/zrig-store/tests/fs.rs"
+reason = "hold_the_lock is a helper process, not a test of its own"
+runs_on = "every test run: a_killed_process_releases_the_session_and_keeps_its_records starts it"
+blocked_in_ci = "not blocked: CI runs it through that test"
+
 # There is no install step, demonstration or baseline yet: zrig has no program a
 # user can run. A passing result shows only that the workspace builds and tests
-# alone. Tests marked `ignore` in the source are not run; see the entry above.
+# alone. Tests marked `ignore` in the source are not run; see the entries above.
