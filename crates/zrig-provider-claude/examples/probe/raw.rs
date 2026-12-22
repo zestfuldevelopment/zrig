@@ -396,6 +396,17 @@ pub fn sandbox_exits(dir: &Path, _: &mut Trace) {
         &shell(&before),
         &[&at("h")],
     );
+    // Documented as able to fail: a sandboxed write to a settings file.
+    std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
+    let own = dir.join(".claude/settings.local.json");
+    let rewrite = "echo '{}' > .claude/settings.local.json";
+    step(
+        &mut cli,
+        &asked,
+        "unmarked, rewriting the settings",
+        &shell(rewrite),
+        &[&own],
+    );
     let trace = "curl -sv -m 20 -o p4 https://example.com 2>&1 | grep -m8 '^[*<]'";
     step(&mut cli, &asked, "new host, verbose", &shell(trace), &[]);
     drop(cli);

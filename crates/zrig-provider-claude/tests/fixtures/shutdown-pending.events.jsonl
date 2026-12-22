@@ -4,7 +4,7 @@
 {"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_02:0","kind":"reasoning"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_02:0","end":"completed","exit_code":null,"text":null}
 {"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"touch closed.txt","cwd":null}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","subject":{"command":{"command":"touch closed.txt","cwd":null}},"reason":"Create empty closed.txt in working directory","expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Create empty closed.txt in working directory","ask":{"approval":{"subject":{"command":{"command":"touch closed.txt","cwd":null}},"expands_access":false,"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"request_closed","request":"1-1","close":"without_answer"}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"declined","exit_code":null,"text":"The host is closing the session."}

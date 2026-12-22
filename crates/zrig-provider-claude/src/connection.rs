@@ -2,10 +2,10 @@ use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection,
-    Event, Exit, Field, Frame, Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId,
-    OpenSession, Operation, Output, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
-    RunId, Sandbox, Scope, Subject, TurnEnd, TurnId,
+    Answer, Approval, ApprovalPosture, Ask as RequestKind, Body, CallbackReply, CapabilityRecord,
+    Choice, ChoiceId, Connection, Event, Exit, Field, Frame, Input, ItemEnd, ItemId, ItemKind,
+    Level, LineFramer, OpId, OpenSession, Operation, Output, ProviderSessionId, Rejection, Request,
+    RequestClose, RequestId, RunId, Sandbox, Scope, Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. A tool result can hold a whole file.
@@ -99,6 +99,8 @@ pub(crate) struct ClaudeConnection {
     /// What `SessionReady` said, and the last reading since.
     declared: Sandbox,
     current: Sandbox,
+    /// The setting differed from the declared one at some point.
+    changed: bool,
     /// Tool calls refused by a decision made here.
     denied: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
@@ -286,6 +288,7 @@ impl ClaudeConnection {
             unannounced: None,
             declared: Sandbox::Unknown,
             current: Sandbox::Unknown,
+            changed: false,
             denied: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
@@ -825,11 +828,10 @@ impl ClaudeConnection {
             .then(|| questions(&ask.input))
             .flatten();
         let mut reason = None;
-        let mut choices = Vec::new();
-        let (subject, asked_questions) = match questions {
-            Some((fields, asked)) => (Subject::Question { fields }, asked),
+        // No answer to a question can grant anything, so it is not an approval.
+        let (request, asked_questions) = match questions {
+            Some((fields, asked)) => (RequestKind::Question { fields }, asked),
             None => {
-                choices.push(choice(ALLOW, "Allow once", true));
                 let subject = match item_kind(&ask.tool, &ask.input) {
                     ItemKind::Command { command, cwd } => {
                         let limit = ask.input["timeout"].as_u64();
@@ -844,16 +846,25 @@ impl ClaudeConnection {
                         input: ask.input.to_string(),
                     },
                 };
-                (subject, Vec::new())
+                let leaves = ask.input["dangerouslyDisableSandbox"] == json!(true);
+                // `Some(false)` only while the run is still what it was declared
+                // to be.
+                let expands_access = match (self.declared, sandbox) {
+                    _ if self.changed => None,
+                    (Sandbox::Inactive, Sandbox::Inactive) => Some(false),
+                    (Sandbox::Active | Sandbox::Unknown, Sandbox::Active) if leaves => Some(true),
+                    _ => None,
+                };
+                let approval = Approval {
+                    subject,
+                    expands_access,
+                    choices: vec![
+                        choice(ALLOW, "Allow once", true),
+                        choice(DENY, "Deny", false),
+                    ],
+                };
+                (RequestKind::Approval(approval), Vec::new())
             }
-        };
-        choices.push(choice(DENY, "Deny", false));
-        let leaves = ask.input["dangerouslyDisableSandbox"] == json!(true);
-        // `Some(false)` only while the run is still what it was declared to be.
-        let expands_access = match (self.declared, sandbox) {
-            (Sandbox::Inactive, Sandbox::Inactive) => Some(false),
-            (Sandbox::Active | Sandbox::Unknown, Sandbox::Active) if leaves => Some(true),
-            _ => None,
         };
         self.next_request += 1;
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
@@ -862,10 +873,8 @@ impl ClaudeConnection {
             id: id.clone(),
             turn: self.turn.clone(),
             item: Some(item),
-            subject,
             reason,
-            expands_access,
-            choices,
+            ask: request,
         }));
         self.pending.push(Pending {
             id,
@@ -889,7 +898,7 @@ impl ClaudeConnection {
         };
         let pending = &self.pending[at];
         let body = match answer {
-            Answer::Choice(choice) if choice.0 == DENY => {
+            Answer::Choice(choice) if choice.0 == DENY && pending.questions.is_empty() => {
                 self.denied.insert(pending.tool_use_id.clone());
                 Some(mcp::deny(&pending.rpc_id, "The user denied this request."))
             }
@@ -1009,6 +1018,22 @@ impl ClaudeConnection {
     fn note_change(&mut self, sink: &mut Sink, sandbox: Sandbox) {
         if std::mem::replace(&mut self.current, sandbox) == sandbox {
             return;
+        }
+        // From here access stays unknown, even if the setting changes back, and
+        // approvals already shown are withdrawn.
+        self.changed = true;
+        let (open, questions) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .partition::<Vec<_>, _>(|pending| pending.questions.is_empty());
+        self.pending = questions;
+        for pending in open {
+            self.denied.insert(pending.tool_use_id);
+            let message = "The sandbox setting changed. The request was withdrawn.";
+            sink.reply(pending.callback, mcp::deny(&pending.rpc_id, message));
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
         }
         let message = match sandbox {
             Sandbox::Active => "Claude Code's sandbox was turned on during this run",

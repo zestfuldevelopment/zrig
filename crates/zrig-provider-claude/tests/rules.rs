@@ -2,10 +2,10 @@
 
 use serde_json::{Value, json};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Callback, CallbackReply, Capability, Checker, ChoiceId,
-    Connection, Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Provider,
-    ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, SignIn,
-    Subject, Support, TurnId,
+    Answer, Approval, ApprovalPosture, Ask, Body, Callback, CallbackReply, Capability, Checker,
+    ChoiceId, Connection, Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output,
+    Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox,
+    SignIn, Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE};
 
@@ -160,6 +160,14 @@ impl Run {
         callback
     }
 
+    /// A whole approval: the call, the permission call and the settings reply.
+    fn asked(&mut self, id: &str, input: &Value, settings: Value) -> Request {
+        self.calls(id, input);
+        self.asks(id, input);
+        self.sandbox(settings);
+        self.requests().pop().expect("a request")
+    }
+
     /// Answers the settings request just made.
     fn sandbox(&mut self, settings: Value) {
         let asked = self
@@ -216,6 +224,10 @@ impl Run {
 
 fn touch() -> Value {
     json!({"command": "touch x"})
+}
+
+fn approval(request: &Request) -> &Approval {
+    request.approval().expect("an approval")
 }
 
 #[test]
@@ -310,7 +322,11 @@ fn rig_prv_003_expansion_follows_the_declared_and_current_sandbox() {
         assert_eq!(run.requests(), [], "shown before the settings were read");
         run.sandbox(now.clone());
         let request = run.requests().pop().expect("a request");
-        assert_eq!(request.expands_access, expected, "{at_start} then {now}");
+        assert_eq!(
+            approval(&request).expands_access,
+            expected,
+            "{at_start} then {now}"
+        );
         assert_eq!(warned(&run, "during this run"), at_start != now);
     }
     let run = Run::start("9.9.9");
@@ -500,8 +516,9 @@ fn rig_prv_003_settings_are_not_read_unless_asked_for() {
     run.calls("t1", &touch());
     run.asks("t1", &touch());
     let request = run.requests().pop().expect("shown without waiting");
-    assert_eq!(request.expands_access, None);
-    assert!(request.may_expand_access(), "a host refuses it by default");
+    assert_eq!(approval(&request).expands_access, None);
+    let refused = approval(&request).may_expand_access();
+    assert!(refused, "a host refuses it by default");
     assert!(run.writes.iter().all(|w| w["type"] != "control_request"));
 }
 
@@ -640,8 +657,8 @@ fn rig_prv_003_nothing_being_approved_is_left_out() {
     run.asks_tool("q", tool, &input);
     run.sandbox(json!({}));
     let request = run.requests().pop().expect("a question");
-    let Subject::Question { fields } = request.subject else {
-        panic!("not a question: {:?}", request.subject);
+    let Ask::Question { fields } = &request.ask else {
+        panic!("not a question: {:?}", request.ask);
     };
     assert_eq!(
         fields[0].prompt,
@@ -663,10 +680,10 @@ fn rig_prv_003_a_question_with_unknown_parts_is_shown_whole() {
         run.asks_tool("q", tool, &input);
         run.sandbox(json!({}));
         let request = run.requests().pop().expect("a request");
-        let Subject::OtherTool { input: shown, .. } = request.subject else {
-            panic!("shown in part: {:?}", request.subject);
+        let Subject::OtherTool { input: shown, .. } = &approval(&request).subject else {
+            panic!("shown in part: {:?}", request.ask);
         };
-        assert_eq!(serde_json::from_str::<Value>(&shown).expect("JSON"), input);
+        assert_eq!(serde_json::from_str::<Value>(shown).expect("JSON"), input);
     }
 }
 
@@ -686,4 +703,38 @@ fn rig_prv_003_nothing_is_written_after_input_closes() {
     run.take(out);
     assert!(run.denied(held));
     assert_eq!(run.writes, written);
+}
+
+#[test]
+fn rig_cmd_002_a_question_offers_no_choice_and_can_be_withdrawn() {
+    let tool = "AskUserQuestion";
+    let input = json!({"questions": [{"question": "Q?", "options": [{"label": "A"}]}]});
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("q", tool, &input);
+    let held = run.asks_tool("q", tool, &input);
+    run.sandbox(json!({}));
+    let request = run.requests().pop().expect("a question");
+    assert!(request.approval().is_none(), "a question grants nothing");
+    for choice in ["allow", "deny"] {
+        run.answer(&request.id, choice);
+    }
+    assert!(!run.denied(held), "a choice it never offered was taken");
+    run.operate(Operation::Withdraw {
+        request: request.id,
+    });
+    assert!(run.denied(held));
+}
+
+#[test]
+fn rig_prv_003_after_a_change_access_stays_unknown() {
+    let mut run = Run::start(TESTED_VERSION);
+    let first = run.asked("t1", &touch(), json!({}));
+    assert_eq!(approval(&first).expands_access, Some(false));
+    let held = run.next_callback;
+    let second = run.asked("t2", &touch(), json!({"sandbox": {"enabled": true}}));
+    assert_eq!(approval(&second).expands_access, None);
+    assert!(run.denied(held), "the earlier approval stayed open");
+    // Changing back proves nothing about what happened in between.
+    let third = run.asked("t3", &touch(), json!({}));
+    assert_eq!(approval(&third).expands_access, None);
 }
