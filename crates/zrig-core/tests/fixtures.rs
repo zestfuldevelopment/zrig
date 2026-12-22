@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use zrig_core::proto::{ActorId, Event, EventBody, HostFrame, SessionId, State};
+use zrig_core::proto::{ActorId, Event, EventBody, HostFrame, IncarnationId, SessionId, State};
 use zrig_core::{Replica, Sync, apply, digest};
 
 #[derive(Deserialize)]
@@ -21,9 +21,11 @@ struct Fixture {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
+    Attach(Value),
     Frame(Value),
     Deliver(Vec<String>),
     Disconnect(SessionId),
+    Status(Value),
     Expect(Value),
 }
 
@@ -80,6 +82,11 @@ fn every_checkpoint_matches() {
         for (index, step) in fixture.steps.into_iter().enumerate() {
             let at = format!("{} step {}", fixture.name, index + 1);
             match step {
+                Step::Attach(expected) => {
+                    let replica = replica(&mut replicas, session(&expected["session"]));
+                    let actual = serde_json::to_value(replica.attach()).unwrap();
+                    assert!(actual == expected, "{at}: the client sent {actual}");
+                }
                 Step::Frame(frame) => receive(&mut replicas, frame, &at),
                 Step::Deliver(ids) => {
                     for id in ids {
@@ -88,14 +95,19 @@ fn every_checkpoint_matches() {
                     }
                 }
                 Step::Disconnect(session) => replicas.get_mut(&session).unwrap().disconnected(),
-                Step::Expect(mut expected) => {
-                    let members = expected.as_object_mut().unwrap();
-                    let session: SessionId =
-                        serde_json::from_value(members.remove("session").unwrap()).unwrap();
-                    let viewer: ActorId =
-                        serde_json::from_value(members.remove("viewer").unwrap()).unwrap();
-                    let actual =
-                        serde_json::to_value(replicas[&session].checkpoint(&viewer)).unwrap();
+                Step::Status(expected) => {
+                    let mut actual = checkpoint(&replicas, &expected);
+                    for detail in ["state", "blocked"] {
+                        actual.as_object_mut().unwrap().remove(detail);
+                    }
+                    assert!(
+                        actual == expected,
+                        "{at}\nexpected {expected}\nactual   {actual}"
+                    );
+                    checks += 1;
+                }
+                Step::Expect(expected) => {
+                    let actual = checkpoint(&replicas, &expected);
                     assert!(
                         actual == expected,
                         "{at}\nexpected {expected:#}\nactual {actual:#}"
@@ -106,6 +118,27 @@ fn every_checkpoint_matches() {
         }
         assert!(checks > 0, "{} checks nothing", fixture.name);
     }
+}
+
+fn session(value: &Value) -> SessionId {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+fn replica(replicas: &mut BTreeMap<SessionId, Replica>, session: SessionId) -> &mut Replica {
+    replicas
+        .entry(session.clone())
+        .or_insert_with(|| Replica::new(session))
+}
+
+/// The replica an expectation names, as its viewer sees it, with both names.
+fn checkpoint(replicas: &BTreeMap<SessionId, Replica>, expected: &Value) -> Value {
+    let viewer: ActorId = serde_json::from_value(expected["viewer"].clone()).unwrap();
+    let replica = &replicas[&session(&expected["session"])];
+    let mut actual = serde_json::to_value(replica.checkpoint(&viewer)).unwrap();
+    for name in ["session", "viewer"] {
+        actual[name] = expected[name].clone();
+    }
+    actual
 }
 
 fn receive(replicas: &mut BTreeMap<SessionId, Replica>, frame: Value, at: &str) {
@@ -125,22 +158,22 @@ fn receive(replicas: &mut BTreeMap<SessionId, Replica>, frame: Value, at: &str) 
         }
     }
     .clone();
-    replicas
-        .entry(session.clone())
-        .or_insert_with(|| Replica::new(session))
-        .receive(frame);
+    replica(replicas, session).receive(frame);
 }
 
 /// RIG-EVT-002: whatever the delivery, a live replica equals an ordered replay.
 #[test]
 fn live_replicas_equal_an_ordered_replay() {
+    let mut checks = 0;
     for fixture in load() {
-        let mut log: BTreeMap<SessionId, BTreeMap<u64, Event>> = BTreeMap::new();
+        type Log = BTreeMap<u64, Event>;
+        let mut logs: BTreeMap<(SessionId, IncarnationId), Log> = BTreeMap::new();
         for value in &fixture.events {
             let event = event(value);
-            log.entry(event.session.clone())
-                .or_default()
-                .insert(event.cursor.sequence, event);
+            let (session, cursor) = (event.session.clone(), event.cursor.clone());
+            let log = logs.entry((session, cursor.incarnation)).or_default();
+            let other = log.insert(cursor.sequence, event);
+            assert_eq!(other, None, "{}: two events at one place", fixture.name);
         }
         for step in &fixture.steps {
             let Step::Expect(expected) = step else {
@@ -149,11 +182,17 @@ fn live_replicas_equal_an_ordered_replay() {
             if expected["sync"] != serde_json::to_value(Sync::Live).unwrap() {
                 continue;
             }
-            let session: SessionId = serde_json::from_value(expected["session"].clone()).unwrap();
-            let sequence = expected["cursor"]["sequence"].as_u64().unwrap();
+            let cursor = &expected["cursor"];
+            let incarnation = serde_json::from_value(cursor["incarnation"].clone()).unwrap();
+            let sequence = cursor["sequence"].as_u64().unwrap();
+            let log = &logs[&(session(&expected["session"]), incarnation)];
+            // An incarnation that starts from a snapshot cannot be replayed.
+            if !log.contains_key(&1) {
+                continue;
+            }
             let mut state = State::default();
-            for (_, event) in log[&session].range(..=sequence) {
-                apply(&mut state, event);
+            for wanted in 1..=sequence {
+                apply(&mut state, &log[&wanted]);
             }
             assert_eq!(
                 serde_json::to_value(state).unwrap(),
@@ -161,8 +200,10 @@ fn live_replicas_equal_an_ordered_replay() {
                 "{} at {sequence}",
                 fixture.name
             );
+            checks += 1;
         }
     }
+    assert!(checks > 0);
 }
 
 /// RIG-EVT-003: reading and writing an event keeps every member.

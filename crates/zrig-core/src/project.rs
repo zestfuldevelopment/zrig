@@ -438,8 +438,33 @@ pub fn check_decide(
     if request.revision != revision {
         return Err(Reason::StaleRevision);
     }
+    if let Some(turn) = &request.turn {
+        check_turn(state, turn)?;
+    }
     check_run(state, None)?;
     check_ask(&request.ask)
+}
+
+/// Whether work may still be approved for this turn. It does not depend on the
+/// host having closed the turn's requests.
+pub(crate) fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
+    let turn = state
+        .turns
+        .iter()
+        .rfind(|known| known.id == *turn)
+        .ok_or(Reason::UnknownTurn)?;
+    let interrupted = turn.interrupt.as_ref().is_some_and(|interrupt| {
+        // A refused interrupt left the turn as it was.
+        let status = interrupt.dispatch.as_ref().map(|dispatch| dispatch.status);
+        status != Some(DispatchStatus::Refused)
+    });
+    if interrupted {
+        Err(Reason::Interrupted)
+    } else if turn.outcome.is_some() {
+        Err(Reason::TurnEnded)
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether a person can answer this at all. The host closes a request that

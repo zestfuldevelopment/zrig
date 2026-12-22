@@ -106,7 +106,11 @@ pub struct Welcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attach {
     pub session: SessionId,
-    /// The last event the client applied. Left out to start from nothing.
+    /// Chosen by the client and never repeated on a connection. The answer
+    /// carries it, so an answer to an earlier attach cannot pass for this one.
+    pub attach: u64,
+    /// The last event of the last commit the client applied. Left out to start
+    /// from nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Position>,
 }
@@ -127,8 +131,10 @@ pub struct Detach {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attached {
     pub session: SessionId,
+    /// The number in the `attach` this answers.
+    pub attach: u64,
     pub incarnation: IncarnationId,
-    /// The latest committed sequence. The client is current once it gets there.
+    /// The end of the latest commit. The client is current once it gets there.
     pub head: u64,
     pub next: Next,
 }
@@ -152,10 +158,13 @@ pub enum Next {
 pub struct Snapshot {
     pub schema: u32,
     pub session: SessionId,
+    /// The number in the latest `attach` that the host has answered.
+    pub attach: u64,
+    /// The end of a commit, at or after every sequence that the host has named to
+    /// this client since `attached`.
     pub cursor: Cursor,
-    /// The event at `cursor`. Left out at sequence 0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<EventId>,
+    /// The event at `cursor`.
+    pub event: EventId,
     pub state: State,
 }
 
@@ -167,7 +176,8 @@ pub struct CommandResult {
     pub command: CommandId,
     #[serde(flatten)]
     pub outcome: Outcome,
-    /// Where the outcome was recorded. Left out when the command was refused.
+    /// The end of the commit that recorded the outcome. Left out when the command
+    /// was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<u64>,
 }

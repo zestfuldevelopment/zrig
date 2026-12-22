@@ -1,0 +1,33 @@
+{
+  "name": "revoked",
+  "requirements": ["RIG-AUTH-002"],
+  "about": "The host closed the connection because this device lost its access. That is final, whatever arrives later. A device that is paired again starts with a new replica.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":2,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":3,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":4,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_tablet","label":"Tablet","can":[]}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":4,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4"]},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"live"},"actions":[{"kind":"submit"}]}},
+    {"frame": {"kind":"closed","body":{"reason":"revoked"}}},
+    {"expect": {
+      "session":"ses_1","viewer":"act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":4},
+      "sync": {"status":"closed","reason":"revoked"},
+      "state": {"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false}],"run":{"id":1,"label":"Fake provider","status":"ready","capabilities":{}},"turns":[],"items":[],"requests":[],"unsupported":[]},
+      "actions": [],
+      "blocked": [{"kind":"submit","reason":"closed"}]
+    }},
+    {"disconnect": "ses_1"},
+    {"attach": {"session":"ses_1","attach":2,"after":{"cursor":{"incarnation":"inc_1","sequence":4},"event":"e4"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":2,"incarnation":"inc_1","head":5,"next":"events"}}},
+    {"deliver": ["e5"]},
+    {"frame": {"kind":"closed","body":{"reason":"host_stopping"}}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":4},"sync":{"status":"closed","reason":"revoked"},"actions":[]}}
+  ]
+}
