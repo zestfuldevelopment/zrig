@@ -692,6 +692,7 @@ fn rig_prv_003_the_description_cannot_pass_for_the_adapters_words() {
     );
 }
 
+/// Every notice but the one each run starts with.
 fn notices(run: &Run) -> Vec<&str> {
     run.events
         .iter()
@@ -699,7 +700,24 @@ fn notices(run: &Run) -> Vec<&str> {
             Body::Notice { message, .. } => Some(message.as_str()),
             _ => None,
         })
+        .filter(|message| !message.starts_with("A sandbox, if one is on"))
         .collect()
+}
+
+#[test]
+fn rig_prv_003_a_run_starts_by_saying_not_everything_may_be_inside() {
+    let run = Run::start(TESTED_VERSION);
+    let ready = run
+        .events
+        .iter()
+        .position(|body| matches!(body, Body::SessionReady { .. }))
+        .expect("ready");
+    assert!(matches!(
+        &run.events[ready + 1],
+        Body::Notice { message, .. }
+            if message.starts_with("A sandbox, if one is on")
+                && message.ends_with("without asking you.")
+    ));
 }
 
 #[test]

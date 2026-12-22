@@ -13,6 +13,10 @@ use zrig_provider::{
 /// Bounds one message. A tool result can hold a whole file.
 const LINE_LIMIT: usize = 32 * 1024 * 1024;
 
+/// Said at the start of a run, whether or not a sandbox is on.
+const NOT_ALL_INSIDE: &str = "A sandbox, if one is on, may not hold every command: your own \
+     Claude Code settings can let some run outside it without asking you.";
+
 /// How much of a command or path a notice quotes.
 const SHOWN_IN_A_NOTICE: usize = 200;
 
@@ -473,6 +477,11 @@ impl ClaudeConnection {
             // No documented request or event says whether it is on.
             sandbox: Sandbox::Unknown,
             approver: by,
+        });
+        // The session protocol asks this of an adapter that knows it.
+        sink.emit(Body::Notice {
+            level: Level::Info,
+            message: NOT_ALL_INSIDE.into(),
         });
         if !self.capabilities.is_probed() {
             sink.emit(Body::Notice {
