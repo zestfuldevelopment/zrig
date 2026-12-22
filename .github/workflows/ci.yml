@@ -89,7 +89,9 @@ jobs:
             exit 0
           fi
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          if [ -n "$(git ls-tree --name-only "$BASE_SHA" -- ios/ci.sh)" ]; then
+          # Assigned on its own line: inside the test, a failed lookup would look like an empty one.
+          base_entry=$(git ls-tree --name-only "$BASE_SHA" -- ios/ci.sh)
+          if [ -n "$base_entry" ]; then
             echo "::error::ios/ci.sh exists on the base but is missing here"
             exit 1
           fi
