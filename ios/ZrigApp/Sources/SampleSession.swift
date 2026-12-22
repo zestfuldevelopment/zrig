@@ -6,7 +6,7 @@ import ZrigKit
 /// exists. It is not a fake provider and nothing it does is evidence.
 actor SampleSession: SessionSource {
     private var replica = Replica(session: SessionID("ses_sample")!)
-    private var continuation: AsyncStream<Checkpoint>.Continuation?
+    private var continuation: AsyncStream<SessionUpdate>.Continuation?
     private var sequence = 0
     private let viewer = ActorID("act_phone")!
     private let revoked: Bool
@@ -16,20 +16,20 @@ actor SampleSession: SessionSource {
         self.revoked = revoked
     }
 
-    nonisolated func checkpoints() -> AsyncStream<Checkpoint> {
+    nonisolated func updates() -> AsyncStream<SessionUpdate> {
         AsyncStream { continuation in
             Task { await self.attach(continuation) }
         }
     }
 
-    private func attach(_ continuation: AsyncStream<Checkpoint>.Continuation) {
+    private func attach(_ continuation: AsyncStream<SessionUpdate>.Continuation) {
         self.continuation = continuation
         start()
         publish()
     }
 
     private func publish() {
-        continuation?.yield(replica.checkpoint(for: viewer))
+        continuation?.yield(SessionUpdate(view: replica.checkpoint(for: viewer)))
     }
 
     private func start() {

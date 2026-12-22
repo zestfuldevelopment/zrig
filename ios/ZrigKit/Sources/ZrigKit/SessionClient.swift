@@ -1,0 +1,270 @@
+import CryptoKit
+import Foundation
+
+/// What a device needs to reach its host. Never prints the key.
+public struct DeviceCredential: Sendable, CustomStringConvertible, CustomReflectable {
+    public let port: UInt16
+    public let deviceID: String
+    let key: SymmetricKey
+
+    public init?(port: UInt16, deviceID: String, keyHex: String) {
+        guard !deviceID.isEmpty, let key = Data(hex: keyHex), !key.isEmpty else { return nil }
+        self.port = port
+        self.deviceID = deviceID
+        self.key = SymmetricKey(data: key)
+    }
+
+    public var description: String { "DeviceCredential(\(deviceID), port \(port))" }
+    public var customMirror: Mirror { Mirror(self, children: ["port": port, "deviceID": deviceID]) }
+}
+
+/// One session over one connection at a time: authenticate, attach from the last
+/// applied event, apply what arrives, and start again when the connection drops.
+public actor SessionClient: SessionSource {
+    public typealias Connect = @Sendable () async throws -> any Transport
+    /// Waits before the given retry, counted from zero.
+    public typealias Pause = @Sendable (Int) async throws -> Void
+
+    private let credential: DeviceCredential
+    private let connect: Connect
+    private let pause: Pause
+    /// How long the host has to get from the first frame to the attach reply.
+    private let patience: Duration
+
+    private var replica: Replica
+    private var outbox = Outbox()
+    private var actor: ActorID?
+    private var problem: CommandProblem?
+    private var transport: (any Transport)?
+    private var continuation: AsyncStream<SessionUpdate>.Continuation?
+    private var retries = 0
+
+    public init(
+        session: SessionID, credential: DeviceCredential, patience: Duration = .seconds(10),
+        connect: Connect? = nil,
+        pause: @escaping Pause = { try await Task.sleep(for: .milliseconds(min(10_000, 500 << min($0, 5)))) }
+    ) {
+        replica = Replica(session: session)
+        self.credential = credential
+        self.patience = patience
+        let port = credential.port
+        self.connect = connect ?? { try await LoopbackTransport.connect(port: port) }
+        self.pause = pause
+    }
+
+    public nonisolated func updates() -> AsyncStream<SessionUpdate> {
+        AsyncStream { continuation in
+            let task = Task { await self.run(continuation) }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func publish() {
+        let view =
+            actor.map { replica.checkpoint(for: $0) }
+            ?? Checkpoint(cursor: replica.cursor, sync: replica.sync, state: replica.state)
+        continuation?.yield(SessionUpdate(view: view, problem: problem))
+    }
+
+    /// A reason the host will not get past by asking again.
+    private var isOver: Bool {
+        if case .closed(let reason) = replica.sync { reason.isFinal } else { false }
+    }
+
+    private func run(_ continuation: AsyncStream<SessionUpdate>.Continuation) async {
+        self.continuation = continuation
+        publish()
+        while !Task.isCancelled && !isOver {
+            do {
+                let transport = try await connect()
+                defer {
+                    transport.close()
+                    self.transport = nil
+                }
+                try await serve(transport)
+            } catch {
+                // Every failure ends the connection the same way.
+            }
+            replica.disconnected()
+            publish()
+            if isOver { break }
+            do { try await pause(retries) } catch { break }
+            retries += 1
+        }
+        continuation.finish()
+    }
+
+    private struct Drop: Error {}
+
+    private struct AuthFrame: Encodable {
+        struct Body: Encodable {
+            var device_id: String?
+            var nonce: String?
+            var proof: String?
+        }
+        var kind: String
+        var body: Body
+    }
+
+    /// Returns or throws when this connection is finished with.
+    private func serve(_ transport: any Transport) async throws {
+        let patience = patience
+        let watchdog = Task {
+            try await Task.sleep(for: patience)
+            transport.close()
+        }
+        defer { watchdog.cancel() }
+
+        var reader = FrameReader(transport: transport)
+
+        let nonce = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        try await write(
+            AuthFrame(kind: "auth", body: .init(device_id: credential.deviceID, nonce: nonce.hex)), to: transport)
+        let challenge = try await reader.next()
+        if challenge["kind"] == .string("closed") {
+            // Nothing has proved this is the host, so only the refusal of an
+            // unknown device is taken as final. A revoked device is told later.
+            if challenge["body"]?["reason"] == .string(CloseReason.unauthorized.rawValue) {
+                replica.receive(try HostFrame(challenge))
+            }
+            throw Drop()
+        }
+        guard challenge["kind"] == .string("challenge"),
+            case .string(let hostNonce) = challenge["body"]?["nonce"],
+            case .string(let hostProof) = challenge["body"]?["proof"],
+            let hostNonce = Data(hex: hostNonce), let hostProof = Data(hex: hostProof)
+        else { throw Drop() }
+        let handshake = Handshake(
+            deviceID: credential.deviceID, clientNonce: nonce, hostNonce: hostNonce, port: credential.port)
+        // Say nothing more to a peer that does not hold the key.
+        guard handshake.verifies(hostProof: hostProof, key: credential.key) else { throw Drop() }
+
+        reader.decoder.limit = FrameLimit.fromHost
+        try await write(
+            AuthFrame(kind: "proof", body: .init(proof: handshake.clientProof(key: credential.key).hex)),
+            to: transport)
+        try await write(ClientFrame.hello(Hello(client: "zrig-ios")), to: transport)
+
+        var welcomed = false
+        while !welcomed {
+            let frame = try HostFrame(try await reader.next())
+            switch frame {
+            case .welcome(let welcome):
+                guard welcome.schema == 0 else {
+                    replica.receive(.closed(Closed(reason: .unsupportedSchema)))
+                    return
+                }
+                actor = welcome.actor
+                welcomed = true
+            case .closed:
+                replica.receive(frame)
+                return
+            default:
+                continue
+            }
+        }
+
+        try await write(ClientFrame.attach(replica.attach), to: transport)
+        self.transport = transport
+
+        while !Task.isCancelled {
+            let frame = try HostFrame(try await reader.next())
+            replica.receive(frame)
+            var resend: [Command] = []
+            switch frame {
+            case .attached(let attached) where attached.session == replica.session:
+                watchdog.cancel()
+                let pending = outbox.attached(attached)
+                if !pending.unknown.isEmpty { problem = .outcomeUnknown }
+                resend = pending.resend
+            case .result(let result):
+                if outbox.resolve(result) != nil {
+                    switch result.outcome {
+                    case .accepted: break
+                    case .rejected(let reason): problem = .rejected(reason)
+                    case .refused(let reason): problem = .refused(reason)
+                    }
+                }
+            default:
+                break
+            }
+            publish()
+            switch replica.sync {
+            case .live: retries = 0
+            // Start again: from the last applied event after a gap, from
+            // nothing after a conflict.
+            case .gap, .resync, .closed: return
+            case .catchingUp: break
+            }
+            for command in resend {
+                try await write(ClientFrame.command(command), to: transport)
+            }
+        }
+    }
+
+    private func write(_ frame: some Encodable, to transport: any Transport) async throws {
+        try await transport.send(encodeFrame(JSONEncoder().encode(frame), limit: FrameLimit.toHost))
+    }
+
+    public func send(_ intent: SessionIntent) async {
+        guard let actor, let transport, let incarnation = replica.cursor?.incarnation else { return }
+        let view = replica.checkpoint(for: actor)
+        let body: CommandBody
+        switch intent {
+        case .submit(let text):
+            guard view.allows(.submit) else { return }
+            body = .submit(Submit(text: WireString(text)))
+        case .interrupt(let turn):
+            guard view.allows(.interrupt(turn)) else { return }
+            body = .interrupt(Interrupt(turn: turn))
+        case .decide(let request, let revision, let digest, let answer):
+            guard view.allows(.decide(request, revision: revision)) else { return }
+            body = .decide(Decide(request: request, revision: revision, digest: digest, answer: answer))
+        }
+        // The view still offers an action until its event arrives. Asking twice
+        // while the first is unanswered sends one command.
+        guard !outbox.pending.contains(where: { $0.body.target == body.target }) else { return }
+        let command = Command(
+            session: replica.session, incarnation: incarnation,
+            id: CommandID("cmd_\(UUID().uuidString.lowercased())")!, body: body)
+        problem = nil
+        if let encoded = try? JSONEncoder().encode(ClientFrame.command(command)), encoded.count > FrameLimit.toHost {
+            problem = .tooLarge
+        } else {
+            outbox.add(command)
+            // If this fails, the command is pending and goes again after attaching.
+            try? await write(ClientFrame.command(command), to: transport)
+        }
+        publish()
+    }
+}
+
+extension CommandBody {
+    fileprivate var target: String {
+        switch self {
+        case .submit: "submit"
+        case .interrupt(let interrupt): "interrupt \(interrupt.turn)"
+        case .decide(let decide): "decide \(decide.request)"
+        }
+    }
+}
+
+/// Whole frames from a byte stream, parsed strictly.
+private struct FrameReader: Sendable {
+    let transport: any Transport
+    var decoder = FrameDecoder()
+
+    mutating func next() async throws -> JSONValue {
+        while true {
+            if let payload = try decoder.next() { return try StrictJSON.parse(payload) }
+            let transport = transport
+            let bytes = try await withTaskCancellationHandler {
+                try await transport.receive()
+            } onCancel: {
+                transport.close()
+            }
+            guard let bytes else { throw CancellationError() }
+            decoder.append(bytes)
+        }
+    }
+}
