@@ -1,0 +1,6 @@
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_synthetic_02","content":[{"type":"thinking","thinking":"","signature":"synthetic"}]}}
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_synthetic_02","content":[{"type":"tool_use","id":"toolu_synthetic_01","name":"Bash","input":{"command":"touch synthetic.txt"}}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_synthetic_01","content":"(no output)","is_error":false}]}}
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_synthetic_03","content":[{"type":"tool_use","id":"toolu_synthetic_02","name":"Bash","input":{"command":"touch refused.txt"}}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_synthetic_02","content":"Denied by the host.","is_error":true}]}}
+{"type":"result","subtype":"success","session_id":"00000000-0000-4000-8000-000000000001","is_error":false,"stop_reason":"end_turn","terminal_reason":"completed","result":"DENIED","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_synthetic_02","tool_input":{"command":"touch refused.txt"}}]}

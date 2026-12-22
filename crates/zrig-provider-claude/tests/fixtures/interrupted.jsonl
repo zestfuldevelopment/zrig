@@ -1,0 +1,6 @@
+{"type":"control_response","response":{"subtype":"success","request_id":"zrig-interrupt-1","response":{"still_queued":[]}}}
+{"type":"assistant","parent_tool_use_id":null,"aborted":true,"message":{"id":"msg_synthetic_04","content":[{"type":"text","text":"1\n2\n3"}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"result","subtype":"error_during_execution","session_id":"00000000-0000-4000-8000-000000000001","is_error":true,"stop_reason":null,"terminal_reason":"aborted_streaming","errors":[],"permission_denials":[]}
+{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_synthetic_03","content":"The tool use was rejected.","is_error":true}]}}
+{"type":"result","subtype":"error_during_execution","session_id":"00000000-0000-4000-8000-000000000001","is_error":true,"stop_reason":"tool_use","terminal_reason":"aborted_tools","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_synthetic_03","tool_input":{}}]}
