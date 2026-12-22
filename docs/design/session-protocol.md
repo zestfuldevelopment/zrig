@@ -85,6 +85,8 @@ The host state machine in `zrig-core` is a draft. Only its approval rules have t
 - **The digest of a command.** A plain hash of a short text can be guessed. It needs a salt, or a place that is not sent to clients.
 - **Starting from nothing.** Whether a host may answer an `attach` without `after` with events from sequence 1, or always sends a snapshot.
 - **Unreadable frames.** What a client does after it refuses one.
+- **What a run reports.** `run.ready` needs the state of the provider's sandbox, as `active`, `inactive` or `unknown`, so that views can say when an action runs without one. For a provider version that nobody has tested, views also need the installed version and the tested one. `run.ready` is already sent again when capabilities change.
+- **Repeated requests.** After a refusal a provider may ask for the same thing again. That is a new request with a new ID, and the earlier decision does not answer it. Views need a way to show this without looking stuck.
 
 ## Checks still to write
 
