@@ -10,6 +10,11 @@ macro_rules! facts {
         pub enum Fact { $($(#[$doc])* $name { $($field: u64),* }),* }
 
         impl Fact {
+            /// Everything a reader of the log learns from this event.
+            pub fn values(&self) -> Vec<u64> {
+                match *self { $(Fact::$name { $($field),* } => vec![$($field),*]),* }
+            }
+
             fn encode(&self, out: &mut Vec<u8>) {
                 match *self {
                     $(Fact::$name { $($field),* } => {
@@ -38,9 +43,9 @@ fn take_u64(bytes: &mut &[u8]) -> Option<u64> {
 }
 
 facts! {
-    /// A client command and its result. `op`, `a`, `b`, `c` are [`Op::words`].
-    /// `outcome` is [`Outcome::code`].
-    Command { cmd, device, op, a, b, c, outcome } = 1,
+    /// A client command and its result, without its content. `digest` is
+    /// [`Op::digest`] and `outcome` is [`Outcome::code`].
+    Command { cmd, device, digest, outcome } = 1,
     RunStarted { run } = 2,
     TurnStarted { run, turn } = 3,
     /// Recorded against the turn that produced it, even if that turn is over.
@@ -48,7 +53,8 @@ facts! {
     ToolStarted { run, turn, item } = 6,
     ToolFinished { run, turn, item, ok } = 7,
     Malformed { run, turn } = 8,
-    Opened { run, turn, request, revision, options } = 9,
+    /// `secret` is 1 if the answer is secret.
+    Opened { run, turn, request, revision, options, secret } = 9,
     Decided { cmd, request, revision, option } = 10,
     Withdrawn { request, revision } = 11,
     InterruptRequested { turn, cmd } = 12,
@@ -61,6 +67,8 @@ facts! {
     Unresolved { cmd } = 17,
     Revoked { device, cmd } = 18,
     Restarted { } = 19,
+    /// What an accepted prompt says.
+    Said { cmd, text } = 20,
 }
 
 /// What a client can ask for.
@@ -73,6 +81,8 @@ pub enum Op {
         request: u64,
         revision: u64,
         option: u64,
+        /// Only for a request that asks for a secret, otherwise 0.
+        secret: u64,
     },
     Interrupt,
     Revoke {
@@ -81,17 +91,20 @@ pub enum Op {
 }
 
 impl Op {
-    pub fn words(self) -> [u64; 4] {
-        match self {
-            Op::Prompt { text } => [1, text, 0, 0],
+    /// Tells commands apart without showing what they say.
+    pub fn digest(self) -> u64 {
+        let words = match self {
+            Op::Prompt { text } => [1, text, 0, 0, 0],
             Op::Decide {
                 request,
                 revision,
                 option,
-            } => [2, request, revision, option],
-            Op::Interrupt => [3, 0, 0, 0],
-            Op::Revoke { device } => [4, device, 0, 0],
-        }
+                secret,
+            } => [2, request, revision, option, secret],
+            Op::Interrupt => [3, 0, 0, 0, 0],
+            Op::Revoke { device } => [4, device, 0, 0, 0],
+        };
+        checksum(&words.map(u64::to_le_bytes).concat())
     }
 }
 
