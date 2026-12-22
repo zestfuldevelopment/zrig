@@ -1,0 +1,20 @@
+[package]
+name = "zrig-client"
+description = "Client side of the zrig local transport, and the wire format both sides share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
