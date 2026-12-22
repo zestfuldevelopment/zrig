@@ -1,0 +1,78 @@
+# Fault model
+
+[Architecture](../architecture.md) · [Requirements](../requirements.md) · [Verification](../verification-matrix.md)
+
+`zrig-sim` runs one session with a host, a disk, a provider and two to four clients from a single seed. The seed decides scheduling, IDs, provider behaviour, client actions and faults. The same seed gives the same run log, byte for byte, on every platform.
+
+## What a result means
+
+**The host under test is a stand-in inside `zrig-sim`.** It exists to test the harness. A clean run says that the checker and the stand-in agree. It says nothing yet about `zrig-core`, `zrig-store` or `zrig-host`, and it is not evidence for a row in the verification matrix. The real host takes the stand-in's place when its interfaces are available.
+
+## Running it
+
+| Command | Purpose |
+| --- | --- |
+| `cargo test -p zrig-sim` | Tests of the simulator, the fixed seeds and every planted bug. CI runs this. |
+| `cargo run --release -p zrig-sim` | The fixed seeds, 0 to 1,999, with a count of each fault |
+| `cargo run --release -p zrig-sim -- --seeds 0..1000000` | A longer run |
+| `cargo run -q -p zrig-sim -- --seed 7 --log` | One seed with its whole log |
+| `cargo run --release -p zrig-sim -- --plant DecideTwice` | See a planted bug being caught |
+
+A failing seed prints the command that replays it.
+
+## Invariants
+
+The checker reads the durable bytes on disk, what the host sends and dispatches, and what the provider and clients did. It keeps its own model and never asks the host for its state.
+
+| Invariant | Rule | Requirement |
+| --- | --- | --- |
+| `Converges` | A client always holds a prefix of the durable log. An unrevoked one ends with all of it. | RIG-EVT-002 |
+| `OneDispatch` | The provider receives each command at most once, as it was accepted. | RIG-CMD-001 |
+| `OneResult` | Each command has one durable result. Retries return it. Another device never learns it. | RIG-CMD-001 |
+| `OneDecision` | One decision per request revision. | RIG-CMD-002 |
+| `ValidDecision` | A decision names an open request, its current revision and an offered option. | RIG-CMD-002 |
+| `DurableFirst` | Nothing is sent or dispatched before it is durable. | None yet |
+| `HistoryKept` | Durable events never change or disappear, and event IDs are unique. | RIG-EVT-001 |
+| `SilentAfterRevocation` | Once a revocation is durable, the host writes nothing to that device. | RIG-AUTH-002 |
+| `NoCommandAfterRevocation` | A revoked device commits nothing. | RIG-AUTH-002 |
+| `RequestsEnd` | A request ends with its turn, or when an interrupt of that turn commits. | None yet |
+| `TrueOutput` | Output is recorded once, against the run and turn that produced it. | None yet |
+| `OutputKept` | Output given to a host that survives is in the log. | None yet |
+| `Progress` | Once faults stop, every command gets a result and the run goes quiet. | RIG-CMD-001 |
+
+`Progress` and `OutputKept` matter because a host that does nothing breaks no safety rule.
+
+Bugs are planted in the stand-in host and the simulated client only, never in a product crate. They stay there. A test requires every invariant to have a planted bug and every planted bug to be caught by the invariant it is meant to break.
+
+## Faults covered
+
+| Where | Faults |
+| --- | --- |
+| Client connection | Message dropped, duplicated, reordered or delayed. Disconnect noticed at different times by each side. Client stops reading. |
+| Storage | Write fails part way. Sync fails. |
+| Host process | Killed before, during or after a write, and before or after a sync, a send, a provider start and a dispatch |
+| Power | Lost at a kill, or later while the host is down. Any part of the unsynced data may survive, with zeros in the gaps. |
+| Provider | Repeated or malformed output, exit during a turn, interrupt ignored or acknowledged late, output after an interrupt, request replaced by a new revision, output from a dead run |
+| Clients | Device revoked, revoked device returns, command retried, command ID reused by another device, decision on a request that has ended |
+
+Each seed uses its own mix of faults. Faults stop before the end so that recovery can be judged. The fixed seeds must hit every fault in this table.
+
+## Storage assumptions
+
+- **A record that can be read is not necessarily durable.** After a process kill the last records may exist only in the page cache.
+- **A sync after a failed sync proves nothing.** The failed one can leave pages marked clean, so the next one succeeds without writing them. A restarted host therefore writes the bytes it read again before it syncs and relies on them. This follows published research on fsync failures, from memory. It has not been reproduced here on a real filesystem.
+- A truncation is treated as durable at once.
+- A dropped, duplicated or reordered message cannot happen inside one healthy stream socket. The simulator still injects them because RIG-EVT-002 requires clients to handle them.
+
+## Not covered
+
+- Corruption of data that was already synced, and a log restored from an older copy. The log's incarnation never changes in the simulator.
+- Snapshots, compaction and a cursor older than the retained history
+- Unknown event types and version negotiation (RIG-EVT-003)
+- Client state and available actions. Clients are compared by the events they hold, not by a rendered view.
+- Two hosts opening one store, disk full as a lasting condition, and clock jumps
+- Several sessions in one host
+- Pairing, credentials and access scopes other than owner and revoked
+- Lasting side effects of an orphaned provider process, beyond counting the commands it received
+- Threads and real sockets. The simulator calls the host from one thread.
+- Real process behaviour on Linux, macOS and Windows
