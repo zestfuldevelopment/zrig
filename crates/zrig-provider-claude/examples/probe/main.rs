@@ -344,6 +344,11 @@ fn subagent(dir: &Path, trace: &mut Trace) {
         }
     }
     observed!("sub.txt exists: {}", exists(dir, "sub.txt"));
+    for body in &host.events {
+        if matches!(body, Body::Usage { .. }) {
+            observed!("{body:?}");
+        }
+    }
     report(&mut host, trace);
 }
 

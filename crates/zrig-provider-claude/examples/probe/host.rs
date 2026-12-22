@@ -201,6 +201,7 @@ impl Host {
         self.next_op += 1;
         trace.0.push(json!({"op": op, "operation": operation}));
         let mut out = Vec::new();
+        self.checker.operated(&op).expect("new operation");
         self.connection.operate(op.clone(), operation, &mut out);
         self.perform(out, trace);
         op
