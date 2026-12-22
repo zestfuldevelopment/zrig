@@ -31,13 +31,14 @@ impl Disk {
     }
 
     pub fn write(&mut self, offset: usize, bytes: &[u8]) {
-        assert!(offset <= self.cache.len(), "the log has no holes");
+        // A write past the end fills the gap with zeros, and dirties it.
+        let from = offset.min(self.cache.len());
         let end = offset + bytes.len();
         if end > self.cache.len() {
             self.cache.resize(end, 0);
         }
         self.cache[offset..end].copy_from_slice(bytes);
-        self.dirty_from = Some(self.dirty_from.map_or(offset, |d| d.min(offset)));
+        self.dirty_from = Some(self.dirty_from.map_or(from, |d| d.min(from)));
     }
 
     /// Modelled as durable at once. If power fails first, a real file could
