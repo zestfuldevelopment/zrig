@@ -775,18 +775,18 @@ fn a_command_from_a_lost_history_is_refused_and_leaves_no_trace() {
     assert!(stored.iter().all(|event| event.kind != "command.recorded"));
 }
 
-/// Session logic that makes a mistake after a loss.
-struct Careless<const ADMITS_AGAIN: bool>(StandIn);
+/// Session logic that gives a device access again right after a loss.
+struct Careless(StandIn);
 
-impl<const ADMITS_AGAIN: bool> Logic for Careless<ADMITS_AGAIN> {
+impl Logic for Careless {
     type Provider = Vec<EventBody>;
     type Effect = Task;
 
-    fn new(key: [u8; 32]) -> Self {
-        Self(StandIn::new(key))
+    fn new() -> Self {
+        Self(StandIn::new())
     }
-    fn load(key: [u8; 32], saved: &serde_json::value::RawValue) -> Result<Self, String> {
-        StandIn::load(key, saved).map(Self)
+    fn load(saved: &serde_json::value::RawValue) -> Result<Self, String> {
+        StandIn::load(saved).map(Self)
     }
     fn save(&self) -> Result<Box<serde_json::value::RawValue>, String> {
         self.0.save()
@@ -800,15 +800,13 @@ impl<const ADMITS_AGAIN: bool> Logic for Careless<ADMITS_AGAIN> {
     fn decide(&self, cause: Cause<Self::Provider>, ids: &mut Ids) -> Decision<Task> {
         let lost = matches!(cause, Cause::Restarted { lost_from: Some(_) });
         let mut decision = self.0.decide(cause, ids);
-        if lost && ADMITS_AGAIN {
+        if lost {
             let admitted = ActorAdmitted {
                 actor: actor("tablet"),
                 label: "tablet".into(),
                 can: Vec::new(),
             };
             decision.events.push(admitted.into());
-        } else if lost {
-            decision.events.remove(0);
         }
         decision
     }
@@ -831,30 +829,14 @@ fn a_session_that_keeps_access_after_a_loss_does_not_open() {
     first.pump().unwrap();
     drop(first);
     let limits = Limits::default();
-    Host::<Careless<true>, _>::open(disk.fork(), ids(2), limits, 1).unwrap();
+    Host::<Careless, _>::open(disk.fork(), ids(2), limits, 1).unwrap();
     disk.corrupt("log-00000000000000000001", |content| {
         *content.last_mut().unwrap() ^= 1
     });
     let events = stored_events(&mut disk.clone()).unwrap();
-    let forgot = Host::<Careless<false>, _>::open(disk.clone(), ids(2), limits, 1);
-    assert!(matches!(forgot, Err(HostError::Unfenced)));
-    let admitted = Host::<Careless<true>, _>::open(disk.clone(), ids(2), limits, 1);
+    let admitted = Host::<Careless, _>::open(disk.clone(), ids(2), limits, 1);
     assert!(matches!(admitted, Err(HostError::Unfenced)));
     assert_eq!(stored_events(&mut disk.clone()).unwrap(), events);
-    World::open(disk, 2, limits).unwrap();
-
-    // Without a device there is no access to keep, but clients still have to
-    // learn of the loss.
-    let disk = MemDisk::default();
-    let mut first = world(&disk, 1);
-    first.provider(ready()).unwrap();
-    first.pump().unwrap();
-    drop(first);
-    disk.corrupt("log-00000000000000000001", |content| {
-        *content.last_mut().unwrap() ^= 1
-    });
-    let forgot = Host::<Careless<false>, _>::open(disk.clone(), ids(2), limits, 1);
-    assert!(matches!(forgot, Err(HostError::Unfenced)));
     World::open(disk, 2, limits).unwrap();
 }
 

@@ -10,8 +10,10 @@ publish.workspace = true
 
 [dependencies]
 getrandom = "0.4"
+hmac = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 zrig-client = { path = "../zrig-client" }
 zrig-proto = { path = "../zrig-proto" }
@@ -21,8 +23,6 @@ zrig-store = { path = "../zrig-store" }
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
-hmac = "0.13"
-sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 zrig-core = { path = "../zrig-core" }
