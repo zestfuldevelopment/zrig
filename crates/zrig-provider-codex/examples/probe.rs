@@ -27,7 +27,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change file-move expand-access exit-pending exit-running \
-    shutdown-pending refuse-access unmarked-escalation signed-out withdraw interrupt-withdraw \
+    shutdown-pending refuse-access unmarked-escalation signed-out saved-trust withdraw interrupt-withdraw \
     access-shell access-edit access-build access-git access-network access-outside";
 
 fn main() -> Result<()> {
@@ -488,6 +488,28 @@ impl Probe {
             self.submit(&mut live, "Say hi")?;
             self.turn_end(&mut live)?;
             return self.shut_down(&mut live);
+        }
+        if name == "saved-trust" {
+            // Signed out and with its own home, so it cannot touch the user's
+            // configuration. Codex may save trust for a Git repository.
+            let home = self.dir.join("codex-home");
+            let work = self.dir.join("work");
+            fs::create_dir(&home)?;
+            fs::create_dir(&work)?;
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&work)
+                .status()?;
+            let outer = std::mem::replace(&mut self.dir, work);
+            let mut live = self.open(None, Some(&home), ApprovalPosture::AskFirst)?;
+            self.shut_down(&mut live)?;
+            self.dir = outer;
+            let saved = fs::read_to_string(home.join("config.toml")).unwrap_or_default();
+            self.say(&format!(
+                "RESULT trust saved: {}",
+                saved.contains("trust_level")
+            ));
+            return Ok(());
         }
         let ask = ApprovalPosture::AskFirst;
         let mut live = self.open(None, None, ask)?;

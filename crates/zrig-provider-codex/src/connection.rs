@@ -469,6 +469,9 @@ impl CodexConnection {
 
     fn open_thread(&mut self, sink: &mut Sink) {
         let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // Without the trust setting, a writable sandbox in a Git repository makes
+        // Codex save the project as trusted in the user's configuration.
+        //
         // Codex asks before each command in a project marked untrusted. The policy
         // named `untrusted` did the same and is retired. The sandbox was not
         // carried over on resume, so send both settings each time.
