@@ -74,7 +74,7 @@ extension DispatchState {
     var deliveryLabel: String {
         switch status {
         case .pending: "Waiting to reach the provider"
-        case .sent: "Sent, no receipt from the provider"
+        case .sent: "Sent to the provider, not confirmed"
         case .closed: "The provider closed the request. It may not have used the answer."
         case .acknowledged: "Provider received it"
         case .refused: "Provider refused it"

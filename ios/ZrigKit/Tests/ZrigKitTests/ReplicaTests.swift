@@ -296,6 +296,21 @@ func endingsWithdraw() throws {
     }
 }
 
+@Test("RIG-CMD-002: a request counts only while a run is live")
+func requestWithoutARun() throws {
+    var replica = try waitingForApproval()
+    replica.receive(try event(7, kind: "run.ended", body: #"{"run":1,"reason":"exited"}"#))
+    replica.receive(
+        try event(
+            8, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},"expands_access":false,"options":[]}}
+                """#))
+    #expect(replica.state.requests.map(\.id) == [request])
+    #expect(replica.state.unsupported.map(\.kind) == ["request.opened"])
+}
+
 @Test("RIG-AUTH-002: a request opened after an interrupt cannot be approved")
 func requestAfterInterrupt() throws {
     var replica = try waitingForApproval()

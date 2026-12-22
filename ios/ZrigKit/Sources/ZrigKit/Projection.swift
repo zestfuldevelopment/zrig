@@ -100,7 +100,9 @@ extension SessionState {
             items[index].exitCode = e.exit_code
             if let text = e.text { items[index].text = text }
         case .requestOpened(let e):
-            guard hasTurn(e.turn) else { return false }
+            // The end of a run withdraws every request, so a pending one always
+            // belongs to the live run.
+            guard let run, run.status != .ended, hasTurn(e.turn) else { return false }
             if let index = requests.lastIndex(where: { $0.id == e.request }) {
                 guard requests[index].status == .pending, e.revision == requests[index].revision &+ 1
                 else { return false }

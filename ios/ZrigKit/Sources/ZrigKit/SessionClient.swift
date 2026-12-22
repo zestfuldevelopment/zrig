@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 
 /// What a device needs to reach its host. Never prints the key.
 public struct DeviceCredential: Sendable, CustomStringConvertible, CustomReflectable {
@@ -40,6 +41,10 @@ public actor SessionClient: SessionSource {
     private var transport: (any Transport)?
     private var continuation: AsyncStream<SessionUpdate>.Continuation?
     private var retries = 0
+    /// How many frames could not be read. Going live does not reset it, or one
+    /// bad frame in every replay would keep the client in a fast loop.
+    private var unreadable = 0
+    private var unread = false
     private var active = true
     private var activated: AsyncStream<Void>.Continuation?
     private var open: (any Transport)?
@@ -108,7 +113,8 @@ public actor SessionClient: SessionSource {
                 retries = 0
                 continue
             }
-            do { try await pause(retries) } catch { break }
+            do { try await pause(unread ? max(retries, unreadable) : retries) } catch { break }
+            unread = false
             retries += 1
         }
         continuation.finish()
@@ -214,12 +220,14 @@ public actor SessionClient: SessionSource {
         defer { silent?.cancel() }
 
         while !Task.isCancelled {
-            let payload = try await reader.payload()
             let frame: HostFrame
             do {
-                frame = try HostFrame(parsing: payload)
-            } catch {
+                frame = try HostFrame(parsing: try await reader.payload())
+            } catch let error where !(error is CancellationError || error is NWError) {
+                // Bytes that are no frame, or a frame that is not the contract's.
                 replica.unreadable()
+                unread = true
+                unreadable += 1
                 publish()
                 return
             }

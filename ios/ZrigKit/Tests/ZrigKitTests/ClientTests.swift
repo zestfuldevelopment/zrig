@@ -134,9 +134,12 @@ private struct Harness {
     let client: SessionClient
     var connections: AsyncStream<Pipe>.Iterator
     var updates: AsyncStream<SessionUpdate>.Iterator
+    /// The retry number of every wait before connecting again.
+    var pauses: AsyncStream<Int>.Iterator
 
     init(silence: Duration = .seconds(45)) {
         let (stream, continuation) = AsyncStream<Pipe>.makeStream()
+        let (waits, waiting) = AsyncStream<Int>.makeStream()
         client = SessionClient(
             session: session, credential: credential, silence: silence,
             connect: {
@@ -144,7 +147,8 @@ private struct Harness {
                 continuation.yield(pipe)
                 return pipe
             },
-            pause: { _ in })
+            pause: { waiting.yield($0) })
+        pauses = waits.makeAsyncIterator()
         connections = stream.makeAsyncIterator()
         updates = client.updates().makeAsyncIterator()
     }
@@ -300,6 +304,14 @@ func unreadableFrame() async throws {
     var second = try await harness.connection()
     let again = try await second.welcome()
     #expect(again["after"] == nil)
+
+    // Going live in between does not shorten the next wait.
+    try second.history()
+    _ = try await harness.until { $0.view.sync == .live }
+    try second.write("not a frame")
+    _ = try await harness.until { $0.view.sync == .resync(.invalid) }
+    #expect(await harness.pauses.next() == 1)
+    #expect(await harness.pauses.next() == 2)
 }
 
 @Test("A host that pings is answered, and left once it goes silent", .timeLimit(.minutes(1)))

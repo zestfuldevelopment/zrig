@@ -10,10 +10,10 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 
 | Part | State |
 | --- | --- |
-| Wire types, projection, replica | Ported from the contract draft (`521ec19`, not yet reviewed) |
+| Wire types, projection, replica | Ported from the contract draft (`b70daaf`, in review) |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
-| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session), which follows an earlier draft of the contract |
+| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session) |
 
 ## Replay and reconnect
 
@@ -43,11 +43,11 @@ final, and is believed only after the host's proof has verified.
 One connection at a time: handshake, `hello`, `welcome`, `attach`. After a gap
 or a conflict the client attaches again on the same connection, up to three
 times. A drop or a frame that cannot be read ends the connection, and the client
-connects again with a growing delay. `unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
+connects again with a growing delay. After unreadable frames the delay keeps
+growing even if the client went live in between. `unauthorized`, `revoked` and an unsupported schema stop it. A peer that cannot
 prove it holds the key is sent no proof and cannot mark the device revoked.
 
-The client answers `ping`. It sends none: the host draft closes a connection
-that does. It gives up on a silent connection after 45 seconds only once the
+The client answers `ping` and sends none of its own. It gives up on a silent connection after 45 seconds only once the
 host has pinged, because a host that does not ping is silent when nothing
 happens.
 
