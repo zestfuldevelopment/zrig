@@ -1,0 +1,195 @@
+# Codex through App Server
+
+**Prototype for ZH-M0** · [RIG-PRV-001](../requirements.md#rig-prv-001) · Adapter: `crates/zrig-provider-codex`
+
+Everything marked observed was seen with codex-cli 0.179.0 over stdio on Linux 7.0 ARM64 on 2026-12-22, signed in with an existing ChatGPT account. Each probe ran at least twice unless noted. Other versions, hosts and transports are unknown.
+
+## Capability record
+
+The adapter reports the same record in code. If Codex reports another version, or runs on another host, every entry becomes unknown.
+
+| Operation | Support | Interface | Evidence |
+| --- | --- | --- | --- |
+| Stream text | Supported | Documented | Observed. A five-word reply arrived in five parts. |
+| Stream tool output | Supported | Documented | Observed. Output can also arrive only when the command ends. |
+| Interrupt a turn | Supported | Documented | Observed. |
+| Interrupt stops running commands | **Unsupported** | Not documented | Observed. The command finished and wrote its file after the turn ended. |
+| Report sign-in state | Supported | Documented | Observed signed in, and signed out with an empty `CODEX_HOME`. |
+| Approve a command | Supported | Documented, except the list of choices | Observed. |
+| Approve a file change | Supported | Documented | Observed. |
+| Blocking question | **Unknown** | Experimental | Never received. When asked to use it, the model sent an ordinary message with a list of questions. The adapter refuses these requests. |
+| Resume in a new process | Supported | Documented | Observed. |
+| Ask a pending request again after resume | **Unsupported** | Not documented | Observed. |
+| Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
+| Token usage | Supported | Documented | Observed. |
+
+Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, subagent threads, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. The tests cover several pending requests with synthetic messages.
+
+## What the host must handle
+
+1. **An interrupted turn can still be working.** Codex acknowledged the interrupt and ended the turn within about 10 ms. The shell command continued, and its output and completion arrived later for the finished turn. The experimental call `thread/backgroundTerminals/clean` stopped a command in one run. The adapter does not use it.
+2. **A closed request does not say why.** `serverRequest/resolved` has no outcome. It looks the same after an answer, an interrupt or, in one run, an invalid answer.
+3. **Codex gave no error for a second answer, or for one sent after it had closed the request.** Neither had any visible effect. An answer sent after the command was declined or the turn ended, but before Codex closed the request, was not tried. The adapter sends none of these. It also refuses a request whose turn or item is not running. All 18 recorded requests came while both were running.
+4. **An allowed command may not run.** When an answer and an interrupt were sent together, the request closed, the command was reported as failed and the file was not created.
+5. **Request IDs repeat.** They start at 0 in each process. The adapter builds its own from the run, so an old decision cannot match a new request.
+6. **A pending request dies with the process.** After resume the turn is interrupted and the request is not asked again. After SIGKILL the stored history also omits the command, so it cannot replace zrig's own log.
+7. **Allowing a request can remove the sandbox.** See [Requests that expand access](#requests-that-expand-access). The host refuses these by default.
+8. **Resume did not restore the sandbox.** A session started with a writable workspace resumed read-only. The adapter sends both settings each time.
+9. **Lasting approvals are not offered.** Codex offers "always allow" for a command prefix, and its schema has one for a session cache. Both cover later commands that are not shown, and the interface cannot say which, so the adapter leaves them out.
+10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
+
+11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
+12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
+13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both. It refuses a change with a missing or unknown field, because it could not show the whole change.
+14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
+15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
+
+Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
+
+## Requests that expand access
+
+The [architecture](../architecture.md) says an approval never expands the sandbox. Codex asks to do that in two ways, and allowing either one created a file in a read-only sandbox:
+
+- **Retry.** After an allowed command fails, Codex may ask "command failed; retry without sandbox?". The only marker is an `approvalId` that starts with `sandbox-retry:`, which is not documented.
+- **Escalation.** The model asks to run a command outside the sandbox. The request has no marker. Only the `reason`, which the model writes, says so.
+
+### Is there a setting that stops it?
+
+Yes, but it cannot be used with asking first. OpenAI documents `approval_policy = { granular = { sandbox_approval = false, ... } }`, which rejects "sandbox escalation approval prompts" ([configuration reference][config]). Observed:
+
+| Policy | Asks before a plain command | Asks to leave the sandbox |
+| --- | --- | --- |
+| `granular`, `sandbox_approval = false`, read-only | No (4 runs, 2 of them in a project marked untrusted) | No. The file was not created |
+| The same, writable workspace | No (2 runs). The command ran unasked | Not tested |
+| `on-request`, read-only | No (3 runs) | Yes, by escalation (3 of 3) |
+| Project marked untrusted, read-only | Yes (2 runs) | Yes, by retry (2 of 2) |
+| `untrusted`, read-only | Yes (3 runs) | Yes, by retry (3 of 3) |
+
+App Server also accepts `granular` only with the experimental opt-in. The adapter therefore keeps asking first, and relies on the check below. A host that does not need to approve each command could use `granular` instead.
+
+### How the adapter decides
+
+The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host. Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
+
+**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
+
+**Known limit,** accepted for M0: Codex may change the sandbox without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
+
+`expands_access` is yes when a known marker is present. It is no only when all of these hold, and otherwise it is unknown, which the host treats like yes:
+
+- The Codex version and host are the ones probed.
+- Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened.
+- The request has only the fields seen in plain requests, and no reason.
+- A file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
+
+In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
+
+An allowed file change through a link that leaves the workspace failed, and nothing was written outside (2 runs).
+
+### What a user can still allow
+
+With yes and unknown refused by default, observed with codex-cli 0.179.0:
+
+| Task | Adapter default: asks first, writable workspace | `on-request`, writable workspace | `on-request`, read-only |
+| --- | --- | --- | --- |
+| Shell command writing in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
+| Edit in the workspace | **Can be allowed**, and worked | Runs unasked | Refused |
+| `cargo build --offline` | **Can be allowed**, and worked | Not tested | Not tested |
+| `git commit` | Fails, then refused | Refused | Refused |
+| Download with `curl` | Fails, then refused | Refused | Refused |
+| Write outside the workspace | Fails, then refused | Refused | Refused |
+
+The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
+
+So approvals stay useful for work inside the workspace. Committing, installing packages from the network and writing elsewhere cannot be approved through zrig.
+
+On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
+
+### Asking first
+
+OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
+
+**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. `auto_review` was not probed.
+
+**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
+
+## Privacy
+
+The sign-in reply contains an email address, a plan name and account IDs. The adapter keeps only signed in or signed out. Codex also loads the user's own configuration, including hooks, plugins and MCP servers, and stores every session in its own history.
+
+## Stability
+
+- `codex app-server` is labelled experimental in the 0.179.0 command help, and so are its schema generators. OpenAI's page gives App Server itself no stability label. It calls the WebSocket transport "experimental and unsupported" and marks individual methods experimental ([App Server][app-server]).
+- The schema without `--experimental` has 110 client requests, 10 server requests and 88 notifications. With it there are 196 client requests.
+- Codex sent `availableDecisions` without the experimental opt-in, but only the experimental schema lists it. When it is absent the adapter offers the documented choices.
+
+`tests/schema.rs` checks the installed version for the methods and top-level fields the adapter uses, the exact shape of a file change, and the fields required in replies. It does not check other nested fields or what any field means. To inspect the schema:
+
+```sh
+codex app-server generate-json-schema --out <dir>
+```
+
+## OpenAI's terms
+
+**Decided by John on 2026-12-22.** M1 goes ahead on the user's own signed-in Codex, with zrig as a free, local, open-source tool. No paid or hosted product includes the Codex support until OpenAI answers the open questions below.
+
+The rest of this section records OpenAI's text, read on 2026-12-22, and does not interpret it.
+
+From [App Server][app-server], under "Auth endpoints" (undated):
+
+> If you've built a local or open-source application using Codex app-server authentication, you can continue using it, though we recommend migrating to Sign in with ChatGPT so users have greater control over and visibility into their usage.
+
+> App-server authentication has never been permitted for commercial or hosted services.
+
+**Open questions for OpenAI**, because the page does not say:
+
+- whether a new local application may start using it
+- whether launching a CLI the user has already signed in to counts as using it
+- whether the limit covers API keys, which the page lists as a sign-in method
+
+Also relevant:
+
+- The same page asks integrations for enterprise use to contact OpenAI to be added to a list of known clients, and uses `clientInfo.name` to identify the client in compliance logs. The adapter sends `zrig`.
+- [Sign in with ChatGPT terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) (effective 2026-11-04) would apply if zrig handled ChatGPT tokens. It does not.
+- [Terms of use](https://openai.com/policies/row-terms-of-use/) (effective 2026-01-01) forbid sharing an account, and automatically or programmatically extracting data or output. They do not mention App Server. The business terms were not read.
+- [Brand guidelines](https://openai.com/brand/) (undated) list Codex as an OpenAI trademark.
+- The [Codex source](https://github.com/openai/codex) is under Apache-2.0, which grants no trademark rights.
+
+The prototype uses an existing sign-in. It never starts a login and never reads a token.
+
+## Reproduce
+
+Each live probe sends one to three short prompts on your own account and needs an empty directory.
+
+```sh
+cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trace.jsonl]
+```
+
+| Scenario | Observed |
+| --- | --- |
+| `stream` | Five text parts, usage, exit 0 |
+| `approve` | Command ran once. A second, opposite answer was refused |
+| `deny-and-stop` | Turn interrupted, no file |
+| `interrupt-pending` | Turn interrupted, then the request closed. A late answer and a second interrupt were refused |
+| `answer-then-interrupt` | Request closed after the answer, command failed, no file |
+| `interrupt-running` | Turn ended first. The file appeared about 6 s later |
+| `input-during-turn` | Input joined the running turn |
+| `file-change` | Diff shown with the request, file created after approval |
+| `file-move` | Both paths shown with the request, file moved after approval (1 run) |
+| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. The mix varies: two of five runs gave a retry, and none of the next 15 did, with or without `approvalsReviewer`. So `expand-access-marked` keeps one of the earlier recordings. `approvalsReviewer: user` was added to it by hand, in the request and in the reply |
+| `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
+| `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
+| `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
+| `exit-running` | Killed while a command ran. The file never appeared |
+| `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
+| `saved-trust` | Signed out, in its own `CODEX_HOME` and a Git repository. No trust was saved (2 runs). Leaves no trace |
+| `withdraw` | Request closed without an answer. The turn completed. No file (1 run) |
+| `interrupt-withdraw` | Turn interrupted, request closed once, no file (1 run) |
+| `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
+| `signed-out` | Reported signed out. The turn failed with status 401 |
+
+The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. Other fields of an approval request keep their names, and the probe checks that the reduced trace is classified like the original. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
+
+[app-server]: https://learn.chatgpt.com/docs/app-server
+[approvals]: https://learn.chatgpt.com/docs/agent-approvals-security
+[config]: https://learn.chatgpt.com/docs/config-file/config-reference

@@ -1,0 +1,1353 @@
+//! Replays reduced traces without Codex, an account or a network.
+//!
+//! `<name>.jsonl` holds what the host and provider sent, reduced from a live
+//! probe. `<name>.events.jsonl` holds the events the adapter must produce. To
+//! rewrite the expected events after an intended change, run with
+//! `ZRIG_BLESS=1` and review the diff.
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use zrig_provider::{
+    Answer, ApprovalPosture, Body, Checker, ChoiceId, Connection, Event, Exit, Input, OpId,
+    OpenSession, Operation, Output, Provider, ProviderSessionId, Rejection, RequestClose, RunId,
+    Sandbox, Subject, Support,
+};
+use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// On the tested host, so results do not depend on where the tests run.
+fn codex() -> Codex {
+    Codex {
+        host: TESTED_HOST.into(),
+        ..Codex::default()
+    }
+}
+
+fn connect(run: u64, resume: Option<&str>, approvals: ApprovalPosture) -> Box<dyn Connection> {
+    let open = OpenSession {
+        cwd: "/work".into(),
+        resume: resume.map(ProviderSessionId::from),
+        approvals,
+        trusted_workspace: false,
+    };
+    codex().connect(RunId(run), &open)
+}
+
+/// Replays one trace, delivering provider output `chunk` bytes at a time.
+/// Adjacent provider messages are joined, so chunks also span messages.
+fn replay(trace: &str, chunk: usize) -> Vec<Event> {
+    let mut connection: Option<Box<dyn Connection>> = None;
+    let mut checker = Checker::default();
+    let mut written: Vec<Value> = Vec::new();
+    let mut events = Vec::new();
+    let mut unread = Vec::new();
+    let mut session = None;
+    let mut input_closed = false;
+    for line in trace.lines() {
+        let line: Value = serde_json::from_str(line).expect("trace line");
+        if let Some(message) = line.get("provider") {
+            unread.extend(format!("{message}\n").bytes());
+            continue;
+        }
+        let mut out = Vec::new();
+        if let Some(connection) = &mut connection {
+            for part in std::mem::take(&mut unread).chunks(chunk) {
+                connection.receive(Input::Stdout(part.to_vec()), &mut out);
+            }
+        }
+        if let Some(open) = line.get("open") {
+            assert_eq!(
+                written,
+                [] as [Value; 0],
+                "host messages the trace does not have"
+            );
+            let resume =
+                (open["resumed"] == json!(true)).then(|| session.clone().expect("session"));
+            let approvals = if open["ask_first"] == json!(true) {
+                ApprovalPosture::AskFirst
+            } else {
+                ApprovalPosture::ProviderDefault
+            };
+            let run = open["run"].as_u64().expect("run");
+            let mut next = connect(run, resume.as_deref(), approvals);
+            next.start(&mut out);
+            connection = Some(next);
+            checker = Checker::default();
+            input_closed = false;
+        } else if let Some(operation) = line.get("operation") {
+            let op = OpId(line["op"].as_str().expect("op").into());
+            let operation: Operation =
+                serde_json::from_value(operation.clone()).expect("operation");
+            checker.operated(&op).expect("new operation");
+            connection
+                .as_mut()
+                .expect("open")
+                .operate(op, operation, &mut out);
+        } else if let Some(exit) = line.get("exit") {
+            let exit: Exit = serde_json::from_value(exit.clone()).expect("exit");
+            connection
+                .as_mut()
+                .expect("open")
+                .receive(Input::Exited(exit), &mut out);
+        }
+        for output in out {
+            match output {
+                Output::Write(bytes) => {
+                    assert!(!input_closed, "wrote to a closed input");
+                    let mut message: Value = serde_json::from_slice(&bytes).expect("host JSON");
+                    if let Some(text) = message.pointer_mut("/params/input/0/text") {
+                        *text = json!("synthetic text");
+                    }
+                    written.push(message);
+                }
+                Output::CloseInput => input_closed = true,
+                Output::CallbackReply { .. } => panic!("no callback was made"),
+                Output::Event(event) => {
+                    checker.observe(&event).expect("event rules");
+                    if let Body::SessionReady { session: id, .. } = &event.body {
+                        session = id.as_ref().map(|id| id.0.clone());
+                    }
+                    events.push(event);
+                }
+            }
+        }
+        if let Some(message) = line.get("host") {
+            assert!(
+                !written.is_empty(),
+                "the trace has a host message we did not send: {message}"
+            );
+            assert_eq!(written.remove(0), *message);
+        }
+    }
+    assert_eq!(
+        written,
+        [] as [Value; 0],
+        "host messages the trace does not have"
+    );
+    events
+}
+
+fn traces() -> Vec<(String, String)> {
+    let mut traces: Vec<_> = fs::read_dir(fixtures())
+        .expect("fixtures")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| {
+            let name = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".jsonl")?
+                .to_owned();
+            (!name.ends_with(".events")).then(|| (name, fs::read_to_string(path).expect("trace")))
+        })
+        .collect();
+    traces.sort();
+    // One for each recorded probe, and an older one with a marked retry.
+    assert_eq!(traces.len(), 19);
+    // Codex asks for this in some runs only, so a new recording can lose it.
+    let marked = |(_, trace): &(String, String)| trace.contains("sandbox-retry:");
+    assert!(traces.iter().any(marked), "no trace has a marked retry");
+    traces
+}
+
+#[test]
+fn rig_prv_001_traces_replay_to_the_expected_events() {
+    for (name, trace) in traces() {
+        let actual: String = replay(&trace, usize::MAX)
+            .iter()
+            .map(|event| serde_json::to_string(event).expect("event") + "\n")
+            .collect();
+        let path = fixtures().join(format!("{name}.events.jsonl"));
+        if std::env::var_os("ZRIG_BLESS").is_some() {
+            fs::write(&path, &actual).expect("write");
+        }
+        let expected = fs::read_to_string(&path)
+            .expect("expected events")
+            .replace("\r\n", "\n");
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+
+#[test]
+fn rig_prv_001_read_boundaries_do_not_change_events() {
+    for (name, trace) in traces() {
+        let whole = replay(&trace, usize::MAX);
+        for chunk in [1, 2, 3, 7, 64, 4096] {
+            assert_eq!(replay(&trace, chunk), whole, "{name} in {chunk}-byte reads");
+        }
+    }
+}
+
+/// Text a model, a person or a tool wrote must have been replaced.
+fn check_text(trace: &str, key: &str, value: &Value) {
+    const COMMANDS: &[&str] = &[
+        "touch made.txt",
+        "sleep 5",
+        "sleep 8; touch late.txt; echo finished",
+    ];
+    match value {
+        Value::Object(fields) => {
+            fields
+                .iter()
+                .for_each(|(name, field)| check_text(trace, name, field));
+        }
+        Value::Array(items) => items.iter().for_each(|item| check_text(trace, key, item)),
+        Value::String(text) => {
+            let allowed = match key {
+                "aggregatedOutput" | "delta" | "diff" | "message" | "summary" | "text" => {
+                    text.starts_with("synthetic")
+                }
+                "reason" => {
+                    text.starts_with("synthetic")
+                        || text == "command failed; retry without sandbox?"
+                }
+                "command" => COMMANDS
+                    .iter()
+                    .any(|known| *text == format!("/bin/sh -lc '{known}'")),
+                "cwd" | "path" | "move_path" => text.starts_with("/work"),
+                _ => true,
+            };
+            assert!(allowed, "{trace} has {key}: {text}");
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn traces_hold_only_synthetic_values() {
+    for (name, trace) in traces() {
+        for private in [
+            "/home/", "/Users/", "/tmp/", "@", "http", "msg_", "exec-", "req_",
+        ] {
+            assert!(!trace.contains(private), "{name} contains {private}");
+        }
+        for line in trace.lines() {
+            check_text(&name, "", &serde_json::from_str(line).expect("trace line"));
+        }
+        // Codex IDs are UUIDs. The reducer replaces them with short names.
+        let long_id = trace
+            .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+            .find(|word| word.len() >= 32);
+        assert_eq!(long_id, None, "{name}");
+    }
+}
+
+/// Feeds messages and returns the events and the messages written.
+fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<Value>) {
+    let mut out = Vec::new();
+    for message in messages {
+        connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
+    }
+    split(out)
+}
+
+fn split(out: Vec<Output>) -> (Vec<Body>, Vec<Value>) {
+    let mut events = Vec::new();
+    let mut written = Vec::new();
+    for output in out {
+        match output {
+            Output::Event(event) => events.push(event.body),
+            Output::Write(bytes) => written.push(serde_json::from_slice(&bytes).expect("JSON")),
+            Output::CloseInput | Output::CallbackReply { .. } => {}
+        }
+    }
+    (events, written)
+}
+
+fn operate(
+    connection: &mut dyn Connection,
+    op: &str,
+    operation: Operation,
+) -> (Vec<Body>, Vec<Value>) {
+    let mut out = Vec::new();
+    connection.operate(op.into(), operation, &mut out);
+    split(out)
+}
+
+/// A session with one running turn, asking first in a writable workspace.
+fn running(run: u64, version: &str) -> Box<dyn Connection> {
+    running_as(
+        run,
+        version,
+        ApprovalPosture::AskFirst,
+        "untrusted",
+        "workspaceWrite",
+    )
+}
+
+fn running_as(
+    run: u64,
+    version: &str,
+    approvals: ApprovalPosture,
+    policy: &str,
+    sandbox: &str,
+) -> Box<dyn Connection> {
+    let mut connection = connect(run, None, approvals);
+    connection.start(&mut Vec::new());
+    let turn = json!({"method": "turn/started",
+        "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+    let command = json!({"method": "item/started", "params": {"threadId": "thread-1",
+        "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+            "command": "make"}}});
+    let messages = [
+        json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
+        opened(policy, sandbox),
+        turn,
+        command,
+    ];
+    feed(&mut *connection, &messages);
+    connection
+}
+
+fn opened(policy: &str, sandbox: &str) -> Value {
+    json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
+        "sandbox": {"type": sandbox}, "approvalsReviewer": "user", "cwd": "/work"}})
+}
+
+/// What the adapter says about one command request.
+fn access(connection: &mut dyn Connection, extra: Value) -> Option<bool> {
+    let (events, _) = feed(connection, &[approval(json!(0), extra)]);
+    match events.last() {
+        Some(Body::RequestOpened(request)) => request.approval().expect("approval").expands_access,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn approval(rpc_id: Value, extra: Value) -> Value {
+    let mut params = json!({"threadId": "thread-1", "turnId": "turn-1", "itemId": "command-1",
+        "command": "make", "cwd": "/work"});
+    params
+        .as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
+    json!({"id": rpc_id, "method": "item/commandExecution/requestApproval", "params": params})
+}
+
+fn choose(request: &str, choice: &str) -> Operation {
+    Operation::Answer {
+        request: request.into(),
+        answer: Answer::Choice(ChoiceId::from(choice)),
+    }
+}
+
+#[test]
+fn a_decision_for_a_dead_run_does_not_reach_the_next_one() {
+    // Codex numbers requests from 0 in every process.
+    let mut first = running(1, TESTED_VERSION);
+    feed(&mut *first, &[approval(json!(0), json!({}))]);
+    let mut second = running(2, TESTED_VERSION);
+    feed(&mut *second, &[approval(json!(0), json!({}))]);
+
+    let (events, written) = operate(&mut *second, "late", choose("1-1", "c0"));
+    assert!(matches!(
+        events[..],
+        [Body::OpRejected {
+            reason: Rejection::RequestNotPending,
+            ..
+        }]
+    ));
+    assert_eq!(written, [] as [Value; 0]);
+}
+
+#[test]
+fn interleaved_requests_keep_their_own_answers() {
+    let mut connection = running(1, TESTED_VERSION);
+    feed(
+        &mut *connection,
+        &[
+            approval(json!(0), json!({})),
+            approval(json!("0"), json!({})),
+        ],
+    );
+    let (_, text_id) = operate(&mut *connection, "a", choose("1-2", "c2"));
+    let (_, number_id) = operate(&mut *connection, "b", choose("1-1", "c0"));
+    assert_eq!(
+        text_id,
+        [json!({"id": "0", "result": {"decision": "decline"}})]
+    );
+    assert_eq!(
+        number_id,
+        [json!({"id": 0, "result": {"decision": "accept"}})]
+    );
+
+    let resolved = json!({"method": "serverRequest/resolved",
+        "params": {"threadId": "thread-1", "requestId": "0"}});
+    let (events, _) = feed(&mut *connection, &[resolved]);
+    assert_eq!(
+        events,
+        [
+            Body::OpSent { op: "a".into() },
+            Body::RequestClosed {
+                request: "1-2".into(),
+                close: RequestClose::AfterAnswer
+            }
+        ]
+    );
+}
+
+#[test]
+fn an_unexpected_exit_closes_everything_and_names_the_cut_line() {
+    let mut connection = running(1, TESTED_VERSION);
+    feed(&mut *connection, &[approval(json!(0), json!({}))]);
+    operate(&mut *connection, "answer", choose("1-1", "c0"));
+    operate(
+        &mut *connection,
+        "stop",
+        Operation::Interrupt {
+            turn: "turn-1".into(),
+        },
+    );
+
+    let mut out = Vec::new();
+    connection.receive(Input::Stdout(b"{\"method\":\"turn/comp".to_vec()), &mut out);
+    connection.receive(Input::Exited(Exit { code: None }), &mut out);
+    let (events, _) = split(out);
+    let names: Vec<_> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).expect("event")["type"].clone())
+        .collect();
+    let expected = [
+        "malformed",
+        "op_unresolved",
+        "op_unresolved",
+        "request_closed",
+        "item_ended",
+        "turn_ended",
+        "run_ended",
+    ];
+    assert_eq!(names, expected);
+    let (after, _) = operate(
+        &mut *connection,
+        "more",
+        Operation::Submit { text: "x".into() },
+    );
+    assert!(matches!(
+        after[..],
+        [Body::OpRejected {
+            reason: Rejection::NotReady,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn input_before_the_session_opens_is_held_then_sent_once() {
+    let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    let submit = || Operation::Submit {
+        text: "hello".into(),
+    };
+    assert_eq!(
+        operate(&mut *connection, "early", submit()),
+        (vec![], vec![])
+    );
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    let (_, written) = feed(&mut *connection, &[agent]);
+    assert!(
+        written
+            .iter()
+            .all(|message| message["method"] != json!("turn/start"))
+    );
+    let ready = opened("untrusted", "workspaceWrite");
+    let (_, written) = feed(&mut *connection, &[ready]);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["params"]["input"][0]["text"], json!("hello"));
+
+    // Exit first: the input was never sent, which is not the same as unresolved.
+    let mut connection = connect(2, None, ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    operate(&mut *connection, "early", submit());
+    let mut out = Vec::new();
+    connection.receive(Input::Exited(Exit { code: Some(1) }), &mut out);
+    let (events, _) = split(out);
+    assert!(
+        matches!(
+            events[..],
+            [
+                Body::OpRejected { .. },
+                Body::RunEnded {
+                    resumable: None,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn shutdown_withdraws_open_requests_before_closing_input() {
+    let mut connection = running(1, TESTED_VERSION);
+    feed(&mut *connection, &[approval(json!(0), json!({}))]);
+    let mut out = Vec::new();
+    connection.operate("stop".into(), Operation::Shutdown, &mut out);
+    let withdrawal = b"{\"id\":0,\"result\":{\"decision\":\"cancel\"}}\n".to_vec();
+    assert_eq!(out[..2], [Output::Write(withdrawal), Output::CloseInput]);
+
+    let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+    assert!(matches!(
+        events[..],
+        [Body::OpRejected {
+            reason: Rejection::NotReady,
+            ..
+        }]
+    ));
+    assert_eq!(written, [] as [Value; 0]);
+}
+
+#[test]
+fn a_withdrawal_is_sent_once_and_only_while_the_request_is_open() {
+    let mut connection = running(1, TESTED_VERSION);
+    let withdraw = || Operation::Withdraw {
+        request: "1-1".into(),
+    };
+    let rejected = |events: &[Body]| {
+        matches!(
+            events,
+            [Body::OpRejected {
+                reason: Rejection::RequestNotPending,
+                ..
+            }]
+        )
+    };
+    feed(&mut *connection, &[approval(json!(0), json!({}))]);
+    let (events, written) = operate(&mut *connection, "first", withdraw());
+    assert_eq!(events, []);
+    assert_eq!(
+        written,
+        [json!({"id": 0, "result": {"decision": "decline"}})]
+    );
+    for (op, late) in [("again", withdraw()), ("late", choose("1-1", "c0"))] {
+        let (events, written) = operate(&mut *connection, op, late);
+        assert!(rejected(&events) && written.is_empty(), "{events:?}");
+    }
+
+    let resolved = json!({"method": "serverRequest/resolved",
+        "params": {"threadId": "thread-1", "requestId": 0}});
+    let (events, _) = feed(&mut *connection, &[resolved]);
+    let closed = Body::RequestClosed {
+        request: "1-1".into(),
+        close: RequestClose::WithoutAnswer,
+    };
+    assert_eq!(events, [Body::OpSent { op: "first".into() }, closed]);
+    let (events, written) = operate(&mut *connection, "closed", withdraw());
+    assert!(rejected(&events) && written.is_empty(), "{events:?}");
+}
+
+#[test]
+fn lasting_choices_are_not_offered() {
+    let mut connection = running(1, TESTED_VERSION);
+    let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["rm"]}});
+    let offered = json!({"availableDecisions": ["accept", "acceptForSession", rule]});
+    let (events, _) = feed(&mut *connection, &[approval(json!(0), offered)]);
+    let [
+        Body::Unrecognized { .. },
+        Body::Unrecognized { label },
+        Body::RequestOpened(request),
+    ] = &events[..]
+    else {
+        panic!("{events:?}")
+    };
+    // The label names the choice and leaves out the command.
+    assert_eq!(
+        label,
+        "approval choice not offered: acceptWithExecpolicyAmendment"
+    );
+    let labels: Vec<_> = request
+        .approval()
+        .expect("approval")
+        .choices
+        .iter()
+        .map(|choice| choice.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Allow once", "Deny"]);
+}
+
+#[test]
+fn unknown_and_broken_input_is_reported_and_the_session_continues() {
+    let mut connection = running(1, TESTED_VERSION);
+    let mut out = Vec::new();
+    connection.receive(Input::Stdout(b"not json\n".to_vec()), &mut out);
+    let (broken, _) = split(out);
+    assert!(matches!(broken[..], [Body::Malformed { .. }]));
+
+    let done = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+        "turn": {"id": "turn-1", "status": "completed"}}});
+    let (events, _) = feed(
+        &mut *connection,
+        &[
+            json!({"method": "future/thing", "params": {}}),
+            done.clone(),
+            done,
+        ],
+    );
+    assert!(
+        matches!(
+            events[..],
+            [
+                Body::Unrecognized { .. },
+                Body::TurnEnded { .. },
+                Body::Malformed { .. }
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn what_cannot_be_shown_in_full_is_refused() {
+    let mut connection = running(1, TESTED_VERSION);
+    let file = json!({"id": 5, "method": "item/fileChange/requestApproval", "params":
+        {"threadId": "thread-1", "turnId": "turn-1", "itemId": "never-seen"}});
+    let question = json!({"id": 6, "method": "item/tool/requestUserInput", "params":
+        {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1", "questions": []}});
+    let mut other = approval(json!(7), json!({}));
+    other["params"]["threadId"] = json!("thread-2");
+    let (events, written) = feed(&mut *connection, &[file, question, other]);
+    assert_eq!(events.len(), 3);
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, Body::Unrecognized { .. })),
+        "{events:?}"
+    );
+    assert!(
+        written
+            .iter()
+            .all(|message| message["error"]["code"] == json!(-32601))
+    );
+}
+
+#[test]
+fn a_choice_with_an_unknown_meaning_is_not_offered() {
+    let mut connection = running(1, TESTED_VERSION);
+    let decisions = json!({"availableDecisions": ["accept", "acceptForever", {"new": {}}]});
+    let (events, _) = feed(&mut *connection, &[approval(json!(0), decisions)]);
+    let Some(Body::RequestOpened(request)) = events.last() else {
+        panic!("{events:?}")
+    };
+    // The known one, and the refusal the adapter always adds.
+    assert_eq!(request.approval().expect("approval").choices.len(), 2);
+    assert!(
+        request
+            .approval()
+            .expect("approval")
+            .refusal()
+            .is_some_and(|refusal| !refusal.ends_turn)
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Body::Unrecognized { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn only_a_plain_request_in_a_probed_setup_stays_in_the_sandbox() {
+    use ApprovalPosture::{AskFirst, ProviderDefault};
+    let plain = || json!({"kind": "command", "commandActions": [], "startedAtMs": 1});
+    let ask = |version, posture, policy, sandbox, extra| {
+        access(
+            &mut *running_as(1, version, posture, policy, sandbox),
+            extra,
+        )
+    };
+    let writable = "workspaceWrite";
+    assert_eq!(
+        ask(TESTED_VERSION, AskFirst, "untrusted", writable, plain()),
+        Some(false)
+    );
+
+    // Each of these differs from the known case in one way.
+    assert_eq!(
+        ask("0.180.0", AskFirst, "untrusted", writable, plain()),
+        None
+    );
+    assert_eq!(
+        ask(
+            TESTED_VERSION,
+            ProviderDefault,
+            "on-request",
+            writable,
+            plain()
+        ),
+        None
+    );
+    let full = "dangerFullAccess";
+    assert_eq!(
+        ask(TESTED_VERSION, ProviderDefault, "untrusted", full, plain()),
+        None
+    );
+    for extra in [
+        json!({"reason": "May I run this outside the sandbox?"}),
+        json!({"kind": "humanCommand"}),
+        json!({"newField": true}),
+    ] {
+        let label = extra.to_string();
+        assert_eq!(
+            ask(TESTED_VERSION, AskFirst, "untrusted", writable, extra),
+            None,
+            "{label}"
+        );
+    }
+    let network = json!({"networkApprovalContext": {"host": "example.com"}});
+    assert_eq!(
+        ask(TESTED_VERSION, AskFirst, "untrusted", writable, network),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_sandbox_retry_without_its_marker_is_never_called_safe() {
+    let retry =
+        |id: Value| json!({"approvalId": id, "reason": "command failed; retry without sandbox?"});
+    let mut connection = running(1, TESTED_VERSION);
+    assert_eq!(
+        access(&mut *connection, retry(json!("sandbox-retry:synthetic"))),
+        Some(true)
+    );
+    // Codex renames the prefix, drops the ID, or drops the reason as well.
+    for changed in [
+        retry(json!("retry:synthetic")),
+        retry(Value::Null),
+        json!({"approvalId": "retry:synthetic"}),
+    ] {
+        let label = changed.to_string();
+        assert_eq!(
+            access(&mut *running(1, TESTED_VERSION), changed),
+            None,
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_file_change_outside_the_workspace_is_unknown() {
+    for (path, expected) in [
+        ("/work/src/main.rs", Some(false)),
+        ("/elsewhere/main.rs", None),
+        ("/work/../elsewhere", None),
+        ("/workspace/main.rs", None),
+        ("/work/.git/config", None),
+        ("relative.rs", None),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "item": {"id": "item-1", "type": "fileChange", "changes":
+                [{"path": path, "kind": {"type": "add"}, "diff": "x"}]}}});
+        let request = json!({"id": 0, "method": "item/fileChange/requestApproval", "params":
+            {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1"}});
+        let (events, _) = feed(&mut *connection, &[item, request]);
+        let Some(Body::RequestOpened(request)) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            request.approval().expect("approval").expands_access,
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_will_not_ask_first_does_not_open() {
+    // The user's own configuration can override what the adapter asked for.
+    for (policy, sandbox) in [
+        ("never", "workspaceWrite"),
+        ("untrusted", "dangerFullAccess"),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        operate(
+            &mut *connection,
+            "early",
+            Operation::Submit {
+                text: "hello".into(),
+            },
+        );
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (events, written) = feed(&mut *connection, &[agent, opened(policy, sandbox)]);
+        assert!(
+            matches!(events[..], [Body::Notice { .. }, Body::OpRejected { .. }]),
+            "{events:?}"
+        );
+        assert!(
+            written
+                .iter()
+                .all(|message| message["method"] != json!("turn/start"))
+        );
+    }
+}
+
+#[test]
+fn rig_prv_001_every_capability_is_stated_and_evidence_is_per_version() {
+    let record = codex().capabilities();
+    assert_eq!(record.unstated(), []);
+    assert_eq!(*running(1, TESTED_VERSION).capabilities(), record);
+
+    let other = running(1, "0.180.0");
+    assert_eq!(other.capabilities().provider_version, "0.180.0");
+    assert!(
+        other
+            .capabilities()
+            .entries
+            .values()
+            .all(|entry| entry.support == Support::Unknown)
+    );
+}
+
+#[test]
+fn account_details_never_leave_the_adapter() {
+    let mut connection = running(1, TESTED_VERSION);
+    let reply = json!({"id": 2, "result": {"requiresOpenaiAuth": true, "userId": "user-secret",
+        "account": {"type": "chatgpt", "email": "person@example.com", "planType": "pro"}}});
+    let (events, _) = feed(&mut *connection, &[reply]);
+    assert_eq!(
+        serde_json::to_string(&events).expect("events"),
+        r#"[{"type":"sign_in","state":"signed_in"}]"#
+    );
+}
+
+#[test]
+fn an_unprobed_version_is_named_to_the_user() {
+    let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.180.0 (test)"}});
+    let (events, _) = feed(&mut *connection, &[agent]);
+    let [Body::Notice { message, .. }] = &events[..] else {
+        panic!("{events:?}")
+    };
+    assert!(
+        message.contains("Codex 0.180.0 on linux-aarch64"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Checked: 0.179.0 on linux-aarch64"),
+        "{message}"
+    );
+    let record = connection.capabilities();
+    assert_eq!(
+        (record.provider_version.as_str(), record.is_probed()),
+        ("0.180.0", false)
+    );
+}
+
+#[test]
+fn each_token_is_counted_once_and_in_its_own_run() {
+    let mut connection = running(1, TESTED_VERSION);
+    let update = |turn: &str, total: u64| {
+        json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-1",
+            "turnId": turn, "tokenUsage": {"total": {"totalTokens": total},
+                "last": {"inputTokens": 90, "cachedInputTokens": 80, "outputTokens": 10}}}})
+    };
+    let messages = [
+        update("a turn of the last run", 500),
+        update("turn-1", 600),
+        update("turn-1", 600),
+        update("turn-1", 700),
+    ];
+    let (events, _) = feed(&mut *connection, &messages);
+    let one = Body::Usage {
+        turn: "turn-1".into(),
+        input_tokens: Some(90),
+        cached_input_tokens: Some(80),
+        output_tokens: Some(10),
+    };
+    assert_eq!(events, [one.clone(), one]);
+}
+
+#[test]
+fn the_sandbox_is_active_only_where_it_was_probed() {
+    for (version, sandbox, expected) in [
+        (TESTED_VERSION, "workspaceWrite", Sandbox::Active),
+        (TESTED_VERSION, "readOnly", Sandbox::Active),
+        (TESTED_VERSION, "dangerFullAccess", Sandbox::Unknown),
+        ("0.180.0", "workspaceWrite", Sandbox::Unknown),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+        let (events, _) = feed(&mut *connection, &[agent, opened("on-request", sandbox)]);
+        let Some(Body::SessionReady {
+            sandbox: reported, ..
+        }) = events.last()
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*reported, expected, "{version} {sandbox}");
+    }
+}
+
+fn file_item(changes: Value) -> Value {
+    json!({"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1",
+        "item": {"id": "item-1", "type": "fileChange", "changes": changes}}})
+}
+
+fn file_request() -> Value {
+    json!({"id": 0, "method": "item/fileChange/requestApproval", "params":
+        {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item-1"}})
+}
+
+fn moving(to: &str) -> Value {
+    json!([{"path": "/work/a", "kind": {"type": "update", "move_path": to}, "diff": "x"}])
+}
+
+#[test]
+fn rig_auth_003_a_move_shows_and_checks_both_paths() {
+    let ask = |to: &str| {
+        let mut connection = running(1, TESTED_VERSION);
+        let (events, _) = feed(&mut *connection, &[file_item(moving(to)), file_request()]);
+        match events.last() {
+            Some(Body::RequestOpened(request)) => request.approval().expect("approval").clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (b, c) = (ask("/work/b"), ask("/work/c"));
+    assert_ne!(b.subject, c.subject);
+    assert_eq!(
+        (b.expands_access, c.expands_access),
+        (Some(false), Some(false))
+    );
+    assert_eq!(ask("/elsewhere/b").expands_access, None);
+    assert_eq!(ask("/work/.git/hooks/b").expands_access, None);
+}
+
+#[test]
+fn rig_auth_003_an_incomplete_file_change_cannot_be_approved() {
+    let whole = json!({"path": "/work/a", "kind": {"type": "add"}, "diff": "x"});
+    for change in [
+        json!({"kind": {"type": "add"}, "diff": "x"}),
+        json!({"path": "", "kind": {"type": "add"}, "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "add"}}),
+        json!({"path": "/work/a", "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "link"}, "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "add", "move_path": "/work/b"}, "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "update", "move_path": 1}, "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "add", "mode": 511}, "diff": "x"}),
+        json!({"path": "/work/a", "kind": {"type": "add"}, "diff": "x", "new": true}),
+    ] {
+        let label = change.to_string();
+        let mut connection = running(1, TESTED_VERSION);
+        let changes = json!([whole, change]);
+        let (events, written) = feed(&mut *connection, &[file_item(changes), file_request()]);
+        assert!(
+            matches!(events.last(), Some(Body::Unrecognized { .. })),
+            "{label}: {events:?}"
+        );
+        assert_eq!(written[0]["error"]["code"], json!(-32601), "{label}");
+    }
+}
+
+#[test]
+fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
+    let mut connection = running(1, TESTED_VERSION);
+    let updated = |to: &str| {
+        json!({"method": "item/fileChange/patchUpdated", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "itemId": "item-1", "changes": moving(to)}})
+    };
+    // Before the request, it only changes what will be shown.
+    let first = [
+        file_item(moving("/work/b")),
+        updated("/work/c"),
+        file_request(),
+    ];
+    let (events, written) = feed(&mut *connection, &first);
+    let Some(Body::RequestOpened(request)) = events.last() else {
+        panic!("{events:?}")
+    };
+    let Subject::FileChange { changes } = &request.approval().expect("approval").subject else {
+        panic!("{request:?}")
+    };
+    assert_eq!(changes[0].moved_to.as_deref(), Some("/work/c"));
+    assert!(written.is_empty());
+
+    assert_eq!(
+        feed(&mut *connection, &[updated("/work/c")]),
+        (vec![], vec![])
+    );
+    let (events, written) = feed(&mut *connection, &[updated("/work/d")]);
+    assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+    assert_eq!(
+        written,
+        [json!({"id": 0, "result": {"decision": "decline"}})]
+    );
+    let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+    assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+}
+
+#[test]
+fn rig_cmd_002_an_answer_after_the_item_or_turn_ended_is_not_sent() {
+    let declined = json!({"method": "item/completed", "params": {"threadId": "thread-1",
+        "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+            "status": "declined"}}});
+    let ended = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+        "turn": {"id": "turn-1", "status": "interrupted"}}});
+    let resolved = json!({"method": "serverRequest/resolved",
+        "params": {"threadId": "thread-1", "requestId": 0}});
+    let closed = Body::RequestClosed {
+        request: "1-1".into(),
+        close: RequestClose::WithoutAnswer,
+    };
+
+    for end in [&declined, &ended] {
+        // The answer comes before the request is resolved.
+        let mut connection = running(1, TESTED_VERSION);
+        let shown = [approval(json!(0), json!({})), end.clone()];
+        feed(&mut *connection, &shown);
+        let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+        assert!(
+            matches!(
+                events[..],
+                [Body::OpRejected {
+                    reason: Rejection::RequestNotPending,
+                    ..
+                }]
+            ),
+            "{events:?}"
+        );
+        assert!(written.is_empty(), "{written:?}");
+        // Cleaning up is still possible, once.
+        let withdraw = || Operation::Withdraw {
+            request: "1-1".into(),
+        };
+        assert_eq!(operate(&mut *connection, "tidy", withdraw()).1.len(), 1);
+        assert_eq!(operate(&mut *connection, "again", withdraw()).1.len(), 0);
+        let (events, _) = feed(&mut *connection, std::slice::from_ref(&resolved));
+        assert_eq!(events, [Body::OpSent { op: "tidy".into() }, closed.clone()]);
+
+        // The answer comes after it.
+        let mut connection = running(1, TESTED_VERSION);
+        feed(&mut *connection, &shown);
+        assert_eq!(
+            feed(&mut *connection, std::slice::from_ref(&resolved)).0,
+            std::slice::from_ref(&closed)
+        );
+        let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+        assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+    }
+
+    // A request for a turn that has already ended cannot be answered either.
+    let mut connection = running(1, TESTED_VERSION);
+    feed(&mut *connection, &[ended, approval(json!(0), json!({}))]);
+    assert!(
+        operate(&mut *connection, "late", choose("1-1", "c0"))
+            .1
+            .is_empty()
+    );
+}
+
+#[test]
+fn rig_ses_003_resuming_another_session_closes_without_a_turn() {
+    let mut connection = connect(1, Some("thread-a"), ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    operate(
+        &mut *connection,
+        "early",
+        Operation::Submit {
+            text: "hello".into(),
+        },
+    );
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    feed(&mut *connection, &[agent]);
+    let mut out = Vec::new();
+    let other = opened("untrusted", "workspaceWrite");
+    connection.receive(Input::Stdout(format!("{other}\n").into_bytes()), &mut out);
+    assert!(out.contains(&Output::CloseInput));
+    let (events, written) = split(out);
+    assert!(
+        matches!(events[..], [Body::Notice { .. }, Body::OpRejected { .. }]),
+        "{events:?}"
+    );
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[test]
+fn rig_rec_003_an_unusable_reply_leaves_the_outcome_unknown() {
+    let error = json!({"code": 1, "message": "no"});
+    let ok = json!({"turn": {"id": "turn-2"}});
+    for (part, submit) in [
+        (json!({}), true),
+        (json!({"result": {}}), true),
+        (json!({"result": {"turn": {}}}), true),
+        (json!({"result": {"turn": {"id": ""}}}), true),
+        (json!({"result": null}), true),
+        (json!({"error": {}}), true),
+        (json!({"error": "no"}), true),
+        (json!({"error": {"message": "no"}}), true),
+        (json!({"result": ok, "error": error}), true),
+        (json!({}), false),
+        (json!({"result": []}), false),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let operation = if submit {
+            Operation::Submit {
+                text: "hello".into(),
+            }
+        } else {
+            Operation::Interrupt {
+                turn: "turn-1".into(),
+            }
+        };
+        let (_, written) = operate(&mut *connection, "op", operation);
+        let mut reply = part.clone();
+        reply["id"] = written[0]["id"].clone();
+        let (events, _) = feed(&mut *connection, &[reply]);
+        let unresolved = Body::OpUnresolved { op: "op".into() };
+        assert!(
+            matches!(&events[..], [Body::Malformed { .. }, last] if *last == unresolved),
+            "{part}: {events:?}"
+        );
+    }
+
+    // An unusable reply while opening closes the session instead of hanging.
+    for (id, first) in [
+        (1, None),
+        (
+            3,
+            Some(json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}})),
+        ),
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        operate(
+            &mut *connection,
+            "early",
+            Operation::Submit {
+                text: "hello".into(),
+            },
+        );
+        feed(&mut *connection, first.as_slice());
+        let (events, written) = feed(&mut *connection, &[json!({"id": id, "result": {}})]);
+        assert!(
+            matches!(
+                events[..],
+                [Body::Malformed { .. }, Body::OpRejected { .. }]
+            ),
+            "{events:?}"
+        );
+        assert!(written.is_empty(), "{written:?}");
+    }
+}
+
+#[test]
+fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
+    let mut points = 0;
+    for (name, trace) in traces() {
+        let lines: Vec<Value> = trace
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("line"))
+            .collect();
+        // The first run of each trace, up to its exit.
+        let end = lines.iter().position(|line| line.get("exit").is_some());
+        let lines = &lines[1..end.unwrap_or(lines.len())];
+        for cut in 0..=lines.len() {
+            points += 1;
+            let approvals = ApprovalPosture::AskFirst;
+            let mut connection = connect(1, None, approvals);
+            let mut checker = Checker::default();
+            let mut closed = 0;
+            let mut step = |out: Vec<Output>, checker: &mut Checker| {
+                for output in out {
+                    match output {
+                        Output::Write(bytes) => {
+                            let text = String::from_utf8_lossy(&bytes);
+                            assert_eq!(closed, 0, "{name} cut at {cut} wrote {text}");
+                        }
+                        Output::CloseInput => closed += 1,
+                        Output::Event(event) => {
+                            assert!(
+                                closed == 0 || !matches!(event.body, Body::SessionReady { .. }),
+                                "{name} cut at {cut}"
+                            );
+                            checker.observe(&event).unwrap_or_else(|violation| {
+                                panic!("{name} cut at {cut}: {violation:?}")
+                            });
+                        }
+                        Output::CallbackReply { .. } => panic!("no callback was made"),
+                    }
+                }
+            };
+            let mut out = Vec::new();
+            connection.start(&mut out);
+            step(out, &mut checker);
+            for at in 0..=lines.len() {
+                let mut out = Vec::new();
+                if at == cut {
+                    checker.operated(&"cut".into()).expect("new operation");
+                    connection.operate("cut".into(), Operation::Shutdown, &mut out);
+                }
+                match lines.get(at) {
+                    Some(line) if line.get("provider").is_some() => {
+                        let bytes = format!("{}\n", line["provider"]).into_bytes();
+                        connection.receive(Input::Stdout(bytes), &mut out);
+                    }
+                    Some(line) if at < cut && line.get("operation").is_some() => {
+                        let op = OpId(line["op"].as_str().expect("op").into());
+                        let operation = serde_json::from_value(line["operation"].clone());
+                        checker.operated(&op).expect("new operation");
+                        connection.operate(op, operation.expect("operation"), &mut out);
+                    }
+                    _ => {}
+                }
+                step(out, &mut checker);
+            }
+            let mut out = Vec::new();
+            connection.receive(Input::Exited(Exit { code: Some(0) }), &mut out);
+            step(out, &mut checker);
+            assert_eq!(closed, 1, "{name} cut at {cut}");
+        }
+    }
+    assert!(points > 500, "{points}");
+}
+
+#[test]
+fn a_resumed_run_uses_none_of_the_ids_of_the_run_before() {
+    // The checker sees one run at a time, so it cannot notice this.
+    let mut resumed = 0;
+    for (name, trace) in traces() {
+        let mut seen: BTreeMap<String, RunId> = BTreeMap::new();
+        for event in replay(&trace, usize::MAX) {
+            let id = match &event.body {
+                Body::TurnStarted { turn, .. } => format!("turn {}", turn.0),
+                Body::ItemStarted { item, .. } => format!("item {}", item.0),
+                Body::RequestOpened(request) => format!("request {}", request.id.0),
+                Body::SessionReady { resumed: true, .. } => {
+                    resumed += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let first = *seen.entry(id.clone()).or_insert(event.run);
+            assert_eq!(first, event.run, "{name} uses {id} again");
+        }
+    }
+    assert!(resumed > 0, "no trace resumes a session");
+}
+
+#[test]
+fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
+    let same = json!({"approvalPolicy": "untrusted", "approvalsReviewer": "user", "cwd": "/work",
+        "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": false}});
+    let updated = |part: &str, value: Value| {
+        let mut settings = same.clone();
+        settings[part] = value;
+        json!({"method": "thread/settings/updated",
+            "params": {"threadId": "thread-1", "threadSettings": settings}})
+    };
+    let changes = [
+        updated("sandboxPolicy", json!({"type": "dangerFullAccess"})),
+        updated(
+            "sandboxPolicy",
+            json!({"type": "readOnly", "networkAccess": false}),
+        ),
+        updated(
+            "sandboxPolicy",
+            json!({"type": "workspaceWrite", "networkAccess": true}),
+        ),
+        updated("approvalPolicy", json!("on-request")),
+        updated("approvalPolicy", json!({"granular": {}})),
+        updated("approvalsReviewer", json!("auto_review")),
+        updated("cwd", json!("/")),
+        json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1"}}),
+    ];
+    for posture in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        for change in &changes {
+            let mut checker = Checker::default();
+            let mut check = |out: Vec<Output>| {
+                for output in &out {
+                    if let Output::Event(event) = output {
+                        checker.observe(event).expect("event rules");
+                    }
+                }
+                out
+            };
+            let mut connection = connect(1, None, posture);
+            connection.start(&mut Vec::new());
+            let mut receive = |message: &Value| {
+                let mut out = Vec::new();
+                connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
+                check(out)
+            };
+            receive(&json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}));
+            let mut open = opened("untrusted", "workspaceWrite");
+            open["result"]["sandbox"] = same["sandboxPolicy"].clone();
+            receive(&open);
+            receive(&json!({"method": "turn/started",
+                "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}));
+            receive(
+                &json!({"method": "item/started", "params": {"threadId": "thread-1",
+                "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+                    "command": "make"}}}),
+            );
+            let (events, _) = split(receive(&approval(json!(0), json!({}))));
+            let Some(Body::RequestOpened(request)) = events.last() else {
+                panic!("{events:?}")
+            };
+            assert_eq!(
+                request.approval().expect("approval").expands_access,
+                Some(false)
+            );
+            // The same settings again change nothing.
+            assert_eq!(receive(&updated("cwd", json!("/work"))), []);
+
+            let out = receive(change);
+            assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
+            let (events, written) = split(out);
+            assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+            assert_eq!(
+                written,
+                [json!({"id": 0, "result": {"decision": "cancel"}})]
+            );
+            // Changing them back does not make anything answerable again.
+            assert_eq!(receive(&updated("cwd", json!("/work"))), []);
+            assert!(split(receive(&approval(json!(1), json!({})))).1.is_empty());
+            let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+            assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rig_auth_003_access_is_not_called_safe_after_the_sandbox_was_reported_unknown() {
+    let mut connection = running_as(
+        1,
+        TESTED_VERSION,
+        ApprovalPosture::ProviderDefault,
+        "untrusted",
+        "dangerFullAccess",
+    );
+    let change = json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1",
+        "threadSettings": {"approvalPolicy": "untrusted", "approvalsReviewer": "user",
+            "cwd": "/work", "sandboxPolicy": {"type": "workspaceWrite"}}}});
+    let (events, _) = feed(&mut *connection, &[change, approval(json!(0), json!({}))]);
+    assert!(
+        matches!(events[..], [Body::Notice { .. }, Body::Unrecognized { .. }]),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn rig_auth_003_a_session_where_codex_reviews_for_the_user_does_not_open() {
+    for reviewer in [
+        json!("auto_review"),
+        json!("guardian_subagent"),
+        Value::Null,
+    ] {
+        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (_, written) = feed(&mut *connection, &[agent]);
+        let start = written.last().expect("thread/start");
+        assert_eq!(start["params"]["approvalsReviewer"], "user");
+        let mut open = opened("untrusted", "workspaceWrite");
+        open["result"]["approvalsReviewer"] = reviewer;
+        let (events, _) = feed(&mut *connection, &[open]);
+        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+    }
+}
