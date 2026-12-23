@@ -23,7 +23,9 @@ xcodegen=$(scripts/bootstrap.sh)
 # is not a substitute for building and running the app on one.
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 target=arm64-apple-ios17.0-simulator
-xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -parse-as-library \
+# Both as a debug build has them: the app reads things ZrigKit has only there.
+# release-check.sh builds the release.
+xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -D DEBUG -parse-as-library \
   -emit-module -module-name ZrigKit -emit-module-path "$build/ZrigKit.swiftmodule" \
   ZrigKit/Sources/ZrigKit/*.swift
 xcrun swiftc -sdk "$sdk" -target "$target" -swift-version 6 -D DEBUG -parse-as-library \
