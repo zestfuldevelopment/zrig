@@ -11,7 +11,7 @@ An adapter in `crates/zrig-provider-…` reports what its provider does, in the 
 ## How a host uses it
 
 1. The session logic asks for a run. The host starts the provider and makes a `Bridge` for that run.
-2. If the provider can take a message at once, the host calls `started`, and the run [is ready](#when-a-run-is-ready). If the provider owes an answer first, the host leaves this out.
+2. If the provider can take a message at once, the host calls `started`, and the run [is ready](#when-a-run-is-ready). If the provider owes an answer first, the host leaves this out. The adapter says which it is with `opening`.
 3. The host gives every event to `event` and every task to `task`, each as soon as it is there and in order.
 4. The signals go to the session logic in the order in which they came back. They may arrive later than they were made.
 5. An operation goes to the adapter. A task without an operation needs nothing from the adapter.

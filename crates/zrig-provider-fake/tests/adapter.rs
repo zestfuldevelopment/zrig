@@ -3,7 +3,7 @@
 
 use zrig_provider::{Ask as Asked, *};
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, Plan, Process, Step};
+use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, NEVER, Plan, Process, Step};
 use zrig_provider_fake::{Micros, OnInterrupt};
 
 const FAKE: Fake = Fake {
@@ -761,6 +761,40 @@ fn a_receipt_with_only_an_id_leaves_the_outcome_unknown() {
 }
 
 /// The process says that it is ready after its input was closed.
+/// RIG-PRV-001: the host learns from the adapter whether the session may still open.
+#[test]
+fn an_adapter_says_that_it_is_opening_until_it_is_open_or_has_given_up() {
+    let mut opens = Run::launch(&FAKE, plan(vec![]), None);
+    assert!(opens.adapter.opening());
+    opens.wait(9);
+    assert!(opens.adapter.opening());
+    opens.wait(1);
+    assert_eq!(opens.count(|b| matches!(b, Body::SessionReady { .. })), 1);
+    assert!(!opens.adapter.opening());
+
+    let never = || Plan {
+        start_after: NEVER,
+        ..plan(vec![])
+    };
+    let mut stopped = Run::launch(&FAKE, never(), None);
+    stopped.wait(1 << 40);
+    assert!(stopped.adapter.opening());
+    stopped.operate(Operation::Shutdown);
+    assert!(!stopped.adapter.opening());
+
+    let mut exited = Run::launch(&FAKE, never(), None);
+    exited.process.kill(5);
+    exited.wait(5);
+    assert!(!exited.adapter.opening());
+
+    let cannot = Fake {
+        can_resume: false,
+        ..FAKE
+    };
+    let refused = Run::launch(&cannot, never(), Some("s"));
+    assert!(!refused.adapter.opening());
+}
+
 #[test]
 fn a_shutdown_while_the_session_opens_sends_nothing() {
     let plan = Plan {

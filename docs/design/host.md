@@ -109,6 +109,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | The provider | What happens |
 | --- | --- |
 | Can't be started | The run ends as `not_started`, with the reason |
+| Has not opened the session yet | The run stays `starting`, and messages are refused. Its adapter says so with `opening`. A provider that says nothing before its first message is ready at once. |
 | Exits | The run ends as `exited`, with its code. The output is read to its end first, for up to 1 second. |
 | Doesn't exit when it is asked to | It is killed after 5 seconds |
 | Closes its output and goes on | The same |
@@ -145,7 +146,7 @@ What this can't see:
 - A provider that looks up its own name again, when an update has only pointed a link at the new version.
 - A file that was written over with the same size and with the old time put back. On Windows, also a new file like that, if it was made within seconds of the old one's removal, because Windows then keeps the old time.
 
-The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
+The tests are `tests/run.rs` for one run without I/O, `tests/opening.rs` for a provider that doesn't finish opening, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
 
 **Not covered:**
 
