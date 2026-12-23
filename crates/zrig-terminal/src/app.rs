@@ -54,7 +54,6 @@ enum Notice {
     Say(&'static str),
     /// A message was not sent. The reason shown is the one that holds now.
     NotSent,
-    From(Note),
 }
 
 /// What has been picked so far for the focused request.
@@ -116,6 +115,13 @@ pub struct App {
     details: bool,
     scroll: Scroll,
     notice: Option<Notice>,
+    /// What became of commands, one note each. A note goes only after it has
+    /// been painted and the person has moved on.
+    told: Vec<Note>,
+    /// How many of them are in the screen being written.
+    laid_told: usize,
+    /// How many have been painted.
+    painted_told: usize,
     presented: Option<Presented>,
     /// Waiting requests in the screen being written, if it shows current state.
     laid_waiting: Option<Vec<RequestId>>,
@@ -156,6 +162,9 @@ impl App {
             details: false,
             scroll: Scroll::default(),
             notice: None,
+            told: Vec::new(),
+            laid_told: 0,
+            painted_told: 0,
             presented: None,
             laid_waiting: None,
             on_screen: Vec::new(),
@@ -239,11 +248,12 @@ impl App {
     }
 
     fn react(&mut self, reaction: Reaction) -> Effect {
-        if let Some(text) = reaction.returned {
+        for text in reaction.returned {
             self.give_back(text);
         }
-        if let Some(note) = reaction.notes.into_iter().next_back() {
-            self.notice = Some(Notice::From(note));
+        if !reaction.notes.is_empty() {
+            self.notice = None;
+            self.told.extend(reaction.notes);
         }
         Effect {
             send: reaction.send,
@@ -284,7 +294,7 @@ impl App {
                 // so does the line shown while typing is held back.
                 if self.held {
                     self.notice = None;
-                } else if !matches!(self.notice, Some(Notice::From(_))) {
+                } else if self.told.is_empty() {
                     self.notice = Some(Notice::Say(
                         "The request you were answering is no longer waiting.",
                     ));
@@ -357,7 +367,7 @@ impl App {
         // Going to another request shows that the change was seen.
         self.held &= next.is_none();
         self.focus = next;
-        self.notice = None;
+        self.move_on();
     }
 
     fn sending(frame: Option<ClientFrame>) -> Effect {
@@ -401,7 +411,7 @@ impl App {
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
-                self.notice = None;
+                self.move_on();
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
             Key::Char(_) | Key::Enter if self.shut().is_some() => {
@@ -419,7 +429,7 @@ impl App {
                     }
                 } else if self.client.offered().contains(&Action::Submit) {
                     let text = std::mem::take(&mut self.draft);
-                    self.notice = None;
+                    self.move_on();
                     return Self::sending(self.client.submit(text));
                 } else {
                     self.notice = Some(Notice::NotSent);
@@ -439,7 +449,7 @@ impl App {
             self.picking.selected.insert(n);
         }
         self.picking.at = Some(n);
-        self.notice = None;
+        self.move_on();
     }
 
     fn request_key(&mut self, key: Key, now: Instant) -> Effect {
@@ -568,7 +578,7 @@ impl App {
                     self.picking.at = None;
                     self.picking.typed.clear();
                     self.presented = None;
-                    self.notice = None;
+                    self.move_on();
                     return Effect::default();
                 }
                 let mut answers = self.picking.answers.clone();
@@ -583,11 +593,38 @@ impl App {
             return self.refuse("Not sent. Answering is off.");
         }
         self.leave_request();
-        self.notice = None;
+        self.move_on();
         Self::sending(frame)
     }
 
+    fn move_on(&mut self) {
+        self.notice = None;
+        self.told.drain(..std::mem::take(&mut self.painted_told));
+        self.laid_told = 0;
+    }
+
+    /// What to write once the screen is gone: what became of commands and was
+    /// never painted, and what nobody will learn now.
+    pub fn leaving(&mut self) -> Vec<String> {
+        let mut heard = Reaction::default();
+        self.client.hear(&mut heard);
+        self.told.extend(heard.notes);
+        let unsettled = self.client.unsettled();
+        let unknown: Vec<Note> = unsettled.map(|c| Note::Unknown(c.body.clone())).collect();
+        let page = Page::new(self.size.0, Measure::Normal);
+        let mut rows = Vec::new();
+        for note in self.told[self.painted_told..].iter().chain(&unknown) {
+            note_rows(page, &self.client, note, &mut rows);
+        }
+        rows.into_iter()
+            .map(|r| text::scrub(&r.text).into_owned())
+            .collect()
+    }
+
     fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
+        for note in &self.told {
+            note_rows(page, &self.client, note, out);
+        }
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
@@ -600,7 +637,6 @@ impl App {
                     page.say(out, Style::Alert, &words);
                 }
             }
-            Some(Notice::From(note)) => note_rows(page, &self.client, note, out),
         }
     }
 
@@ -772,6 +808,7 @@ impl App {
     /// painted with [`App::painted`]; until then it counts as unread.
     pub fn frame(&mut self) -> Screen {
         self.laid_waiting = None;
+        self.laid_told = 0;
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -862,6 +899,7 @@ impl App {
         if *self.client.sync() == Sync::Live {
             self.laid_waiting = Some(self.answerable());
         }
+        self.laid_told = self.told.len();
         let mut rows = head;
         let end = body.len().min(top + room);
         rows.extend_from_slice(&body[top..end]);
@@ -880,6 +918,7 @@ impl App {
     /// The last frame was written out at `at`. Time spent writing it is not
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
+        self.painted_told = self.painted_told.max(self.laid_told);
         if let Some(waiting) = self.laid_waiting.take() {
             self.on_screen = waiting;
         }
@@ -917,15 +956,29 @@ pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<
             let words = format!("* Rejected: {}.", reason_words(reason));
             page.line(out, Style::Alert, &words);
         }
-        Note::Refused(reason) => {
-            let words = format!("* Refused, nothing happened: {}.", reason_words(reason));
-            page.line(out, Style::Alert, &words);
+        Note::Refused(command, reason) => {
+            let (what, why) = (named(command), reason_words(reason));
+            let words = format!("* Refused, nothing happened: {what}. Reason: {why}.");
+            page.say(out, Style::Alert, &words);
         }
-        Note::Unknown(count) => page.say(
-            out,
-            Style::Alert,
-            &format!("* Commands whose outcome is unknown: {count}. They are not sent again."),
-        ),
+        Note::Unknown(command) => {
+            let what = named(command);
+            let words = format!("* Unknown outcome: {what}. Check before you do it again.");
+            page.say(out, Style::Alert, &words);
+        }
+    }
+}
+
+/// Which command a line is about, in words. No IDs: they mean nothing to a
+/// person.
+fn named(command: &CommandBody) -> String {
+    match command {
+        CommandBody::Submit(submit) => {
+            format!("your message {}", text::quoted(&submit.text, 32))
+        }
+        CommandBody::Decide(_) => "your answer to a request".to_string(),
+        CommandBody::Interrupt(_) => "your interrupt".to_string(),
+        CommandBody::Other(_) => "a command".to_string(),
     }
 }
 

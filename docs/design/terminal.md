@@ -70,7 +70,9 @@ Core keeps what was decided, whether the provider took it and what the operation
 
 ## Commands in flight
 
-A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same, and so does detaching before an answer. A message the host turns down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. Nothing in flight survives a restart of the client.
+A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on, and it takes a new random ID. The replica keeps it. The view has no list of its own: it asks the replica which commands are still open, which to send again after a lost connection (`resend`) and what became of each (`settled`), by the rules in [Unanswered commands](session-protocol.md#unanswered-commands) (RIG-CMD-001, RIG-EVT-005).
+
+Each command that was not accepted gets a line of its own, by what the person did and without IDs. A refused one says that nothing happened, and why. An unknown one says to check before doing it again. In the full screen a line stays until it has been painted and the person then moves on; leaving writes out what was never painted and what is still open. A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 
 ## Lost events
 

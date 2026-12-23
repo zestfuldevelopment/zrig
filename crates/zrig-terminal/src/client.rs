@@ -1,10 +1,11 @@
-//! One client's side of a session: the core replica, and the commands sent
-//! and not yet answered. No session state is derived here.
+//! One client's side of a session: the core replica. It keeps the commands that
+//! were sent and says what became of each, so there is no list of them here, and
+//! no session state is derived.
 
 use std::io;
 
 use zrig_core::proto::*;
-use zrig_core::{Delivery, Replica, Sync, check_decide};
+use zrig_core::{Delivery, Replica, Settled, Sync, check_decide};
 
 /// Something that happened to our commands, for the person to hear about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -13,9 +14,9 @@ pub enum Note {
     Lost(RequestId),
     Rejected(Reason),
     /// Not evaluated: nothing happened.
-    Refused(Reason),
-    /// This many commands will never get a result.
-    Unknown(usize),
+    Refused(CommandBody, Reason),
+    /// Nobody knows what became of it. It may have had its effect.
+    Unknown(CommandBody),
 }
 
 /// What a frame from the host leads to.
@@ -23,35 +24,27 @@ pub enum Note {
 pub struct Reaction {
     pub send: Vec<ClientFrame>,
     pub notes: Vec<Note>,
-    /// Text of a message the host turned down, to give back to its author.
-    pub returned: Option<String>,
+    /// Text of the messages the host turned down, to give back to their author.
+    pub returned: Vec<String>,
 }
 
 pub struct Client {
     replica: Replica,
     actor: Option<ActorId>,
-    outbox: Vec<Command>,
-    /// Never to be sent again. What became of them is told once the state is
-    /// current.
-    doubtful: Vec<Command>,
     /// The host has the position that the latest attach named.
     confirmed: bool,
-    /// A new connection has to repeat what is still unanswered.
-    resend: bool,
     dropped: bool,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
 
 impl Client {
-    /// `new_id` must return an ID never used before in this session.
+    /// `new_id` must return a new random ID each time: the replica makes no
+    /// command with one that was used before.
     pub fn new(session: SessionId, new_id: impl FnMut() -> CommandId + 'static) -> Self {
         Self {
             replica: Replica::new(session),
             actor: None,
-            outbox: Vec::new(),
-            doubtful: Vec::new(),
             confirmed: false,
-            resend: false,
             dropped: false,
             new_id: Box::new(new_id),
         }
@@ -78,19 +71,14 @@ impl Client {
         self.actor.as_ref()
     }
 
-    pub fn awaiting(&self) -> &[Command] {
-        &self.outbox
-    }
-
     /// Commands whose outcome this client has not learned. Leaving now, it
     /// never will.
-    pub fn unanswered(&self) -> usize {
-        self.outbox.len() + self.doubtful.len()
+    pub fn unsettled(&self) -> impl Iterator<Item = &Command> {
+        self.replica.unsettled()
     }
 
     pub fn awaiting_decision(&self, request: &RequestId) -> bool {
-        self.outbox
-            .iter()
+        self.unsettled()
             .any(|c| matches!(&c.body, CommandBody::Decide(d) if d.request == *request))
     }
 
@@ -126,8 +114,7 @@ impl Client {
         actions.retain(|action| match action {
             Action::Submit => true,
             Action::Interrupt { turn } => !self
-                .outbox
-                .iter()
+                .unsettled()
                 .any(|c| matches!(&c.body, CommandBody::Interrupt(i) if i.turn == *turn)),
             Action::Decide { request, .. } => !self.awaiting_decision(request),
         });
@@ -179,25 +166,11 @@ impl Client {
 
     pub fn receive(&mut self, frame: HostFrame) -> Reaction {
         let mut out = Reaction::default();
-        let result = match &frame {
-            HostFrame::Welcome(welcome) => {
-                self.actor = Some(welcome.actor.clone());
-                self.resend = true;
-                out.send.push(self.ask());
-                return out;
-            }
-            HostFrame::Result(result) if result.session == *self.session() => Some(result.clone()),
-            HostFrame::Closed(closed) => {
-                let unanswered = self.outbox.len() + self.doubtful.len();
-                if closed.reason.is_final() && unanswered > 0 {
-                    out.notes.push(Note::Unknown(unanswered));
-                    self.outbox.clear();
-                    self.doubtful.clear();
-                }
-                None
-            }
-            _ => None,
-        };
+        if let HostFrame::Welcome(welcome) = &frame {
+            self.actor = Some(welcome.actor.clone());
+            out.send.push(self.ask());
+            return out;
+        }
         #[cfg(feature = "dump")]
         let (before, snapshot) = (
             self.cursor().cloned(),
@@ -212,56 +185,37 @@ impl Client {
         }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
-            if !confirmed {
-                // The receipt that would stop a second run may be gone.
-                self.doubtful.append(&mut self.outbox);
-            } else if std::mem::take(&mut self.resend) {
-                out.send
-                    .extend(self.outbox.iter().cloned().map(ClientFrame::Command));
-            }
         }
-        // A result that stops the replica contradicts what came before it, so
-        // it settles nothing.
-        if let Some(result) = result
-            && delivery != Delivery::Stopped
-        {
-            self.settle(result, &mut out);
-        }
-        self.reconcile(&mut out);
+        let again = self.replica.resend().into_iter();
+        out.send.extend(again.map(ClientFrame::Command));
+        self.hear(&mut out);
         out
     }
 
-    /// Once the state is current: a command it shows was accepted, and one that
-    /// will not be sent again and is not there has an unknown outcome.
-    fn reconcile(&mut self, out: &mut Reaction) {
-        let (Sync::Live, Some(actor)) = (self.replica.sync(), &self.actor) else {
-            return;
-        };
-        let state = self.replica.state();
-        let shown = |command: &Command| {
-            let (id, items) = (&command.id, state.items.iter());
-            match &command.body {
-                CommandBody::Submit(_) => items
-                    .filter(|i| i.by.as_ref() == Some(actor))
-                    .any(|i| i.command.as_ref() == Some(id)),
-                CommandBody::Decide(_) => state
-                    .requests
-                    .iter()
-                    .filter_map(|r| r.decision.as_ref())
-                    .any(|d| d.by == *actor && d.command == *id),
-                CommandBody::Interrupt(_) => state
-                    .turns
-                    .iter()
-                    .flat_map(|t| &t.interrupts)
-                    .any(|i| i.by == *actor && i.command == *id),
-                CommandBody::Other(_) => false,
+    /// Takes from the replica what became of commands, and notes what the
+    /// person has to hear.
+    pub(crate) fn hear(&mut self, out: &mut Reaction) {
+        for Settled { command, outcome } in self.replica.settled() {
+            let note = match &outcome {
+                Some(Outcome::Accepted) => continue,
+                Some(Outcome::Rejected { reason }) => match (reason, &command.body) {
+                    (Reason::AlreadyDecided, CommandBody::Decide(d)) => {
+                        Note::Lost(d.request.clone())
+                    }
+                    _ => Note::Rejected(reason.clone()),
+                },
+                Some(Outcome::Refused { reason }) => {
+                    Note::Refused(command.body.clone(), reason.clone())
+                }
+                None => Note::Unknown(command.body.clone()),
+            };
+            // What may have run is not offered for sending again.
+            if outcome.is_some()
+                && let CommandBody::Submit(submit) = command.body
+            {
+                out.returned.push(submit.text);
             }
-        };
-        self.outbox.retain(|command| !shown(command));
-        self.doubtful.retain(|command| !shown(command));
-        if !self.doubtful.is_empty() {
-            out.notes.push(Note::Unknown(self.doubtful.len()));
-            self.doubtful.clear();
+            out.notes.push(note);
         }
     }
 
@@ -275,50 +229,15 @@ impl Client {
         if error.kind() != io::ErrorKind::InvalidInput {
             return None;
         }
-        let at = self.outbox.iter().position(|c| c.id == command.id)?;
-        match self.outbox.remove(at).body {
+        match self.replica.forget(&command.id)?.body {
             CommandBody::Submit(submit) => Some(Some(submit.text)),
             _ => Some(None),
         }
     }
 
-    fn settle(&mut self, result: CommandResult, out: &mut Reaction) {
-        let named = |c: &Command| c.id == result.command;
-        let command = if let Some(at) = self.outbox.iter().position(named) {
-            self.outbox.remove(at)
-        } else if let Some(at) = self.doubtful.iter().position(named) {
-            self.doubtful.remove(at)
-        } else {
-            return;
-        };
-        // These say nothing about an earlier copy, which may have run.
-        if matches!(
-            result.outcome,
-            Outcome::Refused {
-                reason: Reason::Fenced | Reason::WrongIncarnation
-            }
-        ) {
-            self.doubtful.push(command);
-            return;
-        }
-        let note = match result.outcome {
-            Outcome::Accepted => return,
-            Outcome::Rejected { reason } => match (&reason, &command.body) {
-                (Reason::AlreadyDecided, CommandBody::Decide(d)) => Note::Lost(d.request.clone()),
-                _ => Note::Rejected(reason),
-            },
-            Outcome::Refused { reason } => Note::Refused(reason),
-        };
-        if let CommandBody::Submit(submit) = command.body {
-            out.returned = Some(submit.text);
-        }
-        out.notes.push(note);
-    }
-
     fn command(&mut self, body: CommandBody) -> Option<ClientFrame> {
         let actor = self.actor.as_ref()?;
         let command = self.replica.command(actor, (self.new_id)(), body)?;
-        self.outbox.push(command.clone());
         Some(ClientFrame::Command(command))
     }
 
@@ -365,5 +284,51 @@ impl Client {
                 _ => None,
             })?;
         self.command(CommandBody::Interrupt(Interrupt { turn }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// RIG-CMD-001: the replica holds a command only until it is settled, and
+    /// the client takes each as it is.
+    #[test]
+    fn rig_cmd_001_nothing_is_left_in_the_replica_once_a_command_is_settled() {
+        let answers = [
+            json!({"status": "refused", "reason": "overloaded"}),
+            // Accepted, and the state does not show it: unknown.
+            json!({"status": "accepted", "sequence": 1}),
+        ];
+        for mut answer in answers {
+            let session = "ses_1".parse().unwrap();
+            let mut client = Client::new(session, || "cmd_1".parse().unwrap());
+            let actor = json!({"id": "me", "label": "Me", "can": ["submit"],
+                "revoked": false, "fence": "e1"});
+            let host = [
+                json!({"kind": "welcome", "body": {"schema": 0, "actor": "me"}}),
+                json!({"kind": "attached", "body": {"session": "ses_1", "attach": 1,
+                    "incarnation": "inc_1", "head": 1, "next": "snapshot"}}),
+                json!({"kind": "snapshot", "body": {"schema": 0, "session": "ses_1", "attach": 1,
+                    "cursor": {"incarnation": "inc_1", "sequence": 1}, "event": "e1",
+                    "state": {"actors": [actor], "run": {"id": 1, "label": "Fake provider",
+                        "status": "ready", "capabilities": {}}, "turns": [], "items": [],
+                        "requests": [], "unsupported": []}}}),
+            ];
+            for frame in host {
+                client.receive(serde_json::from_value(frame).unwrap());
+            }
+            client.submit("hello".into()).expect("sending is offered");
+            assert_eq!(client.unsettled().count(), 1);
+
+            answer["session"] = json!("ses_1");
+            answer["command"] = json!("cmd_1");
+            let frame = json!({"kind": "result", "body": answer});
+            let reaction = client.receive(serde_json::from_value(frame).unwrap());
+            assert_eq!(reaction.notes.len(), 1);
+            assert_eq!(client.unsettled().count(), 0);
+            assert!(client.replica.settled().is_empty());
+        }
     }
 }
