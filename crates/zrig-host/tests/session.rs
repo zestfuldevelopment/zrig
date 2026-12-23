@@ -1,0 +1,680 @@
+//! The host with the real session logic, several clients and faults. Only the
+//! provider is played by the test.
+
+#[path = "../../zrig-store/tests/common/mod.rs"]
+#[allow(dead_code)]
+mod common;
+mod support;
+
+use common::{MemDisk, Rng};
+use support::{World, actor, ask, made_from, submit};
+use zrig_client::auth::{Bytes32, Key};
+use zrig_core::{Call, Name, Session, Signal, Task};
+use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
+use zrig_host::logic::Run;
+use zrig_proto::*;
+
+type Real = World<MemDisk, Session>;
+
+const TURN: Name = Name(1);
+const TOOL: Name = Name(2);
+const ASKED: Name = Name(3);
+
+/// Compacts often, and drops old events early.
+fn small() -> Limits {
+    Limits {
+        history: 8,
+        records_per_snapshot: 4,
+        ..Limits::default()
+    }
+}
+
+fn open(disk: &MemDisk, seed: u64, limits: Limits) -> Real {
+    World::open_with(disk.clone(), seed, limits).unwrap()
+}
+
+fn start(world: &mut Real) -> Result<(), HostError> {
+    let label = "Fake provider".to_owned();
+    world.input(Input::Provider(Run::Start { label }))
+}
+
+fn signal(world: &mut Real, run: u64, signal: Signal) -> Result<(), HostError> {
+    world.input(Input::Provider(Run::Signal { run, signal }))
+}
+
+fn ready() -> Signal {
+    let supported = ["interrupt", "command_approval"];
+    let supported = supported.map(|name| (name.to_owned(), Support::Supported));
+    Signal::Ready {
+        capabilities: supported.into_iter().collect(),
+        sandbox: Some(Sandbox::Active),
+        approver: Some(Approver::User),
+        provider: None,
+    }
+}
+
+fn tool() -> Signal {
+    Signal::ItemStarted {
+        item: TOOL,
+        turn: Some(TURN),
+        kind: ItemKind::Tool,
+        text: String::new(),
+        operation: None,
+    }
+}
+
+fn output(text: &str) -> Signal {
+    let text = text.to_owned();
+    Signal::ItemOutput { item: TOOL, text }
+}
+
+fn asks(access: Option<Access>) -> Signal {
+    Signal::RequestOpened {
+        request: ASKED,
+        turn: Some(TURN),
+        item: Some(TOOL),
+        ask: ask(access),
+    }
+}
+
+/// Two views of a session whose provider takes messages.
+fn two_views(world: &mut Real) -> Result<(), HostError> {
+    for name in ["terminal", "phone"] {
+        world.admit(name)?;
+        world.connect(name)?;
+    }
+    start(world)?;
+    signal(world, 1, ready())?;
+    world.pump()
+}
+
+/// The provider works on a message and asks for approval.
+fn asking(world: &mut Real) -> Result<(), HostError> {
+    two_views(world)?;
+    send(world, "terminal", "m1", submit("build it"))?;
+    world.pump()?;
+    signal(world, 1, Signal::TurnStarted { turn: TURN })?;
+    if let Some(dispatch) = world.effects.iter().find_map(dispatched).cloned() {
+        let news = Signal::Dispatch {
+            dispatch,
+            status: DispatchStatus::Acknowledged,
+            detail: None,
+            turn: Some(TURN),
+        };
+        signal(world, 1, news)?;
+    }
+    signal(world, 1, tool())?;
+    signal(world, 1, asks(Some(Access::NoMarker)))?;
+    world.pump()
+}
+
+fn send(world: &mut Real, name: &str, id: &str, body: CommandBody) -> Result<(), HostError> {
+    let command = world.command(name, id, body);
+    world.send(name, &ClientFrame::Command(command))
+}
+
+/// The decision of a person who sees what this client shows.
+fn answer(world: &Real, name: &str, option: &str) -> CommandBody {
+    let state = world.clients[name].replica.state();
+    let request = state.requests.last().unwrap();
+    CommandBody::Decide(Decide {
+        request: request.id.clone(),
+        revision: request.revision,
+        digest: request.digest.clone(),
+        answer: Answer::Option {
+            option: OptionId::new(option).unwrap(),
+        },
+    })
+}
+
+fn dispatched(task: &Task) -> Option<&DispatchId> {
+    match task {
+        Task::Dispatch { dispatch, .. } => Some(dispatch),
+        _ => None,
+    }
+}
+
+fn dispatches(world: &Real) -> usize {
+    world.effects.iter().filter_map(dispatched).count()
+}
+
+fn outcomes(world: &Real, name: &str) -> Vec<Outcome> {
+    let results = world.clients[name].results();
+    results
+        .into_iter()
+        .map(|result| result.outcome.clone())
+        .collect()
+}
+
+fn rejected(reason: Reason) -> Outcome {
+    Outcome::Rejected { reason }
+}
+
+#[test]
+fn rig_ses_001_two_views_share_one_session_and_one_provider_start() {
+    let disk = MemDisk::default();
+    let mut world = open(&disk, 1, Limits::default());
+    two_views(&mut world).unwrap();
+    // Neither asking again nor another view starts a second one.
+    start(&mut world).unwrap();
+    world.admit("tablet").unwrap();
+    world.connect("tablet").unwrap();
+    world.pump().unwrap();
+    world.assert_converged(&["terminal", "phone", "tablet"]);
+    assert_eq!(world.effects, [Task::StartRun { run: 1 }]);
+    let session = world.host.session().clone();
+    for client in world.clients.values() {
+        assert_eq!(*client.replica.session(), session);
+        assert_eq!(client.replica.state().run.as_ref().unwrap().id, 1);
+    }
+
+    // The session outlives its host. The run does not.
+    drop(world);
+    let mut world = open(&disk, 2, Limits::default());
+    assert_eq!(*world.host.session(), session);
+    world.connect("phone").unwrap();
+    world.pump().unwrap();
+    let run = world.clients["phone"].replica.state().run.clone().unwrap();
+    assert_eq!((run.id, run.status), (1, RunStatus::Ended));
+    assert_eq!(run.reason, Some(RunEnd::Lost));
+    assert_eq!(world.effects, []);
+    start(&mut world).unwrap();
+    world.pump().unwrap();
+    assert_eq!(world.effects, [Task::StartRun { run: 2 }]);
+}
+
+#[test]
+fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
+    let mut world = open(&MemDisk::default(), 1, Limits::default());
+    asking(&mut world).unwrap();
+    signal(&mut world, 1, output("working")).unwrap();
+    world.pump().unwrap();
+    world.disconnect("terminal").unwrap();
+    let last = world.clients["terminal"]
+        .events()
+        .last()
+        .unwrap()
+        .cursor
+        .sequence;
+    let before = world.clients["terminal"].events().len();
+
+    let allow = answer(&world, "phone", "yes");
+    send(&mut world, "phone", "a1", allow).unwrap();
+    world.pump().unwrap();
+    assert_eq!(outcomes(&world, "phone"), [Outcome::Accepted]);
+    let ended = Signal::ItemEnded {
+        item: TOOL,
+        outcome: ItemOutcome::Completed,
+        text: None,
+        exit_code: Some(0),
+    };
+    signal(&mut world, 1, output(" done")).unwrap();
+    signal(&mut world, 1, ended).unwrap();
+    let ended = Signal::TurnEnded {
+        turn: TURN,
+        outcome: TurnOutcome::Completed,
+        detail: None,
+    };
+    signal(&mut world, 1, ended).unwrap();
+    world.pump().unwrap();
+
+    world.connect("terminal").unwrap();
+    world.pump().unwrap();
+    world.assert_converged(&["terminal", "phone"]);
+    let state = world.clients["terminal"].replica.state();
+    assert_eq!(state.turns[0].outcome, Some(TurnOutcome::Completed));
+    let tool = state.items.iter().find(|item| item.kind == ItemKind::Tool);
+    assert_eq!(tool.unwrap().text, "working done");
+    assert_eq!(state.unsupported, []);
+    // It got only what it had missed, each event once.
+    let caught_up: Vec<u64> = world.clients["terminal"].events()[before..]
+        .iter()
+        .map(|event| event.cursor.sequence)
+        .collect();
+    let missed: Vec<u64> = (last + 1..=world.host.head()).collect();
+    assert_eq!(caught_up, missed);
+    // The provider heard nothing of the detaching.
+    let calls: Vec<_> = world
+        .effects
+        .iter()
+        .filter_map(|task| match task {
+            Task::Dispatch { call, .. } => Some(call),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(
+            calls[..],
+            [Call::Submit { .. }, Call::Answer { request: ASKED, .. }]
+        ),
+        "{calls:?}"
+    );
+    assert_eq!(world.effects.len(), 3, "and one start");
+}
+
+/// Whoever comes first, in one batch and in two.
+#[test]
+fn rig_cmd_002_two_clients_cannot_decide_the_same_request_twice() {
+    for order in [["phone", "terminal"], ["terminal", "phone"]] {
+        for together in [false, true] {
+            let mut world = open(&MemDisk::default(), 1, Limits::default());
+            asking(&mut world).unwrap();
+            let before = dispatches(&world);
+            let bodies = order.map(|name| {
+                let option = if name == "phone" { "yes" } else { "no" };
+                (name, option, answer(&world, name, option))
+            });
+            for (name, option, body) in bodies {
+                send(&mut world, name, option, body).unwrap();
+                if !together {
+                    world.pump().unwrap();
+                }
+            }
+            world.pump().unwrap();
+            let [first, second] = order;
+            let last = |name| outcomes(&world, name).pop().unwrap();
+            assert_eq!(last(first), Outcome::Accepted);
+            assert_eq!(last(second), rejected(Reason::AlreadyDecided));
+            assert_eq!(dispatches(&world), before + 1);
+            world.assert_converged(&order);
+            let request = &world.clients[first].replica.state().requests[0];
+            assert_eq!(request.decision.as_ref().unwrap().by, actor(first));
+        }
+    }
+}
+
+/// RIG-CMD-001, RIG-CMD-005.
+#[test]
+fn a_retry_gets_the_recorded_answer_and_dispatches_nothing() {
+    for limits in [Limits::default(), small()] {
+        let disk = MemDisk::default();
+        let mut world = open(&disk, 1, limits);
+        asking(&mut world).unwrap();
+        let commands = [("phone", "yes"), ("terminal", "no")].map(|(name, option)| {
+            let body = answer(&world, name, option);
+            (
+                name,
+                ClientFrame::Command(world.command(name, option, body)),
+            )
+        });
+        for (name, command) in &commands {
+            world.send(name, command).unwrap();
+        }
+        world.pump().unwrap();
+        for text in ["a", "b", "c", "d", "e"] {
+            signal(&mut world, 1, output(text)).unwrap();
+            world.pump().unwrap();
+        }
+        let first = commands.each_ref().map(|(name, _)| {
+            let results = world.clients[name].results();
+            (*results.last().unwrap()).clone()
+        });
+        let done = dispatches(&world);
+        for (name, command) in &commands {
+            world.send(name, command).unwrap();
+        }
+        world.pump().unwrap();
+        assert_eq!(dispatches(&world), done);
+        drop(world);
+
+        let mut world = open(&disk, 2, limits);
+        for ((name, command), first) in commands.iter().zip(&first) {
+            world.connect(name).unwrap();
+            world.send(name, command).unwrap();
+            world.pump().unwrap();
+            assert_eq!(world.clients[name].results(), [first]);
+        }
+        assert_eq!(world.effects, []);
+    }
+}
+
+fn scenario(
+    disk: &MemDisk,
+    limits: Limits,
+    seen: &mut Vec<Event>,
+    results: &mut Vec<CommandResult>,
+    tasks: &mut Vec<Task>,
+) -> Result<(), HostError> {
+    let mut world: Real = World::open_with(disk.clone(), 1, limits)?;
+    let result = (|| {
+        asking(&mut world)?;
+        let bodies =
+            [("phone", "yes"), ("terminal", "no")].map(|(n, o)| (n, o, answer(&world, n, o)));
+        for (name, option, body) in bodies {
+            send(&mut world, name, option, body)?;
+        }
+        world.pump()?;
+        let turn = world.clients["terminal"].replica.state().turns[0]
+            .id
+            .clone();
+        let interrupt = CommandBody::Interrupt(Interrupt { turn });
+        send(&mut world, "terminal", "stop", interrupt)?;
+        world.pump()?;
+        world.input(Input::Revoke {
+            actor: actor("phone"),
+        })?;
+        world.pump()
+    })();
+    for client in world.clients.values() {
+        seen.extend(client.events().into_iter().cloned());
+        results.extend(client.results().into_iter().cloned());
+    }
+    tasks.append(&mut world.effects);
+    result
+}
+
+/// Kill the host at every storage operation, with and without power loss.
+/// Whatever a client saw or the provider was told must still be on record, and
+/// nothing is told to it again.
+/// RIG-EVT-004, RIG-CMD-004, RIG-REC-003.
+#[test]
+fn everything_published_or_dispatched_survives_every_crash() {
+    let limits = Limits {
+        history: 100,
+        ..small()
+    };
+    let whole = MemDisk::default();
+    let mut all = (Vec::new(), Vec::new(), Vec::new());
+    scenario(&whole, limits, &mut all.0, &mut all.1, &mut all.2).unwrap();
+    // The message, one of two decisions, and the interrupt.
+    assert_eq!(all.2.iter().filter_map(dispatched).count(), 3);
+    let mut checked = 0;
+    for op in 0..whole.ops() {
+        let disk = MemDisk::default();
+        disk.crash_at(op, 100);
+        let (mut seen, mut results, mut tasks) = (Vec::new(), Vec::new(), Vec::new());
+        scenario(&disk, limits, &mut seen, &mut results, &mut tasks).unwrap_err();
+        let mut survivors = vec![disk.after_kill()];
+        survivors
+            .extend((0..8).map(|seed| disk.after_power_loss(&mut Rng(seed << 32 | op as u64))));
+        for (case, disk) in survivors.into_iter().enumerate() {
+            let context = format!("crash at {op}, case {case}");
+            let mut world: Real = World::open_with(disk, 2, Limits::default())
+                .unwrap_or_else(|error| panic!("{context}: {error}"));
+            world.admit("checker").unwrap();
+            world.connect("checker").unwrap();
+            world.pump().unwrap();
+            assert_eq!(world.effects, [], "{context}");
+            let checker = &world.clients["checker"];
+            let state = checker.replica.state();
+            assert_eq!(state.unsupported, [], "{context}");
+            let head = checker.replica.cursor().unwrap().sequence;
+            for event in &seen {
+                assert!(event.cursor.sequence < head, "{context}: an event is gone");
+                if let Some(stored) = checker.events().iter().find(|e| e.cursor == event.cursor) {
+                    assert_eq!(*stored, event, "{context}: an event changed");
+                }
+            }
+            for id in tasks.iter().filter_map(dispatched) {
+                let on_items = state.items.iter().filter_map(|item| item.dispatch.as_ref());
+                let decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
+                let interrupts = state.turns.iter().flat_map(|turn| &turn.interrupts);
+                let known = on_items
+                    .chain(decisions.filter_map(|d| d.dispatch.as_ref()))
+                    .chain(interrupts.filter_map(|i| i.dispatch.as_ref()));
+                let found = known.into_iter().find(|dispatch| dispatch.id == *id);
+                let status = found.map(|dispatch| dispatch.status);
+                let settled = [DispatchStatus::Unresolved, DispatchStatus::Acknowledged];
+                assert!(
+                    status.is_some_and(|status| settled.contains(&status)),
+                    "{context}: {status:?}"
+                );
+                checked += 1;
+            }
+            // Every answer that a client has is given again, word for word. The
+            // phone may have lost its access.
+            let answered = results.iter().filter(|r| r.command.as_str() != "yes");
+            for result in answered {
+                let stored = stored_answer(&world, result);
+                assert_eq!(stored.as_ref(), Some(&result.outcome), "{context}");
+            }
+        }
+    }
+    assert!(checked > 0);
+}
+
+/// What the state says became of a command of the terminal.
+fn stored_answer(world: &Real, result: &CommandResult) -> Option<Outcome> {
+    let state = world.clients["checker"].replica.state();
+    let id = &result.command;
+    let effect = state
+        .items
+        .iter()
+        .any(|item| item.command.as_ref() == Some(id))
+        || state
+            .requests
+            .iter()
+            .any(|r| r.decision.as_ref().is_some_and(|d| d.command == *id))
+        || state
+            .turns
+            .iter()
+            .any(|turn| turn.interrupts.iter().any(|i| i.command == *id));
+    // A rejected one leaves no effect.
+    Some(if effect {
+        Outcome::Accepted
+    } else {
+        rejected(Reason::AlreadyDecided)
+    })
+}
+
+/// An older copy of the log is put back, and the same run number comes again. The
+/// phone sends the command that it made for the lost turn without attaching, so
+/// the host cannot know that its history is gone.
+/// RIG-EVT-005, RIG-REC-003.
+#[test]
+fn an_interrupt_from_a_lost_run_does_not_stop_another_turn() {
+    let disk = MemDisk::default();
+    let mut first = open(&disk, 1, Limits::default());
+    for name in ["terminal", "phone"] {
+        first.admit(name).unwrap();
+        first.connect(name).unwrap();
+    }
+    first.pump().unwrap();
+    let copy = disk.fork();
+    let work = |world: &mut Real| {
+        start(world).unwrap();
+        signal(world, 1, ready()).unwrap();
+        signal(world, 1, Signal::TurnStarted { turn: TURN }).unwrap();
+        world.pump().unwrap();
+    };
+    let interrupt = |world: &Real| {
+        let turn = world.clients["phone"].replica.state().turns[0].id.clone();
+        world.command("phone", "stop", CommandBody::Interrupt(Interrupt { turn }))
+    };
+    work(&mut first);
+    let old = interrupt(&first);
+
+    let mut world = open(&copy, 2, Limits::default());
+    world.connect("phone").unwrap();
+    work(&mut world);
+    let conn = ConnId(1000);
+    let hello = ClientFrame::Hello(Hello {
+        schemas: vec![SCHEMA],
+        client: "test".into(),
+    });
+    let phone = actor("phone");
+    world
+        .input(Input::Connected { conn, actor: phone })
+        .unwrap();
+    for frame in [hello, ClientFrame::Command(old.clone())] {
+        let body = serde_json::to_vec(&frame).unwrap();
+        world.input(Input::Frame { conn, body }).unwrap();
+    }
+    world.host.commit().unwrap();
+    let frames = std::iter::from_fn(|| world.host.next_frame(conn));
+    let frames: Vec<HostFrame> = frames
+        .map(|body| serde_json::from_slice(&body).unwrap())
+        .collect();
+    let [HostFrame::Welcome(_), HostFrame::Result(result)] = &frames[..] else {
+        panic!("{frames:?}");
+    };
+    assert_eq!(result.outcome, rejected(Reason::UnknownTurn));
+    world.pump().unwrap();
+    assert_eq!(dispatches(&world), 0);
+
+    // The same for the turn that it does show.
+    let mut new = interrupt(&world);
+    assert_eq!(
+        (&new.fence, &new.incarnation),
+        (&old.fence, &old.incarnation)
+    );
+    assert_ne!(new.body, old.body);
+    new.id = CommandId::new("stop-2").unwrap();
+    world.send("phone", &ClientFrame::Command(new)).unwrap();
+    world.pump().unwrap();
+    assert_eq!(outcomes(&world, "phone"), [Outcome::Accepted]);
+    assert_eq!(dispatches(&world), 1);
+}
+
+/// The host refuses these before it asks the session logic, which would give the
+/// same reason.
+/// RIG-CMD-001.
+#[test]
+fn the_host_and_the_session_logic_refuse_for_the_same_reason() {
+    let disk = MemDisk::default();
+    let mut world = open(&disk, 1, Limits::default());
+    two_views(&mut world).unwrap();
+    let mut session = Session::new();
+    for event in stored_events(&mut disk.clone()).unwrap() {
+        session.apply(&event);
+    }
+    type Change = fn(&mut Command);
+    let schema: Change = |command| command.schema += 1;
+    let kind: Change = |command| command.body = CommandBody::Other("later".into());
+    let place: Change = |command| command.session = SessionId::new("another").unwrap();
+    let history: Change = |command| command.incarnation = IncarnationId::new("gone").unwrap();
+    let fence: Change = |command| command.fence = EventId::new("gone").unwrap();
+    let changes = [
+        (schema, Reason::Malformed),
+        (kind, Reason::UnknownCommand),
+        (place, Reason::WrongSession),
+        (history, Reason::WrongIncarnation),
+        (fence, Reason::Fenced),
+    ];
+    // Every combination. The first reason in the order counts.
+    for chosen in 1_u32..1 << changes.len() {
+        let mut command = world.command("phone", "c1", submit("go"));
+        for (index, (change, _)) in changes.iter().enumerate() {
+            if chosen & 1 << index != 0 {
+                change(&mut command);
+            }
+        }
+        let reason = changes[chosen.trailing_zeros() as usize].1.clone();
+        let refused = Outcome::Refused { reason };
+        let input = zrig_core::Input::Command {
+            actor: actor("phone"),
+            command: command.clone(),
+            digest: "d".into(),
+        };
+        let step = session.decide(input, &mut || unreachable!());
+        assert_eq!(step.reply.unwrap().outcome, refused, "{chosen:b}");
+        world.send("phone", &ClientFrame::Command(command)).unwrap();
+        world.pump().unwrap();
+        assert_eq!(outcomes(&world, "phone").pop(), Some(refused), "{chosen:b}");
+    }
+}
+
+/// An adapter leaves `access` out when it cannot tell whether an operation stays
+/// in the sandbox. For some providers that is every command.
+/// RIG-AUTH-003.
+#[test]
+fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
+    let later = Access::Other("a_later_value".into());
+    for access in [None, Some(Access::Expands), Some(later)] {
+        let mut world = open(&MemDisk::default(), 1, Limits::default());
+        two_views(&mut world).unwrap();
+        signal(&mut world, 1, Signal::TurnStarted { turn: TURN }).unwrap();
+        signal(&mut world, 1, asks(access.clone())).unwrap();
+        world.pump().unwrap();
+        let declined = Task::Decline {
+            run: 1,
+            request: ASKED,
+            option: OptionId::new("no").unwrap(),
+        };
+        assert_eq!(world.effects.last(), Some(&declined), "{access:?}");
+        let done = world.effects.len();
+        for name in ["phone", "terminal"] {
+            let allow = answer(&world, name, "yes");
+            send(&mut world, name, name, allow).unwrap();
+            world.pump().unwrap();
+            assert_eq!(outcomes(&world, name), [rejected(Reason::Withdrawn)]);
+        }
+        assert_eq!(world.effects.len(), done, "nothing reaches the provider");
+    }
+}
+
+/// In one batch: the revocation comes first, then the decision that was on its
+/// way.
+/// RIG-AUTH-002.
+#[test]
+fn a_revoked_device_decides_nothing() {
+    let mut world = open(&MemDisk::default(), 1, Limits::default());
+    asking(&mut world).unwrap();
+    let before = dispatches(&world);
+    let allow = answer(&world, "phone", "yes");
+    let phone = actor("phone");
+    world.input(Input::Revoke { actor: phone }).unwrap();
+    send(&mut world, "phone", "a1", allow).unwrap();
+    world.pump().unwrap();
+    let reason = CloseReason::Revoked;
+    let last = world.clients["phone"].frames.last();
+    assert_eq!(last, Some(&HostFrame::Closed(Closed { reason })));
+    assert_eq!(outcomes(&world, "phone"), []);
+    assert_eq!(dispatches(&world), before);
+    // The other one still can.
+    let allow = answer(&world, "terminal", "yes");
+    send(&mut world, "terminal", "a2", allow).unwrap();
+    world.pump().unwrap();
+    assert_eq!(outcomes(&world, "terminal").pop(), Some(Outcome::Accepted));
+}
+
+/// RIG-EVT-005.
+#[test]
+fn after_a_loss_the_session_goes_on_without_its_devices() {
+    let disk = MemDisk::default();
+    let mut world = open(&disk, 1, Limits::default());
+    world
+        .input(Input::Admit {
+            actor: actor("tablet"),
+            label: "tablet".into(),
+            can: vec![CommandKind::Decide],
+            key: Some(Key(Bytes32([3; 32]))),
+        })
+        .unwrap();
+    asking(&mut world).unwrap();
+    let phone = &world.clients["phone"];
+    let old = made_from(&phone.replica, &phone.actor, "c1", submit("old"));
+    signal(&mut world, 1, output("lost")).unwrap();
+    world.pump().unwrap();
+    drop(world);
+    disk.corrupt("log-00000000000000000001", |content| {
+        *content.last_mut().unwrap() ^= 1
+    });
+
+    let mut world = open(&disk, 2, Limits::default());
+    for name in ["tablet", "phone"] {
+        world.connect(name).unwrap();
+        world.pump().unwrap();
+        let reason = CloseReason::Unauthorized;
+        let last = world.clients[name].frames.last();
+        assert_eq!(last, Some(&HostFrame::Closed(Closed { reason })), "{name}");
+    }
+    world.clients.clear();
+    for name in ["terminal", "phone"] {
+        world.admit(name).unwrap();
+        world.connect(name).unwrap();
+    }
+    start(&mut world).unwrap();
+    signal(&mut world, 2, ready()).unwrap();
+    world.send("phone", &ClientFrame::Command(old)).unwrap();
+    world.pump().unwrap();
+    let reason = Reason::WrongIncarnation;
+    assert_eq!(outcomes(&world, "phone"), [Outcome::Refused { reason }]);
+    send(&mut world, "terminal", "m2", submit("go on")).unwrap();
+    world.pump().unwrap();
+    assert_eq!(outcomes(&world, "terminal"), [Outcome::Accepted]);
+    world.assert_converged(&["terminal", "phone"]);
+    let state = world.clients["phone"].replica.state();
+    assert_eq!(state.unsupported, []);
+    assert_eq!(state.requests[0].status, RequestStatus::Withdrawn);
+}
