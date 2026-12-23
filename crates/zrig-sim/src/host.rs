@@ -67,6 +67,13 @@ rules! {
     TrueCloses,
     /// A host stops reading from a client that leaves its answers unread.
     BoundedAnswers,
+    /// Events wait for a client one by one only up to the limit in number and size,
+    /// or up to the latest commit. Past that it gets a snapshot. What the host says
+    /// is waiting is what the client has not been sent (RIG-EVT-006).
+    Bounded,
+    /// Once all is committed, a client that takes frames is given everything it is
+    /// owed, also while others do not read (RIG-EVT-006).
+    Independent,
     /// Nothing is released after a failed commit.
     SilentAfterFailure,
     /// Device keys are stored together with the admission they belong to.
@@ -1340,6 +1347,8 @@ struct World<L: Driven> {
     refused: BTreeMap<(u64, Name, u64), bool>,
     /// The provider has said something that is not committed.
     unheard: bool,
+    /// The host has had no input since its last commit.
+    settled: bool,
     /// The next input is a command frame, already noted for its connection.
     sending: bool,
     /// The host's clock, in milliseconds.
@@ -1488,6 +1497,7 @@ impl<L: Driven> World<L> {
             items: BTreeMap::new(),
             refused: BTreeMap::new(),
             unheard: false,
+            settled: false,
             sending: false,
             clock: 1_000_000,
             staged: BTreeMap::new(),
@@ -1892,6 +1902,7 @@ impl<L: Driven> World<L> {
 
     fn input(&mut self, input: Input<Provider>) {
         let Some(host) = &mut self.host else { return };
+        self.settled = false;
         self.next += 1;
         // The host must refuse the command in this frame.
         let conn = frame_of(&input).and_then(|id| self.conns.get(&id));
@@ -1988,6 +1999,8 @@ impl<L: Driven> World<L> {
                         self.copy();
                     }
                 }
+                self.settled = self.host.is_some();
+                self.check_queues();
             }
             Err(error) => {
                 self.note(format!("commit failed: {error}"));
@@ -2769,6 +2782,77 @@ impl<L: Driven> World<L> {
         self.compare();
     }
 
+    /// What a client has not been sent of the events that it gets one by one: their
+    /// number, their size and whether the host has to drop them for a snapshot.
+    /// Counted from the files.
+    fn unsent(&self, conn: &Conn) -> Option<(usize, usize, bool)> {
+        let sent = conn.sent.filter(|_| !conn.snapshot_due)?;
+        let events = self.truth.events.get(sent as usize..)?;
+        let size = |e| serde_json::to_vec(e).expect("it was read as JSON").len();
+        let bytes = events.iter().map(size).sum();
+        let over = events.len() > self.limits.history || bytes > self.limits.history_bytes;
+        // The latest commit is always kept.
+        let several = events.iter().filter(|e| e.ends_commit).count() > 1;
+        Some((events.len(), bytes, over && several))
+    }
+
+    /// Compare what the host says is waiting with what was not sent.
+    fn check_queues(&mut self) {
+        // One that stops drops all answers and closes.
+        let Some(host) = self.host.as_ref().filter(|_| !self.stopping) else {
+            return;
+        };
+        let mut wrong = None;
+        for (id, conn) in &self.conns {
+            let actor = &self.clients[conn.client].actor;
+            // Nothing but the reason is sent to these.
+            if conn.closed || conn.rude.is_some() || conn.unknown || !self.truth.admits(actor) {
+                continue;
+            }
+            let said = host.waiting(*id);
+            let answers = conn.commands.len() + conn.pings.len();
+            let (events, bytes, over) = self.unsent(conn).unwrap_or_default();
+            // It can have dropped them earlier than it had to, after a restart.
+            let all = !over && (said.events, said.bytes) == (events, bytes);
+            let none = (said.events, said.bytes) == (0, 0);
+            if said.answers != answers || !(all || none) {
+                wrong = Some(format!(
+                    "client {} waits for {events} events of {bytes} bytes, over the limit: {over}, \
+                     and {answers} answers, and the host says {said:?}",
+                    conn.client
+                ));
+            }
+        }
+        if let Some(detail) = wrong {
+            self.breach(Rule::Bounded, detail);
+        }
+    }
+
+    /// The host had nothing more for this client.
+    fn check_rest(&mut self, who: usize, id: ConnId) {
+        let (true, Some(conn)) = (self.settled, self.conns.get(&id)) else {
+            return;
+        };
+        let head = self.truth.head();
+        let behind = conn.sent.is_some_and(|sent| sent < head) || conn.snapshot_due;
+        let owed = conn.asked.is_some()
+            || conn.rude.is_some()
+            || !(conn.commands.is_empty() && conn.pings.is_empty());
+        if !conn.closed && (behind || owed) {
+            let detail = format!(
+                "client {who} was sent up to {:?} of {head}, is owed an answer: {owed}, \
+                 and gets nothing",
+                conn.sent
+            );
+            return self.breach(Rule::Independent, detail);
+        }
+        let mut others = self.conns.values().filter(|c| c.client != who && !c.closed);
+        let past = others.any(|c| self.unsent(c).is_some_and(|(_, _, over)| over));
+        if conn.sent == Some(head) && past {
+            self.hit("client up to date while another is past its limit");
+        }
+    }
+
     /// Take frames from the host, as far as the transport has room.
     fn pull(&mut self, who: usize, many: u64) {
         let Some(id) = self.clients[who].conn else {
@@ -2779,7 +2863,7 @@ impl<L: Driven> World<L> {
                 return;
             }
             let Some(body) = self.host.as_mut().and_then(|h| h.next_frame(id)) else {
-                return;
+                return self.check_rest(who, id);
             };
             let frame: HostFrame = serde_json::from_slice(&body).expect("a frame is valid");
             let what = match &frame {
@@ -2790,6 +2874,19 @@ impl<L: Driven> World<L> {
             self.note(format!("client {who} is sent {what}"));
             if matches!(frame, HostFrame::Snapshot(_)) {
                 self.hit("snapshot sent");
+            }
+            let over = self.conns.get(&id).and_then(|conn| self.unsent(conn));
+            if let Some((events, bytes, true)) = over {
+                match &frame {
+                    HostFrame::Event(_) => {
+                        let detail = format!(
+                            "client {who} still gets {events} events of {bytes} bytes one by one"
+                        );
+                        self.breach(Rule::Bounded, detail);
+                    }
+                    HostFrame::Snapshot(_) => self.hit("snapshot for a client past its limit"),
+                    _ => {}
+                }
             }
             let actor = &self.clients[who].actor;
             let conn = self.conns.get_mut(&id).expect("a client's connection");
