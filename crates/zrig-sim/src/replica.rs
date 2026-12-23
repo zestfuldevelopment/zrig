@@ -41,6 +41,12 @@ rules! {
     /// Another event at a position the client holds stops the client, also at
     /// the edge of a snapshot. Ignoring it is not enough.
     SeesConflicts,
+    /// The client compares every frame with all that the host has said since the
+    /// history began, also with what it never applied: events that were held, or
+    /// ignored while a snapshot was due, and ends that a result, a snapshot or an
+    /// attach answer named. An attach that the host confirms does not change that.
+    /// Any contradiction stops it (RIG-EVT-002).
+    Remembers,
     /// A snapshot or attach answer that cannot be right is not acted on: a
     /// wrong schema or incarnation, or one that is behind the client.
     RejectsForeign,
@@ -672,6 +678,12 @@ struct Client {
     /// Events that the client applied one by one since it last started from
     /// nothing. No history here is longer than what a client must remember.
     seen: BTreeSet<u64>,
+    /// An attach was answered on this connection, so frames count.
+    listens: bool,
+    /// Every event that the host sent in this history, whatever became of it.
+    said: BTreeMap<u64, Event>,
+    /// Every place where it said that a commit ends.
+    ends: BTreeSet<u64>,
     /// How often it had attached when it stopped, and when it last got a frame
     /// that it could not read. Only an answer to a later attach ends either.
     stopped_at: u64,
@@ -724,6 +736,9 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         fresh: true,
         named: 0,
         seen: BTreeSet::new(),
+        listens: false,
+        said: BTreeMap::new(),
+        ends: BTreeSet::new(),
         stopped_at: 0,
         unread_at: None,
         link: vec![],
@@ -872,6 +887,7 @@ impl Client {
             22..26 if rng.chance(rates.attack) => self.attack(rng),
             26 if rng.chance(rates.attack) => self.open_commit(rng),
             27 if self.attached && rng.chance(rates.attack) => self.unreadable(),
+            28 | 29 if rng.chance(rates.attack) => self.contradict(rng),
             _ if self.link.is_empty() => {}
             _ => {
                 let late = rng.chance(rates.reorder);
@@ -939,12 +955,14 @@ impl Client {
         self.replica.disconnected();
         self.link.clear();
         self.attached = false;
+        self.listens = false;
         self.check();
     }
 
     fn stop(&mut self) {
         self.stopped = true;
         self.stopped_at = self.asked;
+        self.listens = false;
     }
 
     fn unreadable(&mut self) {
@@ -987,6 +1005,66 @@ impl Client {
         if !matches!(now, Sync::Resync { .. }) {
             let detail = format!("commit {end} is confirmed and not ended: {now:?}, {first}");
             self.breach(Rule::SeesOpenCommit, detail);
+        }
+        self.stop();
+        self.check();
+    }
+
+    /// Contradict one thing that the host has said.
+    fn contradict(&mut self, rng: &mut Rng) {
+        if !self.listens || self.stopped {
+            return;
+        }
+        let mut places: BTreeSet<u64> = self.said.keys().chain(&self.ends).copied().collect();
+        // Often something that the client has not applied.
+        let applied = self.replica.cursor().map_or(0, |c| c.sequence);
+        let ahead = places.split_off(&(applied + 1));
+        if !ahead.is_empty() && (places.is_empty() || rng.chance(50)) {
+            places = ahead;
+        }
+        let any = rng.range(0, places.len() as u64) as usize;
+        let Some(&at) = places.iter().nth(any) else {
+            return;
+        };
+        let said = self.said.get(&at).cloned();
+        let ends = self.ends.contains(&at);
+        let real = self.history.events.get(at as usize - 1).cloned();
+        let frame = match (rng.range(0, 5), said, real) {
+            (0, Some(mut event), _) => {
+                event.id = make!(EventId, "forged");
+                HostFrame::Event(event)
+            }
+            (1, Some(mut event), _) => {
+                event.at += 1;
+                HostFrame::Event(event)
+            }
+            // The same event at another place.
+            (2, Some(mut event), _) => {
+                event.cursor.sequence += rng.range(1, 4);
+                HostFrame::Event(event)
+            }
+            (3, Some(event), _) if !event.ends_commit => result(at),
+            (_, _, Some(mut event)) if ends => {
+                event.ends_commit = false;
+                HostFrame::Event(event)
+            }
+            _ => return,
+        };
+        let what = describe(&frame);
+        let before = self.replica.sync().clone();
+        let delivery = self.deliver(InFlight {
+            frame,
+            restarts: false,
+            answers: None,
+            fresh: false,
+        });
+        let now = self.replica.sync().clone();
+        if !matches!(now, Sync::Resync { .. }) {
+            let detail = format!(
+                "{what} contradicts event {at}, said to end a commit: {ends}. The client was \
+                 {before:?} and is {now:?}, {delivery:?}"
+            );
+            self.breach(Rule::Remembers, detail);
         }
         self.stop();
         self.check();
@@ -1105,6 +1183,7 @@ impl Client {
         let named = named
             .filter(|(of, _)| of.is_none_or(|i| i.as_str() == INCARNATION))
             .map_or(0, |(_, sequence)| sequence);
+        let frame = item.frame.clone();
         let delivery = self.replica.receive(item.frame);
         let sync = self.replica.sync().clone();
         self.trail.push(format!("{what} -> {delivery:?}, {sync:?}"));
@@ -1115,6 +1194,10 @@ impl Client {
                 let detail = format!("{what} -> {delivery:?}, known: {known}, latest: {latest}");
                 self.breach(Rule::ResendsOnlyConfirmed, detail);
             }
+        }
+        if delivery != Delivery::Stopped {
+            let first = item.answers == Some(self.asked) && !self.told;
+            self.remember(frame, first);
         }
         if item.answers == Some(self.asked) {
             // A snapshot that overtook `attached` is no answer yet.
@@ -1150,6 +1233,30 @@ impl Client {
         }
         self.check();
         delivery
+    }
+
+    /// Notes what the host has said with a frame that did not stop the client.
+    fn remember(&mut self, frame: HostFrame, first_answer: bool) {
+        match frame {
+            HostFrame::Attached(a) if first_answer => {
+                if !self.from_position || a.next == Next::Diverged {
+                    // A new history. Nothing before counts against it.
+                    self.said.clear();
+                    self.ends.clear();
+                }
+                self.listens = !self.stopped || self.asked > self.stopped_at;
+                self.ends.insert(a.head);
+            }
+            _ if !self.listens => {}
+            HostFrame::Event(event) => {
+                self.said.entry(event.cursor.sequence).or_insert(event);
+            }
+            HostFrame::Result(r) => self.ends.extend(r.sequence),
+            HostFrame::Snapshot(s) if s.attach == self.number && self.told => {
+                self.ends.insert(s.cursor.sequence);
+            }
+            _ => {}
+        }
     }
 
     /// A command the viewer would make now has to fit the state on the screen.
