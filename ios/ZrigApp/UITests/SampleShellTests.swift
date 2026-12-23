@@ -51,10 +51,13 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("keep")
+        // Typing can lag behind, and a tap on Send overtakes what is on its way.
+        assertHolds(composer, "keep")
         tapSend(send)
         assertHolds(composer, "keep")
 
         composer.typeText(" this")
+        assertHolds(composer, "keep this")
         tapSend(send)
         assertQueued(composer)
 
@@ -163,6 +166,7 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("go")
+        assertHolds(composer, "go")
         tapSend(send)
         XCTExpectFailure("The planted Send does nothing, so the message stays") {
             assertQueued(composer)
@@ -182,7 +186,7 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         focus(field, in: app)
         field.typeText("1")
-        XCTAssertEqual(field.value as? String, "1")
+        assertHolds(field, "1")
         tapCounted(app.buttons["sample-withdraw"])
         XCTAssertTrue(field.waitForNonExistence(timeout: 10))
 
