@@ -127,6 +127,44 @@ pub fn decide(request: &Request, answer: Answer) -> CommandBody {
     })
 }
 
+/// Something that can happen at any moment.
+#[derive(Clone, Copy, Debug)]
+pub enum Does {
+    Allow,
+    Deny,
+    Interrupt,
+    Say,
+    Exit,
+    Crash,
+}
+
+/// The command of someone who does this, if the view offers it.
+pub fn wants(host: &Host, does: Does) -> Option<CommandBody> {
+    let effect = match does {
+        Does::Allow => Effect::Allow,
+        Does::Deny => Effect::Deny,
+        Does::Say => return Some(say("And that")),
+        Does::Interrupt => {
+            let mut turns = host.view.turns.iter().rev();
+            let turn = turns.find(|turn| turn.outcome.is_none())?.id.clone();
+            return Some(CommandBody::Interrupt(Interrupt { turn }));
+        }
+        Does::Exit | Does::Crash => return None,
+    };
+    let request = *host.pending().first()?;
+    Some(match &request.ask {
+        Ask::Approval { .. } => choose(request, effect),
+        Ask::Question { questions } => {
+            let answers = questions.iter().map(|question| QuestionAnswer {
+                question: question.id.clone(),
+                values: vec!["Yes".into()],
+            });
+            let answers = answers.collect();
+            decide(request, Answer::Answers { answers })
+        }
+    })
+}
+
 /// What the adapter has to do now.
 pub type Operations = Vec<(OpId, ProviderOperation)>;
 

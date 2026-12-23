@@ -9,7 +9,7 @@ use zrig_provider_fake::adapter::Fake;
 use zrig_provider_fake::process::{About, Act, Ask as Asks, AskItem, During, Plan, Step};
 
 use crate::chain::Chain;
-use crate::link::{Host, choose, decide, say};
+use crate::link::{Does, choose, say, wants};
 
 const FAKE: Fake = Fake {
     confirms: true,
@@ -210,43 +210,6 @@ fn acts() -> Vec<Act> {
         Act::Exit(3),
     ]);
     acts
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Does {
-    Allow,
-    Deny,
-    Interrupt,
-    Say,
-    Exit,
-    Crash,
-}
-
-/// The command of someone who does this, if the view offers it.
-fn wants(host: &Host, does: Does) -> Option<CommandBody> {
-    let effect = match does {
-        Does::Allow => Effect::Allow,
-        Does::Deny => Effect::Deny,
-        Does::Say => return Some(say("And that")),
-        Does::Interrupt => {
-            let mut turns = host.view.turns.iter().rev();
-            let turn = turns.find(|turn| turn.outcome.is_none())?.id.clone();
-            return Some(CommandBody::Interrupt(Interrupt { turn }));
-        }
-        Does::Exit | Does::Crash => return None,
-    };
-    let request = *host.pending().first()?;
-    Some(match &request.ask {
-        Ask::Approval { .. } => choose(request, effect),
-        Ask::Question { questions } => {
-            let answers = questions.iter().map(|question| QuestionAnswer {
-                question: question.id.clone(),
-                values: vec!["Yes".into()],
-            });
-            let answers = answers.collect();
-            decide(request, Answer::Answers { answers })
-        }
-    })
 }
 
 /// Lets the provider take one step after another. Before step `at`, something happens,

@@ -14,7 +14,7 @@ use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_provider::*;
 
 use crate::check::Passed;
-use crate::link::{Host, Link, Operations, decide, say};
+use crate::link::{Does, Host, Link, Operations, decide, say, wants};
 
 struct Recording {
     adapter: String,
@@ -353,6 +353,14 @@ impl Player {
         operations
     }
 
+    /// Someone else does something that nobody did then.
+    fn interfere(&mut self, does: Does) {
+        if let Some(body) = wants(&self.link.host, does) {
+            self.link.send("laptop", body);
+        }
+        self.link.arrive();
+    }
+
     /// What the host did by itself about the request that this is about.
     fn own(&self, operation: &Operation) -> Option<OpId> {
         let about = |operation: &Operation| match operation {
@@ -425,4 +433,47 @@ fn a_view_shows_what_was_recorded() {
             assert!(now.turns.len() + now.items.len() > before.turns.len() + before.items.len());
         }
     }
+}
+
+/// The same with someone who allows, denies, interrupts or says something at any moment,
+/// while the session has not heard the last things yet.
+fn interferes(does: Does) {
+    let mut count = 0;
+    for recording in recordings() {
+        for passed in &recording.runs {
+            let is_output =
+                |passed: &Passed| matches!(passed, Passed::Event(Body::ItemOutput { .. }));
+            for at in (0..passed.len()).filter(|at| !is_output(&passed[*at])) {
+                println!("{} {} at {at}", recording.adapter, recording.name);
+                let mut player = Player::new(Host::new());
+                for (index, passed) in passed.iter().enumerate() {
+                    if index == at {
+                        player.interfere(does);
+                    }
+                    match passed {
+                        // The last two things before that are still on their way then.
+                        Passed::Event(_) => player.link.slow = index + 2 >= at && index < at,
+                        // The people in the recording had seen everything.
+                        Passed::Operation(..) => {
+                            player.link.arrive();
+                        }
+                    }
+                    player.play(passed);
+                }
+                player.link.check();
+                count += 1;
+            }
+        }
+    }
+    println!("{count} runs");
+}
+
+#[test]
+fn someone_allows_something_in_a_recording() {
+    interferes(Does::Allow);
+}
+
+#[test]
+fn someone_interrupts_a_recording() {
+    interferes(Does::Interrupt);
 }
