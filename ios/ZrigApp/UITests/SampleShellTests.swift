@@ -237,7 +237,17 @@ final class SampleShellTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["connection"].label, "Disconnected")
         assertLastKnown(
             app, "What you see here is the last this phone received. It is updated when the connection returns.")
+        XCTAssertEqual(app.staticTexts["sending"].label, "The host had not answered your message.")
         attach(app, named: "sample-disconnected")
+    }
+
+    /// A provider's run is something received, with no item or request yet.
+    @MainActor
+    func testDisconnectedViewWithOnlyARunSaysItIsLastKnown() {
+        let app = launch("--sample-disconnected-idle")
+
+        XCTAssertTrue(app.staticTexts["last-known"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["provider"].label, "Sample provider")
     }
 
     /// Said once, and nothing is shown as still going on.

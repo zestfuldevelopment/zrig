@@ -23,7 +23,8 @@ extension Checkpoint {
 
     /// Said once over the whole screen when nothing more is arriving.
     var lastKnownNote: String? {
-        guard case .closed(let reason) = sync, !state.items.isEmpty || !state.requests.isEmpty else { return nil }
+        let received = state.run != nil || !state.items.isEmpty || !state.requests.isEmpty
+        guard case .closed(let reason) = sync, received else { return nil }
         let note = "What you see here is the last this phone received."
         // Any other closing is followed by another attempt, without being asked.
         return reason.isFinal ? note : "\(note) It is updated when the connection returns."
