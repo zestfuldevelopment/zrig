@@ -309,7 +309,8 @@ impl World {
     /// Each command could be accepted the first time that the host gets it.
     fn act(&mut self) {
         let number = self.made.len();
-        let body = wish(number, self.phone.state(), "Go on", "red");
+        // The host has to keep the text as it is, so this one has what is easily lost.
+        let body = wish(number, self.phone.state(), " Go\ton…\r\n", "red");
         // Whatever became of a command, its ID is used.
         for made in &self.made {
             let again = self.phone.command(&phone(), made.id.clone(), body.clone());

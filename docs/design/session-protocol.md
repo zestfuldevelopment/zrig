@@ -146,6 +146,8 @@ Every action that could apply is either available or blocked with a reason: `sub
 | `decide` | Answers one revision of a request | `request.decided`, `dispatch.intended`, `command.recorded` |
 | `interrupt` | Asks to stop the named turn, so a late one cannot stop the next turn | `interrupt.requested`, `dispatch.intended`, `command.recorded` |
 
+**What a person sent stays exactly as it was sent.** The host never trims, shortens or changes the text of a message or the answer to a request, and nothing changes them later. A request that was decided keeps its revision and its digest. Clients depend on this to [recognize their own commands](#unanswered-commands).
+
 The events of a commit are in this order. The receipt comes after the event that it confirms, because readers check it against what the log already has. One that comes first counts as [an event they cannot use](#events-a-reader-cannot-use).
 
 A command does not say who sent it. The host knows that from the authenticated connection. It does name the incarnation that the client was showing when the person acted, and the actor's [fence](#fences) in that state.
@@ -482,6 +484,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Order, duplicates, gaps and conflicts (RIG-EVT-002) | Replica | Fixtures `reorder-and-duplicate`, `lost-events`, `whole-commits`, `unfinished-commits`, `conflict`, `contradictions`, `snapshot-overlap`, `older-snapshot`, `stale-answers`, `bad-answers`, `unreadable` |
 | A client notices that the log went back, and does not send its command again (RIG-EVT-005) | Replica and client | `diverged`, `fenced`, `went-back` |
 | A client hears what became of each of its commands, once, and never more than the host has said (RIG-CMD-001, RIG-EVT-005) | Replica | `settled`, `sends-again`, and every short order of frames, commands and lost connections in `tests/commands.rs` |
+| What a person sent stays exactly as it was sent, so a client recognizes its own commands (RIG-CMD-001) | Session logic and projection | `impossible-events`, every short order in `tests/session.rs`, and those in `tests/commands.rs` with a text that a careless host would change |
 | A client connects again by itself only when that can help (RIG-AUTH-002) | Replica and client | `closed`, `revoked` |
 | Each session has its own cursor (RIG-EVT-001) | Replica | `two-sessions` |
 | Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
