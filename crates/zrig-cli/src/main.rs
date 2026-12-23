@@ -117,8 +117,11 @@ fn run(session: &mut dyn Session, id: SessionId, force_plain: bool) -> io::Resul
         return zrig_terminal::interactive(session, id, command_id);
     }
     // Wrap to the window if there is one; a file gets a fixed width.
-    let width = match crossterm::terminal::size() {
-        Ok((columns, _)) if io::stdout().is_terminal() => columns,
+    // Asked only of a terminal: with none, the question is answered by running
+    // `tput`.
+    let window = io::stdout().is_terminal().then(crossterm::terminal::size);
+    let width = match window {
+        Some(Ok((columns, _))) => columns,
         _ => 80,
     };
     zrig_terminal::plain(

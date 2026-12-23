@@ -42,6 +42,17 @@ impl Terminal {
         let pty = native_pty_system().openpty(size).unwrap();
         let mut command = command;
         command.env("TERM", "xterm-256color");
+        // Nothing here is to touch the person's home folder. With `TERM` set,
+        // Rust's test harness looks for the terminal's description in
+        // `~/.terminfo` unless this names a place. And a program is started in
+        // the home folder unless it is given a directory.
+        command.env(
+            "TERMINFO_DIRS",
+            "/etc/terminfo:/lib/terminfo:/usr/share/terminfo",
+        );
+        if command.get_cwd().is_none() {
+            command.cwd(env!("CARGO_TARGET_TMPDIR"));
+        }
         let child = pty.slave.spawn_command(command).unwrap();
         drop(pty.slave);
         let keys = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
