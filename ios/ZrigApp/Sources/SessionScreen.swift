@@ -83,6 +83,14 @@ struct SessionScreen: View {
                     .font(.footnote)
                     .accessibilityIdentifier("retry")
             }
+            // The host's own name for what is behind the session, so that a
+            // scripted provider is not taken for a real one.
+            if let run = view.state.run {
+                Text(verbatim: run.label.text)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("provider")
+            }
             if let note = view.approverNote {
                 Text(note).font(.caption2).accessibilityIdentifier("approver")
             }

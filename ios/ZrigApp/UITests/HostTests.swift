@@ -18,6 +18,10 @@ final class HostTests: XCTestCase {
         XCTAssertTrue(connection.waitForExistence(timeout: 15))
         expect(connection, "label == 'Live'")
         XCTAssertFalse(app.staticTexts["sample-notice"].exists)
+        // The demo host says that its provider is scripted.
+        let provider = app.staticTexts["provider"]
+        XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        XCTAssertEqual(provider.label, "Scripted provider")
         attach(app, named: "host-connected")
 
         // A quiet session long enough for the host to give up on a client that

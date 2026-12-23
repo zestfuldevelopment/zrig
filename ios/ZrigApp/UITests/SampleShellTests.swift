@@ -12,6 +12,7 @@ final class SampleShellTests: XCTestCase {
         // The approval-like message adds no buttons beyond the typed request's two.
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'option-'"))
         XCTAssertEqual(options.count, 2)
+        XCTAssertEqual(app.staticTexts["provider"].label, "Sample provider")
         // The sample run does not say who approves, and the app must not guess.
         XCTAssertEqual(app.staticTexts["approver"].label, "It is not known who approves requests")
         attach(app, named: "sample-pending")

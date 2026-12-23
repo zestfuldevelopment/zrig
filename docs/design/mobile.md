@@ -84,6 +84,8 @@ release build has no way to reach a host.
 
 - Text from the host is drawn verbatim. Controls come only from typed requests
   and the checkpoint's actions (RIG-REN-002).
+- The banner shows the run's label as the host sends it, so that whoever holds the
+  phone can tell which provider is behind the session, such as a scripted one.
 - An approval shows the exact operation and how long each option holds. One that
   would widen access, or whose basis is unknown or does not fit the run's
   sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
