@@ -23,8 +23,9 @@ Keep IDs stable. When changing an obligation materially, allocate a new ID, reta
 | [`zrig-sim`](crates/zrig-sim) | Fault-injection simulator, so far against a stand-in host | reliability |
 | [`zrig-terminal`](crates/zrig-terminal) | Terminal view of a session: full screen and plain text | terminal |
 | [`zrig-cli`](crates/zrig-cli) | The `zrig` command | terminal |
+| [`zrig-demo`](demo) | Runs the ZH-M0 demonstration without a screen | demo |
 
-A pull request that adds a crate adds its row here. CI fails if a directory under `crates/` has none.
+A pull request that adds a crate adds its row here. CI fails if a workspace member has none.
 
 With [rustup](https://rustup.rs) installed, `rustup toolchain install` in the checkout installs the pinned toolchain. To build:
 

@@ -27,8 +27,8 @@ stdout_contains = "the scripted provider counts one start, one message and one a
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/schema.rs"
 reason = "rig_prv_001_installed_schema_has_everything_the_adapter_uses needs codex installed"
-runs_on = "by hand: last passed 2026-12-22 on Ubuntu 24.04, Linux ARM64, with codex-cli 0.179.0"
-blocked_in_ci = "codex is not installed on the CI runners"
+runs_on = "codex.yml, started by hand: last passed 2026-12-23 in run 51215420241 on Linux ARM64, Linux x86-64 and Windows x86-64 with codex-cli 0.179.0, at f7d25de, which is not on main; no run on macOS"
+blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
 file = "crates/zrig-store/tests/fs.rs"
@@ -51,13 +51,61 @@ blocked_in_ci = "not blocked: CI runs it through those tests"
 [[omitted_tests]]
 file = "crates/zrig-host/tests/demo.rs"
 reason = "the_provider is a helper process, not a test of its own"
-runs_on = "every test run: the other test in the file starts it as the provider"
-blocked_in_ci = "not blocked: CI runs it through that test"
+runs_on = "every test run: the other tests in the file start it as the provider"
+blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox.rs"
 reason = "the 11 tests marked ignore run the installed codex against a local stand-in for the model"
-runs_on = "by hand: last passed 2026-12-22 on Ubuntu 24.04, Linux ARM64, with codex-cli 0.179.0"
-blocked_in_ci = "codex is not installed on the CI runners"
+runs_on = "codex.yml, started by hand: last passed 2026-12-23 in run 51215420241 on Linux ARM64, Linux x86-64 and Windows x86-64 with codex-cli 0.179.0, at f7d25de, which is not on main, in copies of these tests that differ from main's: all 11 on Linux, 9 on Windows, where the other two are not built; no run on macOS"
+blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/ClientTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/FixtureTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/FramingTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/HandshakeTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/OutboxTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/ReplicaTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigApp/UITests/SampleShellTests.swift"
+reason = "UI tests of the iPhone app on sample data; they need Xcode, and the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main, in an iOS simulator"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigApp/UITests/HostTests.swift"
+reason = "UI tests of the iPhone app against a running host; they need Xcode, an iOS simulator and that host"
+runs_on = "only by hand on a Mac, through ios/scripts/host-test.sh: the whole file last passed 3 of 3, none skipped, 2026-12-23 at abd6293 (same tree as 9f2784a on main), macOS 27.2.1, Xcode 27.3, iOS 26.5"
+blocked_in_ci = "CI skips it: \"no host\""
 
 # There is no baseline yet: the demonstration's output is not settled. Tests marked `ignore` in the source are not run; see the entries above.
