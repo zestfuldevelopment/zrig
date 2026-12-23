@@ -48,10 +48,13 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("keep")
+        // Before Send too: any other text is queued, and then gone from the box.
+        assertHolds(composer, "keep")
         tapSend(send)
         assertHolds(composer, "keep")
 
         composer.typeText(" this")
+        assertHolds(composer, "keep this")
         tapSend(send)
         assertQueued(composer)
 
@@ -92,6 +95,7 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("go")
+        assertHolds(composer, "go")
         tapSend(send)
         XCTExpectFailure("The planted Send does nothing, so the message stays") {
             assertQueued(composer)
