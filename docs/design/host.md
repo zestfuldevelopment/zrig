@@ -120,7 +120,15 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 On Unix, the process leads a group of its own, so its children are killed with it. It gets only the environment variables that its adapter names.
 
-The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, and `tests/demo.rs` with the scripted provider.
+**Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
+
+- It searches the folders of its own `PATH` in their order and starts the first match by its whole path. Entries that are empty or relative are left out, because they depend on the working directory, which is the project.
+- An absolute path is taken as it is. A relative one, such as `./codex`, is refused.
+- On Windows, a name matches with the endings `.com`, `.exe`, `.bat` and `.cmd`, in the order of `PATHEXT`.
+- If the provider gets `PATH`, it gets the folders that were searched and no others. It is often a script that looks for its interpreter there. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.
+- If nothing is found, the run ends as `not_started`. The reason names the folders that were searched and those that were left out.
+
+The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
 
 **Not covered:**
 
