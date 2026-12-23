@@ -102,7 +102,7 @@ What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-h
 
 ## Store
 
-The log and the snapshots are in the session directory, together with `sock` and `endpoint.json`, which exist while the host runs: a socket on Unix, the pipe name and key on Windows. [Session store](store.md) has the format, the rules, the crash table and what is not covered.
+The log and the snapshots are in the session directory, together with `sock` and `endpoint.json`, which exist while the host runs: a socket on Unix, the pipe name and key on Windows. The host thread removes both before it releases the lock on the directory, however it ends short of a kill. So a host never removes the files of the next one. [Session store](store.md) has the format, the rules, the crash table and what is not covered.
 
 **Partly covered:** a whole directory restored from an older copy, as described above. While no client names a newer event, nobody can notice. Access that was revoked after the copy was made then comes back, and a command can run twice.
 

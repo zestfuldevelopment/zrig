@@ -20,7 +20,7 @@ use zrig_proto::{ActorId, CommandKind, HostFrame, Ping};
 use zrig_store::Disk;
 
 use crate::host::{ConnId, Host, HostError, Input, Logic};
-use crate::listen::{LOCAL_DEVICE, Local, Loopback, Pending};
+use crate::listen::{Found, LOCAL_DEVICE, Local, Loopback, Pending};
 
 /// Clients of one listener that may wait for a place or have yet to prove
 /// themselves.
@@ -104,7 +104,7 @@ impl<P: Send + 'static> Server<P> {
             let admitted = host.input(now(), admit).and_then(|()| host.commit());
             admitted.map_err(io::Error::other)?;
         }
-        let local = Local::bind(directory, host.session())?;
+        let (local, found) = Local::bind(directory, host.session())?;
         let loopback = match loopback {
             true => Some(Loopback::bind().await?),
             false => None,
@@ -127,6 +127,7 @@ impl<P: Send + 'static> Server<P> {
         };
         let (finished, done) = oneshot::channel();
         let thread = Thread {
+            _found: found,
             host,
             links: BTreeMap::new(),
             keys: keys.clone(),
@@ -264,6 +265,9 @@ impl Waiting {
 }
 
 struct Thread<L: Logic, D, F> {
+    /// Above `host`, which holds the lock on the directory. Fields are dropped in
+    /// this order, however the thread ends.
+    _found: Found,
     host: Host<L, D>,
     links: BTreeMap<ConnId, Link>,
     keys: Keys,
