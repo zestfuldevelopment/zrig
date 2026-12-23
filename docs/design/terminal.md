@@ -118,7 +118,7 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 
 - After a final close the view offers no way to try again; the command has to be started again.
 - A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
-- The full-screen input loop has no automated test; it is checked by hand.
+- In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
 - On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
@@ -132,3 +132,5 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 ## Tests
 
 `cargo test -p zrig-terminal -p zrig-cli`. Golden files under `tests/golden` record the screen, the offered and blocked actions and the plain output at each checkpoint of the shared fixtures in `fixtures/protocol/v0` and of the unhappy states they do not yet reach; regenerate with `ZRIG_UPDATE_GOLDEN=1` and review the diff.
+
+`crates/zrig-cli/tests/terminal.rs` runs the built command full screen in a pseudo-terminal on Linux and macOS and in ConPTY on Windows, against the real host and the scripted provider: leaving and returning, a resize while choosing, keys that arrive all at once, a stopped host, and on Unix the line settings afterwards.

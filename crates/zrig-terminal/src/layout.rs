@@ -242,7 +242,7 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
                 "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
             }
             CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
-            CloseReason::HostStopping => "! CLOSED: the host is stopping.",
+            CloseReason::HostStopping => "! CLOSED: the host is stopping. Trying to reconnect.",
             CloseReason::ProtocolError => "! CLOSED: protocol error.",
             CloseReason::Other(_) => "! CLOSED by the host, and not reconnecting.",
         },
