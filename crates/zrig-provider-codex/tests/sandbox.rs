@@ -808,7 +808,8 @@ fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
     assert!(!told("could not check whether Codex's sandbox starts"));
     if cfg!(windows) {
         let ready = Codex::start(&case.home).request("windowsSandbox/readiness", &Value::Null);
-        println!("readiness {ready}");
+        let expected = if broken() { "notConfigured" } else { "ready" };
+        assert_eq!(ready["status"], expected);
         assert_eq!(told("choose a Windows sandbox"), broken());
         assert_eq!(state, (!broken()).then_some(Sandbox::Unknown));
     } else {
