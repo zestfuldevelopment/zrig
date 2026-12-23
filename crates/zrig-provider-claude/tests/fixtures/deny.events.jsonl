@@ -1,0 +1,39 @@
+{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356","sandbox":"unknown","approver":"user"}
+{"run":1,"type":"notice","level":"info","message":"A sandbox, if one is on, may not hold every command: your own Claude Code settings can let some run outside it without asking you."}
+{"run":1,"type":"turn_started","turn":"1-t1"}
+{"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"touch denied.txt","cwd":null}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Claude's description: Create empty file denied.txt","ask":{"approval":{"subject":{"command":{"command":"touch denied.txt","cwd":null}},"access":"unknown","choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
+{"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
+{"run":1,"type":"op_sent","op":"op-2"}
+{"run":1,"type":"op_rejected","op":"op-3","reason":"request_not_pending","message":"the request is not pending"}
+{"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"declined","exit_code":null,"text":"The user denied this request."}
+{"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:0","kind":"reasoning"}
+{"run":1,"type":"item_ended","item":"msg_synthetic_04:0","end":"completed","exit_code":null,"text":null}
+{"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:1","kind":"message"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"The `touch"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" denied.txt` command was"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" denied, so I didn't"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" create the file. I haven't"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" ret"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"ried it. I can't re"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"ply with \""}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"DONE\" because that"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" would cla"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"im the file"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" was created when"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" it wasn't."}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" If you want the"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" file created, appro"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":"ve the command"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" or"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" let"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" me know"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" another"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" way"}
+{"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" to do it."}
+{"run":1,"type":"item_ended","item":"msg_synthetic_04:1","end":"completed","exit_code":null,"text":"The `touch denied.txt` command was denied, so I didn't create the file. I haven't retried it. I can't reply with \"DONE\" because that would claim the file was created when it wasn't. If you want the file created, approve the command or let me know another way to do it."}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}
+{"run":1,"type":"op_sent","op":"op-4"}
+{"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}

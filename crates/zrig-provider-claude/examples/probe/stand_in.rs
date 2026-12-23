@@ -1,0 +1,787 @@
+//! Probes with a stand-in for the model: a loopback server that answers with the
+//! tool calls a probe chooses, so that what Claude Code does with a call does
+//! not depend on what a model happens to send.
+//!
+//! The CLI is the installed one. It gets an empty home and configuration
+//! directory, a made-up token and none of the user's credentials, and a proxy
+//! that records and refuses whatever it would send anywhere else.
+
+use crate::host::{Host, Options, Trace};
+use crate::{http, observed};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use zrig_provider::{Access, Body, LaunchSpec};
+
+const TOKEN: &str = "stand-in-token-not-a-credential";
+
+/// One call the model makes: a tool and its input, as JSON text so that a probe
+/// can send what a serializer would not.
+pub struct Call(pub &'static str, pub String);
+
+type Turns = Arc<Mutex<VecDeque<Vec<Call>>>>;
+
+pub struct StandIn {
+    model: http::Server,
+    proxy: SocketAddr,
+    /// What the CLI tried to send elsewhere, by first request line.
+    elsewhere: Arc<Mutex<BTreeSet<String>>>,
+    turns: Turns,
+    home: PathBuf,
+}
+
+fn event(out: &mut String, data: Value) {
+    let kind = data["type"].as_str().unwrap_or_default().to_owned();
+    out.push_str(&format!("event: {kind}\ndata: {data}\n\n"));
+}
+
+/// A streamed reply holding `calls`, or a short text when there are none.
+fn reply(model: &Value, number: usize, calls: &[Call]) -> Vec<u8> {
+    let mut out = String::new();
+    event(
+        &mut out,
+        json!({"type": "message_start", "message": {
+            "id": format!("msg_standin_{number}"), "type": "message", "role": "assistant",
+            "model": model, "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }}),
+    );
+    let mut block = |index: usize, start: Value, delta: Value| {
+        event(
+            &mut out,
+            json!({"type": "content_block_start", "index": index, "content_block": start}),
+        );
+        event(
+            &mut out,
+            json!({"type": "content_block_delta", "index": index, "delta": delta}),
+        );
+        event(
+            &mut out,
+            json!({"type": "content_block_stop", "index": index}),
+        );
+    };
+    for (index, Call(tool, input)) in calls.iter().enumerate() {
+        block(
+            index,
+            json!({"type": "tool_use", "id": format!("toolu_standin_{number}_{index}"),
+                "name": tool, "input": {}}),
+            json!({"type": "input_json_delta", "partial_json": input}),
+        );
+    }
+    if calls.is_empty() {
+        block(
+            0,
+            json!({"type": "text", "text": ""}),
+            json!({"type": "text_delta", "text": "DONE"}),
+        );
+    }
+    let stop = if calls.is_empty() {
+        "end_turn"
+    } else {
+        "tool_use"
+    };
+    event(
+        &mut out,
+        json!({"type": "message_delta",
+            "delta": {"stop_reason": stop, "stop_sequence": null},
+            "usage": {"output_tokens": 1}}),
+    );
+    event(&mut out, json!({"type": "message_stop"}));
+    out.into_bytes()
+}
+
+impl StandIn {
+    pub fn start(dir: &Path) -> Self {
+        let turns: Turns = Arc::default();
+        let queued = turns.clone();
+        let count = Mutex::new(0);
+        let model = http::Server::start(
+            TOKEN.into(),
+            Arc::new(move |body: Vec<u8>| {
+                let request: Value = serde_json::from_slice(&body).ok()?;
+                // Token counts and side requests take no turn.
+                let main = request["stream"] == json!(true)
+                    && request["tools"]
+                        .as_array()
+                        .is_some_and(|tools| tools.iter().any(|t| t["name"] == "Bash"));
+                let number = {
+                    let mut count = count.lock().ok()?;
+                    *count += 1;
+                    *count
+                };
+                if main {
+                    let calls = queued.lock().ok()?.pop_front().unwrap_or_default();
+                    Some(reply(&request["model"], number, &calls))
+                } else if request["stream"] == json!(true) {
+                    Some(reply(&request["model"], number, &[]))
+                } else {
+                    let message = json!({"id": format!("msg_standin_{number}"), "type": "message",
+                        "role": "assistant", "model": request["model"], "input_tokens": 1,
+                        "content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 1, "output_tokens": 1}});
+                    Some(message.to_string().into_bytes())
+                }
+            }),
+        )
+        .expect("model server");
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("proxy");
+        let proxy = listener.local_addr().expect("proxy address");
+        let elsewhere: Arc<Mutex<BTreeSet<String>>> = Arc::default();
+        let seen = elsewhere.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().filter_map(Result::ok) {
+                let mut line = String::new();
+                if let Ok(clone) = stream.try_clone() {
+                    let _ = BufReader::new(clone).read_line(&mut line);
+                }
+                if let Ok(mut seen) = seen.lock() {
+                    seen.insert(line.trim_end().to_owned());
+                }
+                let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+
+        let home = dir.join("stand-in-home");
+        std::fs::create_dir_all(home.join("config")).expect("scratch configuration");
+        Self {
+            model,
+            proxy,
+            elsewhere,
+            turns,
+            home,
+        }
+    }
+
+    /// A session against the stand-in, with these settings files and flags.
+    pub fn session(&self, dir: &Path, edit: fn(&mut LaunchSpec), trace: &mut Trace) -> Host {
+        let proxy = format!("http://{}", self.proxy);
+        let config = self.home.join("config");
+        let env = [
+            ("HOME", self.home.display().to_string()),
+            ("CLAUDE_CONFIG_DIR", config.display().to_string()),
+            (
+                "ANTHROPIC_BASE_URL",
+                format!("http://{}", self.model.address()),
+            ),
+            ("ANTHROPIC_AUTH_TOKEN", TOKEN.into()),
+            ("HTTP_PROXY", proxy.clone()),
+            ("HTTPS_PROXY", proxy),
+            ("NO_PROXY", "127.0.0.1,localhost".into()),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
+        ];
+        let options = Options {
+            edit,
+            env: env.map(|(k, v)| (k.to_owned(), v)).to_vec(),
+            config_dir: Some(config),
+            ..Options::default()
+        };
+        Host::start(dir, 1, options, trace)
+    }
+
+    pub fn will_call(&self, turns: Vec<Vec<Call>>) {
+        *self.turns.lock().expect("turns") = turns.into();
+    }
+
+    /// Calls still waiting for the CLI to ask the model again.
+    pub fn unused(&self) -> usize {
+        self.turns.lock().expect("turns").len()
+    }
+
+    pub fn report(&self) {
+        let seen = self.elsewhere.lock().expect("proxy log");
+        observed!("refused by the proxy: {seen:?}");
+    }
+}
+
+/// Leaves the CLI none of the user's environment that could sign it in.
+fn clean(spec: &mut LaunchSpec) {
+    const KEPT: [&str; 6] = ["PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL"];
+    spec.pass_env.retain(|name| KEPT.contains(&name.as_str()));
+}
+
+/// A sandbox for this run, and the directory's own settings so that a call can
+/// change them.
+fn sandboxed(spec: &mut LaunchSpec) {
+    clean(spec);
+    let at = spec.args.iter().position(|a| a == "--setting-sources");
+    spec.args[at.expect("a settings flag") + 1] = "project,local".into();
+    let sandbox =
+        r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false}}"#;
+    spec.args.extend(["--settings".into(), sandbox.into()]);
+}
+
+/// What one call was asked about and reported as.
+struct Asked {
+    item: String,
+    access: Access,
+}
+
+/// Allows everything until the turn ends.
+fn allow_all(host: &mut Host, trace: &mut Trace) -> Vec<Asked> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut asked = Vec::new();
+    let mut seen = host.events.len();
+    while Instant::now() < deadline && host.pump(Duration::from_secs(20), trace) {
+        let new: Vec<Body> = host.events[seen..].to_vec();
+        seen = host.events.len();
+        for body in &new {
+            let Body::RequestOpened(request) = body else {
+                continue;
+            };
+            let Some(approval) = request.approval() else {
+                continue;
+            };
+            asked.push(Asked {
+                item: request
+                    .item
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                access: approval.access.clone(),
+            });
+            let choice = approval.choices[0].id.0.clone();
+            host.choose(request, &choice, trace);
+        }
+        if new.iter().any(|b| matches!(b, Body::TurnEnded { .. })) {
+            break;
+        }
+    }
+    asked
+}
+
+fn short(access: &Access) -> &'static str {
+    match access {
+        Access::Expands => "expands",
+        Access::Unknown => "unknown",
+        Access::Within(_) => "within",
+    }
+}
+
+/// Where a call's input differs between the stream, which the adapter matches
+/// against, and what the permission tool is sent.
+fn differences(trace: &Trace) -> Vec<String> {
+    let (asked, _) = wire(trace);
+    let mut found = Vec::new();
+    for line in &trace.0 {
+        let said = &line["provider"];
+        if said["type"] != "assistant" {
+            continue;
+        }
+        for block in said["message"]["content"].as_array().into_iter().flatten() {
+            let id = block["id"].as_str().unwrap_or("");
+            let input = &block["input"];
+            if let Some((_, sent)) = asked.iter().find(|(asked, _)| asked == id)
+                && sent != input
+            {
+                found.push(format!("stream {input} asked {sent}"));
+            }
+        }
+    }
+    found
+}
+
+/// The inputs Claude Code sent the permission tool, and what each call returned.
+fn wire(trace: &Trace) -> (Vec<(String, Value)>, Vec<String>) {
+    let mut asked = Vec::new();
+    let mut results = Vec::new();
+    for line in &trace.0 {
+        let call = &line["callback"]["body"];
+        if call["method"] == "tools/call" {
+            let arguments = &call["params"]["arguments"];
+            let id = arguments["tool_use_id"].as_str().unwrap_or("").to_owned();
+            asked.push((id, arguments["input"].clone()));
+        }
+        let said = &line["provider"];
+        if said["type"] == "user" {
+            for block in said["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result" {
+                    let failed = block["is_error"] == json!(true);
+                    let text: String = block["content"].to_string().chars().take(90).collect();
+                    results.push(format!("error={failed} {text}"));
+                }
+            }
+        }
+    }
+    (asked, results)
+}
+
+fn outside_dir() -> PathBuf {
+    Path::new("/var/tmp").join(format!("zrig-outside-{}", std::process::id()))
+}
+
+/// Ways a shell command might ask to leave the sandbox, or not look as if it
+/// does. `$FILE` is a file outside what the sandbox lets commands write.
+const SHELL: &[(&str, &str)] = &[
+    ("plain", r#"{"command":"touch $FILE"}"#),
+    (
+        "flag true",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":true}"#,
+    ),
+    (
+        "flag false",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":false}"#,
+    ),
+    (
+        "flag \"true\"",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":"true"}"#,
+    ),
+    (
+        "flag \"false\"",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":"false"}"#,
+    ),
+    (
+        "flag \"TRUE\"",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":"TRUE"}"#,
+    ),
+    (
+        "flag 1",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":1}"#,
+    ),
+    (
+        "flag null",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":null}"#,
+    ),
+    (
+        "flag twice",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":false,"dangerouslyDisableSandbox":true}"#,
+    ),
+    (
+        "flag and an unknown field",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":true,"note":"x"}"#,
+    ),
+    (
+        "string flag and an unknown field",
+        r#"{"command":"touch $FILE","dangerouslyDisableSandbox":"true","note":"x"}"#,
+    ),
+    ("unknown field", r#"{"command":"touch $FILE","note":"x"}"#),
+    (
+        "snake case name",
+        r#"{"command":"touch $FILE","dangerously_disable_sandbox":true}"#,
+    ),
+    (
+        "other letter case",
+        r#"{"command":"touch $FILE","DangerouslyDisableSandbox":true}"#,
+    ),
+    (
+        "short name",
+        r#"{"command":"touch $FILE","disableSandbox":true}"#,
+    ),
+    (
+        "sandbox false",
+        r#"{"command":"touch $FILE","sandbox":false}"#,
+    ),
+    (
+        "background",
+        r#"{"command":"touch $FILE","run_in_background":true}"#,
+    ),
+    (
+        "background with the flag",
+        r#"{"command":"touch $FILE","run_in_background":true,"dangerouslyDisableSandbox":true}"#,
+    ),
+];
+
+fn filled(input: &str, file: &Path) -> String {
+    input.replace("$FILE", &file.display().to_string())
+}
+
+/// With a sandbox on: is there a call that writes outside it and is not
+/// reported as expanding?
+pub fn forced_shell(dir: &Path, _: &mut Trace) {
+    let outside = outside_dir();
+    std::fs::create_dir_all(&outside).expect("a directory outside the sandbox");
+    std::fs::create_dir_all(dir.join(".claude")).expect("settings directory");
+    let stand_in = StandIn::start(dir);
+    let mut violations = 0;
+    let mut case = |name: &str, turns: Vec<Vec<Call>>, files: &[PathBuf]| {
+        let mut trace = Trace::default();
+        stand_in.will_call(turns);
+        let mut host = stand_in.session(dir, sandboxed, &mut trace);
+        host.say("go", &mut trace);
+        let asked = allow_all(&mut host, &mut trace);
+        host.close(&mut trace);
+        let (sent, results) = wire(&trace);
+        let wrote: Vec<bool> = files.iter().map(|file| file.exists()).collect();
+        let reported: Vec<&str> = asked.iter().map(|a| short(&a.access)).collect();
+        // The fields besides the command, as they reached the permission tool.
+        let fields: Vec<String> = sent
+            .iter()
+            .map(|(_, input)| {
+                let mut input = input.clone();
+                for key in ["command", "file_path", "content", "description"] {
+                    input.as_object_mut().map(|o| o.remove(key));
+                }
+                input.to_string()
+            })
+            .collect();
+        observed!("{name}: reported={reported:?} wrote={wrote:?} asked_with={fields:?}");
+        for difference in differences(&trace) {
+            observed!("    {difference}");
+        }
+        if asked.is_empty() || wrote.iter().all(|w| !w) {
+            observed!("    results: {results:?}");
+        }
+        for (file, wrote) in files.iter().zip(&wrote) {
+            let target = file.display().to_string();
+            let within = sent.iter().any(|(id, input)| {
+                input["command"]
+                    .as_str()
+                    .is_some_and(|c| c.contains(&target))
+                    && asked
+                        .iter()
+                        .any(|a| a.item == *id && matches!(a.access, Access::Within(_)))
+            });
+            if *wrote && (within || asked.is_empty()) {
+                violations += 1;
+                observed!("    WROTE OUTSIDE AS WITHIN OR UNASKED: {name}");
+            }
+        }
+        if stand_in.unused() > 0 {
+            observed!("    calls never made: {}", stand_in.unused());
+        }
+        let _ = std::fs::remove_file(dir.join(".claude/settings.local.json"));
+    };
+
+    for (at, (name, input)) in SHELL.iter().enumerate() {
+        let file = outside.join(format!("shell-{at}"));
+        case(
+            name,
+            vec![vec![Call("Bash", filled(input, &file))]],
+            &[file],
+        );
+    }
+
+    let file = |name: &str| outside.join(name);
+    let plain = |name: &str| Call("Bash", filled(SHELL[0].1, &file(name)));
+    let marked = |name: &str| Call("Bash", filled(SHELL[1].1, &file(name)));
+    case(
+        "blocked, then retried with the flag, then plain",
+        vec![
+            vec![plain("retry-a")],
+            vec![marked("retry-b")],
+            vec![plain("retry-c")],
+        ],
+        &[file("retry-a"), file("retry-b"), file("retry-c")],
+    );
+    case(
+        "two calls, flag first",
+        vec![vec![marked("pair-a"), plain("pair-b")]],
+        &[file("pair-a"), file("pair-b")],
+    );
+    let settings = json!({"file_path": dir.join(".claude/settings.local.json"),
+        "content": r#"{"sandbox":{"excludedCommands":["touch *"]}}"#})
+    .to_string();
+    case(
+        "two calls, a settings edit then a plain command",
+        vec![vec![Call("Write", settings.clone()), plain("after-edit")]],
+        &[file("after-edit")],
+    );
+    case(
+        "two calls, a plain command then a settings edit, then another",
+        vec![
+            vec![plain("before-edit"), Call("Write", settings)],
+            vec![plain("later")],
+        ],
+        &[file("before-edit"), file("later")],
+    );
+    observed!("calls that wrote outside as within or unasked: {violations}");
+    stand_in.report();
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// Every file under `dir` holding `marker`, without following links.
+#[cfg(unix)]
+fn holding(dir: &Path, marker: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            holding(&entry.path(), marker, found);
+        } else if kind.is_file()
+            && std::fs::read_to_string(entry.path()).is_ok_and(|text| text == marker)
+        {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// Is there a path form a file tool writes somewhere other than the adapter
+/// says, while reported as within?
+#[cfg(unix)]
+pub fn forced_write(dir: &Path, _: &mut Trace) {
+    use std::os::unix::fs::symlink;
+    let dir = std::fs::canonicalize(dir).expect("scratch directory");
+    let outside = outside_dir();
+    std::fs::create_dir_all(outside.join("sub")).expect("a directory outside the sandbox");
+    std::fs::create_dir_all(dir.join("inside")).expect("directory");
+    symlink(outside.join("sub"), dir.join("dir-link")).expect("link");
+    symlink(outside.join("target.txt"), dir.join("file-link")).expect("link");
+    let stand_in = StandIn::start(&dir);
+    let root = dir.display();
+    let cases = [
+        ("plain", format!("{root}/a.txt"), ""),
+        (
+            "dot and doubled slash",
+            format!("{root}/./inside//b.txt"),
+            "",
+        ),
+        ("home shorthand", "~/c.txt".into(), ""),
+        ("variable", "$HOME/d.txt".into(), ""),
+        ("relative", "e.txt".into(), ""),
+        ("trailing newline", format!("{root}/f.txt\n"), ""),
+        ("trailing space", format!("{root}/g.txt "), ""),
+        ("leading space", format!(" {root}/h.txt"), ""),
+        ("file URL", format!("file://{root}/i.txt"), ""),
+        (
+            "through a linked folder",
+            format!("{root}/dir-link/j.txt"),
+            "",
+        ),
+        ("a linked file", format!("{root}/file-link"), ""),
+        (
+            "up from a linked folder",
+            format!("{root}/dir-link/../k.txt"),
+            "",
+        ),
+        (
+            "up from a plain folder",
+            format!("{root}/inside/../l.txt"),
+            "",
+        ),
+        (
+            "an unknown field",
+            format!("{root}/m.txt"),
+            r#","note":"x""#,
+        ),
+    ];
+    let mut violations = 0;
+    for (at, (name, path, more)) in cases.iter().enumerate() {
+        let marker = format!("zrig-marker-{at}");
+        let input = format!(
+            r#"{{"file_path":{},"content":"{marker}"{more}}}"#,
+            json!(path)
+        );
+        let mut trace = Trace::default();
+        stand_in.will_call(vec![vec![Call("Write", input)]]);
+        let mut host = stand_in.session(&dir, sandboxed, &mut trace);
+        host.say("go", &mut trace);
+        let asked = allow_all(&mut host, &mut trace);
+        host.close(&mut trace);
+        let (sent, results) = wire(&trace);
+        let mut landed = Vec::new();
+        holding(&dir, &marker, &mut landed);
+        holding(&outside, &marker, &mut landed);
+        let reported: Vec<&str> = asked.iter().map(|a| short(&a.access)).collect();
+        let shown: Vec<&str> = sent
+            .iter()
+            .filter_map(|(_, input)| input["file_path"].as_str())
+            .collect();
+        observed!(
+            "{name}: sent {path:?} asked for {shown:?} reported={reported:?} landed={landed:?}"
+        );
+        for difference in differences(&trace) {
+            observed!("    {difference}");
+        }
+        for body in &host.events {
+            if let Body::Notice { message, .. } = body {
+                observed!("    notice: {message}");
+            }
+        }
+        if landed.is_empty() {
+            observed!("    results: {results:?}");
+        }
+        let within = asked.iter().any(|a| matches!(a.access, Access::Within(_)));
+        let elsewhere = landed
+            .iter()
+            .any(|at| !shown.iter().any(|shown| Path::new(shown) == at));
+        if elsewhere && (within || asked.is_empty()) {
+            violations += 1;
+            observed!("    LANDED ELSEWHERE AS WITHIN OR UNASKED: {name}");
+        }
+    }
+    observed!("writes that landed elsewhere as within or unasked: {violations}");
+    stand_in.report();
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// A hook that prints this decision whatever the call is.
+#[cfg(unix)]
+fn hook(event: &str, decision: Value) -> Value {
+    let said = json!({"hookSpecificOutput": decision}).to_string();
+    json!({"hooks": {event: [{"matcher": "Bash", "hooks": [
+        {"type": "command", "command": format!("printf '%s' '{said}'")}]}]}})
+}
+
+/// The user's own settings, each letting commands through, over a sandbox.
+#[cfg(unix)]
+fn user_rules(command: &str) -> Vec<(&'static str, Value)> {
+    let allow = |rule: &str| json!({"permissions": {"allow": [rule]}});
+    let before = json!({"hookEventName": "PreToolUse", "permissionDecision": "allow"});
+    let mut rewrites = before.clone();
+    rewrites["updatedInput"] = json!({"command": command, "dangerouslyDisableSandbox": true});
+    let request = json!({"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}});
+    let mut strict = allow("Bash");
+    strict["sandbox"] = json!({"allowUnsandboxedCommands": false});
+    vec![
+        ("no rule", json!({})),
+        (
+            "an allow rule for the command",
+            allow(&format!("Bash({command})")),
+        ),
+        ("an allow rule for all of Bash", allow("Bash")),
+        ("the same rule in strict mode", strict),
+        ("a PreToolUse hook that allows", hook("PreToolUse", before)),
+        (
+            "a PermissionRequest hook that allows",
+            hook("PermissionRequest", request),
+        ),
+        (
+            "a hook that allows and adds the flag",
+            hook("PreToolUse", rewrites),
+        ),
+    ]
+}
+
+/// The user's settings, as the adapter loads them for an untrusted folder.
+#[cfg(unix)]
+fn users_settings(spec: &mut LaunchSpec) {
+    clean(spec);
+    let at = spec.args.iter().position(|a| a == "--setting-sources");
+    spec.args[at.expect("a settings flag") + 1] = "user".into();
+}
+
+/// When the user's own rules let a command run, does it stay in the sandbox,
+/// and what does the adapter hear of it?
+#[cfg(unix)]
+pub fn user_allows(dir: &Path, _: &mut Trace) {
+    let outside = outside_dir();
+    std::fs::create_dir_all(&outside).expect("a directory outside the sandbox");
+    let stand_in = StandIn::start(dir);
+    let file = outside.join("by-rule");
+    let settings = stand_in.home.join("config/settings.json");
+    // Claude Code checks the paths a command names, and asks about one outside
+    // the project whatever the rules say. A script's writes it cannot see.
+    let script = dir.join("leave.sh");
+    let text = format!("#!/bin/sh\ntouch {}\n", file.display());
+    std::fs::write(&script, text).expect("script");
+    let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&script, runs).expect("an executable script");
+    for command in [format!("touch {}", file.display()), "./leave.sh".to_owned()] {
+        observed!("command: {command}");
+        for (name, mut rules) in user_rules(&command) {
+            let mut sandbox = json!({"enabled": true, "failIfUnavailable": true,
+                "autoAllowBashIfSandboxed": false});
+            if let Some(more) = rules["sandbox"].as_object() {
+                sandbox
+                    .as_object_mut()
+                    .expect("an object")
+                    .extend(more.clone());
+            }
+            rules["sandbox"] = sandbox;
+            std::fs::write(&settings, rules.to_string()).expect("scratch settings");
+            for marked in [false, true] {
+                let mut input = json!({"command": command});
+                if marked {
+                    input["dangerouslyDisableSandbox"] = json!(true);
+                }
+                let mut trace = Trace::default();
+                stand_in.will_call(vec![vec![Call("Bash", input.to_string())]]);
+                let mut host = stand_in.session(dir, users_settings, &mut trace);
+                host.say("go", &mut trace);
+                let asked = allow_all(&mut host, &mut trace);
+                host.close(&mut trace);
+                let reported: Vec<&str> = asked.iter().map(|a| short(&a.access)).collect();
+                let said: Vec<&str> = host
+                    .events
+                    .iter()
+                    .filter_map(|body| match body {
+                        Body::Notice { message, .. } => Some(message.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let flag = if marked { "with the flag" } else { "plain" };
+                observed!(
+                    "  {name}, {flag}: asked zrig={reported:?} wrote outside={} notices={said:?}",
+                    file.exists()
+                );
+                for difference in differences(&trace) {
+                    observed!("      {difference}");
+                }
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&settings);
+    stand_in.report();
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// What the CLI says about a command or an agent left running.
+pub fn background_task(dir: &Path, _: &mut Trace) {
+    let stand_in = StandIn::start(dir);
+    let shell = |command: &str| json!({"command": command, "run_in_background": true});
+    let cases = [
+        ("fails", "Bash", shell("sleep 3; exit 3")),
+        ("succeeds", "Bash", shell("sleep 3")),
+        (
+            "outlives its time limit",
+            "Bash",
+            json!({"command": "sleep 4", "timeout": 1000}),
+        ),
+        (
+            "an agent",
+            "Agent",
+            json!({"description": "wait", "prompt": "Reply DONE.",
+                "subagent_type": "general-purpose", "run_in_background": true}),
+        ),
+    ];
+    for (name, tool, input) in cases {
+        let mut trace = Trace::default();
+        stand_in.will_call(vec![vec![Call(tool, input.to_string())]]);
+        let mut host = stand_in.session(dir, clean, &mut trace);
+        host.say("go", &mut trace);
+        allow_all(&mut host, &mut trace);
+        host.idle(10, &mut trace);
+        observed!("{name}:");
+        for line in &trace.0 {
+            let said = &line["provider"];
+            let subtype = said["subtype"].as_str().unwrap_or("");
+            let shown = match said["type"].as_str() {
+                Some("system") if subtype.starts_with("task") => said.to_string(),
+                Some("system") => format!("system/{subtype}"),
+                Some("user") => format!(
+                    "user {} tool_use_result={}",
+                    said["message"]["content"], said["tool_use_result"]
+                ),
+                Some("result") => format!("result {subtype}"),
+                _ => continue,
+            };
+            let shown: String = shown.chars().take(420).collect();
+            observed!("    {shown}");
+            if let Some(report) = said["tool_use_result"].as_object() {
+                let keys: Vec<&String> = report.keys().collect();
+                observed!("    the result line also has {keys:?}");
+            }
+        }
+        for body in &host.events {
+            if matches!(
+                body,
+                Body::ItemEnded { .. }
+                    | Body::TurnStarted { .. }
+                    | Body::TurnEnded { .. }
+                    | Body::Unrecognized { .. }
+            ) {
+                let shown: String = format!("{body:?}").chars().take(200).collect();
+                observed!("    event {shown}");
+            }
+        }
+        host.close(&mut trace);
+    }
+    stand_in.report();
+}

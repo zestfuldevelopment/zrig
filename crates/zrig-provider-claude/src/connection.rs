@@ -1,0 +1,1630 @@
+use crate::access::{Judge, Reach, one_line};
+use crate::mcp::{self, Ask, Message};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use zrig_provider::{
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
+    CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
+    Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession, Operation, Output,
+    Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope,
+    Subject, TurnEnd, TurnId,
+};
+
+/// Bounds one message. A tool result can hold a whole file.
+const LINE_LIMIT: usize = 32 * 1024 * 1024;
+
+/// Said at the start of a run, whether or not a sandbox is on.
+const NOT_ALL_INSIDE: &str = "A sandbox, if one is on, may not hold every command: your own \
+     Claude Code settings can let some run outside it without asking you.";
+
+/// How much of a command or path a notice quotes.
+const SHOWN_IN_A_NOTICE: usize = 200;
+
+const ALLOW: &str = "allow";
+const DENY: &str = "deny";
+
+/// Events that carry nothing the interface expresses. Anything else unknown is
+/// reported.
+const IGNORED: &[&str] = &[
+    "command_lifecycle",
+    "rate_limit_event",
+    "system/background_tasks_changed",
+    "system/task_progress",
+    "system/thinking_tokens",
+];
+
+/// A permission call not yet shown. It waits for the tool call it names to
+/// appear in the stream.
+struct Waiting {
+    callback: u64,
+    rpc_id: Value,
+    ask: Ask,
+}
+
+/// A request that has been shown and not answered or withdrawn.
+struct Pending {
+    id: RequestId,
+    /// As it was shown, to replace it with.
+    request: Request,
+    /// How many times it has been replaced.
+    replaced: u32,
+    callback: u64,
+    rpc_id: Value,
+    tool_use_id: String,
+    input: Value,
+    /// The text and `multiSelect` of each question, when the tool asks some.
+    questions: Vec<(String, bool)>,
+}
+
+impl Pending {
+    /// Shows the request again. Its answers get new IDs, so that one made to
+    /// what was shown before cannot apply.
+    fn replace(&mut self, sink: &mut Sink, access: Option<Access>) {
+        let RequestKind::Approval(approval) = &mut self.request.ask else {
+            return;
+        };
+        self.replaced += 1;
+        approval.choices = choices(self.replaced);
+        approval.access = access.unwrap_or_else(|| approval.access.clone());
+        sink.emit(Body::RequestOpened(self.request.clone()));
+    }
+}
+
+#[derive(Default)]
+struct Item {
+    /// The message a streamed block belongs to, and whether it is reasoning.
+    streamed: Option<(String, bool)>,
+    /// The name and input of a tool call.
+    call: Option<(String, Value)>,
+    /// The call of the agent that made this one.
+    parent: Option<ItemId>,
+    /// Set when Claude Code runs the call's task in the background, so that its
+    /// result only says that it started.
+    background: Option<Background>,
+}
+
+#[derive(Default)]
+struct Background {
+    /// The call's result has arrived.
+    launched: bool,
+    /// How the task ended, if it did so before the result arrived.
+    ended: Option<(ItemEnd, Option<String>)>,
+}
+
+pub(crate) struct ClaudeConnection {
+    run: RunId,
+    open: OpenSession,
+    capabilities: CapabilityRecord,
+    host: String,
+    judge: Judge,
+    /// The interrupt sent to stop a session that was not the one asked for.
+    abandoned: Option<String>,
+    framer: LineFramer,
+    session: Option<String>,
+    turn: Option<TurnId>,
+    next_turn: u64,
+    next_request: u64,
+    next_control: u64,
+    next_block: u64,
+    /// The message now streaming.
+    message: Option<String>,
+    items: BTreeMap<ItemId, Item>,
+    /// The call each task named by Claude Code came from.
+    tasks: BTreeMap<String, ItemId>,
+    /// Streamed blocks of the current message, oldest first.
+    streaming: VecDeque<ItemId>,
+    waiting: Vec<Waiting>,
+    pending: Vec<Pending>,
+    /// Tool calls of this turn that have had a permission call.
+    asked: BTreeSet<String>,
+    /// Who decides, once the session is ready.
+    approver: Option<Approver>,
+    /// The sandbox policy may no longer be what it was when the run started, so
+    /// no later request is known to stay within it.
+    widened: bool,
+    /// Tool calls refused by a decision made here.
+    denied: BTreeSet<String>,
+    /// Input written and not yet echoed back, oldest first.
+    submitted: VecDeque<(OpId, String)>,
+    /// Interrupt control requests not yet answered.
+    interrupts: BTreeMap<String, OpId>,
+    interrupting: bool,
+    /// The session's token total at the last result of this run.
+    total: Option<Tokens>,
+    /// The session has had a turn, so Claude Code should be able to resume it.
+    stored: bool,
+    closing: bool,
+    ended: bool,
+}
+
+/// The adapter's outputs for one call, stamped with the run.
+struct Sink<'a> {
+    run: RunId,
+    out: &'a mut Vec<Output>,
+}
+
+impl Sink<'_> {
+    fn emit(&mut self, body: Body) {
+        self.out.push(Output::Event(Event {
+            run: self.run,
+            body,
+        }));
+    }
+
+    fn write(&mut self, message: &Value) {
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(b'\n');
+        self.out.push(Output::Write(bytes));
+    }
+
+    fn answer_callback(&mut self, id: u64, reply: CallbackReply) {
+        self.out.push(Output::CallbackReply { id, reply });
+    }
+
+    fn reply(&mut self, id: u64, body: Vec<u8>) {
+        self.answer_callback(id, CallbackReply::Json(body));
+    }
+
+    fn reject(&mut self, op: OpId, reason: Rejection, message: impl Into<String>) {
+        self.emit(Body::OpRejected {
+            op,
+            reason,
+            message: message.into(),
+        });
+    }
+
+    fn malformed(&mut self, detail: impl Into<String>) {
+        self.emit(Body::Malformed {
+            detail: detail.into(),
+        });
+    }
+
+    fn unrecognized(&mut self, label: impl Into<String>) {
+        self.emit(Body::Unrecognized {
+            label: label.into(),
+        });
+    }
+
+    fn item_ended(&mut self, item: ItemId, end: ItemEnd, text: Option<String>) {
+        self.emit(Body::ItemEnded {
+            item,
+            end,
+            exit_code: None,
+            text,
+        });
+    }
+}
+
+impl Connection for ClaudeConnection {
+    fn run(&self) -> RunId {
+        self.run
+    }
+
+    fn capabilities(&self) -> &CapabilityRecord {
+        &self.capabilities
+    }
+
+    // Claude Code says nothing until it gets input.
+    fn start(&mut self, _: &mut Vec<Output>) {}
+
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        if self.ended || self.closing {
+            return sink.reject(op, Rejection::NotReady, "the provider is closed");
+        }
+        match operation {
+            Operation::Submit { text } => {
+                sink.write(
+                    &json!({"type": "user", "parent_tool_use_id": null, "message": {
+                        "role": "user", "content": [{"type": "text", "text": text}],
+                    }}),
+                );
+                self.submitted.push_back((op, text));
+            }
+            Operation::Answer { request, answer } => {
+                self.answer(&mut sink, op, &request, &answer);
+            }
+            Operation::Interrupt { turn } => {
+                if self.turn.as_ref() != Some(&turn) {
+                    return sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
+                }
+                let id = self.control(&mut sink, "interrupt");
+                self.interrupts.insert(id, op);
+                self.interrupting = true;
+                self.refuse_waiting(&mut sink, "The turn is interrupted.");
+            }
+            Operation::Withdraw { request } => self.withdraw(&mut sink, op, &request),
+            // Claude Code confirms neither this nor an answer.
+            Operation::Shutdown => {
+                self.close(&mut sink);
+                sink.emit(Body::OpSent { op });
+            }
+        }
+    }
+
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        let mut sink = Sink { run: self.run, out };
+        if self.ended {
+            if let Input::Callback { id, .. } = input {
+                sink.answer_callback(id, CallbackReply::Refused);
+            }
+            return;
+        }
+        match input {
+            Input::Stdout(bytes) => {
+                for frame in self.framer.push(&bytes) {
+                    match frame {
+                        Frame::Bad(detail) => sink.malformed(detail),
+                        Frame::Line(line) => match serde_json::from_str(&line) {
+                            Ok(message) => self.message(&mut sink, &message),
+                            Err(error) => sink.malformed(format!("not JSON: {error}")),
+                        },
+                    }
+                }
+            }
+            Input::Callback { id, body } => self.callback(&mut sink, id, &body),
+            Input::Exited(exit) => self.finish(&mut sink, exit),
+        }
+    }
+}
+
+impl ClaudeConnection {
+    pub(crate) fn new(
+        run: RunId,
+        open: OpenSession,
+        capabilities: CapabilityRecord,
+        host: String,
+        judge: Judge,
+    ) -> Self {
+        Self {
+            run,
+            total: None,
+            stored: open.resume.is_some(),
+            open,
+            capabilities,
+            host,
+            judge,
+            abandoned: None,
+            framer: LineFramer::new(LINE_LIMIT),
+            session: None,
+            turn: None,
+            next_turn: 0,
+            next_request: 0,
+            next_control: 0,
+            next_block: 0,
+            message: None,
+            items: BTreeMap::new(),
+            tasks: BTreeMap::new(),
+            streaming: VecDeque::new(),
+            waiting: Vec::new(),
+            pending: Vec::new(),
+            asked: BTreeSet::new(),
+            approver: None,
+            widened: false,
+            denied: BTreeSet::new(),
+            submitted: VecDeque::new(),
+            interrupts: BTreeMap::new(),
+            interrupting: false,
+            closing: false,
+            ended: false,
+        }
+    }
+
+    fn ensure_turn(&mut self, sink: &mut Sink) -> TurnId {
+        if let Some(turn) = &self.turn {
+            return turn.clone();
+        }
+        self.next_turn += 1;
+        let turn = TurnId(format!("{}-t{}", self.run.0, self.next_turn));
+        self.turn = Some(turn.clone());
+        self.stored = true;
+        sink.emit(Body::TurnStarted { turn: turn.clone() });
+        turn
+    }
+
+    fn start_item(
+        &mut self,
+        sink: &mut Sink,
+        item: ItemId,
+        kind: ItemKind,
+        streamed: Option<(String, bool)>,
+    ) -> bool {
+        if self.items.contains_key(&item) {
+            sink.malformed("an item opened twice");
+            return false;
+        }
+        let turn = self.ensure_turn(sink);
+        let new = Item {
+            streamed,
+            call: None,
+            parent: None,
+            background: None,
+        };
+        self.items.insert(item.clone(), new);
+        sink.emit(Body::ItemStarted { turn, item, kind });
+        true
+    }
+
+    fn end_item(&mut self, sink: &mut Sink, item: &ItemId, end: ItemEnd, text: Option<String>) {
+        if self.items.remove(item).is_some() {
+            self.streaming.retain(|open| open != item);
+            sink.item_ended(item.clone(), end, text);
+        }
+    }
+
+    fn message(&mut self, sink: &mut Sink, message: &Value) {
+        let Some(kind) = message["type"].as_str() else {
+            return sink.malformed("event without a type");
+        };
+        match (kind, message["subtype"].as_str()) {
+            ("system", Some("init")) => self.init(sink, message),
+            // Most status events are about something else.
+            ("system", Some("status")) if message["permissionMode"].is_null() => {}
+            ("system", Some("status")) => self.mode(sink, message),
+            ("system", Some("task_started")) => self.task_started(message),
+            ("system", Some("task_updated")) => self.task_updated(message),
+            ("system", Some("task_notification")) => self.task_notification(sink, message),
+            ("system", Some("api_retry")) => sink.emit(Body::Notice {
+                level: Level::Retrying,
+                message: "retrying after a provider error".into(),
+            }),
+            ("stream_event", _) => self.stream(sink, message),
+            ("assistant", _) => self.assistant(sink, message),
+            ("user", _) => self.user(sink, message),
+            ("result", Some(subtype)) => self.result(sink, message, subtype),
+            ("control_response", _) => self.control_response(sink, &message["response"]),
+            (kind, subtype) => {
+                let label = match subtype {
+                    Some(subtype) => format!("{kind}/{subtype}"),
+                    None => kind.to_owned(),
+                };
+                if !IGNORED.contains(&label.as_str()) {
+                    sink.unrecognized(label);
+                }
+            }
+        }
+    }
+
+    fn task_started(&mut self, message: &Value) {
+        let Some(tool_use) = message["tool_use_id"].as_str() else {
+            return;
+        };
+        let item = ItemId(tool_use.to_owned());
+        if let Some(task) = message["task_id"].as_str() {
+            self.tasks.insert(task.to_owned(), item.clone());
+        }
+        if message["is_backgrounded"] == json!(true) {
+            self.in_background(&item);
+        }
+    }
+
+    // A foreground task can be moved to the background later.
+    fn task_updated(&mut self, message: &Value) {
+        if message["patch"]["is_backgrounded"] == json!(true)
+            && let Some(task) = message["task_id"].as_str()
+            && let Some(item) = self.tasks.get(task).cloned()
+        {
+            self.in_background(&item);
+        }
+    }
+
+    fn in_background(&mut self, item: &ItemId) {
+        if let Some(item) = self.items.get_mut(item) {
+            item.background.get_or_insert_default();
+        }
+    }
+
+    fn task_notification(&mut self, sink: &mut Sink, message: &Value) {
+        let by_task = message["task_id"].as_str();
+        let item = match message["tool_use_id"].as_str() {
+            Some(tool_use) => Some(ItemId(tool_use.to_owned())),
+            None => by_task.and_then(|task| self.tasks.get(task).cloned()),
+        };
+        let Some(item) = item else {
+            return;
+        };
+        let Some(background) = self
+            .items
+            .get_mut(&item)
+            .and_then(|item| item.background.as_mut())
+        else {
+            return;
+        };
+        let end = match message["status"].as_str() {
+            Some("completed") => ItemEnd::Completed,
+            Some("failed") => ItemEnd::Failed,
+            // Stopped part way, or a status not known here.
+            _ => ItemEnd::Unresolved,
+        };
+        let summary = message["summary"].as_str().map(str::to_owned);
+        if background.launched {
+            self.end_item(sink, &item, end, summary);
+        } else {
+            background.ended = Some((end, summary));
+        }
+    }
+
+    // Repeated at the start of every turn.
+    fn init(&mut self, sink: &mut Sink, message: &Value) {
+        let Some(session) = message["session_id"].as_str() else {
+            return sink.malformed("init without a session ID");
+        };
+        // Nothing about another session is reported, so that a host cannot
+        // continue it by mistake.
+        if self.is_other_session(session) {
+            if !self.closing {
+                self.abandon(sink, "Claude Code did not resume the session asked for");
+            }
+            return;
+        }
+        if self.session.is_none() {
+            self.session = Some(session.to_owned());
+            let version = message["claude_code_version"].as_str();
+            self.capabilities = self
+                .capabilities
+                .narrowed(version.unwrap_or("unknown"), &self.host);
+            self.ready(sink, session, version, approver(message));
+        }
+        self.mode(sink, message);
+    }
+
+    fn ready(&mut self, sink: &mut Sink, session: &str, version: Option<&str>, by: Approver) {
+        self.approver = Some(by);
+        sink.emit(Body::SessionReady {
+            session: Some(ProviderSessionId(session.to_owned())),
+            resumed: self.open.resume.is_some(),
+            provider_version: version.map(str::to_owned),
+            // No documented request or event says whether it is on.
+            sandbox: Sandbox::Unknown,
+            approver: by,
+        });
+        // The session protocol asks this of an adapter that knows it.
+        sink.emit(Body::Notice {
+            level: Level::Info,
+            message: NOT_ALL_INSIDE.into(),
+        });
+        if !self.capabilities.is_probed() {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: format!(
+                    "Claude Code {} on {} has not been probed; tested with {}",
+                    self.capabilities.provider_version,
+                    self.capabilities.host,
+                    self.capabilities.probed_on()
+                ),
+            });
+        }
+    }
+
+    /// The permission mode an event names.
+    fn mode(&mut self, sink: &mut Sink, message: &Value) {
+        if self.approver.is_none() {
+            return;
+        }
+        let by = approver(message);
+        if self.approver.replace(by) != Some(by) {
+            self.limits_changed(sink);
+        }
+        if by == Approver::Provider
+            && self.open.approvals == ApprovalPosture::AskFirst
+            && !self.closing
+        {
+            self.abandon(sink, "Claude Code may approve actions without asking");
+        }
+    }
+
+    /// Stops whatever is running and closes the session.
+    fn abandon(&mut self, sink: &mut Sink, why: &str) {
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: why.into(),
+        });
+        // Input already sent may be running.
+        self.abandoned = Some(self.control(sink, "interrupt"));
+        self.interrupting = true;
+        self.close(sink);
+    }
+
+    /// Says that earlier judgements may not hold, and replaces every open
+    /// approval before anything else.
+    fn limits_changed(&mut self, sink: &mut Sink) {
+        let Some(approver) = self.approver else {
+            return;
+        };
+        sink.emit(Body::LimitsChanged {
+            sandbox: Sandbox::Unknown,
+            approver,
+        });
+        for pending in &mut self.pending {
+            let stale = self.widened
+                && matches!(&pending.request.ask,
+                    RequestKind::Approval(a) if matches!(a.access, Access::Within(_)));
+            pending.replace(sink, stale.then_some(Access::Unknown));
+        }
+    }
+
+    /// The policy may have changed: nothing is known to stay within it now.
+    fn widen(&mut self, sink: &mut Sink) {
+        if !std::mem::replace(&mut self.widened, true) {
+            self.limits_changed(sink);
+        }
+    }
+
+    /// The user's own rules and hooks can let a call through that expands
+    /// what the session may do. Nobody is asked, so the user is told.
+    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId) {
+        if self.asked.contains(&item.0) {
+            return;
+        }
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        let Some((tool, input)) = call else {
+            return;
+        };
+        if !matches!(self.judge.reach(tool, input), Reach::More) {
+            return;
+        }
+        let (what, which) = match self.judge.path(tool, input) {
+            Some(path) => ("a change to its own configuration", path),
+            None => (
+                "a command that asked to leave the sandbox",
+                input["command"].as_str().unwrap_or_default(),
+            ),
+        };
+        // The model writes it, so it is kept short and to one line.
+        let which: String = one_line(which).chars().take(SHOWN_IN_A_NOTICE).collect();
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: format!(
+                "Claude Code did not ask you about {what}. If it ran, your own rules or \
+                 hooks allowed it: {which}"
+            ),
+        });
+    }
+
+    /// Whether a call that is running or has run could have changed the policy.
+    fn could_have_widened(&self, item: &ItemId) -> bool {
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        call.is_some_and(|(tool, input)| self.judge.reach(tool, input).may_change_the_policy())
+    }
+
+    /// What allowing `tool` gives, taking the rest of the run into account.
+    fn access(&self, tool: &str, input: &Value, item: &ItemId) -> Access {
+        let elsewhere = || {
+            let mut others = self
+                .items
+                .keys()
+                .filter(|other| *other != item && !self.denied.contains(&other.0));
+            others.any(|other| self.could_have_widened(other))
+        };
+        match self.judge.reach(tool, input) {
+            Reach::More => return Access::Expands,
+            Reach::Outside => {}
+            // A command without the mark may well stay inside, but no document
+            // says that the mark is the only way out.
+            Reach::Unmarked | Reach::Unclear | Reach::Unjudged => return Access::Unknown,
+        }
+        // Only on a version and host where this was probed.
+        if self.capabilities.is_probed() && !self.widened && !elsewhere() {
+            Access::Within(Basis::NeverSandboxed(Probed {
+                provider_version: self.capabilities.provider_version.clone(),
+                host: self.capabilities.host.clone(),
+            }))
+        } else {
+            Access::Unknown
+        }
+    }
+
+    fn is_other_session(&self, session: &str) -> bool {
+        let asked = self.open.resume.as_ref();
+        asked.is_some_and(|asked| asked.0 != session)
+    }
+
+    fn stream(&mut self, sink: &mut Sink, message: &Value) {
+        // A subagent's partial messages would interleave with the main one. Its
+        // finished blocks still arrive as `assistant` events.
+        if !message["parent_tool_use_id"].is_null() {
+            return;
+        }
+        let event = &message["event"];
+        match event["type"].as_str() {
+            Some("message_start") => match event["message"]["id"].as_str() {
+                Some(id) => {
+                    self.ensure_turn(sink);
+                    self.message = Some(id.to_owned());
+                }
+                None => sink.malformed("message without an ID"),
+            },
+            Some("content_block_start") => {
+                let reasoning = match event["content_block"]["type"].as_str() {
+                    Some("text") => false,
+                    Some("thinking" | "redacted_thinking") => true,
+                    _ => return,
+                };
+                let (Some(id), Some(index)) = (self.message.clone(), event["index"].as_u64())
+                else {
+                    return sink.malformed("content block outside a message");
+                };
+                let item = ItemId(format!("{id}:{index}"));
+                let kind = if reasoning {
+                    ItemKind::Reasoning
+                } else {
+                    ItemKind::Message
+                };
+                if self.start_item(sink, item.clone(), kind, Some((id, reasoning))) {
+                    self.streaming.push_back(item);
+                }
+            }
+            Some("content_block_delta") => {
+                let text = match event["delta"]["type"].as_str() {
+                    Some("text_delta") => event["delta"]["text"].as_str(),
+                    Some("thinking_delta") => event["delta"]["thinking"].as_str(),
+                    // Tool input is shown whole, when the call is made.
+                    Some("input_json_delta" | "signature_delta") => return,
+                    _ => return sink.unrecognized("content delta"),
+                };
+                let item = self.message.as_ref().zip(event["index"].as_u64());
+                let item = item.map(|(id, index)| ItemId(format!("{id}:{index}")));
+                match (item, text) {
+                    (Some(item), Some(text)) if self.items.contains_key(&item) => {
+                        if !text.is_empty() {
+                            sink.emit(Body::ItemOutput {
+                                item,
+                                text: text.to_owned(),
+                            });
+                        }
+                    }
+                    (Some(_), None) => sink.malformed("delta without text"),
+                    _ => sink.malformed("delta for no open block"),
+                }
+            }
+            Some("message_stop") => {
+                for item in std::mem::take(&mut self.streaming) {
+                    self.end_item(sink, &item, ItemEnd::Completed, None);
+                }
+                self.message = None;
+            }
+            Some("content_block_stop" | "message_delta") => {}
+            _ => sink.unrecognized("stream event"),
+        }
+    }
+
+    /// One finished content block of a model message.
+    fn assistant(&mut self, sink: &mut Sink, message: &Value) {
+        let id = message["message"]["id"].as_str();
+        let blocks = message["message"]["content"].as_array();
+        let (Some(id), Some(blocks)) = (id, blocks) else {
+            return sink.malformed("assistant message without an ID or content");
+        };
+        let end = if message["aborted"] == json!(true) {
+            ItemEnd::Unresolved
+        } else {
+            ItemEnd::Completed
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("text") => self.block(sink, id, false, block["text"].as_str(), end),
+                Some("thinking" | "redacted_thinking") => {
+                    self.block(sink, id, true, block["thinking"].as_str(), end);
+                }
+                Some("tool_use") => {
+                    let parts = (block["id"].as_str(), block["name"].as_str());
+                    let (Some(tool_use), Some(name)) = parts else {
+                        sink.malformed("tool call without an ID or name");
+                        continue;
+                    };
+                    let kind = item_kind(name, &block["input"]);
+                    let item = ItemId(tool_use.to_owned());
+                    if self.start_item(sink, item.clone(), kind, None) {
+                        if let Some(item) = self.items.get_mut(&item) {
+                            item.call = Some((name.to_owned(), block["input"].clone()));
+                            let background = starts_in_background(name, &block["input"]);
+                            item.background = background.then(Background::default);
+                            let parent = message["parent_tool_use_id"].as_str();
+                            item.parent = parent.map(|id| ItemId(id.to_owned()));
+                        }
+                        self.show_waiting(sink);
+                    }
+                }
+                _ => sink.unrecognized("content block"),
+            }
+        }
+    }
+
+    fn block(
+        &mut self,
+        sink: &mut Sink,
+        message: &str,
+        reasoning: bool,
+        text: Option<&str>,
+        end: ItemEnd,
+    ) {
+        let text = text.filter(|t| !t.is_empty()).map(str::to_owned);
+        let streamed = self.streaming.iter().find(|item| {
+            let open = self.items.get(item).and_then(|i| i.streamed.as_ref());
+            open.is_some_and(|(id, r)| id == message && *r == reasoning)
+        });
+        let item = match streamed.cloned() {
+            Some(item) => item,
+            // Subagent messages are not streamed.
+            None => {
+                self.next_block += 1;
+                let item = ItemId(format!("{message}:b{}", self.next_block));
+                let kind = if reasoning {
+                    ItemKind::Reasoning
+                } else {
+                    ItemKind::Message
+                };
+                if !self.start_item(sink, item.clone(), kind, None) {
+                    return;
+                }
+                item
+            }
+        };
+        self.end_item(sink, &item, end, text);
+    }
+
+    fn user(&mut self, sink: &mut Sink, message: &Value) {
+        let content = &message["message"]["content"];
+        let echo = message["isReplay"] == json!(true);
+        // A subagent's prompt, which its `Agent` call already shows.
+        let delegated = !message["parent_tool_use_id"].is_null();
+        if let Some(text) = content.as_str() {
+            if !delegated {
+                self.text(sink, text, echo);
+            }
+            return;
+        }
+        let Some(blocks) = content.as_array() else {
+            return sink.malformed("user message without content");
+        };
+        // What Claude Code says of a result covers the whole line.
+        let report = match blocks.as_slice() {
+            [_] => &message["tool_use_result"],
+            _ => &Value::Null,
+        };
+        for block in blocks {
+            match block["type"].as_str() {
+                Some("text") if delegated => {}
+                Some("text") => {
+                    self.text(sink, block["text"].as_str().unwrap_or_default(), echo);
+                }
+                Some("tool_result") => self.tool_result(sink, block, report),
+                _ => sink.unrecognized("user content block"),
+            }
+        }
+    }
+
+    /// An echo shows that input we wrote was taken.
+    fn text(&mut self, sink: &mut Sink, text: &str, echo: bool) {
+        let at = self.submitted.iter().position(|(_, sent)| sent == text);
+        match at.filter(|_| echo).and_then(|at| self.submitted.remove(at)) {
+            Some((op, _)) => {
+                let turn = self.ensure_turn(sink);
+                sink.emit(Body::OpAcknowledged {
+                    op,
+                    turn: Some(turn),
+                });
+            }
+            None if text.starts_with("[Request interrupted by user") => {}
+            None => sink.unrecognized("user text"),
+        }
+    }
+
+    fn tool_result(&mut self, sink: &mut Sink, block: &Value, report: &Value) {
+        let Some(tool_use) = block["tool_use_id"].as_str() else {
+            return sink.malformed("tool result without a call ID");
+        };
+        let item = ItemId(tool_use.to_owned());
+        if !self.items.contains_key(&item) {
+            return sink.malformed("tool result for no open call");
+        }
+        let failed = block["is_error"] == json!(true);
+        self.say_if_unasked(sink, &item);
+        self.refuse_for_call(sink, tool_use);
+        // A refused call that nevertheless succeeded was not declined.
+        let declined = self.denied.remove(tool_use) && failed;
+        // Asked or not, and even if it failed part way.
+        if !declined && self.could_have_widened(&item) {
+            self.widen(sink);
+        }
+        let text = result_text(&block["content"]);
+        // A command moved to the background did not ask for it, and the event
+        // that says so may name no call.
+        let task = report["backgroundTaskId"].as_str();
+        let status = report["status"].as_str();
+        if task.is_some() || matches!(status, Some("async_launched" | "remote_launched")) {
+            self.in_background(&item);
+            if let Some(task) = task {
+                self.tasks.insert(task.to_owned(), item.clone());
+            }
+        }
+        if !failed
+            && !declined
+            && let Some(background) = self
+                .items
+                .get_mut(&item)
+                .and_then(|item| item.background.as_mut())
+        {
+            // The result only says that the task started.
+            background.launched = true;
+            match background.ended.take() {
+                Some((end, summary)) => self.end_item(sink, &item, end, summary),
+                None => {
+                    if let Some(text) = text {
+                        sink.emit(Body::ItemOutput { item, text });
+                    }
+                }
+            }
+            return;
+        }
+        let end = if declined {
+            ItemEnd::Declined
+        } else if failed && self.interrupting {
+            // Claude Code says "rejected" even for a command that had started.
+            ItemEnd::Unresolved
+        } else if failed {
+            ItemEnd::Failed
+        } else {
+            ItemEnd::Completed
+        };
+        self.end_item(sink, &item, end, text);
+    }
+
+    fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
+        let turn = self.ensure_turn(sink);
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.reply(
+                waiting.callback,
+                mcp::deny(&waiting.rpc_id, "The turn ended."),
+            );
+            sink.unrecognized("permission request for no call in the stream");
+        }
+        self.asked.clear();
+        for pending in std::mem::take(&mut self.pending) {
+            sink.reply(
+                pending.callback,
+                mcp::deny(&pending.rpc_id, "The turn ended."),
+            );
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
+        }
+        // A call with no result may still have run.
+        let open: Vec<ItemId> = self.items.keys().cloned().collect();
+        if open.iter().any(|item| self.could_have_widened(item)) {
+            self.widen(sink);
+        }
+        // A background task and what its agent is doing go on past the turn.
+        let ended: Vec<ItemId> = open
+            .into_iter()
+            .filter(|item| !self.outlives_turn(item))
+            .collect();
+        for item in ended {
+            self.end_item(sink, &item, ItemEnd::Unresolved, None);
+        }
+        self.streaming.clear();
+        self.message = None;
+        self.denied.clear();
+
+        // `usage` covers this turn but not its subagents. `modelUsage` covers
+        // them, as a total for the whole session, so it gives the turn's share
+        // once an earlier total is known. A resumed session has none at first.
+        let total = Tokens::session(&message["modelUsage"]);
+        let before = self
+            .total
+            .or(self.open.resume.is_none().then_some(Tokens::default()));
+        let turn_tokens = total
+            .zip(before)
+            .and_then(|(total, before)| total.since(before))
+            .map(Tokens::reported)
+            .or_else(|| Tokens::turn(&message["usage"]));
+        self.total = total.or(self.total);
+        if let Some((input_tokens, cached_input_tokens, output_tokens)) = turn_tokens {
+            sink.emit(Body::Usage {
+                turn: turn.clone(),
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+            });
+        }
+
+        let terminal = message["terminal_reason"].as_str().unwrap_or_default();
+        let end = if terminal.starts_with("aborted") {
+            TurnEnd::Interrupted
+        } else if message["stop_reason"] == json!("tool_deferred") {
+            TurnEnd::Failed {
+                message: "a hook deferred a tool call".into(),
+            }
+        } else if message["is_error"] == json!(true) || subtype != "success" {
+            TurnEnd::Failed {
+                message: message["result"].as_str().unwrap_or(subtype).to_owned(),
+            }
+        } else {
+            TurnEnd::Completed
+        };
+        self.turn = None;
+        self.interrupting = false;
+        sink.emit(Body::TurnEnded { turn, end });
+    }
+
+    fn outlives_turn(&self, item: &ItemId) -> bool {
+        let mut at = self.items.get(item);
+        // Bounded, in case the calls name each other.
+        for _ in 0..self.items.len() {
+            let Some(item) = at else {
+                break;
+            };
+            if item.background.as_ref().is_some_and(|b| b.launched) {
+                return true;
+            }
+            at = item.parent.as_ref().and_then(|id| self.items.get(id));
+        }
+        false
+    }
+
+    fn control_response(&mut self, sink: &mut Sink, response: &Value) {
+        let id = response["request_id"].as_str();
+        if id.is_some() && id == self.abandoned.as_deref() {
+            return;
+        }
+        let Some(op) = id.and_then(|id| self.interrupts.remove(id)) else {
+            return sink.malformed("reply to a control request that is not open");
+        };
+        match response["subtype"].as_str() {
+            Some("success") => sink.emit(Body::OpAcknowledged { op, turn: None }),
+            Some("error") => {
+                self.interrupting = false;
+                let message = response["error"].as_str().unwrap_or("no message");
+                sink.reject(op, Rejection::Provider, message);
+            }
+            // It may or may not have stopped, so answers stay refused.
+            _ => sink.emit(Body::OpUnresolved { op }),
+        }
+    }
+
+    fn callback(&mut self, sink: &mut Sink, callback: u64, body: &[u8]) {
+        match mcp::read(body) {
+            None => {
+                sink.answer_callback(callback, CallbackReply::Refused);
+                sink.malformed("callback that is not an MCP message");
+            }
+            Some(Message::Reply(reply)) => sink.reply(callback, reply.to_string().into_bytes()),
+            Some(Message::Notification) => {
+                sink.answer_callback(callback, CallbackReply::Accepted);
+            }
+            Some(Message::Cancelled(rpc_id)) => {
+                sink.answer_callback(callback, CallbackReply::Accepted);
+                if let Some(at) = self.waiting.iter().position(|w| w.rpc_id == rpc_id) {
+                    let waiting = self.waiting.remove(at);
+                    sink.reply(
+                        waiting.callback,
+                        mcp::deny(&waiting.rpc_id, "The call was cancelled."),
+                    );
+                }
+                if let Some(at) = self.pending.iter().position(|p| p.rpc_id == rpc_id) {
+                    let pending = self.pending.remove(at);
+                    sink.reply(
+                        pending.callback,
+                        mcp::deny(&pending.rpc_id, "The call was cancelled."),
+                    );
+                    sink.emit(Body::RequestClosed {
+                        request: pending.id,
+                        close: RequestClose::WithoutAnswer,
+                    });
+                }
+            }
+            Some(Message::Ask { rpc_id, ask: None }) => {
+                sink.reply(
+                    callback,
+                    mcp::deny(&rpc_id, "The request was not understood."),
+                );
+                sink.unrecognized("permission request refused");
+            }
+            Some(Message::Ask {
+                rpc_id,
+                ask: Some(ask),
+            }) => self.permission_call(sink, callback, rpc_id, ask),
+        }
+    }
+
+    fn permission_call(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
+        // Noted even when refused here, as Claude Code did ask.
+        let first = self.asked.insert(ask.tool_use_id.clone());
+        if self.closing {
+            return sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "The host is closing the session."),
+            );
+        }
+        if self.interrupting {
+            return sink.reply(callback, mcp::deny(&rpc_id, "The turn is interrupted."));
+        }
+        // A prompt about a network host, not a tool call. No call in the stream
+        // would ever match it, and the turn would wait.
+        if ask.tool == "SandboxNetworkAccess" {
+            sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "Network prompts are not shown."),
+            );
+            return sink.unrecognized("sandbox network prompt refused");
+        }
+        if self.approver.is_none() {
+            sink.reply(callback, mcp::deny(&rpc_id, "The session is not ready."));
+            return sink.unrecognized("permission request before the session began");
+        }
+        // One call is asked about once. A second may be forged.
+        if !first {
+            sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "This call was already asked about."),
+            );
+            return sink.unrecognized("second permission request for one call");
+        }
+        self.waiting.push(Waiting {
+            callback,
+            rpc_id,
+            ask,
+        });
+        self.show_waiting(sink);
+    }
+
+    /// Shows every waiting call that the stream now allows.
+    fn show_waiting(&mut self, sink: &mut Sink) {
+        let mut at = 0;
+        while at < self.waiting.len() {
+            let waiting = &self.waiting[at];
+            let item = ItemId(waiting.ask.tool_use_id.clone());
+            let call = self.items.get(&item).and_then(|item| item.call.as_ref());
+            let matches =
+                call.map(|(tool, input)| *tool == waiting.ask.tool && *input == waiting.ask.input);
+            match matches {
+                Some(true) => {
+                    let waiting = self.waiting.remove(at);
+                    self.open_request(sink, waiting);
+                }
+                Some(false) => {
+                    let waiting = self.waiting.remove(at);
+                    self.refuse_mismatch(sink, waiting);
+                }
+                None => at += 1,
+            }
+        }
+    }
+
+    /// Refuses a request that is not for the call as the stream has it, and
+    /// says so, since nobody is shown it.
+    fn refuse_mismatch(&mut self, sink: &mut Sink, waiting: Waiting) {
+        let item = ItemId(waiting.ask.tool_use_id.clone());
+        let sent = self.items.get(&item).and_then(|item| item.call.as_ref());
+        let paths = sent.and_then(|(tool, input)| {
+            let sent = self.judge.path(tool, input)?;
+            let asked = self.judge.path(&waiting.ask.tool, &waiting.ask.input)?;
+            (sent != asked).then(|| (one_line(sent), one_line(asked)))
+        });
+        let why = match paths {
+            Some((sent, asked)) => format!(
+                "zrig refused this edit without showing it: Claude Code asked about \
+                 `{asked}`, but the call says `{sent}`. Give the full path, with no `~`, \
+                 `.`, `..` or surrounding space."
+            ),
+            None => "zrig refused this without showing it: what Claude Code asked about \
+                     differs from the call."
+                .to_owned(),
+        };
+        self.denied.insert(waiting.ask.tool_use_id);
+        sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, &why));
+        sink.unrecognized("permission request that differs from its call");
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: why,
+        });
+    }
+
+    fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
+        let Waiting {
+            callback,
+            rpc_id,
+            ask,
+        } = waiting;
+        let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
+        let questions = (ask.tool == "AskUserQuestion")
+            .then(|| questions(&ask.input))
+            .flatten();
+        let mut reason = None;
+        // No answer to a question can grant anything, so it is not an approval.
+        let (request, asked_questions) = match questions {
+            Some((fields, asked)) => (RequestKind::Question { fields }, asked),
+            None => {
+                let subject = match item_kind(&ask.tool, &ask.input) {
+                    ItemKind::Command { command, cwd } => {
+                        let limit = ask.input["timeout"].as_u64();
+                        let limit = limit.map(|ms| format!("Time limit: {ms} ms"));
+                        // Neither shows in the command itself.
+                        let flag = |key: &str, says: &str| {
+                            (ask.input[key] == json!(true)).then(|| says.to_owned())
+                        };
+                        // The model writes the description, so it comes last, on
+                        // one line, under its own name.
+                        let described = text("description")
+                            .map(|said| format!("Claude's description: {}", one_line(&said)));
+                        let said = limit
+                            .into_iter()
+                            .chain(flag("run_in_background", "Runs in the background"))
+                            .chain(flag(
+                                "dangerouslyDisableSandbox",
+                                "Runs outside the sandbox",
+                            ))
+                            .chain(described);
+                        let said: Vec<String> = said.collect();
+                        reason = (!said.is_empty()).then(|| said.join("\n"));
+                        Subject::Command { command, cwd }
+                    }
+                    _ => {
+                        reason = self.judge.destination(&ask.tool, &ask.input);
+                        Subject::OtherTool {
+                            name: ask.tool.clone(),
+                            input: ask.input.to_string(),
+                        }
+                    }
+                };
+                let item = ItemId(ask.tool_use_id.clone());
+                let approval = Approval {
+                    subject,
+                    access: self.access(&ask.tool, &ask.input, &item),
+                    choices: choices(0),
+                };
+                (RequestKind::Approval(approval), Vec::new())
+            }
+        };
+        self.next_request += 1;
+        let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
+        let item = ItemId(ask.tool_use_id.clone());
+        let request = Request {
+            id: id.clone(),
+            turn: self.turn.clone(),
+            item: Some(item),
+            reason,
+            ask: request,
+        };
+        sink.emit(Body::RequestOpened(request.clone()));
+        self.pending.push(Pending {
+            id,
+            request,
+            replaced: 0,
+            callback,
+            rpc_id,
+            tool_use_id: ask.tool_use_id,
+            input: ask.input,
+            questions: asked_questions,
+        });
+    }
+
+    fn answer(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: &Answer) {
+        let at = self.pending.iter().position(|p| p.id == *request);
+        // Claude Code is about to withdraw it. A late "allow" must not race that.
+        let Some(at) = at.filter(|_| !self.interrupting) else {
+            return sink.reject(
+                op,
+                Rejection::RequestNotPending,
+                "the request is not pending",
+            );
+        };
+        let pending = &self.pending[at];
+        // Whether the answer is one of the choices as last shown, and allows.
+        let chosen = match (answer, &pending.request.ask) {
+            (Answer::Choice(choice), RequestKind::Approval(approval)) => {
+                let offered = approval.choices.iter().find(|c| c.id == *choice);
+                offered.map(|c| c.allows)
+            }
+            _ => None,
+        };
+        let allows = chosen == Some(true);
+        if let Some((access, reason)) = allows.then(|| self.judged_again(at)).flatten() {
+            self.pending[at].request.reason = reason;
+            self.pending[at].replace(sink, Some(access));
+            return sink.reject(
+                op,
+                Rejection::InvalidAnswer,
+                "what the request would do has changed; it was replaced",
+            );
+        }
+        let pending = &self.pending[at];
+        let body = match (answer, chosen) {
+            (_, Some(false)) => {
+                self.denied.insert(pending.tool_use_id.clone());
+                Some(mcp::deny(&pending.rpc_id, "The user denied this request."))
+            }
+            (_, Some(true)) => Some(mcp::allow(&pending.rpc_id, &pending.input)),
+            (Answer::Fields(fields), None) => answered(&pending.questions, fields).map(|answers| {
+                let mut input = pending.input.clone();
+                input["answers"] = answers;
+                mcp::allow(&pending.rpc_id, &input)
+            }),
+            (Answer::Choice(_), None) => None,
+        };
+        let Some(body) = body else {
+            return sink.reject(
+                op,
+                Rejection::InvalidAnswer,
+                "the request did not offer that",
+            );
+        };
+        let pending = self.pending.remove(at);
+        sink.reply(pending.callback, body);
+        sink.emit(Body::RequestClosed {
+            request: pending.id,
+            close: RequestClose::AfterAnswer,
+        });
+        sink.emit(Body::OpSent { op });
+        // It can take effect while other requests are being decided.
+        let expands = matches!(&pending.request.ask,
+            RequestKind::Approval(approval) if approval.access == Access::Expands);
+        if allows && expands {
+            self.widen(sink);
+        }
+    }
+
+    /// A path can lead somewhere else by the time the user answers. `Some` is
+    /// the new access and reason of an approval that no longer holds as shown:
+    /// it would write elsewhere, or no longer stays within.
+    fn judged_again(&self, at: usize) -> Option<(Access, Option<String>)> {
+        let pending = &self.pending[at];
+        let RequestKind::Approval(approval) = &pending.request.ask else {
+            return None;
+        };
+        let shown = &pending.request.reason;
+        let item = ItemId(pending.tool_use_id.clone());
+        let call = self.items.get(&item).and_then(|item| item.call.as_ref());
+        let Some((tool, input)) = call else {
+            let was_within = matches!(approval.access, Access::Within(_));
+            return was_within.then(|| (Access::Unknown, shown.clone()));
+        };
+        let now = self.access(tool, input, &item);
+        // Only a file tool's reason comes from its destination.
+        if self.judge.writes_files(tool) {
+            let destination = self.judge.destination(tool, input);
+            if destination != *shown {
+                return Some((now, destination));
+            }
+        }
+        let left =
+            matches!(approval.access, Access::Within(_)) && !matches!(now, Access::Within(_));
+        left.then(|| (now, shown.clone()))
+    }
+
+    fn withdraw(&mut self, sink: &mut Sink, op: OpId, request: &RequestId) {
+        let at = self.pending.iter().position(|p| p.id == *request);
+        // An interrupt already has Claude Code withdrawing it.
+        let Some(at) = at.filter(|_| !self.interrupting) else {
+            return sink.reject(
+                op,
+                Rejection::RequestNotPending,
+                "the request is not pending",
+            );
+        };
+        let pending = self.pending.remove(at);
+        self.denied.insert(pending.tool_use_id);
+        sink.reply(
+            pending.callback,
+            mcp::deny(
+                &pending.rpc_id,
+                "The request was withdrawn without a decision.",
+            ),
+        );
+        sink.emit(Body::RequestClosed {
+            request: pending.id,
+            close: RequestClose::WithoutAnswer,
+        });
+        sink.emit(Body::OpSent { op });
+    }
+
+    fn control(&mut self, sink: &mut Sink, subtype: &str) -> String {
+        self.next_control += 1;
+        let id = format!("zrig-{}-{}", self.run.0, self.next_control);
+        sink.write(&json!({"type": "control_request", "request_id": id,
+            "request": {"subtype": subtype}}));
+        id
+    }
+
+    /// Refuses every call not yet shown.
+    fn refuse_waiting(&mut self, sink: &mut Sink, why: &str) {
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, why));
+        }
+    }
+
+    /// A call that has ended takes no more answers, whether or not Claude Code
+    /// has withdrawn its request.
+    fn refuse_for_call(&mut self, sink: &mut Sink, tool_use: &str) {
+        if let Some(at) = self
+            .waiting
+            .iter()
+            .position(|w| w.ask.tool_use_id == tool_use)
+        {
+            let waiting = self.waiting.remove(at);
+            sink.reply(
+                waiting.callback,
+                mcp::deny(&waiting.rpc_id, "The call has ended."),
+            );
+        }
+        if let Some(at) = self.pending.iter().position(|p| p.tool_use_id == tool_use) {
+            let pending = self.pending.remove(at);
+            sink.reply(
+                pending.callback,
+                mcp::deny(&pending.rpc_id, "The call has ended."),
+            );
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
+        }
+    }
+
+    /// Withdraws every request before closing input. Ending input alone leaves a
+    /// request that can still be allowed.
+    fn close(&mut self, sink: &mut Sink) {
+        self.closing = true;
+        self.refuse_waiting(sink, "The host is closing the session.");
+        for pending in std::mem::take(&mut self.pending) {
+            self.denied.insert(pending.tool_use_id);
+            sink.reply(
+                pending.callback,
+                mcp::deny(&pending.rpc_id, "The host is closing the session."),
+            );
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
+        }
+        sink.out.push(Output::CloseInput);
+    }
+
+    fn finish(&mut self, sink: &mut Sink, exit: Exit) {
+        self.ended = true;
+        if let Some(Frame::Bad(detail)) = self.framer.finish() {
+            sink.malformed(detail);
+        }
+        let unresolved = std::mem::take(&mut self.submitted)
+            .into_iter()
+            .map(|(op, _)| op)
+            .chain(std::mem::take(&mut self.interrupts).into_values());
+        for op in unresolved {
+            sink.emit(Body::OpUnresolved { op });
+        }
+        for waiting in std::mem::take(&mut self.waiting) {
+            sink.answer_callback(waiting.callback, CallbackReply::Refused);
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            sink.answer_callback(pending.callback, CallbackReply::Refused);
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::RunEnded,
+            });
+        }
+        for item in std::mem::take(&mut self.items).into_keys() {
+            sink.item_ended(item, ItemEnd::Unresolved, None);
+        }
+        if let Some(turn) = self.turn.take() {
+            sink.emit(Body::TurnEnded {
+                turn,
+                end: TurnEnd::Lost,
+            });
+        }
+        let resumable = self
+            .session
+            .clone()
+            .filter(|_| self.stored)
+            .map(ProviderSessionId);
+        sink.emit(Body::RunEnded { exit, resumable });
+    }
+}
+
+/// Who decides what Claude Code would ask about, by the mode an event names.
+fn approver(message: &Value) -> Approver {
+    match message["permissionMode"].as_str() {
+        Some("default" | "manual") => Approver::User,
+        Some("acceptEdits" | "auto" | "bypassPermissions") => Approver::Provider,
+        // `plan` and `dontAsk` approve nothing, and neither asks as usual.
+        _ => Approver::Unknown,
+    }
+}
+
+fn choices(replaced: u32) -> Vec<Choice> {
+    let id = |name: &str| match replaced {
+        0 => name.to_owned(),
+        n => format!("{name}-{n}"),
+    };
+    vec![
+        choice(&id(ALLOW), "Allow once", true),
+        choice(&id(DENY), "Deny", false),
+    ]
+}
+
+fn choice(id: &str, label: &str, allows: bool) -> Choice {
+    Choice {
+        id: ChoiceId(id.into()),
+        label: label.into(),
+        allows,
+        scope: Scope::Once,
+        ends_turn: false,
+    }
+}
+
+/// Whether a call's own input says that it only starts something. Its result is
+/// then no outcome, whether or not a task event can be tied to the call.
+fn starts_in_background(tool: &str, input: &Value) -> bool {
+    let asked = input.get("run_in_background");
+    tool == "Monitor" || !matches!(asked, None | Some(Value::Null | Value::Bool(false)))
+}
+
+/// A shell command is shown as one only when nothing else about it would be
+/// hidden.
+fn item_kind(tool: &str, input: &Value) -> ItemKind {
+    const SHOWN: [&str; 5] = [
+        "command",
+        "description",
+        "timeout",
+        "run_in_background",
+        "dangerouslyDisableSandbox",
+    ];
+    let plain = tool == "Bash"
+        && only_keys(input, &SHOWN)
+        && input.get("description").is_none_or(Value::is_string)
+        && input.get("timeout").is_none_or(Value::is_u64)
+        && ["run_in_background", "dangerouslyDisableSandbox"]
+            .iter()
+            .all(|key| input.get(key).is_none_or(Value::is_boolean));
+    match input["command"].as_str().filter(|_| plain) {
+        Some(command) => ItemKind::Command {
+            command: command.to_owned(),
+            cwd: None,
+        },
+        None => ItemKind::OtherTool {
+            name: tool.to_owned(),
+            input: input.to_string(),
+        },
+    }
+}
+
+fn only_keys(value: &Value, known: &[&str]) -> bool {
+    value
+        .as_object()
+        .is_some_and(|map| map.keys().all(|key| known.contains(&key.as_str())))
+}
+
+type Questions = (Vec<Field>, Vec<(String, bool)>);
+
+/// `None` unless every question can be shown as one. Otherwise the whole input
+/// is shown, as for any other tool.
+fn questions(input: &Value) -> Option<Questions> {
+    if !only_keys(input, &["questions"]) {
+        return None;
+    }
+    let mut fields = Vec::new();
+    let mut asked = Vec::new();
+    for (index, question) in input["questions"].as_array()?.iter().enumerate() {
+        let prompt = question["question"].as_str()?.to_owned();
+        let multiple = question["multiSelect"] == json!(true);
+        let listed = question["options"].as_array()?;
+        // `header` is only a short label for the question.
+        let known = only_keys(question, &["question", "header", "options", "multiSelect"])
+            && listed
+                .iter()
+                .all(|option| only_keys(option, &["label", "description", "preview"]));
+        if !known {
+            return None;
+        }
+        let options = listed
+            .iter()
+            .map(|option| option["label"].as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        fields.push(Field {
+            id: format!("q{index}"),
+            prompt: explained(&prompt, listed),
+            options,
+            allows_other: true,
+            multiple,
+            secret: false,
+        });
+        asked.push((prompt, multiple));
+    }
+    (!asked.is_empty()).then_some((fields, asked))
+}
+
+/// The question with what it says about each option, which may matter to the
+/// answer and has no field of its own.
+fn explained(prompt: &str, options: &[Value]) -> String {
+    let mut shown = prompt.to_owned();
+    for option in options {
+        let label = option["label"].as_str().unwrap_or_default();
+        for key in ["description", "preview"] {
+            if let Some(more) = option[key].as_str().filter(|more| !more.is_empty()) {
+                shown.push_str(&format!("\n{label}: {more}"));
+            }
+        }
+    }
+    shown
+}
+
+/// The `answers` the tool expects, keyed by question text. `None` unless every
+/// question has an acceptable answer.
+fn answered(questions: &[(String, bool)], fields: &BTreeMap<String, Vec<String>>) -> Option<Value> {
+    if questions.is_empty() || fields.len() != questions.len() {
+        return None;
+    }
+    let mut answers = serde_json::Map::new();
+    for (index, (prompt, multiple)) in questions.iter().enumerate() {
+        let values = fields.get(&format!("q{index}"))?;
+        if values.is_empty() || (values.len() > 1 && !multiple) {
+            return None;
+        }
+        answers.insert(prompt.clone(), json!(values.join(", ")));
+    }
+    Some(Value::Object(answers))
+}
+
+type Reported = (Option<u64>, Option<u64>, Option<u64>);
+
+/// Claude Code reports cached input apart from the rest.
+#[derive(Clone, Copy, Default)]
+struct Tokens {
+    fresh: u64,
+    read: u64,
+    written: u64,
+    output: u64,
+}
+
+impl Tokens {
+    /// The session total, summed over the models it used.
+    fn session(models: &Value) -> Option<Self> {
+        let models = models.as_object().filter(|models| !models.is_empty())?;
+        models.values().try_fold(Self::default(), |sum, model| {
+            Some(Self {
+                fresh: sum.fresh + model["inputTokens"].as_u64()?,
+                read: sum.read + model["cacheReadInputTokens"].as_u64()?,
+                written: sum.written + model["cacheCreationInputTokens"].as_u64()?,
+                output: sum.output + model["outputTokens"].as_u64()?,
+            })
+        })
+    }
+
+    /// `None` if a total went backwards.
+    fn since(self, before: Self) -> Option<Self> {
+        Some(Self {
+            fresh: self.fresh.checked_sub(before.fresh)?,
+            read: self.read.checked_sub(before.read)?,
+            written: self.written.checked_sub(before.written)?,
+            output: self.output.checked_sub(before.output)?,
+        })
+    }
+
+    /// Input, the cached part of it, and output.
+    fn reported(self) -> Reported {
+        let input = self.fresh + self.read + self.written;
+        (Some(input), Some(self.read), Some(self.output))
+    }
+
+    /// From one result's `usage`, where a count may be missing.
+    fn turn(usage: &Value) -> Option<Reported> {
+        usage.as_object()?;
+        let count = |key: &str| usage[key].as_u64();
+        let read = count("cache_read_input_tokens");
+        let input = count("input_tokens").map(|fresh| {
+            fresh + read.unwrap_or(0) + count("cache_creation_input_tokens").unwrap_or(0)
+        });
+        Some((input, read, count("output_tokens")))
+    }
+}
+
+fn result_text(content: &Value) -> Option<String> {
+    if let Some(text) = content.as_str() {
+        return Some(text.to_owned());
+    }
+    let parts: Vec<&str> = content
+        .as_array()?
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
