@@ -27,6 +27,21 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+## The `codex` workflow
+
+`.github/workflows/codex.yml` runs the tests that need Codex, which `ci.yml` leaves out. It covers the same four systems on standard runners. It is started by hand and is not a required check:
+
+```sh
+gh workflow run codex.yml --ref <branch>
+```
+
+It downloads the Codex version that the adapter was tested with, checks npm's published SHA-512 and only then unpacks it. A local server takes the place of the model, so the job uses no account, key or secret. It fails if no test ran.
+
+- `tests/schema.rs` checks the message format once.
+- `tests/sandbox.rs` checks what commands may do, five times.
+
+To change the Codex version, change `CODEX_VERSION`, the four checksums (`npm view @openai/codex@<version>-<package> dist.integrity`) and `TESTED_VERSION` together. The tests fail if the versions differ.
+
 ## Branch protection on `main`
 
 A change reaches `main` only through a pull request whose branch is up to date and on which `linux-arm64`, `linux-x86_64`, `macos-arm64`, `windows-x86_64` and `ios` all pass. This applies to administrators too. Force pushes to `main` and deleting it are blocked.
