@@ -143,7 +143,7 @@ const BURST: usize = 200_000;
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
 
 /// Closes its input, says so, and goes on.
-const DEAF: &str = "exec 0<&-; echo start >> \"$ZRIG_TEST_HEARD\"; sleep 60";
+const DEAF: &str = "exec 0<&-; export ZRIG_TEST_DOES=hold; exec \"$0\" \"$@\"";
 
 struct Plain {
     does: &'static str,
@@ -162,7 +162,11 @@ impl Provider for Plain {
         let heard = self.heard.to_str().unwrap().to_owned();
         let args = match self.does {
             // For a shell, because Rust cannot close its input without unsafe code.
-            "deaf" => vec!["-c".into(), DEAF.into()],
+            "deaf" => {
+                let this = std::env::current_exe().unwrap();
+                let shell = ["-c", DEAF, this.to_str().unwrap()];
+                shell.into_iter().chain(HELPER).map(Into::into).collect()
+            }
             _ => HELPER.map(Into::into).to_vec(),
         };
         Some(LaunchSpec {
