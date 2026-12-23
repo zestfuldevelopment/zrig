@@ -27,6 +27,9 @@ pub enum Input {
     },
     /// `actor` is who the connection has proved to be. `digest` is the host's keyed
     /// hash of the command. It tells a retry from another command with the same ID.
+    ///
+    /// `command` has to come from the reader in `zrig-proto`. The reader refuses what is
+    /// malformed, such as a blank message, and the session does not check that again.
     Command {
         actor: ActorId,
         command: Command,
@@ -100,9 +103,10 @@ pub enum Signal {
         exit_code: Option<i64>,
     },
 
-    /// The provider asks, or changes what it asks under this name.
+    /// The provider asks, or changes what it asks under this name. Report every
+    /// version, also one that looks like the last.
     RequestOpened {
-        request: Name,
+        request: Asked,
         turn: Option<Name>,
         item: Option<Name>,
         ask: Ask,
@@ -168,18 +172,19 @@ pub enum Call {
     Interrupt { turn: Name },
 }
 
-/// A request in the version that a task is about.
+/// One version of a request.
 ///
-/// The provider may have changed it since. What was meant for one version must never
-/// reach another, or a person would allow something that they have not seen. So hand
-/// the task over only while the provider still asks this: the request is open, and the
-/// last `ask` under its name has this `digest`. Otherwise leave the task out, and
-/// report an answer as refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The provider can change what it asks, and the host may know that before the session
+/// does. What was meant for one version must never reach another, or a person would
+/// allow something that they have not seen. The two can look alike, as when a tool is
+/// called twice. So hand a task over only while the request is open and this is its
+/// latest version. Otherwise leave the task out, and report an answer as refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub name: Name,
-    /// See [`digest`](crate::digest).
-    pub digest: String,
+    /// The host numbers the versions under each name from 1, without a gap. It goes on
+    /// counting when the provider asks again after it has closed the request.
+    pub version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -702,21 +707,22 @@ impl<'a> Work<'a> {
         });
     }
 
-    fn ask(&mut self, run: &Run, name: Name, turn: Option<Name>, item: Option<Name>, ask: Ask) {
-        let turn = turn.map(|turn| self.turn(run, turn));
-        let item = item.map(|item| self.names.item(item));
+    fn ask(&mut self, run: &Run, asked: Asked, turn: Option<Name>, item: Option<Name>, ask: Ask) {
+        let last = self.requests(asked.name).next_back();
+        let known = last.and_then(|last| self.names.asked(last));
+        if known.is_some_and(|known| known.version >= asked.version) {
+            return;
+        }
         // One that has ended stays as it is. The provider still waits, so what it
         // asks now is a new request.
-        let named = || self.requests(name);
-        let (request, revision) = match named().next_back() {
+        let (request, revision) = match last {
             Some(open) if open.status == RequestStatus::Pending => {
-                if open.ask == ask && open.turn == turn && open.item == item {
-                    return;
-                }
                 (open.id.clone(), open.revision + 1)
             }
-            _ => (self.names.request(name, named().count() + 1), 1),
+            _ => (self.names.request(asked), 1),
         };
+        let turn = turn.map(|turn| self.turn(run, turn));
+        let item = item.map(|item| self.names.item(item));
         let refusal = refusal(self.state, run, turn.as_ref(), &ask);
         let digest = digest(&ask);
         self.write(RequestOpened {
@@ -724,7 +730,7 @@ impl<'a> Work<'a> {
             revision,
             turn,
             item,
-            digest: digest.clone(),
+            digest,
             ask,
         });
         let Some((reason, denial)) = refusal else {
@@ -735,7 +741,7 @@ impl<'a> Work<'a> {
             revision,
             reason,
         });
-        let (run, request) = (run.id, Asked { name, digest });
+        let (run, request) = (run.id, asked);
         self.step.tasks.push(match denial {
             Some(option) => Task::Decline {
                 run,
@@ -749,7 +755,8 @@ impl<'a> Work<'a> {
     /// Every request with this name, the latest last.
     fn requests(&self, name: Name) -> impl DoubleEndedIterator<Item = &'a Request> + use<'a> {
         let (requests, names) = (self.state.requests.iter(), self.names);
-        requests.filter(move |request| names.of_request(&request.id) == Some(name))
+        let named = move |request: &&Request| names.asked(request).map(|asked| asked.name);
+        requests.filter(move |request| named(request) == Some(name))
     }
 
     fn close(&mut self, run: &Run, name: Name, after_answer: bool) {
@@ -799,25 +806,24 @@ impl Names {
         ItemId::new(format!("itm_{}_{}", self.0, name.0)).expect(FITS)
     }
 
-    /// A provider can ask again under a name whose request has ended. `nth` counts
-    /// from 1.
-    fn request(&self, name: Name, nth: usize) -> RequestId {
-        RequestId::new(format!("req_{}_{}_{nth}", self.0, name.0)).expect(FITS)
+    /// `first` is the version in which the request begins. A name can have several
+    /// requests, because a provider can ask again after one has ended.
+    fn request(&self, first: Asked) -> RequestId {
+        let Asked { name, version } = first;
+        RequestId::new(format!("req_{}_{}_{version}", self.0, name.0)).expect(FITS)
     }
 
     fn of_turn(&self, turn: &TurnId) -> Option<Name> {
         self.number(turn.as_str().strip_prefix("trn_")?)
     }
 
+    /// The version that a request is in now. Each revision is one.
     fn asked(&self, request: &Request) -> Option<Asked> {
-        let name = self.of_request(&request.id)?;
-        let digest = request.digest.clone();
-        Some(Asked { name, digest })
-    }
-
-    fn of_request(&self, request: &RequestId) -> Option<Name> {
-        let (id, _) = request.as_str().rsplit_once('_')?;
-        self.number(id.strip_prefix("req_")?)
+        let (id, first) = request.id.as_str().rsplit_once('_')?;
+        let name = self.number(id.strip_prefix("req_")?)?;
+        let first: u64 = first.parse().ok()?;
+        let version = first.checked_add(request.revision.checked_sub(1)?)?;
+        Some(Asked { name, version })
     }
 
     fn number(&self, id: &str) -> Option<Name> {

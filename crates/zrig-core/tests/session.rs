@@ -18,6 +18,8 @@ struct Host {
     /// How often the host has started. No event ID and no other new ID repeats.
     starts: u32,
     ids: u32,
+    /// The latest version of [`REQUEST`].
+    version: u64,
 }
 
 impl Host {
@@ -30,6 +32,7 @@ impl Host {
             incarnation: IncarnationId::new("inc_1").unwrap(),
             starts: 1,
             ids: 0,
+            version: 0,
         };
         host.step(Input::Created);
         for name in ["phone", "laptop"] {
@@ -121,14 +124,13 @@ impl Host {
     }
 
     fn ask(&mut self, ask: Ask) -> Step {
-        self.signal(asks(ask))
+        self.version += 1;
+        self.signal(asks(self.asked(), None, ask))
     }
 
-    /// The latest request, as a task names it.
+    /// What the provider asked last, as a task names it.
     fn asked(&self) -> Asked {
-        let digest = self.view.requests.last().unwrap().digest.clone();
-        let name = REQUEST;
-        Asked { name, digest }
+        version(self.version)
     }
 
     /// A command as `name` makes it from what the host's clients show now.
@@ -206,11 +208,16 @@ fn turn_ended(outcome: TurnOutcome) -> Signal {
     }
 }
 
-fn asks(ask: Ask) -> Signal {
+fn version(version: u64) -> Asked {
+    let name = REQUEST;
+    Asked { name, version }
+}
+
+fn asks(request: Asked, item: Option<Name>, ask: Ask) -> Signal {
     Signal::RequestOpened {
-        request: REQUEST,
+        request,
         turn: Some(TURN),
-        item: None,
+        item,
         ask,
     }
 }
@@ -1083,26 +1090,44 @@ fn a_refused_interrupt_hides_nothing() {
     assert_eq!(reason, Some(&WithdrawReason::Interrupted));
 }
 
-/// RIG-AUTH-003: a person answers what they were shown. So the request changes when it
-/// is about something else, and not when the provider only repeats it.
+/// RIG-AUTH-003: the host says what a new version is. It can look like the last one, or
+/// differ only in what it belongs to. One that the session has heard of is no news.
 #[test]
-fn a_request_changes_only_when_something_in_it_does() {
+fn every_version_of_a_request_is_a_revision() {
     let mut host = Host::asking();
-    let mut revision_after = |turn, item| {
+    let (turn, item) = (Some(TURN), Some(Name(5)));
+    let ask = || approval(Some(Access::NoMarker));
+    for (number, turn, item, shown) in [
+        (1, turn, item, (1, true, false)),
+        (2, turn, item, (2, true, true)),
+        (3, turn, item, (3, true, true)),
+        (2, None, None, (3, true, true)),
+        (4, None, item, (4, false, true)),
+    ] {
         host.signal(Signal::RequestOpened {
-            request: REQUEST,
+            request: version(number),
             turn,
             item,
-            ask: approval(Some(Access::NoMarker)),
+            ask: ask(),
         });
         assert_eq!(host.view.requests.len(), 1);
-        host.view.requests[0].revision
+        let request = &host.view.requests[0];
+        let (turn, item) = (request.turn.is_some(), request.item.is_some());
+        assert_eq!((request.revision, turn, item), shown);
+    }
+
+    let answered = |mut host: Host| {
+        let allow = host.choice("phone", "cmd_1", "allow");
+        let step = host.send("phone", &allow);
+        let [Call::Answer { request, .. }] = calls(&step)[..] else {
+            panic!("no answer")
+        };
+        *request
     };
-    let item = Some(Name(5));
-    assert_eq!(revision_after(Some(TURN), None), 1);
-    assert_eq!(revision_after(Some(TURN), item), 2);
-    assert_eq!(revision_after(Some(TURN), item), 2);
-    assert_eq!(revision_after(None, item), 3);
+    assert_eq!(answered(host.clone()), version(4));
+    // Had the host left one out, an answer would fit nothing that the provider asks now.
+    host.signal(asks(version(6), None, ask()));
+    assert_eq!(answered(host), version(5));
 }
 
 /// RIG-CMD-002, RIG-AUTH-003: two tools can ask for the same thing at the same time.
@@ -1110,20 +1135,14 @@ fn a_request_changes_only_when_something_in_it_does() {
 fn an_answer_goes_to_the_request_that_it_names() {
     let mut host = Host::asking();
     let first = host.choice("phone", "cmd_1", "allow");
-    let other = Name(3);
-    host.signal(Signal::RequestOpened {
-        request: other,
-        turn: Some(TURN),
-        item: None,
-        ask: approval(Some(Access::NoMarker)),
-    });
+    let other = Asked {
+        name: Name(3),
+        version: 1,
+    };
+    host.signal(asks(other, None, approval(Some(Access::NoMarker))));
     let second = host.choice("phone", "cmd_2", "deny");
-    for (command, name, option) in [(first, REQUEST, "allow"), (second, other, "deny")] {
+    for (command, request, option) in [(first, host.asked(), "allow"), (second, other, "deny")] {
         let step = host.send("phone", &command);
-        let request = Asked {
-            name,
-            ..host.asked()
-        };
         let option = OptionId::new(option).unwrap();
         let answer = Answer::Option { option };
         assert_eq!(calls(&step), [&Call::Answer { request, answer }]);
@@ -1163,7 +1182,10 @@ fn a_request_without_a_turn_outlives_turns_and_interrupts() {
     let asked = host.asked();
     let (request, item) = (Name(u64::MAX), Name(8));
     host.signal(Signal::RequestOpened {
-        request,
+        request: Asked {
+            name: request,
+            version: u64::MAX,
+        },
         turn: None,
         item: Some(item),
         ask: approval(Some(Access::NoMarker)),
@@ -1247,8 +1269,10 @@ enum Move {
     /// The phone loses its access.
     Revoke,
 
-    /// The provider asks something else under the same name.
+    /// The provider asks something else under the same name, or the same as before for
+    /// another tool call. Either is a new version.
     Changes,
+    AsksAgain,
     Closes,
     TurnEnds,
     RefusesStop,
@@ -1264,13 +1288,14 @@ enum Move {
 
 use Move::*;
 
-const MOVES: [Move; 14] = [
+const MOVES: [Move; 15] = [
     Allow,
     Deny,
     Stop,
     AllowNow,
     Revoke,
     Changes,
+    AsksAgain,
     Closes,
     TurnEnds,
     RefusesStop,
@@ -1286,11 +1311,13 @@ const MOVES: [Move; 14] = [
 struct Race {
     host: Host,
     at_the_start: [Command; 3],
-    /// Whether the provider still runs, and what it waits for. It never stops waiting
-    /// by itself.
     runs: bool,
-    waits: Option<Ask>,
-    asked: u32,
+    /// What the provider asked last, and whether it waits for the answer. It never
+    /// stops waiting by itself.
+    asked: Asked,
+    item: Option<Name>,
+    ask: Ask,
+    waits: bool,
     slow: bool,
     /// What the provider has said and the host has not heard yet.
     on_its_way: VecDeque<Signal>,
@@ -1310,8 +1337,10 @@ impl Race {
                 host.command("laptop", "stop", stop),
             ],
             runs: true,
-            waits: Some(host.view.requests[0].ask.clone()),
-            asked: 1,
+            asked: host.asked(),
+            item: None,
+            ask: approval(Some(Access::NoMarker)),
+            waits: true,
             slow: false,
             on_its_way: VecDeque::new(),
             answers: Vec::new(),
@@ -1321,8 +1350,8 @@ impl Race {
 
     fn is_possible(&self, next: Move) -> bool {
         match next {
-            Changes | TurnEnds | RefusesStop | LosesSupport | RunEnds => self.runs,
-            Closes => self.runs && self.waits.is_some(),
+            Changes | AsksAgain | TurnEnds | RefusesStop | LosesSupport | RunEnds => self.runs,
+            Closes => self.waits,
             Slows => self.runs && !self.slow,
             Arrives => self.slow,
             _ => true,
@@ -1345,17 +1374,18 @@ impl Race {
                 let actor = actor("phone");
                 assert_eq!(self.host.step(Input::Revoke { actor }).tasks, []);
             }
-            Changes => {
-                self.asked += 1;
-                let mut ask = approval(Some(Access::NoMarker));
-                if let Ask::Approval { reason, .. } = &mut ask {
-                    *reason = Some(format!("Attempt {}", self.asked));
+            Changes | AsksAgain => {
+                self.asked.version += 1;
+                if next == AsksAgain {
+                    self.item = self.item.xor(Some(Name(5)));
+                } else if let Ask::Approval { reason, .. } = &mut self.ask {
+                    *reason = Some(format!("Attempt {}", self.asked.version));
                 }
-                self.waits = Some(ask.clone());
-                self.says(asks(ask));
+                self.waits = true;
+                self.says(asks(self.asked, self.item, self.ask.clone()));
             }
             Closes => {
-                self.waits = None;
+                self.waits = false;
                 self.says(closed(REQUEST, false));
             }
             TurnEnds => self.says(turn_ended(TurnOutcome::Completed)),
@@ -1368,7 +1398,7 @@ impl Race {
             }
             LosesSupport => self.says(supports(BTreeMap::new())),
             RunEnds => {
-                (self.runs, self.waits) = (false, None);
+                (self.runs, self.waits) = (false, false);
                 self.says(Signal::Ended {
                     reason: RunEnd::Exited,
                     exit_code: Some(0),
@@ -1381,7 +1411,7 @@ impl Race {
                 self.arrive();
             }
             Restart => {
-                (self.runs, self.waits, self.slow) = (false, None, false);
+                (self.runs, self.waits, self.slow) = (false, false, false);
                 self.on_its_way.clear();
                 assert_eq!(self.host.restart().tasks, []);
             }
@@ -1391,10 +1421,16 @@ impl Race {
         if self.on_its_way.is_empty() {
             let pending = self.host.view.requests.iter();
             let mut pending = pending.filter(|r| r.status == RequestStatus::Pending);
-            assert_eq!(pending.next().map(|r| &r.ask), self.waits.as_ref());
+            let shown = pending.next();
+            assert_eq!(shown.is_some(), self.waits);
+            assert!(shown.is_none_or(|request| self.asks_this(request)));
             assert_eq!(pending.next(), None);
         }
         outcome
+    }
+
+    fn asks_this(&self, request: &Request) -> bool {
+        request.ask == self.ask && request.item.is_some() == self.item.is_some()
     }
 
     fn says(&mut self, signal: Signal) {
@@ -1481,7 +1517,7 @@ impl Race {
                         stopping = true;
                     }
                     Call::Answer { request, .. } => {
-                        if !self.takes(request) {
+                        if !self.takes(*request) {
                             self.says(refuses(dispatch.clone()));
                         }
                     }
@@ -1491,7 +1527,7 @@ impl Race {
                     // A turn that is to stop must not go on with a refused tool first.
                     let interrupt = matches!(step.tasks[0], Task::Dispatch { .. });
                     assert_eq!(stopping, interrupt);
-                    self.takes(request);
+                    self.takes(*request);
                 }
                 Task::StartRun { .. } => unreachable!(),
             }
@@ -1500,11 +1536,11 @@ impl Race {
 
     /// RIG-AUTH-003: the provider stops waiting only for what it asks at this moment.
     /// A task about anything else has crossed with news that is still on its way.
-    fn takes(&mut self, request: &Asked) -> bool {
-        assert_eq!(request.name, REQUEST);
-        let fits = self.waits.as_ref().map(digest).as_ref() == Some(&request.digest);
+    fn takes(&mut self, request: Asked) -> bool {
+        let fits = self.waits && request == self.asked;
         if fits {
-            self.waits = None;
+            assert!(self.asks_this(self.host.view.requests.last().unwrap()));
+            self.waits = false;
         } else {
             assert!(!self.on_its_way.is_empty());
         }
@@ -1535,6 +1571,7 @@ fn whatever_commits_first_counts() {
         (&[Stop, RefusesStop, Changes, AllowNow], accepted.clone()),
         // The phone was not connected when the provider changed its request.
         (&[Changes, Allow], rejected(Reason::StaleRevision)),
+        (&[AsksAgain, Allow], rejected(Reason::StaleRevision)),
         (
             &[Changes, AllowNow, Allow],
             rejected(Reason::AlreadyDecided),
@@ -1571,6 +1608,32 @@ fn whatever_commits_first_counts() {
         let mut race = Race::new();
         let outcomes: Vec<_> = moves.iter().map(|next| race.play(*next)).collect();
         assert_eq!(outcomes.last(), Some(&Some(last)), "{moves:?}");
+    }
+}
+
+/// RIG-AUTH-003: the provider asks another version, and the answer to the first one is
+/// already on its way. However alike the two look, the decision stands, the provider does
+/// not get it, and a person can answer the new version.
+#[test]
+fn an_answer_never_reaches_a_later_version() {
+    for changes in [&[Changes][..], &[AsksAgain], &[AsksAgain, AsksAgain]] {
+        let mut race = Race::new();
+        race.play(Slows);
+        for change in changes {
+            race.play(*change);
+        }
+        assert_eq!(race.play(Allow), Some(Outcome::Accepted));
+        assert!(race.waits);
+        race.play(Arrives);
+
+        let [first, second] = &race.host.view.requests[..] else {
+            panic!("one request for each decision")
+        };
+        let dispatch = first.decision.as_ref().unwrap().dispatch.as_ref();
+        assert_eq!(dispatch.unwrap().status, DispatchStatus::Refused);
+        assert_eq!(second.status, RequestStatus::Pending);
+        assert_eq!(race.play(AllowNow), Some(Outcome::Accepted));
+        assert!(!race.waits);
     }
 }
 
