@@ -290,6 +290,8 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 
 **Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. There, `declined` means that the tool never ran. It does not mean that a person said no, because an interrupt can do the same. The request says who ended it, and why. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
 
+**What still waits in the host stays `pending`.** An adapter may have to hold a message until the provider has opened its session. The provider cannot have it then, so the host does not call it `unresolved`, however long that takes. While it is `pending`, nobody can send another message. Otherwise the person would send it again, and the provider would get both (RIG-CMD-001).
+
 **An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
 
 Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused or is unresolved.
