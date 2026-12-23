@@ -184,8 +184,8 @@ pub struct Reply {
 /// To compact a log, serialize it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
-    /// The end of the log. `None` before the first event.
-    end: Option<End>,
+    /// `None` before the first event.
+    log: Option<Log>,
     state: State,
     receipts: BTreeMap<CommandId, Receipt>,
     /// For the latest run.
@@ -193,9 +193,9 @@ pub struct Session {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct End {
+struct Log {
     session: SessionId,
-    cursor: Cursor,
+    incarnation: IncarnationId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,9 +233,9 @@ impl Session {
             _ => {}
         }
         project::apply_decoded(&mut self.state, event, body.ok());
-        self.end = Some(End {
+        self.log = Some(Log {
             session: event.session.clone(),
-            cursor: event.cursor.clone(),
+            incarnation: event.cursor.incarnation.clone(),
         });
     }
 
@@ -267,7 +267,7 @@ impl Session {
             // Nothing else may follow events that this version cannot use.
             _ if project::is_frozen(state) => {}
             Input::Created => {
-                if self.end.is_none() {
+                if self.log.is_none() {
                     work.write(SessionCreated { title: None });
                 }
             }
@@ -354,18 +354,17 @@ impl Session {
     /// What comes before a receipt is looked up, in the order of the contract.
     fn check(&self, actor: &ActorId, command: &Command) -> Result<(), Reason> {
         project::admitted(&self.state, actor)?;
-        let blank = matches!(&command.body, CommandBody::Submit(s) if s.text.trim().is_empty());
-        if command.schema != SCHEMA || blank {
+        if command.schema != SCHEMA {
             return Err(Reason::Malformed);
         }
         if matches!(command.body, CommandBody::Other(_)) {
             return Err(Reason::UnknownCommand);
         }
-        let end = self.end.as_ref();
-        if end.is_none_or(|end| end.session != command.session) {
+        let log = self.log.as_ref().ok_or(Reason::WrongSession)?;
+        if log.session != command.session {
             return Err(Reason::WrongSession);
         }
-        if end.is_none_or(|end| end.cursor.incarnation != command.incarnation) {
+        if log.incarnation != command.incarnation {
             return Err(Reason::WrongIncarnation);
         }
         project::check_fence(&self.state, actor, &command.fence)
@@ -693,7 +692,6 @@ impl<'a> Work<'a> {
     fn ask(&mut self, run: &Run, name: Name, turn: Option<Name>, item: Option<Name>, ask: Ask) {
         let turn = turn.map(|turn| self.turn(run, turn));
         let item = item.map(|item| self.names.item(item));
-        let item = item.filter(|item| find_item(self.state, item).is_some());
         // One that has ended stays as it is. The provider still waits, so what it
         // asks now is a new request.
         let named = || self.requests(name);
@@ -707,7 +705,6 @@ impl<'a> Work<'a> {
             _ => (self.names.request(name, named().count() + 1), 1),
         };
         let refusal = refusal(self.state, run, turn.as_ref(), &ask);
-        let denial = denial(&ask).cloned();
         self.write(RequestOpened {
             request: request.clone(),
             revision,
@@ -716,20 +713,16 @@ impl<'a> Work<'a> {
             digest: digest(&ask),
             ask,
         });
-        let Some(reason) = refusal else { return };
-        // To cancel a request can mean to cancel its turn. While that goes on, the
-        // provider gets a plain denial if it offers one.
-        let goes_on = matches!(
-            reason,
-            WithdrawReason::ExpandsAccess | WithdrawReason::NotAnswerable
-        );
+        let Some((reason, denial)) = refusal else {
+            return;
+        };
         self.write(RequestWithdrawn {
             request,
             revision,
             reason,
         });
         let (run, request) = (run.id, name);
-        self.step.tasks.push(match denial.filter(|_| goes_on) {
+        self.step.tasks.push(match denial {
             Some(option) => Task::Decline {
                 run,
                 request,
@@ -827,27 +820,22 @@ fn find_dispatch(state: &State, id: &DispatchId) -> Option<(Target, DispatchStat
         let dispatch = dispatch.as_ref().filter(|dispatch| dispatch.id == *id)?;
         Some(dispatch.status)
     };
-    let mut messages = state.items.iter().rev();
-    let mut requests = state.requests.iter().rev();
-    let mut turns = state.turns.iter().rev();
-    messages
-        .find_map(|item| Some((Target::Item(item.id.clone()), status(&item.dispatch)?)))
-        .or_else(|| {
-            requests.find_map(|request| {
-                let decision = request.decision.as_ref()?;
-                Some((
-                    Target::Request(request.id.clone()),
-                    status(&decision.dispatch)?,
-                ))
-            })
-        })
-        .or_else(|| {
-            turns.find_map(|turn| {
-                let mut interrupts = turn.interrupts.iter();
-                let status = interrupts.find_map(|interrupt| status(&interrupt.dispatch))?;
-                Some((Target::Turn(turn.id.clone()), status))
-            })
-        })
+    for item in state.items.iter().rev() {
+        if let Some(status) = status(&item.dispatch) {
+            return Some((Target::Item(item.id.clone()), status));
+        }
+    }
+    for request in state.requests.iter().rev() {
+        if let Some(status) = request.decision.as_ref().and_then(|d| status(&d.dispatch)) {
+            return Some((Target::Request(request.id.clone()), status));
+        }
+    }
+    for turn in state.turns.iter().rev() {
+        if let Some(status) = turn.interrupts.iter().find_map(|i| status(&i.dispatch)) {
+            return Some((Target::Turn(turn.id.clone()), status));
+        }
+    }
+    None
 }
 
 /// What the run supports from now on.
@@ -874,49 +862,53 @@ fn in_range(exit_code: Option<i64>) -> Option<i64> {
     exit_code.filter(|code| code.unsigned_abs() <= MAX_INTEGER)
 }
 
-/// Why the host ends this request at once. Otherwise the provider would wait for an
-/// answer that nobody can give.
-fn refusal(state: &State, run: &Run, turn: Option<&TurnId>, ask: &Ask) -> Option<WithdrawReason> {
-    let known = turn.filter(|turn| find_turn(state, turn).is_some());
-    let over = known.and_then(|turn| project::check_turn(state, turn).err());
-    let reason = over.or_else(|| {
-        let clear = is_clear(ask).then_some(()).ok_or(Reason::NotAnswerable);
-        clear.and_then(|()| project::check_ask(run, ask)).err()
-    });
-    reason.map(|reason| match reason {
-        Reason::Interrupted => WithdrawReason::Interrupted,
-        Reason::TurnEnded => WithdrawReason::TurnEnded,
-        Reason::ExpandsAccess => WithdrawReason::ExpandsAccess,
-        _ => WithdrawReason::NotAnswerable,
-    })
+/// Why the host ends this request at once, and the option for that if there is one.
+/// Otherwise the provider would wait for an answer that nobody can give.
+fn refusal(
+    state: &State,
+    run: &Run,
+    turn: Option<&TurnId>,
+    ask: &Ask,
+) -> Option<(WithdrawReason, Option<OptionId>)> {
+    match turn.map(|turn| project::check_turn(state, turn)) {
+        Some(Err(Reason::Interrupted)) => return Some((WithdrawReason::Interrupted, None)),
+        Some(Err(Reason::TurnEnded)) => return Some((WithdrawReason::TurnEnded, None)),
+        // It goes on, or starts with this request.
+        _ => {}
+    }
+    if !is_clear(ask) {
+        return Some((WithdrawReason::NotAnswerable, None));
+    }
+    let reason = match project::check_ask(run, ask) {
+        Ok(()) => return None,
+        Err(Reason::ExpandsAccess) => WithdrawReason::ExpandsAccess,
+        Err(_) => WithdrawReason::NotAnswerable,
+    };
+    // To cancel a request can mean to cancel its turn, so a denial comes first.
+    Some((reason, denial(ask)))
 }
 
 /// Whether an answer can tell the options or the questions apart.
 fn is_clear(ask: &Ask) -> bool {
-    let (ids, count): (BTreeSet<&str>, usize) = match ask {
-        Ask::Approval { options, .. } => (
-            options.iter().map(|option| option.id.as_str()).collect(),
-            options.len(),
-        ),
-        Ask::Question { questions } => (
-            questions.iter().map(|q| q.id.as_str()).collect(),
-            questions.len(),
-        ),
+    let ids: Vec<&str> = match ask {
+        Ask::Approval { options, .. } => options.iter().map(|o| o.id.as_str()).collect(),
+        Ask::Question { questions } => questions.iter().map(|q| q.id.as_str()).collect(),
     };
-    ids.len() == count
+    let distinct: BTreeSet<_> = ids.iter().collect();
+    distinct.len() == ids.len()
 }
 
 /// The option that refuses and does nothing else. It lets the turn go on if the
 /// provider has such a one.
-fn denial(ask: &Ask) -> Option<&OptionId> {
+fn denial(ask: &Ask) -> Option<OptionId> {
     let Ask::Approval { options, .. } = ask else {
         return None;
     };
-    let once =
-        |option: &&ApprovalOption| option.effect == Effect::Deny && option.scope == Scope::Once;
-    let denials = options.iter().filter(once).filter(|_| is_clear(ask));
-    let mildest = denials.min_by_key(|option| option.ends_turn);
-    mildest.map(|option| &option.id)
+    let once = options
+        .iter()
+        .filter(|option| option.effect == Effect::Deny && option.scope == Scope::Once);
+    let mildest = once.min_by_key(|option| option.ends_turn)?;
+    Some(mildest.id.clone())
 }
 
 /// Whether the request offered this answer.
