@@ -85,6 +85,7 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 | What one run adds to the session | 8 MiB of JSON | The provider is stopped, and a notice says why |
 | Time without news about a dispatch | 30 seconds | It is `unresolved`. What the provider says later still counts. |
 | Time for a provider to exit after it was asked to | 5 seconds | It is killed |
+| Time that a stop of the host waits for the provider's thread | 11 seconds | The host stops without it. The next start records the run as `lost`. |
 
 A state larger than 64 MiB is not compacted and the log grows. Not handled yet: a snapshot over the 16 MiB frame limit, which makes a client disconnect each time it gets there. One run cannot cause it, but several long ones in the same session can.
 
@@ -114,6 +115,8 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | Makes its adapter or the bridge panic | The run ends as `lost`, the process is killed, and another run can start |
 | Is too fast for the host | Its thread waits, and the full pipe slows it down |
 | Loses its host, short of a kill of the host | It is killed |
+
+**A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
 On Unix, the process leads a group of its own, so its children are killed with it. It gets only the environment variables that its adapter names.
 
