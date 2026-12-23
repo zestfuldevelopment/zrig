@@ -827,7 +827,8 @@ pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
         }
         Some(ItemOutcome::Completed) => "completed",
         Some(ItemOutcome::Failed) => "failed",
-        Some(ItemOutcome::Declined) => "declined",
+        // It was refused before it ran. The request says by whom, if anyone.
+        Some(ItemOutcome::Declined) => "not run",
         Some(ItemOutcome::Unresolved) => "outcome unresolved",
     }
 }

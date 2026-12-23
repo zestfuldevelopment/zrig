@@ -1318,6 +1318,9 @@ fn rig_ren_001_only_a_tool_that_may_have_started_may_still_be_running() {
         assert!(screen.contains("the turn was interrupted"), "{screen}");
         assert!(!screen.contains(may), "{screen}");
     }
+    // "declined" means refused before it ran, by whoever, or by nobody.
+    let stopped = interrupted(Some(ItemOutcome::Declined));
+    assert!(stopped.contains("tool [not run]"), "{stopped}");
     for open in [None, Some(ItemOutcome::Unresolved)] {
         let screen = interrupted(open);
         assert!(screen.contains(may), "{screen}");
