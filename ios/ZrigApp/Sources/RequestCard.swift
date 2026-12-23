@@ -192,6 +192,7 @@ struct QuestionForm: View {
                             get: { typed[question.id] ?? "" },
                             set: { typed[question.id] = $0 })
                     )
+                    .textAsTyped()
                     .textFieldStyle(.roundedBorder)
                     .disabled(!enabled)
                 }

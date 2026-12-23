@@ -143,6 +143,7 @@ struct SessionScreen: View {
             }
             HStack {
                 TextField("Message", text: $model.draft, axis: .vertical)
+                    .textAsTyped()
                     .textFieldStyle(.roundedBorder)
                     .focused($typing)
                     .accessibilityIdentifier("composer")

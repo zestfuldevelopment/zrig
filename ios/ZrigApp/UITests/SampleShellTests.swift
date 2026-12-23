@@ -66,6 +66,33 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
     }
 
+    /// What a person sends to an agent is what they typed. The text has a typo, a
+    /// word without its apostrophe, two hyphens and straight quotes, each of which
+    /// iOS can change.
+    private static let asTyped = "teh dont ls -- \"a\" "
+
+    @MainActor
+    func testTheMessageBoxChangesNothingTyped() {
+        let app = launch("--sample-idle")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        focus(composer, in: app)
+        composer.typeText(Self.asTyped)
+        assertHolds(composer, Self.asTyped)
+    }
+
+    @MainActor
+    func testAnAnswerFieldChangesNothingTyped() {
+        let app = launch("--sample-vanishing")
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+
+        focus(field, in: app)
+        field.typeText(Self.asTyped)
+        assertHolds(field, Self.asTyped)
+    }
+
     /// Updates keep arriving in a real session. None may take a letter from what
     /// is being typed.
     @MainActor
