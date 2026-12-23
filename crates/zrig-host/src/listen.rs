@@ -57,13 +57,31 @@ pub fn random() -> io::Result<Bytes32> {
     Ok(Bytes32(bytes))
 }
 
-/// Describes the endpoint to clients, in a file that only the owner can read.
-/// It is written before the endpoint is of any use, and a client that finds an
-/// old one fails to connect or to authenticate.
-fn describe(directory: &Path, json: &serde_json::Value) -> io::Result<PathBuf> {
-    let file = directory.join(ENDPOINT_FILE);
-    std::fs::write(&file, json.to_string())?;
-    Ok(file)
+/// What clients find in the session directory. Dropping this removes it.
+///
+/// The next host puts files with the same names there. So drop this before the
+/// lock on the directory is released, or it can remove the files of another host.
+#[derive(Debug)]
+pub struct Found(Vec<PathBuf>);
+
+impl Found {
+    /// Describes the endpoint, in a file that only the owner can read. It is
+    /// written before the endpoint is of any use, and a client that finds an old
+    /// one fails to connect or to authenticate.
+    fn describe(&mut self, directory: &Path, json: &serde_json::Value) -> io::Result<()> {
+        let file = directory.join(ENDPOINT_FILE);
+        self.0.push(file.clone());
+        std::fs::write(file, json.to_string())
+    }
+}
+
+impl Drop for Found {
+    fn drop(&mut self) {
+        // Leftovers are harmless. The next host replaces them.
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// The opt-in listener for the iPhone simulator, on a port chosen by the
@@ -96,38 +114,33 @@ pub use unix::Local;
 
 #[cfg(unix)]
 mod unix {
-    use super::{Path, PathBuf, Pending, SessionId, Trust, describe, io};
+    use super::{Found, Path, Pending, SessionId, Trust, io};
     use tokio::net::UnixListener;
 
     /// The endpoint for clients of the same user on this machine.
     #[derive(Debug)]
     pub struct Local {
         listener: UnixListener,
-        path: PathBuf,
-        file: PathBuf,
     }
 
     impl Local {
         /// Listens in the session directory, which must be private and locked by
         /// this process. The lock is what makes removing an old socket safe.
-        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<Self> {
+        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<(Self, Found)> {
             let path = directory.join("sock");
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
+            let mut found = Found(vec![path.clone()]);
             let listener = UnixListener::bind(&path).map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!("cannot listen on {}: {error}", path.display()),
                 )
             })?;
-            let file = describe(directory, &serde_json::json!({ "session": session }))?;
-            Ok(Self {
-                listener,
-                path,
-                file,
-            })
+            found.describe(directory, &serde_json::json!({ "session": session }))?;
+            Ok((Self { listener }, found))
         }
 
         /// The next connection from the same user. Others are dropped.
@@ -146,14 +159,6 @@ mod unix {
             }
         }
     }
-
-    impl Drop for Local {
-        fn drop(&mut self) {
-            // Leftovers are harmless. The next host replaces them.
-            let _ = std::fs::remove_file(&self.path);
-            let _ = std::fs::remove_file(&self.file);
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -161,7 +166,7 @@ pub use windows::Local;
 
 #[cfg(windows)]
 mod windows {
-    use super::{Endpoint, Key, Path, PathBuf, Pending, SessionId, Trust, describe, io, random};
+    use super::{Endpoint, Found, Key, Path, Pending, SessionId, Trust, io, random};
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
     /// The endpoint for clients of the same user on this machine.
@@ -171,19 +176,22 @@ mod windows {
         next: NamedPipeServer,
         name: String,
         key: Key,
-        file: PathBuf,
     }
 
     impl Local {
         /// Listens on a new pipe and describes it in the session directory,
         /// which must be private and locked by this process.
-        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<Self> {
+        pub fn bind(directory: &Path, session: &SessionId) -> io::Result<(Self, Found)> {
             let id = String::from(random()?);
             let name = format!(r"\\.\pipe\zrig-{}", &id[..32]);
             Self::bind_to(name, directory, session)
         }
 
-        fn bind_to(name: String, directory: &Path, session: &SessionId) -> io::Result<Self> {
+        fn bind_to(
+            name: String,
+            directory: &Path,
+            session: &SessionId,
+        ) -> io::Result<(Self, Found)> {
             let key = Key(random()?);
             // Fails if anyone else has already created this name.
             let next = ServerOptions::new()
@@ -191,13 +199,9 @@ mod windows {
                 .reject_remote_clients(true)
                 .create(&name)?;
             let json = serde_json::json!({ "session": session, "pipe": name, "key": key });
-            let file = describe(directory, &json)?;
-            Ok(Self {
-                next,
-                name,
-                key,
-                file,
-            })
+            let mut found = Found(Vec::new());
+            found.describe(directory, &json)?;
+            Ok((Self { next, name, key }, found))
         }
 
         /// The key that the device `local` proves it holds.
@@ -216,13 +220,6 @@ mod windows {
                 stream: Box::new(stream),
                 trust,
             })
-        }
-    }
-
-    impl Drop for Local {
-        fn drop(&mut self) {
-            // A leftover file names a pipe that no longer exists.
-            let _ = std::fs::remove_file(&self.file);
         }
     }
 

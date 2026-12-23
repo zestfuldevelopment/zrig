@@ -23,6 +23,12 @@ reason = "hold_the_lock is a helper process, not a test of its own"
 runs_on = "every test run: a_killed_process_releases_the_session_and_keeps_its_records starts it"
 blocked_in_ci = "not blocked: CI runs it through that test"
 
+[[omitted_tests]]
+file = "crates/zrig-host/tests/other_user.rs"
+reason = "another_user_gets_nothing_and_changes_nothing needs a second user account, and intruder is its helper process, not a test of its own"
+runs_on = "every CI run on Linux, macOS and Windows, in a step of its own that provides the second user"
+blocked_in_ci = "not blocked: CI runs it in that step"
+
 # There is no install step, demonstration or baseline yet: zrig has no program a
 # user can run. A passing result shows only that the workspace builds and tests
 # alone. Tests marked `ignore` in the source are not run; see the entries above.

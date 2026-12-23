@@ -2,7 +2,9 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -19,8 +21,10 @@ use zrig_client::connect::{Connection, Incoming, Target};
 #[cfg(windows)]
 use zrig_client::frame::{Decoder, MAX_UNAUTHENTICATED, encode};
 use zrig_core::{Replica, Sync, check_submit};
-use zrig_host::host::Input;
+use zrig_host::host::{Host, Input, Limits};
+use zrig_host::serve::Server;
 use zrig_proto::*;
+use zrig_store::{Disk, FsDisk};
 
 #[tokio::test]
 async fn two_clients_share_a_session_over_different_transports() {
@@ -502,6 +506,154 @@ async fn the_host_ends_a_connection_that_it_has_closed() {
     assert_eq!(idle.receive::<HostFrame>().await, None);
     drop(idle);
     stop.await.unwrap().unwrap();
+}
+
+/// The runtime of the first host gets to clean up only after the next host has
+/// started. By then the files in the directory belong to the next one.
+/// RIG-SES-001, RIG-SES-002.
+#[test]
+fn a_host_that_has_stopped_leaves_the_endpoint_of_the_next_one_alone() {
+    let runtime = || {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all().build().unwrap()
+    };
+    for dropped in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("s");
+        let (first, second) = (runtime(), runtime());
+        let old = first.block_on(start(&directory));
+        let session = old.session.clone();
+        let new = second.block_on(async {
+            if dropped {
+                drop(old.server);
+            } else {
+                old.server.stop().await.unwrap();
+            }
+            let free = async {
+                while FsDisk::open(&directory).is_err() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            };
+            timeout(Duration::from_secs(10), free).await.unwrap();
+            start(&directory).await
+        });
+        assert_eq!(new.session, session);
+        first.block_on(async { sleep(A_WHILE).await });
+        drop(first);
+        second.block_on(async {
+            let mut terminal = new.terminal();
+            terminal
+                .until("the session", |replica, _| *replica.sync() == Sync::Live)
+                .await;
+            new.server.stop().await.unwrap();
+        });
+    }
+}
+
+/// A session directory that reports, when it is let go, whether a client would
+/// still find the host there. Its lock is released right after that.
+struct Watched {
+    disk: FsDisk,
+    directory: PathBuf,
+    fails: Arc<AtomicBool>,
+    found: mpsc::Sender<Vec<&'static str>>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let mut names = vec!["sock", "endpoint.json"];
+        names.retain(|name| {
+            let found = self.directory.join(name).symlink_metadata();
+            found.is_ok_and(|found| !found.is_dir())
+        });
+        let _ = self.found.send(names);
+    }
+}
+
+impl Disk for Watched {
+    fn list(&mut self) -> io::Result<Vec<String>> {
+        self.disk.list()
+    }
+    fn read(&mut self, name: &str) -> io::Result<Vec<u8>> {
+        self.disk.read(name)
+    }
+    fn write(&mut self, name: &str, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        if self.fails.load(Ordering::SeqCst) {
+            return Err(io::Error::other("no space"));
+        }
+        self.disk.write(name, offset, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.disk.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.disk.sync(name)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        self.disk.rename(from, to)
+    }
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.disk.remove(name)
+    }
+    fn sync_dir(&mut self) -> io::Result<()> {
+        self.disk.sync_dir()
+    }
+}
+
+/// However the host ends. Otherwise it could remove the files of the next one.
+/// RIG-SES-001, RIG-SES-002.
+#[tokio::test]
+async fn the_endpoint_is_gone_before_the_session_is_released() {
+    for end in ["stop", "drop", "failure", "panic", "failed start"] {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("s");
+        let fails = Arc::new(AtomicBool::new(false));
+        let (found, at_release) = mpsc::channel();
+        let disk = Watched {
+            disk: FsDisk::open(&directory).unwrap(),
+            directory: directory.clone(),
+            fails: fails.clone(),
+            found,
+        };
+        if end == "failed start" {
+            // The socket is there by the time this gets in the way.
+            std::fs::create_dir(directory.join("endpoint.json")).unwrap();
+        }
+        let host: Host<StandIn, _> =
+            Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+        let started = Server::start(host, &directory, true, move |effect| {
+            assert!(
+                end != "panic" || matches!(effect, Task::StartRun(_)),
+                "on purpose"
+            );
+        });
+        let started = started.await;
+        if end == "failed start" {
+            assert!(started.is_err());
+        } else {
+            let mut server = started.unwrap();
+            assert!(directory.join("endpoint.json").exists());
+            assert!(at_release.try_recv().is_err());
+            match end {
+                "stop" => server.stop().await.unwrap(),
+                "drop" => drop(server),
+                "failure" => {
+                    fails.store(true, Ordering::SeqCst);
+                    server.inputs().send(Input::Provider(ready()));
+                    server.failed().await;
+                }
+                _ => {
+                    let inputs = server.inputs();
+                    for events in [ready(), turn_with_tool(), approval_with(None)] {
+                        inputs.send(Input::Provider(events));
+                    }
+                    server.failed().await;
+                }
+            }
+        }
+        let left = at_release.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(left, [""; 0], "{end}");
+    }
 }
 
 /// Input that the host never reads must not cost the client the reason. Repeated,
