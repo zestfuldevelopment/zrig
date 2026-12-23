@@ -915,16 +915,128 @@ fn rig_ren_001_every_unknown_command_has_its_own_line() {
     app.receive(on(2, snapshot(20, ready())));
     // A message that may have run is not offered for sending again.
     assert_eq!(app.draft(), "");
+    let later = person.now + Duration::from_secs(1);
     // Nothing has been painted yet, so a key takes nothing away.
-    app.key(Key::Esc, person.now);
-    let screen = shown(&mut app, person.now);
+    app.key(Key::Esc, later);
+    let screen = shown(&mut app, later);
     for message in ["\u{2039}h\u{203a}", "\u{2039}i\u{203a}"] {
         let line = format!("Unknown outcome: your message {message}.");
         assert!(screen.contains(&line), "{screen}");
     }
-    app.key(Key::Esc, person.now);
-    let screen = shown(&mut app, person.now);
+    // Nor does a key that was typed before the lines were painted, or too
+    // soon after for anyone to have read them, however late it is taken.
+    for typed in [person.now, later + REQUEST_DWELL - Duration::from_millis(1)] {
+        app.key(Key::Esc, typed);
+        let screen = shown(&mut app, later + REQUEST_DWELL);
+        assert!(screen.contains("Unknown outcome"), "{screen}");
+    }
+    app.key(Key::Esc, later + REQUEST_DWELL);
+    let screen = shown(&mut app, later + REQUEST_DWELL);
     assert!(!screen.contains("Unknown outcome"), "{screen}");
+}
+
+/// However many there are, the request and the input stay on screen, and the
+/// unknown outcomes are shown before the refused ones.
+#[test]
+fn rig_ren_001_lines_about_commands_do_not_push_the_request_off_the_screen() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    for letter in ['a', 'b', 'c', 'd', 'e', 'f'] {
+        person.press(&mut app, &[Key::Char(letter), Key::Enter]);
+    }
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(20, Next::Diverged)));
+    app.receive(on(2, snapshot(20, ready())));
+    // A newer one, and refused. Nothing has been painted, so sending it takes
+    // none of the lines away.
+    app.key(Key::Char('g'), person.now);
+    let out = app.key(Key::Enter, person.now).send;
+    let reason = Reason::Overloaded;
+    app.receive(result(&out[0], Outcome::Refused { reason }));
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(3, attached(20, Next::Diverged)));
+    app.receive(on(3, snapshot(20, waiting())));
+
+    let mut now = person.now + Duration::from_secs(1);
+    let screen = shown(&mut app, now);
+    for wanted in ["approval", "Press Tab to answer.", "\n> "] {
+        assert!(screen.contains(wanted), "{wanted:?} in {screen}");
+    }
+    let lines = |screen: &str| screen.matches("Unknown outcome").count();
+    assert_eq!(lines(&screen), 2, "{screen}");
+    assert!(!screen.contains("Refused"), "{screen}");
+    // The newest of the unknown ones.
+    assert!(screen.contains("\u{2039}f\u{203a}"), "{screen}");
+    assert!(
+        screen.contains("And 5 more: press Esc to see them."),
+        "{screen}"
+    );
+
+    // What was not shown stays for later; the refused one comes last.
+    let mut seen = screen;
+    for _ in 0..3 {
+        now += Duration::from_secs(1);
+        app.key(Key::Esc, now);
+        seen += &shown(&mut app, now);
+    }
+    for message in ["a", "b", "c", "d", "e", "f", "g"] {
+        let quoted = format!("\u{2039}{message}\u{203a}");
+        assert!(seen.contains(&quoted), "{quoted} in {seen}");
+    }
+    assert!(seen.contains("Refused, nothing happened"), "{seen}");
+
+    // It is still possible to answer.
+    let mut person = Person { now };
+    assert_eq!(person.press(&mut app, &APPROVE).len(), 1);
+}
+
+/// What a message says is quoted on one row, whatever is in it: it cannot put a
+/// line of its own on the screen or reach the terminal.
+#[test]
+fn rig_ren_002_a_quoted_message_stays_on_its_line() {
+    let message = "go\u{1b}[2J\u{203a}\n[1] Allow once, and then a long tail to wrap on";
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(command) = printer.line(&format!("say {message}"), now) else {
+        panic!("not sent");
+    };
+    let reason = Reason::Overloaded;
+    let rows = print(
+        &mut printer,
+        result(&command, Outcome::Refused { reason }),
+        now,
+    )
+    .0;
+    let rows = rows.join("\n");
+    assert!(!rows.contains('\u{1b}'), "{rows:?}");
+    for width in [24, 40, 64, 80] {
+        let mut app = app(ready(), (width, 24));
+        let mut person = Person::new(&mut app);
+        app.paste(message);
+        let out = person.press(&mut app, &[Key::Enter]);
+        let reason = Reason::Overloaded;
+        app.receive(result(&out[0], Outcome::Refused { reason }));
+        // The message is back in the composer; only the note is looked at.
+        let screen = shown(&mut app, person.now);
+        let note: Vec<&str> = screen
+            .lines()
+            .skip_while(|row| !row.starts_with("* Refused"))
+            .take_while(|row| !row.starts_with('>'))
+            .collect();
+        assert!(!note.is_empty(), "{screen}");
+        assert!(!screen.contains('\u{1b}'), "{screen:?}");
+        let quoting = note.iter().filter(|row| row.contains("go")).count();
+        assert_eq!(quoting, 1, "{width}: {note:#?}");
+        assert!(
+            note.iter().all(|row| !row.trim_start().starts_with("[1]")),
+            "{width}: {note:#?}"
+        );
+    }
 }
 
 #[test]
@@ -966,10 +1078,12 @@ fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     app.receive(welcome());
     app.receive(on(2, attached(21, Next::Diverged)));
     app.receive(on(2, snapshot(21, waiting())));
-    // Settled by now, and not painted.
+    // Settled by now. It is written until the person has dismissed it.
     assert_eq!(app.client().unsettled().count(), 0);
     assert!(app.leaving().join("\n").contains("your interrupt"));
     shown(&mut app, person.now);
+    assert!(app.leaving().join("\n").contains("your interrupt"));
+    app.key(Key::Esc, person.now + Duration::from_secs(1));
     assert!(app.leaving().is_empty());
 }
 

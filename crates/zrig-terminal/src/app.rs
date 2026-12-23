@@ -56,6 +56,13 @@ enum Notice {
     NotSent,
 }
 
+/// What became of a command, as the person is told.
+struct Told {
+    note: Note,
+    /// When it was first painted.
+    painted: Option<Instant>,
+}
+
 /// What has been picked so far for the focused request.
 #[derive(Default)]
 struct Picking {
@@ -115,13 +122,13 @@ pub struct App {
     details: bool,
     scroll: Scroll,
     notice: Option<Notice>,
-    /// What became of commands, one note each. A note goes only after it has
-    /// been painted and the person has moved on.
-    told: Vec<Note>,
-    /// How many of them are in the screen being written.
-    laid_told: usize,
-    /// How many have been painted.
-    painted_told: usize,
+    /// What became of commands, one note each. A note goes only when the
+    /// person moves on, and only one that they have had time to see.
+    told: Vec<Told>,
+    /// Which of them are in the screen being written.
+    laid_told: Vec<usize>,
+    /// When the key being taken was typed.
+    typed_at: Option<Instant>,
     presented: Option<Presented>,
     /// Waiting requests in the screen being written, if it shows current state.
     laid_waiting: Option<Vec<RequestId>>,
@@ -163,8 +170,8 @@ impl App {
             scroll: Scroll::default(),
             notice: None,
             told: Vec::new(),
-            laid_told: 0,
-            painted_told: 0,
+            laid_told: Vec::new(),
+            typed_at: None,
             presented: None,
             laid_waiting: None,
             on_screen: Vec::new(),
@@ -253,7 +260,11 @@ impl App {
         }
         if !reaction.notes.is_empty() {
             self.notice = None;
-            self.told.extend(reaction.notes);
+            let notes = reaction.notes.into_iter();
+            self.told.extend(notes.map(|note| Told {
+                note,
+                painted: None,
+            }));
         }
         Effect {
             send: reaction.send,
@@ -378,6 +389,7 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, now: Instant) -> Effect {
+        self.typed_at = Some(now);
         match key {
             Key::Detach => {
                 return Effect {
@@ -597,23 +609,31 @@ impl App {
         Self::sending(frame)
     }
 
+    /// The person has done something. What they were told can go, if the key
+    /// came long enough after it was painted: the same wait as for an answer.
     fn move_on(&mut self) {
         self.notice = None;
-        self.told.drain(..std::mem::take(&mut self.painted_told));
-        self.laid_told = 0;
+        let typed = self.typed_at;
+        self.told.retain(|told| {
+            let seen = typed.zip(told.painted);
+            !seen.is_some_and(|(typed, painted)| {
+                typed.saturating_duration_since(painted) >= REQUEST_DWELL
+            })
+        });
+        self.laid_told.clear();
     }
 
-    /// What to write once the screen is gone: what became of commands and was
-    /// never painted, and what nobody will learn now.
+    /// What to write once the screen is gone: what the person was still being
+    /// told, and what nobody will learn now.
     pub fn leaving(&mut self) -> Vec<String> {
         let mut heard = Reaction::default();
         self.client.hear(&mut heard);
-        self.told.extend(heard.notes);
         let unsettled = self.client.unsettled();
-        let unknown: Vec<Note> = unsettled.map(|c| Note::Unknown(c.body.clone())).collect();
+        let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
+        let still: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
         let page = Page::new(self.size.0, Measure::Normal);
         let mut rows = Vec::new();
-        for note in self.told[self.painted_told..].iter().chain(&unknown) {
+        for note in self.told.iter().map(|told| &told.note).chain(&still) {
             note_rows(page, &self.client, note, &mut rows);
         }
         rows.into_iter()
@@ -621,10 +641,41 @@ impl App {
             .collect()
     }
 
-    fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
-        for note in &self.told {
-            note_rows(page, &self.client, note, out);
+    /// The lines about commands that fit in `most` rows, and which notes they
+    /// are. Unknown outcomes come first, and the newest of each kind first.
+    /// The rest are counted, and shown once these have gone.
+    fn told_rows(&self, page: Page, most: usize) -> (Vec<Row>, Vec<usize>) {
+        let mut order: Vec<usize> = (0..self.told.len()).rev().collect();
+        order.sort_by_key(|&i| !matches!(self.told[i].note, Note::Unknown(_)));
+        let (mut rows, mut laid) = (Vec::new(), Vec::new());
+        for &i in &order {
+            let mut block = Vec::new();
+            note_rows(page, &self.client, &self.told[i].note, &mut block);
+            let count_line = usize::from(laid.len() + 1 < order.len());
+            let space = most.saturating_sub(rows.len() + count_line);
+            if block.len() > space {
+                // The first is cut short and not left out.
+                if !laid.is_empty() || space == 0 {
+                    break;
+                }
+                block.truncate(space);
+            }
+            rows.extend(block);
+            laid.push(i);
         }
+        let left = order.len() - laid.len();
+        if left > 0 && most > 0 {
+            let words = if laid.is_empty() {
+                format!("* Commands to hear about: {left}. Enlarge the window.")
+            } else {
+                format!("* And {left} more: press Esc to see them.")
+            };
+            page.line(&mut rows, Style::Alert, &words);
+        }
+        (rows, laid)
+    }
+
+    fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
@@ -664,7 +715,9 @@ impl App {
     }
 
     /// The pending-request panel, the composer and the key hints.
-    fn controls(&self, page: Page) -> Vec<Row> {
+    ///
+    /// Also says where in it the lines about commands belong.
+    fn controls(&self, page: Page) -> (Vec<Row>, usize) {
         let mut out = Vec::new();
         let state = self.client.state();
         let waiting = pending(state);
@@ -722,6 +775,7 @@ impl App {
             let words = "* A request stopped waiting. Press Esc before you type.";
             page.say(&mut out, Style::Alert, words);
         }
+        let notes_at = out.len();
         self.notice_rows(page, &mut out);
         if !self.kept.is_empty() {
             let count = self.kept.len();
@@ -756,7 +810,7 @@ impl App {
             Style::Chrome,
             &format!("{leave} · Tab answer · Ctrl-O details"),
         );
-        out
+        (out, notes_at)
     }
 
     /// The numbered choices of the request in the panel.
@@ -808,7 +862,7 @@ impl App {
     /// painted with [`App::painted`]; until then it counts as unread.
     pub fn frame(&mut self) -> Screen {
         self.laid_waiting = None;
-        self.laid_told = 0;
+        self.laid_told.clear();
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -825,7 +879,7 @@ impl App {
         if let Some(sync) = sync {
             head.extend(banners(page, state, sync));
         }
-        let controls = self.controls(page);
+        let (mut controls, notes_at) = self.controls(page);
 
         if cols < MIN_WIDTH || height < head.len() + controls.len() + MIN_TRANSCRIPT {
             self.presented = None;
@@ -841,6 +895,12 @@ impl App {
             };
         }
 
+        // Lines about commands take a quarter of the screen at most, and never
+        // what the request and the input need.
+        let spare = height - head.len() - controls.len() - MIN_TRANSCRIPT;
+        let (lines, laid) = self.told_rows(page, spare.min((height / 4).max(3)));
+        controls.splice(notes_at..notes_at, lines);
+        self.laid_told = laid;
         let room = height - head.len() - controls.len();
         let (body, focused) = transcript(page, &self.client, self.details, self.focus.as_ref());
         let last = body.len().saturating_sub(room);
@@ -899,7 +959,6 @@ impl App {
         if *self.client.sync() == Sync::Live {
             self.laid_waiting = Some(self.answerable());
         }
-        self.laid_told = self.told.len();
         let mut rows = head;
         let end = body.len().min(top + room);
         rows.extend_from_slice(&body[top..end]);
@@ -918,7 +977,9 @@ impl App {
     /// The last frame was written out at `at`. Time spent writing it is not
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
-        self.painted_told = self.painted_told.max(self.laid_told);
+        for i in self.laid_told.drain(..) {
+            self.told[i].painted.get_or_insert(at);
+        }
         if let Some(waiting) = self.laid_waiting.take() {
             self.on_screen = waiting;
         }
@@ -957,29 +1018,41 @@ pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<
             page.line(out, Style::Alert, &words);
         }
         Note::Refused(command, reason) => {
-            let (what, why) = (named(command), reason_words(reason));
-            let words = format!("* Refused, nothing happened: {what}. Reason: {why}.");
+            named_rows(page, out, "* Refused, nothing happened:", command);
+            let words = format!("  Reason: {}.", reason_words(reason));
             page.say(out, Style::Alert, &words);
         }
         Note::Unknown(command) => {
-            let what = named(command);
-            let words = format!("* Unknown outcome: {what}. Check before you do it again.");
-            page.say(out, Style::Alert, &words);
+            named_rows(page, out, "* Unknown outcome:", command);
+            page.say(out, Style::Alert, "  Check before you do it again.");
         }
     }
 }
 
-/// Which command a line is about, in words. No IDs: they mean nothing to a
-/// person.
-fn named(command: &CommandBody) -> String {
-    match command {
+/// Which command a note is about. No IDs: they mean nothing to a person. A
+/// quoted message stays on one row, so that no part of it can pass for a line
+/// of ours.
+fn named_rows(page: Page, out: &mut Vec<Row>, outcome: &str, command: &CommandBody) {
+    let what = match command {
         CommandBody::Submit(submit) => {
-            format!("your message {}", text::quoted(&submit.text, 32))
+            let ours = format!("{outcome} your message");
+            let marks = width(&ours, Measure::Cautious) + width(" ‹….›", Measure::Cautious);
+            let room = page.width.saturating_sub(marks);
+            if room >= 8 {
+                let quoted = text::quoted(&submit.text, room.min(32));
+                page.line(out, Style::Alert, &format!("{ours} {quoted}."));
+            } else {
+                page.say(out, Style::Alert, &format!("{ours}."));
+                let quoted = text::quoted(&submit.text, page.width.saturating_sub(8));
+                page.line(out, Style::Alert, &format!("  {quoted}"));
+            }
+            return;
         }
-        CommandBody::Decide(_) => "your answer to a request".to_string(),
-        CommandBody::Interrupt(_) => "your interrupt".to_string(),
-        CommandBody::Other(_) => "a command".to_string(),
-    }
+        CommandBody::Decide(_) => "your answer to a request",
+        CommandBody::Interrupt(_) => "your interrupt",
+        CommandBody::Other(_) => "a command",
+    };
+    page.say(out, Style::Alert, &format!("{outcome} {what}."));
 }
 
 /// The end of a draft on one row, with nothing in it left invisible.

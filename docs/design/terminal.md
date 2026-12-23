@@ -72,7 +72,11 @@ Core keeps what was decided, whether the provider took it and what the operation
 
 A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on, and it takes a new random ID. The replica keeps it. The view has no list of its own: it asks the replica which commands are still open, which to send again after a lost connection (`resend`) and what became of each (`settled`), by the rules in [Unanswered commands](session-protocol.md#unanswered-commands) (RIG-CMD-001, RIG-EVT-005).
 
-Each command that was not accepted gets a line of its own, by what the person did and without IDs. A refused one says that nothing happened, and why. An unknown one says to check before doing it again. In the full screen a line stays until it has been painted and the person then moves on; leaving writes out what was never painted and what is still open. A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
+Each command that was not accepted gets a note of its own, by what the person did and without IDs. A refused one says that nothing happened, and why. An unknown one says to check before doing it again. A quoted message stays on one row, so no part of it can pass for a line of ours.
+
+In the full screen the notes never take what the request and the composer need: they get a quarter of the screen at most. Unknown outcomes come first, the newest of each kind first, and the rest are counted. A note goes when the person moves on (Esc, Tab, a number, or sending), and only if that key came 500 ms or more after the note was painted, as for an answer. So a key typed earlier takes nothing away, and a note that was never shown stays. Leaving writes out the notes still there and the commands still open.
+
+A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 
 ## Lost events
 
