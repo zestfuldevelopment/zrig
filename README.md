@@ -41,6 +41,57 @@ target/demo/bin/zrig-demo first --json
 
 It worked if the second command exits with status 0 and prints a line that says what is simulated, then three lines that each say `"result":"met"`. [`demo/`](demo/README.md) has the other commands.
 
+## See it on a Mac, with the iPhone simulator
+
+A terminal and an iPhone app share one session: the phone leaves while a command runs, comes back to what it missed, and approves the next command. The provider is scripted. **No AI takes part and no command is run.** The phone is a simulator on the same Mac; pairing a real phone does not exist yet.
+
+### What you need
+
+- A Mac with Xcode. Open it once, so that its licence is accepted, and have an iOS simulator installed (iOS 17 or later). The app has been tried by hand with Xcode 27.3 and iOS 26.5; CI builds and tests it with Xcode 26.6.
+- [rustup](https://rustup.rs) and Git.
+
+The first run downloads the Rust version named in `rust-toolchain.toml` (with clippy and rustfmt) into rustup's directory, the crates in `Cargo.lock` into Cargo's, and [XcodeGen](https://github.com/yonaskolb/XcodeGen), at a pinned version and checksum, into `ios/.tools`. It also creates a simulator named `zrig-m0`, the only one these scripts use. The first builds compile everything and take a while.
+
+### Start
+
+In one terminal, which stays your view of the session:
+
+```sh
+git clone https://github.com/zestfuldevelopment/zrig.git
+cd zrig
+rustup toolchain install
+cargo run --locked -p zrig-cli
+```
+
+In a second terminal, in the same `zrig` directory, once the first one shows the session:
+
+```sh
+ZRIG_LINE="$(cargo run --quiet --locked -p zrig-cli -- phone)" ios/scripts/demo.sh
+```
+
+A window with an iPhone opens (Device Hub from Xcode 27, Simulator before it), the app is built and started, and it connects. The script then ends; the app stays. The top of the terminal and the top of the phone both name the **Scripted provider**.
+
+### Try it
+
+1. In the terminal, type any message and press Enter. Both show it, then `make test`.
+2. While `make test` runs, which takes about four seconds, go to the phone's home screen: drag up from the bottom edge of its screen. The app is now disconnected.
+3. Watch the terminal go on until it asks to approve `make install`.
+4. Open ZrigApp again on the phone. What happened while it was away is there, each message once, and the request is waiting.
+5. On the phone, tap **allow**. The terminal shows that the phone answered, and both show the rest of the turn.
+
+If you were too slow at step 2, send another message and try again. You can also answer in the terminal (Tab, 1, Enter), and send from the phone.
+
+### Stop
+
+Press Ctrl-Q in the first terminal, which leaves the view and not the session. Then end the host and the simulator:
+
+```sh
+cargo run --locked -p zrig-cli -- stop
+xcrun simctl shutdown zrig-m0
+```
+
+No zrig host, app or simulator is running after that. The window's own program, Device Hub or Simulator, stays open until you quit it. The session is kept (in `~/.local/state/zrig/scripted`), so the next `zrig` continues it.
+
 ## Review the design
 
 | Document | What to look for |
