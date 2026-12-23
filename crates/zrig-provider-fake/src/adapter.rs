@@ -617,8 +617,9 @@ impl Adapter {
             }
         };
         let access = match (self.sandbox, expands) {
-            (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
+            // The process's own word counts, whatever the sandbox state is.
             (_, Some(true)) => Access::Expands,
+            (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
             (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(probed())),
             _ => Access::Unknown,
         };

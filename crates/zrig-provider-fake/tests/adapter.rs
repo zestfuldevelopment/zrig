@@ -363,17 +363,16 @@ fn access_is_never_called_safe_without_a_known_sandbox() {
         panic!("it is a probed case");
     };
     assert_eq!(record.probed, [probed]);
+    let no_sandbox = Access::Within(Basis::NoSandbox);
     for (sandbox, expands, shown) in [
         (Sandbox::Active, Some(true), Access::Expands),
         (Sandbox::Active, Some(false), inside()),
         (Sandbox::Active, None, Access::Unknown),
         (Sandbox::Unknown, Some(false), Access::Unknown),
         (Sandbox::Unknown, Some(true), Access::Expands),
-        (
-            Sandbox::Inactive,
-            Some(true),
-            Access::Within(Basis::NoSandbox),
-        ),
+        (Sandbox::Inactive, Some(true), Access::Expands),
+        (Sandbox::Inactive, Some(false), no_sandbox.clone()),
+        (Sandbox::Inactive, None, no_sandbox),
     ] {
         let ask = Ask {
             expands,
