@@ -84,7 +84,10 @@ pub fn follow(child: &mut Child) -> Seen {
                 Err(Errno::EPERM) if !taken.is_empty() => {}
                 // It has ended.
                 Err(Errno::ESRCH) => continue,
-                Err(error) => panic!("cannot follow {id}: {error}"),
+                Err(error) => panic!(
+                    "cannot trace {id}: {error}. A process has one tracer at most, so this \
+                     fails under strace and in a debugger"
+                ),
             }
             taken.insert(id);
         }

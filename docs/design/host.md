@@ -177,10 +177,12 @@ A default start opens no TCP socket. Local clients use a Unix socket or a Window
 
 `tests/privacy.rs` checks this for a whole run with a provider process, two views, a command and a decision (RIG-PRIV-001). The host, its views and the provider are watched from before the host opens the session until it has stopped. A connection planted in the host or in the provider makes the check fail.
 
-| System | What is watched | What that misses |
+| Where | What is watched | What that misses |
 | --- | --- | --- |
-| Linux | Every system call of every thread, for new sockets, binds, connects and addresses that something is sent to | A socket that another program hands over |
-| macOS, Windows | The open internet sockets of both processes, listed with `lsof` or `netstat` again and again | A connection that opens and closes between two lists |
+| Every system, in every test run | The open internet sockets of both processes, listed again and again. macOS uses `lsof`, Windows `netstat`. | A connection that opens and closes between two lists |
+| Linux, in a CI step of its own | Every system call of every thread, for new sockets, binds, connects and addresses that something is sent to | A socket that another program hands over |
+
+A process has one tracer at most, so the second way fails where the whole build is traced. `standalone.toml` names the four tests that are left out there.
 
 The provider is the scripted one. This says nothing about what a real provider connects to.
 
