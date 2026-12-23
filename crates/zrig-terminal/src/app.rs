@@ -1039,11 +1039,12 @@ fn named_rows(page: Page, out: &mut Vec<Row>, outcome: &str, command: &CommandBo
             let marks = width(&ours, Measure::Cautious) + width(" ‹….›", Measure::Cautious);
             let room = page.width.saturating_sub(marks);
             if room >= 8 {
-                let quoted = text::quoted(&submit.text, room.min(32));
+                let quoted = text::quoted_in(&submit.text, room.min(32), page.measure);
                 page.line(out, Style::Alert, &format!("{ours} {quoted}."));
             } else {
                 page.say(out, Style::Alert, &format!("{ours}."));
-                let quoted = text::quoted(&submit.text, page.width.saturating_sub(8));
+                let room = page.width.saturating_sub(8);
+                let quoted = text::quoted_in(&submit.text, room, page.measure);
                 page.line(out, Style::Alert, &format!("  {quoted}"));
             }
             return;

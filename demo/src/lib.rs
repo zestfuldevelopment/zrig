@@ -2,6 +2,7 @@
 //! never as met.
 
 pub mod redeliver;
+mod script;
 pub mod stage;
 pub mod steps;
 pub mod view;

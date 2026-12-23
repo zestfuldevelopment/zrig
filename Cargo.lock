@@ -946,6 +946,7 @@ dependencies = [
  "zrig-core",
  "zrig-host",
  "zrig-provider",
+ "zrig-provider-fake",
  "zrig-store",
 ]
 
@@ -1018,8 +1019,14 @@ dependencies = [
 name = "zrig-sim"
 version = "0.0.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "zrig-client",
+ "zrig-core",
+ "zrig-host",
  "zrig-provider",
  "zrig-provider-fake",
+ "zrig-store",
 ]
 
 [[package]]

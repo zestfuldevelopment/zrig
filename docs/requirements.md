@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 55 requirements**
+**Proposed obligations · 56 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -367,3 +367,9 @@ Cancel the managed provider process tree and close native terminal or pipe resou
 Preserve session and decision identity between every supported desktop host and each claimed mobile client. Keep the mobile client independent of desktop path and shell conventions.
 
 [ZH-M3 · Mobile and terminal views](verification-matrix.md#zh-m3)
+
+### RIG-PLAT-006
+
+Find another product's program only at a path the user configured or through `PATH`. Never take a path from a repository's settings or use an empty or relative `PATH` entry. Run it only once the user has turned on or used that integration, and record with the work its path, its digest, and its version or that the version is unknown. Before relying on a program to isolate work, require the user to confirm its path on the host computer. Ask again if the path changes, or if the file changes in a place that programs running as the user can write to.
+
+[ZH-M4 · Program finder](verification-matrix.md#zh-m4) [ZH-M6 · Program finder](verification-matrix.md#zh-m6)

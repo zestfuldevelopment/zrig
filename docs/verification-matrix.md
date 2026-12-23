@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**59 checks planned for 55 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**61 checks planned for 56 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -55,7 +55,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-EVT-004](requirements.md#rig-evt-004) | Event log | Cut power, or a simulation that discards unsynced writes, between writing, syncing and publishing and immediately after delivery. Require every event a client received to be recovered with the same ID, cursor and content. | Pending |
 | [RIG-EVT-005](requirements.md#rig-evt-005) | Event log | Remove committed records from a fake log and restart. Require a new identity, a client resync and no effect from an earlier command or grant. Then restore an older copy of the whole directory and connect a client that saw later events. Require that client to resync, and none of its earlier commands to take effect. | Pending |
 | [RIG-EVT-006](requirements.md#rig-evt-006) | Local host | Declare the queue limit and its unit, stop one client reading and stream more than the limit. Require the queue to stay within it and the other view to progress while the client is still stopped, then resume it and require it to resync and converge. | Pending |
-| [RIG-CMD-004](requirements.md#rig-cmd-004) | Command dispatcher | Crash a simulated host after the intent is durable but before sending, and again after sending but before confirmation. Require an unresolved state after recovery in both, with total sends of zero and one. | Pending. Open question: a dispatch that was sent, and whose turn ended before the crash, stays `sent`. [PR 49](https://github.com/zestfuldevelopment/zrig/pull/49) describes it under "Not here". |
+| [RIG-CMD-004](requirements.md#rig-cmd-004) | Command dispatcher | Crash a simulated host after the intent is durable but before sending, and again after sending but before confirmation. Require an unresolved state after recovery in both, with total sends of zero and one. | Pending. Open question (ZRIG-51): a dispatch that was sent, and whose turn ended before the crash, stays `sent`. [PR 49](https://github.com/zestfuldevelopment/zrig/pull/49) describes it under "Not here". |
 | [RIG-CMD-005](requirements.md#rig-cmd-005) | Command dispatcher | Lose the response, restart the host and retry. Require the original result and one provider dispatch. | Pending |
 | [RIG-CMD-006](requirements.md#rig-cmd-006) | Decision store | Force both orderings of a decision against a turn end, an interrupt and a provider exit. If withdrawal wins, require it recorded, the late answer rejected and no dispatch. If the decision wins, require one committed decision and no second outcome. | Pending |
 | [RIG-AUTH-004](requirements.md#rig-auth-004) | Local transport | Connect as an unauthenticated local process and, where reachable, as a web page. Require no session data, no accepted command and no dispatch, while an authenticated control client works. | Pending |
@@ -121,6 +121,11 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-COST-002](requirements.md#rig-cost-002) | Usage ledger | Replay duplicate usage events and compare root totals with the unique entries. | Pending |
 | [RIG-LIFE-002](requirements.md#rig-life-002) | Delegation supervisor | Cancel a parent during parallel reads and check child termination or explicit unresolved state. | Pending |
 | [RIG-PRIV-006](requirements.md#rig-priv-006) | Provider switch | Switch to a forbidden fake provider, and start a child session with it. Require zero bytes of the session to reach it. After one permitted switch, require a later one to ask again. | Pending |
+| [RIG-PLAT-006](requirements.md#rig-plat-006) | Program finder | Configure the path of a fake explorer, then remove the setting and put the program on `PATH`. Require it to be found each time. Work in a repository that holds programs of the same name, reachable through an empty `PATH` entry, a relative one and the repository's settings. Require that none of them runs and that the search goes on. Require that nothing runs before the user turns the integration on or uses it. Require the record of the work to hold the path, SHA-256 and version of the program that ran, or "unknown" if it gives no version. | Pending |
+
+### Definitions for RIG-PLAT-006
+
+- **Another product** means zexplore and zcage here. Model providers have [RIG-PLAT-002](requirements.md#rig-plat-002) and [RIG-PLAT-003](requirements.md#rig-plat-003).
 
 ## ZH-M5
 
@@ -140,6 +145,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-DEL-003](requirements.md#rig-del-003) | Execution adapter | Simulate an unavailable backend and verify zero unsandboxed launches. | Pending |
 | [RIG-LIFE-003](requirements.md#rig-life-003) | Verification coordinator | Change the revision after review and require fresh checks before acceptance. | Pending |
 | [RIG-AUTH-005](requirements.md#rig-auth-005) | Mobile approval signer | Give the app requests with an unknown field, an unknown version, text that can't be drawn and a changed byte. Require no approval control for the ones that can't be shown in full, and compare the signed bytes with the displayed request. On a real iPhone, sign twice in a row and require the person's presence each time. | Pending |
+| [RIG-PLAT-006](requirements.md#rig-plat-006) | Program finder | Use a fake sandbox program. Require that no work relies on it until the user confirms its path on the host computer. Require a paired phone that tries to confirm it to be refused. Put a different program earlier on `PATH`, then replace the confirmed file in a place that the user's programs can write to. Require a new confirmation before either is used. Update the file in a place that only an administrator can change, and require no new question. | Pending |
 
 ## ZH-M7
 

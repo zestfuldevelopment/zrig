@@ -32,10 +32,11 @@ fn act(rng: &mut Rng, names: &mut u64) -> Act {
             },
             during: (0..rng.range(0, 3))
                 .map(|_| {
-                    let what = match rng.range(0, 7) {
+                    let what = match rng.range(0, 8) {
                         0 | 1 => During::Replace(name("ask")),
                         2 | 3 => During::Alter(name("ask")),
                         4 => During::EndItem,
+                        7 => During::EndTurn,
                         5 if rng.chance(30) => During::Lose(lost(rng)),
                         _ => During::Settings(sandbox(rng), approver(rng)),
                     };

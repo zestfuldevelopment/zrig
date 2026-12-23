@@ -18,6 +18,7 @@ zrig-client = { path = "../crates/zrig-client" }
 zrig-core = { path = "../crates/zrig-core" }
 zrig-host = { path = "../crates/zrig-host", features = ["demo"] }
 zrig-provider = { path = "../crates/zrig-provider" }
+zrig-provider-fake = { path = "../crates/zrig-provider-fake" }
 zrig-store = { path = "../crates/zrig-store" }
 
 [lints]
