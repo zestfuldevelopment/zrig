@@ -76,6 +76,11 @@ rules! {
     /// Each client's replica gets to the same state as ordered replay. This is
     /// about `zrig-core`, not the host.
     Converges,
+    /// Only with the real session logic. Each command has the outcome and the
+    /// effect that the contract gives it, once, and nothing else has one. What a
+    /// crash leaves in doubt is unresolved. No approval that may add access stays
+    /// open (RIG-CMD-001/002/004/005/006, RIG-AUTH-003).
+    Follows,
 }
 
 /// The first breach of each rule.
@@ -98,6 +103,9 @@ macro_rules! make {
         $kind::new(format!($($text)*)).expect("generated IDs are valid")
     };
 }
+
+mod real;
+use real::{Model, Outside, Scripted, carries};
 
 // ---- the disk ----
 
@@ -280,7 +288,12 @@ impl Disk for Peek<'_> {
 fn history(dir: &Dir) -> Result<Vec<Event>, (Rule, String)> {
     #[derive(serde::Deserialize)]
     struct Saved {
-        logic: Vec<Event>,
+        logic: Box<RawValue>,
+    }
+    /// The real logic saves more than the log.
+    #[derive(serde::Deserialize)]
+    struct Real {
+        log: Vec<Event>,
     }
     #[derive(serde::Deserialize)]
     struct Record {
@@ -293,7 +306,12 @@ fn history(dir: &Dir) -> Result<Vec<Event>, (Rule, String)> {
     let mut events: Vec<Event> = Vec::new();
     if let Some(snapshot) = recovery.snapshot {
         let saved: Saved = serde_json::from_slice(&snapshot.payload).map_err(text)?;
-        events = saved.logic;
+        let logic = saved.logic.get();
+        events = if logic.starts_with('[') {
+            serde_json::from_str(logic).map_err(text)?
+        } else {
+            serde_json::from_str::<Real>(logic).map_err(text)?.log
+        };
     }
     for record in recovery.records {
         let record: Record = serde_json::from_slice(&record.payload).map_err(text)?;
@@ -373,6 +391,16 @@ fn is_decided(stored: &[Event], left: &[EventBody], decided: &[EventBody], lost:
     next.is_none()
 }
 
+/// Session logic that this world can drive.
+trait Driven: Logic<Provider = Provider, Effect = Effect> {
+    /// Whether it is the product's.
+    const REAL: bool;
+}
+
+impl Driven for StandIn {
+    const REAL: bool = false;
+}
+
 #[derive(Debug, Default)]
 struct StandIn {
     state: State,
@@ -399,6 +427,10 @@ enum Effect {
     /// Follows every dispatch, so that commits often have two effects and their
     /// order matters.
     Watch(DispatchId),
+    /// From the real logic: a dispatch to this run.
+    Call(u64, DispatchId, zrig_core::Call),
+    /// Something else for the provider.
+    Tell(String),
 }
 
 impl Logic for StandIn {
@@ -452,24 +484,32 @@ impl Logic for StandIn {
     }
 
     fn decide(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
-        NOTES.with_borrow_mut(|notes| {
-            notes.causes.push(note_of(&cause));
-            if let Cause::Command {
-                command, digest, ..
-            } = &cause
-            {
-                let command = serde_json::to_string(command).expect("a command has string keys");
-                notes.digests.push((command, digest.clone()));
-            }
-        });
-        let out = self.answer(cause, ids);
-        NOTES.with_borrow_mut(|notes| {
-            notes.events.extend(out.events.iter().cloned());
-            let effects = out.effects.iter().map(|e| format!("{e:?}"));
-            notes.effects.extend(effects);
-        });
-        out
+        noting(cause, |cause| self.answer(cause, ids))
     }
+}
+
+/// Decides, and notes what was asked and what came of it.
+fn noting(
+    cause: Cause<Provider>,
+    answer: impl FnOnce(Cause<Provider>) -> Decision<Effect>,
+) -> Decision<Effect> {
+    NOTES.with_borrow_mut(|notes| {
+        notes.causes.push(note_of(&cause));
+        if let Cause::Command {
+            command, digest, ..
+        } = &cause
+        {
+            let command = serde_json::to_string(command).expect("a command has string keys");
+            notes.digests.push((command, digest.clone()));
+        }
+    });
+    let out = answer(cause);
+    NOTES.with_borrow_mut(|notes| {
+        notes.events.extend(out.events.iter().cloned());
+        let effects = out.effects.iter().map(|e| format!("{e:?}"));
+        notes.effects.extend(effects);
+    });
+    out
 }
 
 impl StandIn {
@@ -1197,11 +1237,11 @@ struct Client {
     renew: Option<ActorId>,
 }
 
-struct World {
+struct World<L: Driven> {
     rng: Rng,
     disk: SimDisk,
     limits: Limits,
-    host: Option<Host<StandIn, SimDisk>>,
+    host: Option<Host<L, SimDisk>>,
     /// Chance in percent that a crash is a power loss.
     power: u64,
     session: Option<SessionId>,
@@ -1226,6 +1266,8 @@ struct World {
     owed: VecDeque<String>,
     /// Dispatches the provider holds. They die with the host.
     given: Vec<DispatchId>,
+    /// Those that it has said something about.
+    heard: BTreeSet<DispatchId>,
     /// The next input is a command frame, already noted for its connection.
     sending: bool,
     /// The host's clock, in milliseconds.
@@ -1267,7 +1309,15 @@ const FENCE_WINDOW: u64 = 60_000;
 
 /// Run one seed. Returns the first breach of each rule, and what occurred.
 pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
-    let mut world = World::new(seed, plant);
+    drive(World::<StandIn>::new(seed, plant))
+}
+
+/// The same with the real session logic of `zrig-core`.
+pub fn run_real(seed: u64) -> (Breaches, Counts) {
+    drive(World::<Scripted>::new(seed, Plant::None))
+}
+
+fn drive<L: Driven>(mut world: World<L>) -> (Breaches, Counts) {
     for _ in 0..300 {
         world.step();
         if world.over || !world.breaches.is_empty() {
@@ -1277,11 +1327,14 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
     if !world.over && world.breaches.is_empty() {
         world.finish();
     }
+    if world.breaches.is_empty() {
+        world.judge();
+    }
     let counts = std::mem::take(&mut world.disk.0.borrow_mut().counts);
     (world.breaches, counts)
 }
 
-impl World {
+impl<L: Driven> World<L> {
     fn new(seed: u64, plant: Plant) -> Self {
         let mut rng = Rng::new(seed);
         // Each seed has its own mix, as in the session simulator.
@@ -1344,6 +1397,7 @@ impl World {
             left: vec![],
             owed: VecDeque::new(),
             given: vec![],
+            heard: BTreeSet::new(),
             sending: false,
             clock: 1_000_000,
             staged: BTreeMap::new(),
@@ -1366,6 +1420,23 @@ impl World {
         };
         NOTES.take();
         world
+    }
+
+    /// Compares the whole history with the contract.
+    fn judge(&mut self) {
+        if !L::REAL {
+            return;
+        }
+        let mut model = Model::default();
+        let by = Outside {
+            made: &self.made,
+            heard: &self.heard,
+        };
+        let judged = model.judge(&self.truth.events, &self.truth.state, &by);
+        model.seen.into_iter().for_each(|what| self.hit(what));
+        if let Err(detail) = judged {
+            self.breach(Rule::Follows, detail);
+        }
     }
 
     fn note(&mut self, text: String) {
@@ -1692,6 +1763,7 @@ impl World {
     /// Someone puts an older copy back while the host is stopped. Nothing in the
     /// directory shows it. What the provider was given stays done.
     fn restore(&mut self) {
+        self.judge();
         let at = self.rng.range(0, self.copies.len() as u64) as usize;
         let (dir, truth) = &self.copies[at];
         let (dir, truth) = (dir.copy(), truth.clone());
@@ -1835,8 +1907,11 @@ impl World {
             self.open();
             if self.host.is_some() && std::mem::take(&mut self.restored) {
                 // Clients come back some time after that, when the provider runs.
-                self.input(Input::Provider(Provider::Acts(0)));
-                self.commit();
+                // The real logic starts a run first.
+                for _ in 0..=u64::from(L::REAL) {
+                    self.input(Input::Provider(Provider::Acts(0)));
+                    self.commit();
+                }
             }
             return;
         }
@@ -1866,6 +1941,7 @@ impl World {
             }
             45..50 => {
                 if let Some(dispatch) = self.given.pop() {
+                    self.heard.insert(dispatch.clone());
                     self.input(Input::Provider(Provider::Took(dispatch)));
                 }
             }
@@ -1920,7 +1996,11 @@ impl World {
         self.input(Input::Admit {
             actor,
             label: "device".into(),
-            can: vec![CommandKind::Submit, CommandKind::Decide],
+            can: vec![
+                CommandKind::Submit,
+                CommandKind::Decide,
+                CommandKind::Interrupt,
+            ],
             key: Some(Self::key(who)),
         });
     }
@@ -2097,6 +2177,11 @@ impl World {
             }),
             None => CommandBody::Submit(Submit { text: "go".into() }),
         };
+        let body = if L::REAL {
+            vary(body, replica.state(), &mut self.rng)
+        } else {
+            body
+        };
         let id = make!(CommandId, "c{}", self.next);
         let command = if client.careful {
             replica.command(&client.actor, id, body)
@@ -2257,6 +2342,18 @@ impl World {
                 // Its order and number are checked above.
                 Effect::Watch(id) if self.truth.dispatches.contains_key(id) => continue,
                 Effect::Watch(_) => None,
+                Effect::Tell(what) => {
+                    self.note(format!("the provider is told {what}"));
+                    continue;
+                }
+                Effect::Call(run, id, call) => {
+                    let sent = self.truth.intents.get(id).and_then(|c| self.made.get(c));
+                    if !sent.is_some_and(|(_, sent)| carries(call, &sent.body)) {
+                        let detail = format!("run {run} is asked for {call:?}, not {sent:?}");
+                        self.breach(Rule::Follows, detail);
+                    }
+                    self.truth.dispatches.get_mut(id)
+                }
                 Effect::Start(run) => self.truth.runs.get_mut(run),
                 Effect::Dispatch(id) => self.truth.dispatches.get_mut(id),
             };
@@ -2268,7 +2365,7 @@ impl World {
                 Some(true) => self.breach(Rule::Once, format!("{effect:?} given twice")),
                 Some(given) => *given = true,
             }
-            if let Effect::Dispatch(id) = effect {
+            if let Effect::Dispatch(id) | Effect::Call(_, id, _) = effect {
                 if let Some(command) = self.truth.intents.get(&id).cloned() {
                     let now = self.restores;
                     match self.carried.insert(command.clone(), now) {
@@ -2481,6 +2578,37 @@ impl World {
     }
 }
 
+/// People also interrupt, refuse, and act on what is out of date.
+fn vary(body: CommandBody, state: &State, rng: &mut Rng) -> CommandBody {
+    if let (Some(turn), true) = (state.turns.last(), rng.chance(20)) {
+        let turn = turn.id.clone();
+        return CommandBody::Interrupt(Interrupt { turn });
+    }
+    let CommandBody::Decide(mut decide) = body else {
+        return body;
+    };
+    match rng.range(0, 12) {
+        0 => decide.digest.push('x'),
+        1 => decide.revision += 1,
+        2 => {
+            // One that may have ended, as it was shown.
+            let at = rng.range(0, state.requests.len() as u64) as usize;
+            let request = &state.requests[at];
+            decide.request = request.id.clone();
+            decide.revision = request.revision;
+            decide.digest.clone_from(&request.digest);
+        }
+        n @ 3..7 => {
+            let option = if n == 3 { "always" } else { "deny" };
+            decide.answer = Answer::Option {
+                option: make!(OptionId, "{option}"),
+            };
+        }
+        _ => {}
+    }
+    CommandBody::Decide(decide)
+}
+
 impl Client {
     /// Whether its latest attach is answered, if it cares.
     fn may_resend(&self) -> bool {
@@ -2506,8 +2634,8 @@ mod tests {
 
     /// A client acts, the provider is given the work, and an older copy is put
     /// back. The client then sends the same command again.
-    fn acts_and_goes_back(careful: bool, reads: bool) -> (World, CommandId) {
-        let mut world = World::new(1, Plant::None);
+    fn acts_and_goes_back(careful: bool, reads: bool) -> (World<StandIn>, CommandId) {
+        let mut world = World::<StandIn>::new(1, Plant::None);
         {
             let mut disk = world.disk.0.borrow_mut();
             (disk.kill, disk.write, disk.sync) = (0, 0, 0);
@@ -2557,7 +2685,7 @@ mod tests {
         (world, id)
     }
 
-    impl World {
+    impl<L: Driven> World<L> {
         fn see(&mut self, who: usize) {
             self.pull(who, 100);
             self.read(who);

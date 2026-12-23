@@ -13,7 +13,11 @@ fn main() {
     let mut found: BTreeMap<_, (u64, u64, String)> = BTreeMap::new();
     let mut all = Counts::new();
     for seed in number(0, 0)..number(1, 1000) {
-        let (breaches, counts) = host::run(seed, plant);
+        let (breaches, counts) = if args.get(2).is_some_and(|a| a == "real") {
+            host::run_real(seed)
+        } else {
+            host::run(seed, plant)
+        };
         for (what, count) in counts {
             *all.entry(what).or_default() += count;
         }
