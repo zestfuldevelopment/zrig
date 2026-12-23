@@ -408,6 +408,15 @@ impl CodexConnection {
                         sandbox: self.sandbox_state(),
                         approver: self.approver(),
                     });
+                    if self.sandbox_state() == Sandbox::Active {
+                        sink.emit(Body::Notice {
+                            level: Level::Info,
+                            message: "Your own Codex rules and hooks can let commands run outside \
+                                      the sandbox without asking. zrig does not check whether you \
+                                      have any that do."
+                                .into(),
+                        });
+                    }
                     for (op, text) in std::mem::take(&mut self.held) {
                         self.submit(sink, thread, op, &text);
                     }

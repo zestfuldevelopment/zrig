@@ -332,6 +332,11 @@ pub struct Approval {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sandbox {
+    /// The provider runs its tools in a sandbox, except those that it documents
+    /// otherwise and those that the user's own rules, hooks or settings let out. The host
+    /// gets no request for the latter, so a view never says that everything runs
+    /// in the sandbox. An adapter that knows this can happen says so in a
+    /// [`Body::Notice`].
     Active,
     /// The adapter has established that there is none. A missing report is
     /// `Unknown`.

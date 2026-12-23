@@ -1,8 +1,10 @@
 {"run":1,"type":"session_ready","session":"thread-1","resumed":false,"provider_version":"0.179.0","sandbox":"active","approver":"user"}
+{"run":1,"type":"notice","level":"info","message":"Your own Codex rules and hooks can let commands run outside the sandbox without asking. zrig does not check whether you have any that do."}
 {"run":1,"type":"sign_in","state":"signed_in"}
 {"run":1,"type":"op_sent","op":"op-1"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":null}
 {"run":2,"type":"session_ready","session":"thread-2","resumed":false,"provider_version":"0.179.0","sandbox":"active","approver":"user"}
+{"run":2,"type":"notice","level":"info","message":"Your own Codex rules and hooks can let commands run outside the sandbox without asking. zrig does not check whether you have any that do."}
 {"run":2,"type":"sign_in","state":"signed_in"}
 {"run":2,"type":"op_acknowledged","op":"op-1","turn":"turn-1"}
 {"run":2,"type":"turn_started","turn":"turn-1"}
