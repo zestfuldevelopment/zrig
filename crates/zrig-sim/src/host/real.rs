@@ -4,7 +4,7 @@
 //! The model is written from `docs/design/session-protocol.md`, not from the code.
 //! It reads nothing but the stored events and what the clients sent.
 
-use zrig_core::{Call, Input as Told, Session, Step, Task};
+use zrig_core::{Call, Input as Told, Session, Signal, Step, Task};
 
 use super::*;
 
@@ -74,8 +74,10 @@ impl Scripted {
                 let label = "fake".into();
                 Told::StartRun { label }
             }
-            Cause::Provider(Provider::Says(run, signal, asked)) => {
-                version = asked;
+            Cause::Provider(Provider::Says(run, signal)) => {
+                if let Signal::RequestOpened { request, .. } = &signal {
+                    version = Some(*request);
+                }
                 Told::Signal { run, signal }
             }
             // Only the stand-in decides by itself what its provider does.
@@ -607,14 +609,12 @@ fn offers(ask: &Ask, answer: &str) -> bool {
     options.any(|o| o.id.as_str() == answer)
 }
 
-/// Whether the provider is asked for what the person sent, in the version that they
-/// saw.
+/// Whether the provider is asked for what the person sent. Which version an answer is
+/// for is compared elsewhere.
 pub(super) fn carries(call: &Call, body: &CommandBody) -> bool {
     match (call, body) {
         (Call::Submit { text }, CommandBody::Submit(sent)) => *text == sent.text,
-        (Call::Answer { request, answer }, CommandBody::Decide(sent)) => {
-            (&request.digest, answer) == (&sent.digest, &sent.answer)
-        }
+        (Call::Answer { answer, .. }, CommandBody::Decide(sent)) => *answer == sent.answer,
         (Call::Interrupt { .. }, CommandBody::Interrupt(_)) => true,
         _ => false,
     }

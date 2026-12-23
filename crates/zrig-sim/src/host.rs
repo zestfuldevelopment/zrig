@@ -13,7 +13,7 @@ use std::rc::Rc;
 use serde_json::value::RawValue;
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::proto::*;
-use zrig_core::{Delivery, Replica, Sync, apply, check_decide, check_submit};
+use zrig_core::{Asked, Delivery, Replica, Sync, apply, check_decide, check_submit};
 use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
 use zrig_store::{Disk, StoreError};
 
@@ -106,7 +106,7 @@ macro_rules! make {
 
 mod fake;
 mod real;
-use fake::{Fake, Version};
+use fake::Fake;
 use real::{Model, Outside, Scripted, carries};
 
 // ---- the disk ----
@@ -341,7 +341,7 @@ struct Notes {
     events: Vec<EventBody>,
     effects: Vec<String>,
     /// The version that the provider asked, for each revision that people see.
-    shown: Vec<((RequestId, u64), Version)>,
+    shown: Vec<((RequestId, u64), Asked)>,
     /// What followed from a run that had ended.
     dead: Vec<String>,
     /// Each command, and the digest that the host gave it.
@@ -426,8 +426,8 @@ enum Provider {
     Took(DispatchId),
     /// For the real logic: somebody starts a run.
     StartRun,
-    /// For the real logic: what this run says, and the version of a request.
-    Says(u64, zrig_core::Signal, Option<Version>),
+    /// For the real logic: what this run says.
+    Says(u64, zrig_core::Signal),
 }
 
 #[derive(Debug)]
@@ -1022,7 +1022,7 @@ impl Truth {
 }
 
 /// A command frame without a result yet.
-struct Asked {
+struct Unanswered {
     id: CommandId,
     /// The host must refuse it for this reason and leave no trace of it.
     refused: Option<Reason>,
@@ -1047,7 +1047,7 @@ struct Conn {
     answered: u64,
     sent: Option<u64>,
     snapshot_due: bool,
-    commands: Vec<Asked>,
+    commands: Vec<Unanswered>,
     /// Pings without an answer.
     pings: VecDeque<u64>,
     /// The driver broke this limit or rule, so the host has to close.
@@ -1171,7 +1171,17 @@ impl Conn {
                 self.snapshot_due = false;
             }
             HostFrame::Result(r) => {
-                let asked = self.commands.iter().position(|c| c.id == r.command);
+                // The same command can be there twice, from before and after a fence.
+                // An answer without events to wait for can then come first.
+                let same = |c: &&Unanswered| c.id == r.command;
+                let expects = |c: &Unanswered| {
+                    let reason = c.refused.clone();
+                    same(&c)
+                        && reason.is_some_and(|reason| r.outcome == Outcome::Refused { reason })
+                };
+                let mut sent = self.commands.iter();
+                let asked = sent.position(expects);
+                let asked = asked.or_else(|| self.commands.iter().position(|c| same(&c)));
                 let refused = asked.and_then(|at| self.commands[at].refused.clone());
                 let recorded = truth.receipts.get(&r.command);
                 let stale = refused.is_some();
@@ -1284,7 +1294,7 @@ struct World<L: Driven> {
     /// it out because the provider asked for something else by then.
     calls: BTreeMap<DispatchId, (u64, bool, bool)>,
     /// The version that people saw as each revision.
-    shown: BTreeMap<(RequestId, u64), Version>,
+    shown: BTreeMap<(RequestId, u64), Asked>,
     /// The provider has said something that is not committed.
     unheard: bool,
     /// The next input is a command frame, already noted for its connection.
@@ -1333,11 +1343,17 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
 
 /// The same with the real session logic of `zrig-core`.
 pub fn run_real(seed: u64) -> (Breaches, Counts) {
-    drive(World::<Scripted>::new(seed, Plant::None))
+    let world = World::<Scripted>::new(seed, Plant::None);
+    if seed.is_multiple_of(3) {
+        // A healthy disk, so that a run lives long enough for people to race.
+        let mut disk = world.disk.0.borrow_mut();
+        (disk.kill, disk.write, disk.sync) = (0, 0, 0);
+    }
+    drive(world)
 }
 
 fn drive<L: Driven>(mut world: World<L>) -> (Breaches, Counts) {
-    for _ in 0..300 {
+    for _ in 0..if L::REAL { 600 } else { 300 } {
         world.step();
         if world.over || !world.breaches.is_empty() {
             break; // Later findings would only follow from the first.
@@ -1971,8 +1987,10 @@ impl<L: Driven> World<L> {
             8..22 => self.command(who),
             22..26 => self.again(who),
             26..45 => {
-                let roll = self.rng.draw();
-                self.provider(roll);
+                for _ in 0..=u64::from(L::REAL) {
+                    let roll = self.rng.draw();
+                    self.provider(roll);
+                }
             }
             45..50 => {
                 if let Some(dispatch) = self.given.pop() {
@@ -2025,10 +2043,10 @@ impl<L: Driven> World<L> {
         let told = if !L::REAL {
             Provider::Acts(roll)
         } else if let Some(fake) = self.fake.as_mut().filter(|fake| !fake.ended) {
-            let Some((run, signal, version)) = fake.act(roll) else {
+            let Some((run, signal)) = fake.act(roll) else {
                 return;
             };
-            Provider::Says(run, signal, version)
+            Provider::Says(run, signal)
         } else {
             Provider::StartRun
         };
@@ -2043,8 +2061,8 @@ impl<L: Driven> World<L> {
             return;
         }
         let fake = self.fake.as_mut().filter(|fake| !fake.ended);
-        if let Some((run, signal, version)) = fake.and_then(Fake::repeat) {
-            let told = Provider::Says(run, signal, version);
+        if let Some((run, signal)) = fake.and_then(Fake::repeat) {
+            let told = Provider::Says(run, signal);
             self.hit("request repeated while an answer was on its way");
             self.unheard = true;
             self.note(format!("{told:?}"));
@@ -2087,24 +2105,24 @@ impl<L: Driven> World<L> {
         };
         self.unheard = true;
         self.note(format!("run {run}: {signal:?}"));
-        self.input(Input::Provider(Provider::Says(run, signal, None)));
+        self.input(Input::Provider(Provider::Says(run, signal)));
     }
 
     /// Hands an answer to the provider if it still asks this. It must then be the
     /// version that the person saw. Returns whether it was left out.
-    fn deliver(&mut self, run: u64, asked: &zrig_core::Asked, sent: &CommandBody) -> bool {
+    fn deliver(&mut self, run: u64, asked: Asked, sent: &CommandBody) -> bool {
         let fake = self.fake.as_mut();
         let Some(fake) = fake.filter(|fake| fake.run == run && !fake.ended) else {
             return true;
         };
-        let Some(version) = fake.takes(asked, true) else {
+        if !fake.takes(asked, true) {
             self.hit("answer left out, because the request changed");
             return true;
-        };
+        }
         if let CommandBody::Decide(sent) = sent {
             let saw = self.shown.get(&(sent.request.clone(), sent.revision));
-            if saw != Some(&version) {
-                let detail = format!("an answer to {saw:?} reaches {version:?}");
+            if saw != Some(&asked) {
+                let detail = format!("an answer to {saw:?} reaches {asked:?}");
                 self.breach(Rule::Follows, detail);
             }
         }
@@ -2120,11 +2138,12 @@ impl<L: Driven> World<L> {
         }) else {
             return;
         };
-        let waits: BTreeSet<Version> = fake.waits().collect();
+        let key = |asked: Asked| (asked.name, asked.version);
+        let waits: BTreeSet<_> = fake.waits().map(key).collect();
         let requests = self.truth.state.requests.iter();
         let open = requests.filter(|r| r.status == RequestStatus::Pending);
         let version = |r: &Request| self.shown.get(&(r.id.clone(), r.revision)).copied();
-        let open: BTreeSet<Version> = open.filter_map(version).collect();
+        let open: BTreeSet<_> = open.filter_map(version).map(key).collect();
         if waits != open {
             let detail = format!("the provider waits for {waits:?}, and people see {open:?}");
             self.breach(Rule::Follows, detail);
@@ -2289,7 +2308,7 @@ impl<L: Driven> World<L> {
                     None
                 };
                 let id = command.id.clone();
-                conn.commands.push(Asked { id, refused });
+                conn.commands.push(Unanswered { id, refused });
                 self.sending = true;
             }
             _ => {}
@@ -2496,7 +2515,7 @@ impl<L: Driven> World<L> {
                     | zrig_core::Task::Withdraw { run, request } = task
                         && let Some(fake) = self.fake.as_mut().filter(|f| f.run == *run)
                     {
-                        fake.takes(request, false);
+                        fake.takes(*request, false);
                     }
                     continue;
                 }
@@ -2509,7 +2528,7 @@ impl<L: Driven> World<L> {
                         (Some(sent), zrig_core::Call::Answer { request, .. })
                             if carries(call, sent) =>
                         {
-                            left_out = self.deliver(*run, request, sent);
+                            left_out = self.deliver(*run, *request, sent);
                         }
                         (Some(sent), _) if carries(call, sent) => {}
                         _ => {
@@ -2759,7 +2778,7 @@ fn vary(body: CommandBody, state: &State, rng: &mut Rng) -> CommandBody {
         return body;
     };
     match rng.range(0, 12) {
-        0 => decide.digest.push('x'),
+        0 | 7 => decide.digest.push('x'),
         1 => decide.revision += 1,
         2 => {
             // One that may have ended, as it was shown.

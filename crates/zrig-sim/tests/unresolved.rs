@@ -9,7 +9,7 @@ use std::io;
 use std::rc::Rc;
 
 use zrig_core::proto::*;
-use zrig_core::{Call, Name, Signal, Task};
+use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_host::host::{ConnId, Host, Ids, Input, Limits};
 use zrig_sim::dir::Dir;
 use zrig_sim::rng::Rng;
@@ -158,7 +158,10 @@ impl World {
         if kind != Kind::Submit {
             world.signal(Signal::TurnStarted { turn: TURN });
             world.signal(Signal::RequestOpened {
-                request: REQUEST,
+                request: Asked {
+                    name: REQUEST,
+                    version: 1,
+                },
                 turn: Some(TURN),
                 item: None,
                 ask: approval(),

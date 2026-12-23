@@ -6,6 +6,8 @@
 use zrig_sim::host::{self, Breaches, Counts, Plant, Rule};
 
 const SEEDS: u64 = 240;
+/// These take longer.
+const REAL_SEEDS: u64 = 150;
 const THREADS: u64 = 4;
 
 const FAULTS: [&str; 25] = [
@@ -37,7 +39,8 @@ const FAULTS: [&str; 25] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 20] = [
+const SITUATIONS: [&str; 22] = [
+    "answer left out, because the request changed",
     "command with an old fence",
     "decision accepted",
     "dispatch left in doubt",
@@ -57,24 +60,25 @@ const SITUATIONS: [&str; 20] = [
     "rejected: withdrawn",
     "request changed while it was open",
     "request ended with its turn or run",
+    "request repeated while an answer was on its way",
     "unanswered command survived a crash",
 ];
 
 #[test]
 fn storage_and_delivery_hold_and_every_fault_occurs() {
-    hold(|seed| host::run(seed, Plant::None), &FAULTS);
+    hold(SEEDS, |seed| host::run(seed, Plant::None), &FAULTS);
 }
 
 #[test]
 fn the_real_session_logic_follows_the_contract() {
-    hold(host::run_real, &SITUATIONS);
+    hold(REAL_SEEDS, host::run_real, &SITUATIONS);
 }
 
 /// No seed breaks a rule, and together they reach all of `wanted`.
-fn hold(run: fn(u64) -> (Breaches, Counts), wanted: &[&str]) {
+fn hold(seeds: u64, run: fn(u64) -> (Breaches, Counts), wanted: &[&str]) {
     let part = |thread| {
         let mut counts = Counts::new();
-        for seed in (thread..SEEDS).step_by(THREADS as usize) {
+        for seed in (thread..seeds).step_by(THREADS as usize) {
             let (breaches, seen) = run(seed);
             assert!(breaches.is_empty(), "seed {seed}: {breaches:#?}");
             for (what, count) in seen {

@@ -6,9 +6,6 @@ use zrig_core::{Asked, Name, Signal};
 
 use super::*;
 
-/// One version of what is asked under a name. The provider counts them from 1.
-pub(super) type Version = (Name, u64);
-
 struct Asking {
     version: u64,
     ask: Ask,
@@ -51,44 +48,50 @@ impl Fake {
     }
 
     /// Every version that it waits for.
-    pub fn waits(&self) -> impl Iterator<Item = Version> {
+    pub fn waits(&self) -> impl Iterator<Item = Asked> {
         let open = self.requests.iter().filter(|(_, r)| r.open);
-        open.map(|(name, r)| (*name, r.version))
+        open.map(|(name, r)| Asked {
+            name: *name,
+            version: r.version,
+        })
     }
 
-    /// The version that a task reaches, if it may be handed over: the request is open
-    /// and still asks this.
-    pub fn takes(&mut self, asked: &Asked, answered: bool) -> Option<Version> {
-        let request = self.requests.get_mut(&asked.name).filter(|r| r.open)?;
-        if zrig_core::digest(&request.ask) != asked.digest {
-            return None;
-        }
+    /// Whether a task may be handed over: the request is open, and this is its latest
+    /// version.
+    pub fn takes(&mut self, asked: Asked, answered: bool) -> bool {
+        let request = self.requests.get_mut(&asked.name);
+        let Some(request) = request.filter(|r| r.open && r.version == asked.version) else {
+            return false;
+        };
         (request.open, request.answered) = (false, answered);
-        Some((asked.name, request.version))
+        true
     }
 
     /// Asks the same as before under a name for which it still waits, for another item.
     /// An answer may be on its way.
-    pub fn repeat(&mut self) -> Option<(u64, Signal, Option<Version>)> {
+    pub fn repeat(&mut self) -> Option<(u64, Signal)> {
         let mut open = self.requests.iter_mut().rev().filter(|(_, r)| r.open);
         let (name, request) = open.next()?;
         request.version += 1;
         // It may name an item before it starts it.
         self.items += 1;
         let signal = Signal::RequestOpened {
-            request: *name,
+            request: Asked {
+                name: *name,
+                version: request.version,
+            },
             turn: request.turn,
             item: Some(Name(self.items)),
             ask: request.ask.clone(),
         };
-        Some((self.run, signal, Some((*name, request.version))))
+        Some((self.run, signal))
     }
 
-    /// What it does next. For a request also the version.
-    pub fn act(&mut self, roll: u64) -> Option<(u64, Signal, Option<Version>)> {
+    /// What it does next.
+    pub fn act(&mut self, roll: u64) -> Option<(u64, Signal)> {
         let (kind, more) = (roll % 24, roll / 24);
         let run = self.run;
-        let say = |signal| Some((run, signal, None));
+        let say = |signal| Some((run, signal));
         if !self.ready {
             self.ready = true;
             return say(ready(more));
@@ -134,12 +137,12 @@ impl Fake {
                 };
                 self.requests.insert(name, request);
                 let signal = Signal::RequestOpened {
-                    request: name,
+                    request: Asked { name, version },
                     turn,
                     item,
                     ask,
                 };
-                Some((run, signal, Some((name, version))))
+                Some((run, signal))
             }
             10 | 11 => {
                 let (name, request) = self.requests.iter_mut().next_back()?;
@@ -189,7 +192,7 @@ impl Fake {
             // Something that an earlier run said too late.
             _ => {
                 let turn = Name(self.turns + 1);
-                Some((run - 1, Signal::TurnStarted { turn }, None))
+                Some((run - 1, Signal::TurnStarted { turn }))
             }
         }
     }
