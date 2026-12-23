@@ -1,10 +1,10 @@
-//! The real session logic in the world of [`host`](super), with a provider that
-//! does something plausible, and a model of what each command may do.
+//! The real session logic in the world of [`host`](super), and a model of what each
+//! command may do.
 //!
 //! The model is written from `docs/design/session-protocol.md`, not from the code.
 //! It reads nothing but the stored events and what the clients sent.
 
-use zrig_core::{Call, Input as Told, Name, Session, Signal, Step, Task};
+use zrig_core::{Call, Input as Told, Session, Step, Task};
 
 use super::*;
 
@@ -54,6 +54,7 @@ impl Logic for Scripted {
 
 impl Scripted {
     fn answer(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
+        let mut version = None;
         let told = match cause {
             Cause::Created => Told::Created,
             Cause::Restarted { .. } => Told::Restarted,
@@ -69,11 +70,16 @@ impl Scripted {
                 digest,
             },
             Cause::Tick => return Decision::default(),
-            Cause::Provider(Provider::Took(dispatch, status)) => self.took(dispatch, status),
-            Cause::Provider(Provider::Acts(roll)) => match self.act(roll) {
-                Some(told) => told,
-                None => return Decision::default(),
-            },
+            Cause::Provider(Provider::StartRun) => {
+                let label = "fake".into();
+                Told::StartRun { label }
+            }
+            Cause::Provider(Provider::Says(run, signal, asked)) => {
+                version = asked;
+                Told::Signal { run, signal }
+            }
+            // Only the stand-in decides by itself what its provider does.
+            Cause::Provider(_) => return Decision::default(),
         };
         let live = self.state().run.as_ref();
         let live = live.filter(|run| run.status != RunStatus::Ended);
@@ -90,6 +96,12 @@ impl Scripted {
             let what = format!("run {run} has ended, and what it says has an effect: {events:?}");
             NOTES.with_borrow_mut(|notes| notes.dead.push(what));
         }
+        for event in &events {
+            if let (Some(version), EventBody::RequestOpened(e)) = (version, event) {
+                let shown = ((e.request.clone(), e.revision), version);
+                NOTES.with_borrow_mut(|notes| notes.shown.push(shown));
+            }
+        }
         let effects = tasks.into_iter().map(|task| match task {
             Task::StartRun { run } => Effect::Start(run),
             Task::Dispatch {
@@ -97,7 +109,7 @@ impl Scripted {
                 dispatch,
                 call,
             } => Effect::Call(run, dispatch, call),
-            other => Effect::Tell(format!("{other:?}")),
+            other => Effect::Tell(other),
         });
         Decision {
             events,
@@ -107,190 +119,6 @@ impl Scripted {
                 recorded: r.recorded,
             }),
         }
-    }
-
-    /// The run that was given this dispatch says what became of it.
-    fn took(&self, dispatch: DispatchId, status: DispatchStatus) -> Told {
-        let mut intents = self.log.iter().rev().filter_map(|e| match e.decode() {
-            Ok(EventBody::DispatchIntended(e)) if e.dispatch == dispatch => Some(e),
-            _ => None,
-        });
-        let intent = intents.next().expect("it was handed over");
-        let starts =
-            matches!(intent.target, Target::Item(_)) && status == DispatchStatus::Acknowledged;
-        let turn = starts.then(|| Name(self.state().turns.len() as u64 + 1));
-        let signal = Signal::Dispatch {
-            dispatch,
-            status,
-            detail: None,
-            turn,
-        };
-        Told::Signal {
-            run: intent.run,
-            signal,
-        }
-    }
-
-    /// What the provider does next. It numbers turns and items by where they are
-    /// in the state, so it needs no table.
-    fn act(&self, roll: u64) -> Option<Told> {
-        let state = self.state();
-        let live = state.run.as_ref().filter(|r| r.status != RunStatus::Ended);
-        let Some(run) = live else {
-            let label = "fake".into();
-            return Some(Told::StartRun { label });
-        };
-        let (kind, more) = (roll % 24, roll / 24);
-        let ready = |more: u64| {
-            let support = |n: u64| match more / n % 8 {
-                0 => Support::Unsupported,
-                1 => Support::Unknown,
-                _ => Support::Supported,
-            };
-            Signal::Ready {
-                capabilities: [("interrupt", 1), ("command_approval", 8)]
-                    .map(|(name, n)| (name.to_owned(), support(n)))
-                    .into(),
-                sandbox: Some(if (more / 64).is_multiple_of(4) {
-                    Sandbox::Inactive
-                } else {
-                    Sandbox::Active
-                }),
-                approver: Some(Approver::User),
-                provider: None,
-            }
-        };
-        let last = |of: &dyn Fn(&Turn) -> bool| {
-            let at = state.turns.iter().rposition(|t| t.run == run.id && of(t))?;
-            Some(Name(at as u64 + 1))
-        };
-        let active = last(&|t| t.outcome.is_none());
-        let next_turn = Name(state.turns.len() as u64 + 1);
-        let next_item = Name(state.items.len() as u64 + 1);
-        // The session names a request after the run and the name it was given.
-        let name_of = |request: &Request| {
-            let mut parts = request.id.as_str().rsplit('_');
-            parts.nth(1)?.parse().ok().map(Name)
-        };
-        let since = state.turns.iter().filter(|t| t.run < run.id).count();
-        let ours = |r: &&Request| {
-            let turn = |t: &Turn| Some(&t.id) == r.turn.as_ref();
-            state
-                .turns
-                .iter()
-                .position(turn)
-                .is_none_or(|at| at >= since)
-        };
-        let request = state.requests.iter().rfind(ours).and_then(name_of);
-        let signal = if run.status == RunStatus::Starting {
-            ready(more)
-        } else {
-            match kind {
-                0 | 1 => Signal::TurnEnded {
-                    turn: active?,
-                    outcome: [TurnOutcome::Completed, TurnOutcome::Failed][more as usize % 2],
-                    detail: None,
-                },
-                2..=6 => Signal::RequestOpened {
-                    request: Name(state.requests.len() as u64 + 1),
-                    // Also for a turn that has ended, or for none.
-                    turn: match more % 8 {
-                        0 => last(&|t| t.outcome.is_some()),
-                        1 => None,
-                        _ => Some(active?),
-                    },
-                    item: None,
-                    ask: ask(more / 8),
-                },
-                // It changes what it asks, or asks again under the same name.
-                7..=9 => Signal::RequestOpened {
-                    request: request?,
-                    turn: active,
-                    item: None,
-                    ask: ask(more),
-                },
-                10 | 11 => Signal::RequestClosed {
-                    request: request?,
-                    after_answer: more.is_multiple_of(2),
-                },
-                12..=14 => Signal::TurnStarted {
-                    turn: active.unwrap_or(next_turn),
-                },
-                15 | 16 => Signal::ItemStarted {
-                    item: next_item,
-                    turn: active,
-                    kind: ItemKind::Tool,
-                    text: String::new(),
-                    operation: None,
-                },
-                17 => Signal::ItemOutput {
-                    item: Name(more % next_item.0 + 1),
-                    text: "x".repeat((more % 90) as usize),
-                },
-                18 | 19 => Signal::ItemEnded {
-                    item: Name(more % next_item.0 + 1),
-                    outcome: ItemOutcome::Completed,
-                    text: more.is_multiple_of(2).then(|| "done".into()),
-                    exit_code: None,
-                },
-                20 => Signal::Notice {
-                    text: "note".into(),
-                },
-                21 => ready(more),
-                22 if more.is_multiple_of(3) => Signal::Ended {
-                    reason: RunEnd::Exited,
-                    exit_code: Some(1),
-                    detail: None,
-                },
-                // Something that an earlier run said too late.
-                _ => {
-                    let signal = Signal::TurnStarted { turn: next_turn };
-                    let run = run.id - 1;
-                    return Some(Told::Signal { run, signal });
-                }
-            }
-        };
-        Some(Told::Signal {
-            run: run.id,
-            signal,
-        })
-    }
-}
-
-fn ask(roll: u64) -> Ask {
-    let access = [
-        Some(Access::NeverSandboxed),
-        Some(Access::NoMarker),
-        Some(Access::NoSandbox),
-        Some(Access::ProbedCase),
-        Some(Access::NoMarker),
-        Some(Access::Expands),
-        None,
-        Some(Access::NoMarker),
-    ];
-    let option = |id: &str, effect, scope| ApprovalOption {
-        id: make!(OptionId, "{id}"),
-        label: id.into(),
-        effect,
-        scope,
-        ends_turn: false,
-    };
-    use zrig_core::proto::Effect::{Allow, Deny};
-    let mut options = vec![
-        option("allow", Allow, Scope::Once),
-        option("always", Allow, Scope::Persistent),
-    ];
-    if !(roll / 64).is_multiple_of(4) {
-        options.push(option("deny", Deny, Scope::Once));
-    }
-    Ask::Approval {
-        operation: Operation::Command {
-            command: format!("make {}", roll / 8 % 8),
-            directory: None,
-        },
-        reason: None,
-        access: access[roll as usize % 8].clone(),
-        options,
     }
 }
 

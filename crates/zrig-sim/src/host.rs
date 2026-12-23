@@ -104,7 +104,9 @@ macro_rules! make {
     };
 }
 
+mod fake;
 mod real;
+use fake::{Fake, Version};
 use real::{Model, Outside, Scripted, carries};
 
 // ---- the disk ----
@@ -338,6 +340,8 @@ struct Notes {
     /// Together with the fences that the host has to write itself.
     events: Vec<EventBody>,
     effects: Vec<String>,
+    /// The version that the provider asked, for each revision that people see.
+    shown: Vec<((RequestId, u64), Version)>,
     /// What followed from a run that had ended.
     dead: Vec<String>,
     /// Each command, and the digest that the host gave it.
@@ -418,9 +422,12 @@ struct StandIn {
 enum Provider {
     /// Something plausible happens, chosen by this number.
     Acts(u64),
-    /// The provider says what became of a dispatch it was given. The stand-in
-    /// always takes this as a receipt.
-    Took(DispatchId, DispatchStatus),
+    /// The provider takes a dispatch it was given.
+    Took(DispatchId),
+    /// For the real logic: somebody starts a run.
+    StartRun,
+    /// For the real logic: what this run says, and the version of a request.
+    Says(u64, zrig_core::Signal, Option<Version>),
 }
 
 #[derive(Debug)]
@@ -433,7 +440,7 @@ enum Effect {
     /// From the real logic: a dispatch to this run.
     Call(u64, DispatchId, zrig_core::Call),
     /// Something else for the provider.
-    Tell(String),
+    Tell(zrig_core::Task),
 }
 
 impl Logic for StandIn {
@@ -554,9 +561,9 @@ impl StandIn {
                     out.events.push(ActorRevoked { actor }.into());
                 }
             }
-            Cause::Provider(Provider::Took(dispatch, _)) => self.took(&dispatch, ids, &mut out),
+            Cause::Provider(Provider::Took(dispatch)) => self.took(&dispatch, ids, &mut out),
             Cause::Provider(Provider::Acts(roll)) => self.act(roll, ids, &mut out),
-            Cause::Tick => {}
+            Cause::Provider(Provider::StartRun | Provider::Says(..)) | Cause::Tick => {}
             Cause::Command {
                 actor,
                 command,
@@ -1271,6 +1278,15 @@ struct World<L: Driven> {
     given: Vec<DispatchId>,
     /// Those that it has said something about.
     heard: BTreeMap<DispatchId, Vec<DispatchStatus>>,
+    /// The provider of the real logic, once it was started.
+    fake: Option<Fake>,
+    /// The run of each dispatch, whether it is a message, and whether the driver left
+    /// it out because the provider asked for something else by then.
+    calls: BTreeMap<DispatchId, (u64, bool, bool)>,
+    /// The version that people saw as each revision.
+    shown: BTreeMap<(RequestId, u64), Version>,
+    /// The provider has said something that is not committed.
+    unheard: bool,
     /// The next input is a command frame, already noted for its connection.
     sending: bool,
     /// The host's clock, in milliseconds.
@@ -1401,6 +1417,10 @@ impl<L: Driven> World<L> {
             owed: VecDeque::new(),
             given: vec![],
             heard: BTreeMap::new(),
+            fake: None,
+            calls: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            unheard: false,
             sending: false,
             clock: 1_000_000,
             staged: BTreeMap::new(),
@@ -1722,6 +1742,8 @@ impl<L: Driven> World<L> {
     /// The host process is gone, with everything it had not stored.
     fn stop(&mut self) {
         self.host = None;
+        self.fake = None;
+        self.unheard = false;
         self.conns.clear();
         self.given.clear();
         self.owed.clear();
@@ -1809,10 +1831,7 @@ impl<L: Driven> World<L> {
         let outdated = outdated.map(|c| c.id.clone());
         // For a frame, the caller knows what it may cause.
         let expected = match &input {
-            Input::Provider(Provider::Acts(roll)) => vec![format!("{:?}", Provider::Acts(*roll))],
-            Input::Provider(Provider::Took(id, status)) => {
-                vec![format!("{:?}", Provider::Took(id.clone(), *status))]
-            }
+            Input::Provider(told) => vec![format!("{told:?}")],
             Input::Tick => vec!["tick".into()],
             Input::Revoke { actor } => vec![format!("revoke {actor}")],
             Input::Admit {
@@ -1838,13 +1857,15 @@ impl<L: Driven> World<L> {
         let optional = matches!(input, Input::Frame { .. });
         NOTES.with_borrow_mut(|notes| notes.causes.clear());
         let done = host.input(self.clock, input);
-        let (causes, digests, dead) = NOTES.with_borrow_mut(|notes| {
+        let (causes, digests, dead, shown) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
                 std::mem::take(&mut notes.dead),
+                std::mem::take(&mut notes.shown),
             )
         });
+        self.shown.extend(shown);
         if let Some(what) = dead.first() {
             self.breach(Rule::Follows, what.clone());
         }
@@ -1881,6 +1902,7 @@ impl<L: Driven> World<L> {
         match host.commit() {
             Ok(()) => {
                 let before = self.truth.head();
+                self.unheard = false;
                 self.advance();
                 if self.truth.head() != before {
                     self.note(format!("commit up to {}", self.truth.head()));
@@ -1914,8 +1936,14 @@ impl<L: Driven> World<L> {
             self.open();
             if self.host.is_some() && std::mem::take(&mut self.restored) {
                 // Clients come back some time after that, when the provider runs.
-                // The real logic starts a run first.
-                for _ in 0..=u64::from(L::REAL) {
+                if L::REAL {
+                    // The run starts, and says that it supports everything.
+                    for _ in 0..2 {
+                        self.provider(24 * 82);
+                        self.commit();
+                        self.effects();
+                    }
+                } else {
                     self.input(Input::Provider(Provider::Acts(0)));
                     self.commit();
                 }
@@ -1944,26 +1972,11 @@ impl<L: Driven> World<L> {
             22..26 => self.again(who),
             26..45 => {
                 let roll = self.rng.draw();
-                self.input(Input::Provider(Provider::Acts(roll)));
+                self.provider(roll);
             }
             45..50 => {
                 if let Some(dispatch) = self.given.pop() {
-                    let mut status = DispatchStatus::Acknowledged;
-                    if L::REAL {
-                        status = [
-                            DispatchStatus::Sent,
-                            DispatchStatus::Refused,
-                            DispatchStatus::Unresolved,
-                            DispatchStatus::Acknowledged,
-                            DispatchStatus::Acknowledged,
-                        ][self.rng.range(0, 5) as usize];
-                        // It may say something else later.
-                        if self.rng.chance(40) {
-                            self.given.push(dispatch.clone());
-                        }
-                    }
-                    self.heard.entry(dispatch.clone()).or_default().push(status);
-                    self.input(Input::Provider(Provider::Took(dispatch, status)));
+                    self.news(dispatch);
                 }
             }
             50..53 => self.admit(who),
@@ -2001,6 +2014,102 @@ impl<L: Driven> World<L> {
                 self.pull(who, many);
                 self.read(who);
             }
+        }
+    }
+
+    /// The provider does something.
+    fn provider(&mut self, roll: u64) {
+        let told = if !L::REAL {
+            Provider::Acts(roll)
+        } else if let Some(fake) = self.fake.as_mut().filter(|fake| !fake.ended) {
+            let Some((run, signal, version)) = fake.act(roll) else {
+                return;
+            };
+            Provider::Says(run, signal, version)
+        } else {
+            Provider::StartRun
+        };
+        self.unheard = true;
+        self.note(format!("{told:?}"));
+        self.input(Input::Provider(told));
+    }
+
+    /// The provider says what became of a dispatch.
+    fn news(&mut self, dispatch: DispatchId) {
+        let mut status = DispatchStatus::Acknowledged;
+        if !L::REAL {
+            return self.input(Input::Provider(Provider::Took(dispatch)));
+        }
+        let (run, message, left_out) = self.calls[&dispatch];
+        if left_out {
+            status = DispatchStatus::Refused;
+        } else {
+            status = [
+                DispatchStatus::Sent,
+                DispatchStatus::Refused,
+                DispatchStatus::Unresolved,
+                status,
+                status,
+            ][self.rng.range(0, 5) as usize];
+            // It may say something else later.
+            if self.rng.chance(40) {
+                self.given.push(dispatch.clone());
+            }
+        }
+        let starts = message && status == DispatchStatus::Acknowledged;
+        let fake = self.fake.as_mut();
+        let fake = fake.filter(|fake| starts && fake.run == run && !fake.ended);
+        let turn = fake.map(Fake::turn);
+        self.heard.entry(dispatch.clone()).or_default().push(status);
+        let signal = zrig_core::Signal::Dispatch {
+            dispatch,
+            status,
+            detail: None,
+            turn,
+        };
+        self.unheard = true;
+        self.note(format!("run {run}: {signal:?}"));
+        self.input(Input::Provider(Provider::Says(run, signal, None)));
+    }
+
+    /// Hands an answer to the provider if it still asks this. It must then be the
+    /// version that the person saw. Returns whether it was left out.
+    fn deliver(&mut self, run: u64, asked: &zrig_core::Asked, sent: &CommandBody) -> bool {
+        let fake = self.fake.as_mut();
+        let Some(fake) = fake.filter(|fake| fake.run == run && !fake.ended) else {
+            return true;
+        };
+        let Some(version) = fake.takes(asked, true) else {
+            self.hit("answer left out, because the request changed");
+            return true;
+        };
+        if let CommandBody::Decide(sent) = sent {
+            let saw = self.shown.get(&(sent.request.clone(), sent.revision));
+            if saw != Some(&version) {
+                let detail = format!("an answer to {saw:?} reaches {version:?}");
+                self.breach(Rule::Follows, detail);
+            }
+        }
+        false
+    }
+
+    /// People see exactly the requests that the provider waits for.
+    fn compare(&mut self) {
+        let live = self.truth.state.run.as_ref();
+        let live = live.filter(|run| run.status != RunStatus::Ended);
+        let Some((fake, _)) = self.fake.as_ref().zip(live).filter(|(fake, live)| {
+            fake.run == live.id && !fake.ended && !self.unheard && self.host.is_some()
+        }) else {
+            return;
+        };
+        let waits: BTreeSet<Version> = fake.waits().collect();
+        let requests = self.truth.state.requests.iter();
+        let open = requests.filter(|r| r.status == RequestStatus::Pending);
+        let version = |r: &Request| self.shown.get(&(r.id.clone(), r.revision)).copied();
+        let open: BTreeSet<Version> = open.filter_map(version).collect();
+        if waits != open {
+            let detail = format!("the provider waits for {waits:?}, and people see {open:?}");
+            self.breach(Rule::Follows, detail);
         }
     }
 
@@ -2363,16 +2472,35 @@ impl<L: Driven> World<L> {
                 // Its order and number are checked above.
                 Effect::Watch(id) if self.truth.dispatches.contains_key(id) => continue,
                 Effect::Watch(_) => None,
-                Effect::Tell(what) => {
-                    self.note(format!("the provider is told {what}"));
+                Effect::Tell(task) => {
+                    self.note(format!("the provider is told {task:?}"));
+                    if let zrig_core::Task::Decline { run, request, .. }
+                    | zrig_core::Task::Withdraw { run, request } = task
+                        && let Some(fake) = self.fake.as_mut().filter(|f| f.run == *run)
+                    {
+                        fake.takes(request, false);
+                    }
                     continue;
                 }
                 Effect::Call(run, id, call) => {
+                    self.note(format!("run {run} is asked for {call:?}"));
                     let sent = self.truth.intents.get(id).and_then(|c| self.made.get(c));
-                    if !sent.is_some_and(|(_, sent)| carries(call, &sent.body)) {
-                        let detail = format!("run {run} is asked for {call:?}, not {sent:?}");
-                        self.breach(Rule::Follows, detail);
+                    let sent = sent.map(|(_, sent)| sent.body.clone());
+                    let mut left_out = false;
+                    match (&sent, call) {
+                        (Some(sent), zrig_core::Call::Answer { request, .. })
+                            if carries(call, sent) =>
+                        {
+                            left_out = self.deliver(*run, request, sent);
+                        }
+                        (Some(sent), _) if carries(call, sent) => {}
+                        _ => {
+                            let detail = format!("run {run} is asked for {call:?}, not {sent:?}");
+                            self.breach(Rule::Follows, detail);
+                        }
                     }
+                    let message = matches!(call, zrig_core::Call::Submit { .. });
+                    self.calls.insert(id.clone(), (*run, message, left_out));
                     self.truth.dispatches.get_mut(id)
                 }
                 Effect::Start(run) => self.truth.runs.get_mut(run),
@@ -2385,6 +2513,9 @@ impl<L: Driven> World<L> {
                 }
                 Some(true) => self.breach(Rule::Once, format!("{effect:?} given twice")),
                 Some(given) => *given = true,
+            }
+            if let (Effect::Start(run), true) = (&effect, L::REAL) {
+                self.fake = Some(Fake::new(*run));
             }
             if let Effect::Dispatch(id) | Effect::Call(_, id, _) = effect {
                 if let Some(command) = self.truth.intents.get(&id).cloned() {
@@ -2407,6 +2538,7 @@ impl<L: Driven> World<L> {
             let detail = format!("{kept} was committed and is not handed over");
             self.breach(Rule::Faithful, detail);
         }
+        self.compare();
     }
 
     /// Take frames from the host, as far as the transport has room.
@@ -2750,10 +2882,7 @@ mod tests {
         world.commit();
         world.effects();
         let given = world.given.pop().expect("a dispatch");
-        world.input(Input::Provider(Provider::Took(
-            given,
-            DispatchStatus::Acknowledged,
-        )));
+        world.input(Input::Provider(Provider::Took(given)));
         world.commit();
         world.see(1);
         let conn = world.clients[1].conn.expect("connected");
