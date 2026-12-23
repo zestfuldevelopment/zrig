@@ -209,7 +209,9 @@ In the same state, the host accepts exactly the actions that a view shows as ava
 
 A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision. What it asks after that is a new request.
 
-`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003). The digest goes with the answer to the provider too, because the request can change on the way. An answer to anything but the current version is dropped.
+`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+
+**An answer reaches only the version that it was given to.** The provider can ask something else while the answer is on its way. The host therefore numbers the versions that the provider asks, and it hands an answer over only while its version is the latest one. It does not compare what they say, because two versions can look alike, for example when a tool is called twice. Each version is a revision, also if it looks like the last.
 
 ### Approvals
 
@@ -287,7 +289,7 @@ Whatever commits first counts.
 | A decision | Another decision on the same request | `already_decided`, also when both chose the same |
 | An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
 | A new revision | A decision on the old one | `stale_revision` |
-| A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, and its dispatch is `refused`. The change is a new request. |
+| A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, however alike the two look, and its dispatch is `refused`. The change is a new request. |
 | An interrupt | A decision for that turn | `withdrawn` |
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
