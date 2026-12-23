@@ -11,9 +11,13 @@ type Applied = Result<(), Inapplicable>;
 /// Apply the next event. An event that cannot be decoded or applied changes
 /// nothing except `unsupported`.
 pub fn apply(state: &mut State, event: &Event) {
-    let applied = event
-        .decode()
-        .map_err(|_| Inapplicable)
+    apply_decoded(state, event, event.decode().ok());
+}
+
+/// `body` is what the event decodes to, if it does.
+pub(crate) fn apply_decoded(state: &mut State, event: &Event, body: Option<EventBody>) {
+    let applied = body
+        .ok_or(Inapplicable)
         .and_then(|body| apply_body(state, event, body));
     if applied.is_err() {
         record_unsupported(state, event);
@@ -175,7 +179,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
         EventBody::RequestOpened(e) => {
             // The end of a run withdraws every request, so a pending one always
             // belongs to the live run and never to an earlier one.
-            ensure(has_live_run(state))?;
+            ensure(live_run(state).is_some())?;
             ensure(has_turn(state, e.turn.as_ref()))?;
             match request_mut(state, &e.request) {
                 Some(request) => {
@@ -257,7 +261,7 @@ fn ensure(holds: bool) -> Applied {
 }
 
 /// What news about a dispatch may do to it.
-fn can_become(from: DispatchStatus, to: DispatchStatus) -> bool {
+pub(crate) fn can_become(from: DispatchStatus, to: DispatchStatus) -> bool {
     use DispatchStatus::*;
     match from {
         Pending => to != Pending,
@@ -356,9 +360,9 @@ fn has_turn(state: &State, id: Option<&TurnId>) -> bool {
     id.is_none_or(|id| state.turns.iter().rev().any(|t| t.id == *id))
 }
 
-fn has_live_run(state: &State) -> bool {
+pub(crate) fn live_run(state: &State) -> Option<&Run> {
     let run = state.run.as_ref();
-    run.is_some_and(|run| run.status != RunStatus::Ended)
+    run.filter(|run| run.status != RunStatus::Ended)
 }
 
 fn live_run_mut(state: &mut State, id: u64) -> Result<&mut Run, Inapplicable> {
@@ -454,7 +458,7 @@ pub(crate) fn list(state: &State, check: impl Fn(&Action) -> Result<(), Reason>)
     controls
 }
 
-fn admitted<'a>(state: &'a State, actor: &ActorId) -> Result<&'a Actor, Reason> {
+pub(crate) fn admitted<'a>(state: &'a State, actor: &ActorId) -> Result<&'a Actor, Reason> {
     let mut actors = state.actors.iter();
     actors
         .find(|known| known.id == *actor && !known.revoked)
@@ -473,7 +477,11 @@ pub fn check_fence(state: &State, actor: &ActorId, fence: &EventId) -> Result<()
 
 /// These come first and the host refuses a command that fails them. Anything
 /// later is evaluated and recorded.
-fn check_actor(state: &State, actor: &ActorId, kind: &CommandKind) -> Result<(), Reason> {
+pub(crate) fn check_actor(
+    state: &State,
+    actor: &ActorId,
+    kind: &CommandKind,
+) -> Result<(), Reason> {
     let actor = admitted(state, actor)?;
     if !actor.can.contains(kind) {
         return Err(Reason::NotPermitted);
@@ -570,7 +578,7 @@ pub fn check_decide(
 /// Whether work may still be approved for this turn. A request that was opened
 /// after the interrupt, or after the end of the turn, is pending until the host
 /// withdraws it.
-fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
+pub(crate) fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
     let turn = state
         .turns
         .iter()
@@ -592,7 +600,7 @@ fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
 
 /// Whether a person can answer this at all. The host closes a request that
 /// fails, so that the provider is not left waiting.
-fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
+pub(crate) fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
     let capability = match ask {
         Ask::Question { .. } => Some("question"),
         Ask::Approval { operation, .. } => match operation {

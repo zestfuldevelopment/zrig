@@ -98,6 +98,20 @@ fn commands_and_stored_events_follow_the_same_rules() {
     }
 }
 
+#[test]
+fn a_blank_message_is_refused() {
+    for (text, fits) in [
+        ("Go", true),
+        (" Go\n", true),
+        ("", false),
+        (" \u{a0}\n", false),
+    ] {
+        let body = serde_json::json!({"kind": "submit", "body": {"text": text}});
+        let read = serde_json::from_str::<CommandBody>(&body.to_string());
+        assert_eq!(read.is_ok(), fits, "{text:?}");
+    }
+}
+
 /// An array in place of an object is refused at every level that the host reads. An
 /// event with such a body is kept, but it cannot be used.
 #[test]
