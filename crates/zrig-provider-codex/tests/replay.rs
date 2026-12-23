@@ -38,6 +38,32 @@ fn connect(run: u64, resume: Option<&str>, approvals: ApprovalPosture) -> Box<dy
     codex().connect(RunId(run), &open)
 }
 
+/// Adds the sandbox check to a recording from before the adapter sent it. The question
+/// and the reply come from `sandbox-starts`, which is another run. The files keep what
+/// was recorded.
+fn with_sandbox_check(trace: &str) -> String {
+    if trace.contains("command/exec") {
+        return trace.to_owned();
+    }
+    let other = fs::read_to_string(fixtures().join("sandbox-starts.jsonl")).expect("trace");
+    let mut check = other
+        .lines()
+        .filter(|line| line.contains("sandbox-check"))
+        .map(|line| serde_json::from_str::<Value>(line).expect("trace line"));
+    let (mut question, reply) = (check.next().expect("check"), check.next().expect("reply"));
+    let mut lines = Vec::new();
+    for line in trace.lines() {
+        lines.push(line.to_owned());
+        let line: Value = serde_json::from_str(line).expect("trace line");
+        let sandbox = &line["provider"]["result"]["sandbox"];
+        if sandbox.is_object() {
+            question["host"]["params"]["sandboxPolicy"] = sandbox.clone();
+            lines.extend([question.to_string(), reply.to_string()]);
+        }
+    }
+    lines.join("\n")
+}
+
 /// Replays one trace, delivering provider output `chunk` bytes at a time.
 /// Adjacent provider messages are joined, so chunks also span messages.
 fn replay(trace: &str, chunk: usize) -> Vec<Event> {
@@ -142,13 +168,14 @@ fn traces() -> Vec<(String, String)> {
                 .to_str()?
                 .strip_suffix(".jsonl")?
                 .to_owned();
-            (!name.ends_with(".events")).then(|| (name, fs::read_to_string(path).expect("trace")))
+            let trace = fs::read_to_string(&path).expect("trace");
+            (!name.ends_with(".events")).then(|| (name, with_sandbox_check(&trace)))
         })
         .collect();
     traces.sort();
-    // One for each recorded probe, an older one with a marked retry, and two with
-    // a stand-in for the model.
-    assert_eq!(traces.len(), 21);
+    // One for each recorded probe, an older one with a marked retry, two with a
+    // stand-in for the model, and one more opening whose sandbox cannot start.
+    assert_eq!(traces.len(), 23);
     // Codex asks for this in some runs only, so a new recording can lose it.
     let marked = |(_, trace): &(String, String)| trace.contains("sandbox-retry:");
     assert!(traces.iter().any(marked), "no trace has a marked retry");
@@ -207,9 +234,12 @@ fn check_text(trace: &str, key: &str, value: &Value) {
                     text.starts_with("synthetic")
                         || text == "command failed; retry without sandbox?"
                 }
-                "command" => COMMANDS
-                    .iter()
-                    .any(|known| *text == format!("/bin/sh -lc '{known}'")),
+                "command" => {
+                    text == "true"
+                        || COMMANDS
+                            .iter()
+                            .any(|known| *text == format!("/bin/sh -lc '{known}'"))
+                }
                 "cwd" | "path" | "move_path" => text.starts_with("/work"),
                 _ => true,
             };
@@ -238,13 +268,36 @@ fn traces_hold_only_synthetic_values() {
     }
 }
 
-/// Feeds messages and returns the events and the messages written.
+/// Feeds messages and returns the events and the messages written. The sandbox check
+/// succeeds and is left out.
 fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<Value>) {
-    let mut out = Vec::new();
+    let (mut events, mut written) = (Vec::new(), Vec::new());
     for message in messages {
-        connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
+        let (mut seen, mut sent) = feed_exactly(connection, message);
+        if sent.last().is_some_and(is_sandbox_check) {
+            sent.pop();
+            let (more, held) = feed_exactly(connection, &sandbox_check(json!({"exitCode": 0})));
+            seen.extend(more);
+            sent.extend(held);
+        }
+        events.extend(seen);
+        written.extend(sent);
     }
+    (events, written)
+}
+
+fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
+    let mut out = Vec::new();
+    connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
     split(out)
+}
+
+fn is_sandbox_check(message: &Value) -> bool {
+    message["method"] == json!("command/exec")
+}
+
+fn sandbox_check(result: Value) -> Value {
+    json!({"id": "sandbox-check", "result": result})
 }
 
 fn split(out: Vec<Output>) -> (Vec<Body>, Vec<Value>) {
@@ -1504,5 +1557,162 @@ fn the_user_is_named_as_approver_only_when_codex_says_so() {
             panic!("{events:?}")
         };
         assert_eq!(*approver, expected, "{version} {reviewer}");
+    }
+}
+
+/// A session whose sandbox check is sent and not answered, with input waiting.
+fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<Value>) {
+    let open = OpenSession {
+        cwd: "/work".into(),
+        resume: None,
+        approvals: ApprovalPosture::ProviderDefault,
+        trusted_workspace: false,
+    };
+    let mut codex = codex();
+    codex.host = host.into();
+    let mut connection = codex.connect(RunId(1), &open);
+    connection.start(&mut Vec::new());
+    let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
+    feed_exactly(&mut *connection, &agent);
+    let submit = Operation::Submit { text: "hi".into() };
+    operate(&mut *connection, "early", submit);
+    let (events, written) = feed_exactly(&mut *connection, &opened("untrusted", sandbox));
+    (connection, events, written)
+}
+
+fn is_turn_start(message: &Value) -> bool {
+    message["method"] == json!("turn/start")
+}
+
+#[test]
+fn rig_auth_003_a_sandbox_that_cannot_start_is_not_reported_as_active() {
+    let failed = json!({"exitCode": 1, "stdout": "",
+        "stderr": "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"});
+    let refused = json!({"id": "sandbox-check", "error": {"code": -32601, "message": "no"}});
+    let cases = [
+        (
+            sandbox_check(failed),
+            "cannot run commands on this computer",
+        ),
+        (refused, "could not check"),
+        // Codex's exit code when the time runs out.
+        (sandbox_check(json!({"exitCode": 124})), "could not check"),
+        (sandbox_check(json!({})), "could not check"),
+    ];
+    for (reply, expected) in cases {
+        let (mut connection, events, written) = checking(TESTED_HOST, "workspaceWrite");
+        assert!(events.is_empty(), "ready before the check: {events:?}");
+        assert!(
+            written.len() == 1 && is_sandbox_check(&written[0]),
+            "{written:?}"
+        );
+        assert_eq!(
+            written[0]["params"]["sandboxPolicy"]["type"],
+            "workspaceWrite"
+        );
+
+        let (events, written) = feed_exactly(&mut *connection, &reply);
+        let [
+            Body::SessionReady { sandbox, .. },
+            Body::Notice {
+                level: Level::Warning,
+                message,
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*sandbox, Sandbox::Unknown);
+        assert!(message.contains(expected), "{message}");
+        assert!(message.contains("still talk to Codex"), "{message}");
+        assert!(
+            !message.contains("without"),
+            "suggests leaving the sandbox: {message}"
+        );
+        // Talking to Codex still works.
+        assert!(
+            written.len() == 1 && is_turn_start(&written[0]),
+            "{written:?}"
+        );
+    }
+}
+
+#[test]
+fn rig_auth_003_a_file_change_is_not_called_safe_when_the_sandbox_cannot_start() {
+    let change = [
+        json!({"method": "turn/started",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+        json!({"method": "item/started", "params": {"threadId": "thread-1", "turnId": "turn-1",
+            "item": {"id": "file-1", "type": "fileChange", "changes": [
+                {"path": "/work/a.txt", "kind": {"type": "add"}, "diff": "x"}]}}}),
+        json!({"id": 0, "method": "item/fileChange/requestApproval",
+            "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "file-1"}}),
+    ];
+    for (exit, expected) in [(0, within()), (1, Access::Unknown)] {
+        let (mut connection, ..) = checking(TESTED_HOST, "workspaceWrite");
+        feed_exactly(&mut *connection, &sandbox_check(json!({"exitCode": exit})));
+        let (events, _) = feed(&mut *connection, &change);
+        let Some(Body::RequestOpened(request)) = events.last() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(request.approval().expect("approval").access, expected);
+    }
+}
+
+#[test]
+fn rig_auth_003_changed_settings_during_the_sandbox_check_end_the_run() {
+    let (mut connection, ..) = checking(TESTED_HOST, "workspaceWrite");
+    let changed = json!({"method": "thread/settings/updated", "params": {"threadId": "thread-1",
+        "threadSettings": {"approvalPolicy": "never", "approvalsReviewer": "user",
+            "cwd": "/work", "sandboxPolicy": {"type": "dangerFullAccess"}}}});
+    let messages = [changed, sandbox_check(json!({"exitCode": 0}))];
+    let (events, written) = feed(&mut *connection, &messages);
+    assert!(
+        matches!(events[..], [Body::Notice { .. }, Body::OpRejected { .. }]),
+        "{events:?}"
+    );
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[test]
+fn an_exit_during_the_sandbox_check_rejects_the_waiting_input() {
+    let (mut connection, ..) = checking(TESTED_HOST, "workspaceWrite");
+    let mut out = Vec::new();
+    connection.receive(Input::Exited(Exit { code: Some(1) }), &mut out);
+    let (events, _) = split(out);
+    assert!(
+        matches!(
+            events[..],
+            [
+                Body::OpRejected { .. },
+                Body::RunEnded {
+                    resumable: None,
+                    ..
+                }
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
+    for (host, sandbox) in [
+        ("windows-x86_64", "readOnly"),
+        ("macos-aarch64", "workspaceWrite"),
+        (TESTED_HOST, "dangerFullAccess"),
+    ] {
+        let (_, events, written) = checking(host, sandbox);
+        assert!(!written.iter().any(is_sandbox_check), "{host} {sandbox}");
+        let ready = |event: &Body| {
+            matches!(
+                event,
+                Body::SessionReady {
+                    sandbox: Sandbox::Unknown,
+                    ..
+                }
+            )
+        };
+        assert!(events.iter().any(ready), "{events:?}");
     }
 }

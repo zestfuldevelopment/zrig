@@ -1,0 +1,5 @@
+{"run":1,"type":"sign_in","state":"signed_out"}
+{"run":1,"type":"session_ready","session":"thread-1","resumed":false,"provider_version":"0.179.0","sandbox":"unknown","approver":"user"}
+{"run":1,"type":"notice","level":"warning","message":"Codex cannot run commands on this computer, because its sandbox does not start. You can still talk to Codex. To set the sandbox up, follow OpenAI's steps: https://learn.chatgpt.com/docs/sandboxing"}
+{"run":1,"type":"op_sent","op":"op-1"}
+{"run":1,"type":"run_ended","exit":{"code":0},"resumable":null}

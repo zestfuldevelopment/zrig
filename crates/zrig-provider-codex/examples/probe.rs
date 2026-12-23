@@ -29,7 +29,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change file-move expand-access exit-pending exit-running \
     shutdown-pending refuse-access unmarked-escalation signed-out saved-trust withdraw interrupt-withdraw \
-    access-shell access-edit access-build access-git access-network access-outside";
+    open access-shell access-edit access-build access-git access-network access-outside";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -513,6 +513,16 @@ impl Probe {
             self.turn_end(&mut live)?;
             return self.shut_down(&mut live);
         }
+        if name == "open" {
+            // Needs no account and no model. `CODEX_HOME` is new and empty.
+            let home = self.dir.join("codex-home");
+            let work = self.dir.join("work");
+            fs::create_dir(&home)?;
+            fs::create_dir(&work)?;
+            self.dir = work;
+            let mut live = self.open(None, Some(&home), ApprovalPosture::AskFirst)?;
+            return self.shut_down(&mut live);
+        }
         if name == "saved-trust" {
             // Signed out and with its own home, so it cannot touch the user's
             // configuration. Codex may save trust for a Git repository.
@@ -811,6 +821,12 @@ const KEEP: &[&str] = &[
     "result",
     "sandbox",
     "sandboxPolicy",
+    "excludeSlashTmp",
+    "excludeTmpdirEnvVar",
+    "networkAccess",
+    "writableRoots",
+    "stderr",
+    "stdout",
     "status",
     "summary",
     "text",
@@ -827,6 +843,7 @@ const KEEP: &[&str] = &[
     "userAgent",
     "version",
     "willRetry",
+    "timeoutMs",
 ];
 
 impl Reducer {
