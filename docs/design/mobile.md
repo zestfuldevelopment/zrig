@@ -87,6 +87,11 @@ release build has no way to reach a host.
 - The banner shows the run's label as the host sends it, so that whoever holds the
   phone can tell which provider is behind the session, such as a scripted one.
 - A message of only white space cannot be sent, as in the terminal.
+- Text typed for an agent, in the message box or an answer field, is not
+  corrected or capitalized. Known limit: iOS still turns straight quotes into
+  curly ones and two hyphens into a dash, since SwiftUI has no setting against
+  it. A person can stop that by turning off Smart Punctuation (Settings,
+  General, Keyboard).
 - An approval shows the exact operation and how long each option holds. One that
   would widen access, or whose basis is unknown or does not fit the run's
   sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
