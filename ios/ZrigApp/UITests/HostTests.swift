@@ -75,6 +75,9 @@ final class HostTests: XCTestCase {
         ] {
             XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", text)).count, 1, text)
         }
+        // The command that needs approval has not started running.
+        let install = cards.matching(NSPredicate(format: "label CONTAINS 'make install'")).firstMatch
+        expect(install, "label CONTAINS 'Waiting for approval'")
         attach(app, named: "host-reconnected")
         mark("back", hold: true)
         allow.tap()
@@ -86,8 +89,38 @@ final class HostTests: XCTestCase {
         XCTAssertTrue(last.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(last.count, 1)
         XCTAssertFalse(allow.exists)
+        expect(install, "label CONTAINS 'Done'")
         attach(app, named: "host-answered")
         mark("done", hold: true)
+    }
+
+    /// Skipped while the host does not let this phone interrupt.
+    @MainActor
+    func testStopEndsTheTurn() throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(Self.names.allSatisfy { environment[$0] != nil }, "no host")
+        let app = XCUIApplication()
+        for name in Self.names { app.launchEnvironment[name] = environment[name] }
+        app.launch()
+        let connection = app.staticTexts["connection"]
+        XCTAssertTrue(connection.waitForExistence(timeout: 15))
+        expect(connection, "label == 'Live'")
+
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        composer.tap()
+        composer.typeText("stop this")
+        app.buttons["send"].tap()
+        XCTAssertTrue(app.staticTexts["stop this"].waitForExistence(timeout: 15))
+        let stop = app.buttons["interrupt"]
+        let offered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: stop)
+        try XCTSkipUnless(
+            XCTWaiter.wait(for: [offered], timeout: 5) == .completed, "the host does not let this phone interrupt")
+        stop.tap()
+
+        let status = app.staticTexts["interrupt-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
+        expect(stop, "enabled == false")
+        attach(app, named: "host-stopped")
     }
 
     /// Tells whoever is recording how far the test has got, with an empty file in

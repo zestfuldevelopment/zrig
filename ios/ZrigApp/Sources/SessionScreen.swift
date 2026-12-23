@@ -47,7 +47,7 @@ struct SessionScreen: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(timeline) { entry in
                         switch entry {
-                        case .item(let item): ItemRow(item: item)
+                        case .item(let item): ItemRow(item: item, asked: view.state.pendingAsk(about: item.id))
                         case .request(let request):
                             RequestCard(request: request, view: view, send: model.send)
                         }

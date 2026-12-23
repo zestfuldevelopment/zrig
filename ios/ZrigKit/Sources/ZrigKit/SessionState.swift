@@ -14,6 +14,14 @@ public struct SessionState: Equatable, Sendable, Codable {
     public init() {}
 }
 
+extension SessionState {
+    /// What is being asked about this item and not yet answered. An item has no
+    /// waiting state of its own: a view reads it from the request that names it.
+    public func pendingAsk(about item: ItemID) -> Ask? {
+        requests.first { $0.status == .pending && $0.item == item }?.ask
+    }
+}
+
 public struct SessionActor: Equatable, Sendable, Codable {
     public var id: ActorID
     public var label: WireString

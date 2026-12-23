@@ -94,6 +94,9 @@ release build has no way to reach a host.
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
 - A question with a secret answer is shown but cannot be answered here.
+- A command's card shows the whole command. A tool that has not finished reads
+  as waiting while a pending request names it, and as running otherwise. The
+  protocol gives an item no waiting state of its own.
 
 ## Build and test
 

@@ -413,6 +413,27 @@ func wireStrings() {
     #expect(CloseReason(rawValue: "\u{212A}") != CloseReason(rawValue: "K"))
 }
 
+@Test("RIG-REN-001: an item waits while a pending request names it")
+func itemWaitsForItsRequest() throws {
+    var replica = try waitingForApproval()
+    replica.receive(
+        try event(
+            7, kind: "request.opened",
+            body: #"""
+                {"request":"req_2","revision":1,"item":"itm_9","digest":"d","ask":{"kind":"approval",
+                "operation":{"kind":"command","command":"ls"},"access":"no_marker",
+                "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
+                """#))
+    var state = replica.state
+    let index = try #require(state.requests.firstIndex { $0.item != nil })
+    let item = try #require(state.requests[index].item)
+    #expect(state.pendingAsk(about: item) == state.requests[index].ask)
+    for status in [RequestStatus.decided, .withdrawn] {
+        state.requests[index].status = status
+        #expect(state.pendingAsk(about: item) == nil)
+    }
+}
+
 @Test("Host text in state and commands compares byte for byte")
 func stateTextComparesByBytes() throws {
     func state(_ text: String) throws -> SessionState {
