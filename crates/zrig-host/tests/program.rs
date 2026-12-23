@@ -69,6 +69,39 @@ fn every_way_to_replace_a_program_is_noticed() {
     }
 }
 
+/// npm puts a new folder in the place of the old one. The script that is started can say
+/// the same in both, while the program that it starts is another one.
+#[test]
+fn a_package_that_is_replaced_is_noticed_though_its_script_says_the_same() {
+    let root = tempfile::tempdir().unwrap();
+    let package = root.path().join("package");
+    let install = |folder: &Path, program: &str| {
+        fs::create_dir(folder).unwrap();
+        written(folder, "script", "start the program");
+        written(folder, "program", program);
+    };
+    install(&package, "one");
+    let script = package.join("script");
+    #[cfg(unix)]
+    let script = {
+        let link = root.path().join("name");
+        std::os::unix::fs::symlink(script, &link).unwrap();
+        link
+    };
+    let text = fs::read(&script).unwrap();
+    let program = Program::note(&script);
+
+    let new = root.path().join("new");
+    // An update comes later. On Windows only the times tell the two files apart.
+    std::thread::sleep(Duration::from_millis(50));
+    install(&new, "two");
+    fs::rename(&package, root.path().join("old")).unwrap();
+    fs::rename(&new, &package).unwrap();
+    fs::remove_dir_all(root.path().join("old")).unwrap();
+    assert_eq!(fs::read(&script).unwrap(), text);
+    assert!(program.has_changed());
+}
+
 /// Copying tools can keep the time of the old file.
 #[cfg(unix)]
 #[test]
