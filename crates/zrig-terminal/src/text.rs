@@ -30,7 +30,13 @@ pub(crate) fn streaming_lines(text: &str) -> (Vec<String>, bool) {
 
 /// One quoted, clipped line for use inside our own wording.
 pub(crate) fn quoted(text: &str, max_width: usize) -> String {
-    format!("‹{}›", clip(&inline(text), max_width))
+    quoted_in(text, max_width, Measure::Normal)
+}
+
+/// As [`quoted`], for a row whose width is taken by `measure`. Cut by another
+/// one, the row could be cut again and lose the closing mark.
+pub(crate) fn quoted_in(text: &str, max_width: usize, measure: Measure) -> String {
+    format!("‹{}›", clip_in(&inline(text), max_width, measure))
 }
 
 /// The last thing done before writing a row: whatever slipped past the
@@ -186,13 +192,17 @@ pub(crate) fn width(s: &str, measure: Measure) -> usize {
 
 /// Cuts `s` to `max` columns, marking the cut.
 pub(crate) fn clip(s: &str, max: usize) -> String {
-    if width(s, Measure::Normal) <= max {
+    clip_in(s, max, Measure::Normal)
+}
+
+fn clip_in(s: &str, max: usize, measure: Measure) -> String {
+    if width(s, measure) <= max {
         return s.to_string();
     }
     let mut out = String::new();
-    let mut used = 1;
+    let mut used = width("…", measure);
     for g in s.graphemes(true) {
-        used += width(g, Measure::Normal);
+        used += width(g, measure);
         if used > max {
             break;
         }
