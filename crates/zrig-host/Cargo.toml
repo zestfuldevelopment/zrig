@@ -18,6 +18,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
 zrig-proto = { path = "../zrig-proto" }
+zrig-provider = { path = "../zrig-provider" }
 zrig-store = { path = "../zrig-store" }
 
 [target.'cfg(unix)'.dependencies]

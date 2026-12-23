@@ -9,7 +9,7 @@ mod support;
 use common::{MemDisk, Rng};
 use support::{World, actor, ask, made_from, submit};
 use zrig_client::auth::{Bytes32, Key};
-use zrig_core::{Call, Name, Session, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Task, digest};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
 use zrig_host::logic::Run;
 use zrig_proto::*;
@@ -60,6 +60,14 @@ fn tool() -> Signal {
         kind: ItemKind::Tool,
         text: String::new(),
         operation: None,
+    }
+}
+
+/// The version of the request that a task is about.
+fn asked(access: Option<Access>) -> Asked {
+    Asked {
+        name: ASKED,
+        digest: digest(&ask(access)),
     }
 }
 
@@ -245,7 +253,8 @@ fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
     assert!(
         matches!(
             calls[..],
-            [Call::Submit { .. }, Call::Answer { request: ASKED, .. }]
+            [Call::Submit { .. }, Call::Answer { request, .. }]
+                if *request == asked(Some(Access::NoMarker))
         ),
         "{calls:?}"
     );
@@ -588,7 +597,7 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
         world.pump().unwrap();
         let declined = Task::Decline {
             run: 1,
-            request: ASKED,
+            request: asked(access.clone()),
             option: OptionId::new("no").unwrap(),
         };
         assert_eq!(world.effects.last(), Some(&declined), "{access:?}");
@@ -677,4 +686,79 @@ fn after_a_loss_the_session_goes_on_without_its_devices() {
     let state = world.clients["phone"].replica.state();
     assert_eq!(state.unsupported, []);
     assert_eq!(state.requests[0].status, RequestStatus::Withdrawn);
+}
+
+/// A log with an event that this version cannot use takes no other events. That
+/// some were lost, and with them maybe a revocation, still has to be recorded.
+/// RIG-EVT-005.
+#[test]
+fn a_loss_is_recorded_even_if_the_log_cannot_be_used() {
+    let disk = MemDisk::default();
+    let mut writer = World::open(disk.clone(), 1, Limits::default()).unwrap();
+    writer.admit("phone").unwrap();
+    // No run is live, so nothing can ask.
+    writer.provider(support::approval_with(None)).unwrap();
+    writer.host.commit().unwrap();
+    writer.admit("tablet").unwrap();
+    writer.host.commit().unwrap();
+    drop(writer);
+
+    // Without a loss, the devices keep their access and nothing is written.
+    let mut whole = open(&disk.fork(), 2, Limits::default());
+    whole.connect("phone").unwrap();
+    whole.pump().unwrap();
+    let phone = &whole.clients["phone"];
+    let state = phone.replica.state();
+    assert!(state.unsupported.iter().any(|event| !event.skippable));
+    assert!(state.actors.iter().any(|known| known.id == actor("phone")));
+
+    disk.corrupt("log-00000000000000000001", |content| {
+        *content.last_mut().unwrap() ^= 1
+    });
+    let world = open(&disk, 2, Limits::default());
+    let events = stored_events(&mut disk.clone()).unwrap();
+    let new: Vec<_> = events
+        .iter()
+        .filter(|event| event.cursor.incarnation == events.last().unwrap().cursor.incarnation)
+        .map(|event| event.kind.as_str())
+        .collect();
+    assert_eq!(new, ["history.lost"]);
+    drop(world);
+    // Also at the start after that one.
+    let mut world = open(&disk, 3, Limits::default());
+    for name in ["phone", "terminal"] {
+        world.admit(name).unwrap();
+        world.connect(name).unwrap();
+        world.pump().unwrap();
+        let reason = CloseReason::Unauthorized;
+        let last = world.clients[name].frames.last();
+        assert_eq!(last, Some(&HostFrame::Closed(Closed { reason })), "{name}");
+    }
+}
+
+/// The reader refuses it, before anything looks at the session.
+/// RIG-CMD-001.
+#[test]
+fn a_blank_message_is_malformed_whatever_else_is_wrong() {
+    let mut world = open(&MemDisk::default(), 1, Limits::default());
+    two_views(&mut world).unwrap();
+    for text in ["", " \n\t"] {
+        for elsewhere in [false, true] {
+            let mut command = world.command("phone", "c1", submit(text));
+            if elsewhere {
+                command.session = SessionId::new("another").unwrap();
+                command.incarnation = IncarnationId::new("gone").unwrap();
+            }
+            let head = world.host.head();
+            world.send("phone", &ClientFrame::Command(command)).unwrap();
+            world.pump().unwrap();
+            let reason = Reason::Malformed;
+            assert_eq!(
+                outcomes(&world, "phone").pop(),
+                Some(Outcome::Refused { reason })
+            );
+            assert_eq!(world.host.head(), head, "nothing is written");
+        }
+    }
+    assert_eq!(dispatches(&world), 0);
 }

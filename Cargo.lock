@@ -809,6 +809,7 @@ dependencies = [
  "zrig-client",
  "zrig-core",
  "zrig-proto",
+ "zrig-provider",
  "zrig-store",
 ]
 
