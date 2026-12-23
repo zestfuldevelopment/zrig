@@ -325,7 +325,7 @@ impl Log {
             Some(start) => (
                 start,
                 format!(
-                    "Not the matrix row, which this log cannot show. Events {0} to {1} are sent as {0}, {2}, {2}, {1}.",
+                    "Not the matrix row, which this log cannot show. Events {0} to {2} are sent as {0}, {2}, {2}, {1}.",
                     start + 1,
                     start + 2,
                     start + 3
