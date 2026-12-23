@@ -57,21 +57,18 @@ impl CommandBody {
 
     fn read<E: serde::de::Error>(members: &mut Members) -> Result<Self, E> {
         let body: Box<RawValue> = required(members, "body")?;
-        match required(members, "kind")? {
+        let body = match required(members, "kind")? {
             CommandKind::Submit => strict::parse(&body).map(Self::Submit),
             CommandKind::Decide => strict::parse(&body).map(Self::Decide),
             CommandKind::Interrupt => strict::parse(&body).map(Self::Interrupt),
             CommandKind::Other(kind) => Ok(Self::Other(kind)),
+        };
+        match body.map_err(E::custom)? {
+            Self::Submit(submit) if submit.text.trim().is_empty() => {
+                Err(E::custom("the message is blank"))
+            }
+            body => Ok(body),
         }
-        .map_err(E::custom)
-    }
-}
-
-impl Serialize for CommandBody {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut body = serializer.serialize_struct("CommandBody", 2)?;
-        self.write(&mut body)?;
-        body.end()
     }
 }
 
@@ -109,7 +106,7 @@ impl<'de> Deserialize<'de> for Command {
     }
 }
 
-/// Send a message to the provider.
+/// Send a message to the provider. A reader refuses one that is blank.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Submit {
     pub text: String,
@@ -174,7 +171,8 @@ open_enum! {
         /// The host has too much work queued.
         Overloaded = "overloaded",
         /// The log holds a required event that this reader cannot apply. A host
-        /// in this position writes nothing but revocations and fences.
+        /// in this position writes nothing but revocations, fences and
+        /// `history.lost`.
         UnsupportedEvent = "unsupported_event",
 
         // Rejected.

@@ -1,5 +1,6 @@
 //! The host's side of a session: retries, races, and what the provider is told.
 
+use std::collections::BTreeMap;
 use zrig_core::proto::*;
 use zrig_core::{Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest};
 
@@ -109,12 +110,8 @@ impl Host {
 
     fn ready(&mut self, supported: &[&str]) -> Step {
         let supported = supported.iter().map(|name| (*name).to_owned());
-        self.signal(Signal::Ready {
-            capabilities: supported.map(|name| (name, Support::Supported)).collect(),
-            sandbox: Some(Sandbox::Active),
-            approver: Some(Approver::User),
-            provider: None,
-        })
+        let supported = supported.map(|name| (name, Support::Supported));
+        self.signal(supports(supported.collect()))
     }
 
     /// From the latest run.
@@ -161,21 +158,77 @@ impl Host {
     }
 
     fn message(&self, name: &str, id: &str, text: &str) -> Command {
-        let text = text.to_owned();
-        self.command(name, id, CommandBody::Submit(Submit { text }))
+        self.command(name, id, say(text))
     }
 
     fn send(&mut self, name: &str, command: &Command) -> Step {
-        self.step(Input::Command {
-            actor: actor(name),
-            command: command.clone(),
-            digest: serde_json::to_string(command).unwrap(),
-        })
+        self.step(sent(name, command))
+    }
+
+    /// The answer to a command that must have no effect.
+    fn turns_down(&mut self, name: &str, command: &Command) -> Outcome {
+        let before = self.log.len();
+        let step = self.send(name, command);
+        assert_eq!(step.tasks, []);
+        let outcome = step.reply.unwrap().outcome;
+        assert_ne!(outcome, Outcome::Accepted);
+        let receipts = usize::from(matches!(outcome, Outcome::Rejected { .. }));
+        assert_eq!(self.log.len(), before + receipts);
+        outcome
+    }
+}
+
+fn say(text: &str) -> CommandBody {
+    let text = text.to_owned();
+    CommandBody::Submit(Submit { text })
+}
+
+fn sent(name: &str, command: &Command) -> Input {
+    Input::Command {
+        actor: actor(name),
+        command: command.clone(),
+        digest: serde_json::to_string(command).unwrap(),
     }
 }
 
 fn actor(name: &str) -> ActorId {
     ActorId::new(name).unwrap()
+}
+
+fn turn_ended(outcome: TurnOutcome) -> Signal {
+    let (turn, detail) = (TURN, None);
+    Signal::TurnEnded {
+        turn,
+        outcome,
+        detail,
+    }
+}
+
+fn closed(request: Name, after_answer: bool) -> Signal {
+    Signal::RequestClosed {
+        request,
+        after_answer,
+    }
+}
+
+/// A tool that belongs to the turn.
+fn tool(item: Name) -> Signal {
+    Signal::ItemStarted {
+        item,
+        turn: Some(TURN),
+        kind: ItemKind::Tool,
+        text: String::new(),
+        operation: None,
+    }
+}
+
+fn supports(capabilities: BTreeMap<String, Support>) -> Signal {
+    Signal::Ready {
+        capabilities,
+        sandbox: Some(Sandbox::Active),
+        approver: Some(Approver::User),
+        provider: None,
+    }
 }
 
 fn option(id: &str, effect: Effect, scope: Scope) -> ApprovalOption {
@@ -267,6 +320,15 @@ fn a_retry_gets_the_recorded_answer_and_dispatches_nothing() {
         assert_eq!(reply(&step), (&busy, Some(recorded + 1)));
         assert_eq!(host.log.len(), before);
     }
+
+    // It does depend on access, though not on the rights that the first one needed.
+    host.admit("phone", &[]);
+    let step = host.send("phone", &first);
+    assert_eq!(reply(&step), (&Outcome::Accepted, Some(recorded)));
+    let actor = actor("phone");
+    host.step(Input::Revoke { actor });
+    let step = host.send("phone", &first);
+    assert_eq!(reply(&step), (&refused(Reason::NotAdmitted), None));
 }
 
 /// RIG-CMD-001: the answer tells nothing about the first command.
@@ -278,16 +340,54 @@ fn a_command_id_belongs_to_one_command_of_one_actor() {
     // Whoever may not send this kind of command learns no more than that.
     host.admit("laptop", &[]);
 
-    let before = host.log.clone();
     let other_text = host.message("phone", "cmd_1", "Delete it");
     let other_actor = host.message("laptop", "cmd_1", "Build it");
     for (name, command) in [("phone", other_text), ("laptop", other_actor)] {
-        let step = host.send(name, &command);
-        assert_eq!(reply(&step), (&refused(Reason::IdReused), None));
-        assert_eq!(step.tasks, []);
+        let reused = refused(Reason::IdReused);
+        assert_eq!(host.turns_down(name, &command), reused);
     }
-    assert_eq!(host.log, before);
     let step = host.send("phone", &first);
+    assert_eq!(reply(&step).0, &Outcome::Accepted);
+}
+
+/// RIG-AUTH-002, RIG-EVT-005: views compare the reasons, so their order counts. This
+/// command is wrong in every way, and each repair puts one thing right.
+#[test]
+fn the_first_reason_that_applies_is_given() {
+    let mut host = Host::new();
+    let mut command = Command {
+        schema: SCHEMA + 1,
+        session: SessionId::new("ses_2").unwrap(),
+        incarnation: IncarnationId::new("inc_0").unwrap(),
+        fence: EventId::new("evt-0-1").unwrap(),
+        id: CommandId::new("cmd_1").unwrap(),
+        body: CommandBody::Other("browse".into()),
+    };
+    type Repair = fn(&mut Host, &mut Command);
+    let repairs: [(Reason, Repair); 7] = [
+        (Reason::NotAdmitted, |host, _| _ = host.admit("tablet", &[])),
+        (Reason::Malformed, |_, command| command.schema = SCHEMA),
+        (Reason::UnknownCommand, |_, command| {
+            command.body = say("Go on");
+        }),
+        (Reason::WrongSession, |host, command| {
+            command.session = host.log[0].session.clone();
+        }),
+        (Reason::WrongIncarnation, |host, command| {
+            command.incarnation = host.incarnation.clone();
+        }),
+        (Reason::Fenced, |host, command| {
+            command.fence = host.view.actors[2].fence.clone();
+        }),
+        (Reason::NotPermitted, |host, _| {
+            host.admit("tablet", &["submit"]);
+        }),
+    ];
+    for (reason, repair) in repairs {
+        assert_eq!(host.turns_down("tablet", &command), refused(reason));
+        repair(&mut host, &mut command);
+    }
+    let step = host.send("tablet", &command);
     assert_eq!(reply(&step).0, &Outcome::Accepted);
 }
 
@@ -309,9 +409,7 @@ fn two_clients_cannot_approve_the_same_request_twice() {
             assert_eq!(calls(&step), [&Call::Answer { request, answer }]);
 
             let late = rejected(Reason::AlreadyDecided);
-            let step = host.send(loser, &lost);
-            assert_eq!(reply(&step), (&late, None));
-            assert_eq!(step.tasks, []);
+            assert_eq!(host.turns_down(loser, &lost), late);
             for (name, command, outcome) in
                 [(loser, &lost, late), (winner, &won, Outcome::Accepted)]
             {
@@ -330,27 +428,15 @@ fn two_clients_cannot_approve_the_same_request_twice() {
 #[test]
 fn an_approval_that_may_add_access_is_refused_by_the_host() {
     let lasting = usual().split_off(1);
-    for (ask, blocked, withdrawn) in [
-        (
-            approval(None),
-            Reason::ExpandsAccess,
-            WithdrawReason::ExpandsAccess,
-        ),
-        (
-            approval(Some(Access::Expands)),
-            Reason::ExpandsAccess,
-            WithdrawReason::ExpandsAccess,
-        ),
+    for (ask, reason) in [
+        (approval(None), Reason::ExpandsAccess),
+        (approval(Some(Access::Expands)), Reason::ExpandsAccess),
+        (approval(Some("harmless".into())), Reason::ExpandsAccess),
         // The run has a sandbox, so this says nothing.
-        (
-            approval(Some(Access::NoSandbox)),
-            Reason::ExpandsAccess,
-            WithdrawReason::ExpandsAccess,
-        ),
+        (approval(Some(Access::NoSandbox)), Reason::ExpandsAccess),
         (
             offering(Some(Access::NoMarker), lasting),
             Reason::NotAnswerable,
-            WithdrawReason::NotAnswerable,
         ),
     ] {
         let mut host = Host::new();
@@ -366,8 +452,9 @@ fn an_approval_that_may_add_access_is_refused_by_the_host() {
             let blocked = controls.blocked.into_iter();
             seen.extend(blocked.filter(|b| decide(&b.action)).map(|b| b.reason));
         }
-        assert_eq!(seen, [blocked]);
-        assert_eq!(view.requests[0].reason, Some(withdrawn));
+        let withdrawn = view.requests[0].reason.as_ref().unwrap();
+        assert_eq!(withdrawn.as_str(), reason.as_str());
+        assert_eq!(seen, [reason]);
         let decline = Task::Decline {
             run: 1,
             request: ASKED,
@@ -377,9 +464,8 @@ fn an_approval_that_may_add_access_is_refused_by_the_host() {
 
         // A client that sends the grant anyway gets nothing.
         let grant = host.choice("phone", "cmd_1", "allow");
-        let step = host.send("phone", &grant);
-        assert_eq!(reply(&step).0, &rejected(Reason::Withdrawn));
-        assert_eq!(step.tasks, []);
+        let withdrawn = rejected(Reason::Withdrawn);
+        assert_eq!(host.turns_down("phone", &grant), withdrawn);
     }
 }
 
@@ -409,11 +495,7 @@ fn the_host_refuses_with_a_denial_unless_the_turn_is_over() {
     ] {
         let mut host = Host::new();
         if turn_over {
-            host.signal(Signal::TurnEnded {
-                turn: TURN,
-                outcome: TurnOutcome::Completed,
-                detail: None,
-            });
+            host.signal(turn_ended(TurnOutcome::Completed));
         }
         let (run, request) = (1, ASKED);
         let expected = match expected {
@@ -448,11 +530,826 @@ fn a_decision_needs_what_was_shown_and_an_offered_answer() {
         (lasting, Reason::InvalidAnswer),
         (unknown, Reason::InvalidAnswer),
     ] {
-        let step = host.send("phone", &command);
-        assert_eq!(reply(&step).0, &rejected(reason));
-        assert_eq!(step.tasks, []);
+        assert_eq!(host.turns_down("phone", &command), rejected(reason));
     }
     let step = host.send("phone", &good);
     assert_eq!(reply(&step).0, &Outcome::Accepted);
     assert_eq!(calls(&step).len(), 1);
+}
+
+/// RIG-CMD-002: an answer covers each question once, with values that it takes.
+#[test]
+fn an_answer_has_to_fit_the_questions() {
+    let red = ("color", &["red"][..]);
+    let make = ("tools", &["make"][..]);
+    for (answers, fits) in [
+        (&[red, make][..], true),
+        (
+            &[("tools", &["make", "my own"]), ("color", &["blue"])],
+            true,
+        ),
+        (&[red], false),
+        (&[red, red], false),
+        (&[red, make, ("size", &["big"])], false),
+        (&[("color", &["green"]), make], false),
+        (&[("color", &["red", "blue"]), make], false),
+        (&[("color", &[]), make], false),
+        (&[red, ("tools", &[])], false),
+        (&[red, ("tools", &["make", "make"])], false),
+        (&[red, ("tools", &[" "])], false),
+    ] {
+        let mut host = Host::asking();
+        let ask = Ask::Question {
+            questions: vec![
+                question("color", &["red", "blue"]),
+                Question {
+                    free_text: true,
+                    multiple: true,
+                    ..question("tools", &["make", "cargo"])
+                },
+            ],
+        };
+        host.ask(ask);
+        let answers = answers.iter().map(|(question, values)| QuestionAnswer {
+            question: (*question).to_owned(),
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        });
+        let mut command = host.choice("phone", "cmd_1", "red");
+        let invalid = rejected(Reason::InvalidAnswer);
+        assert_eq!(host.turns_down("phone", &command), invalid);
+        command.id = CommandId::new("cmd_2").unwrap();
+        if let CommandBody::Decide(decide) = &mut command.body {
+            let answers = answers.collect();
+            decide.answer = Answer::Answers { answers };
+        }
+        let accepted = *reply(&host.send("phone", &command)).0 == Outcome::Accepted;
+        assert_eq!(accepted, fits, "{command:?}");
+    }
+}
+
+/// RIG-PRIV-004: a secret answer would be in the log. The others have no answer.
+#[test]
+fn a_question_that_nobody_can_answer_is_withdrawn() {
+    let color = question("color", &["red"]);
+    let secret = Question {
+        secret: true,
+        ..color.clone()
+    };
+    for questions in [
+        vec![color.clone(), secret],
+        vec![question("color", &[])],
+        vec![color.clone(), color],
+        Vec::new(),
+    ] {
+        let mut host = Host::new();
+        let step = host.ask(Ask::Question { questions });
+        let (run, request) = (1, ASKED);
+        assert_eq!(step.tasks, [Task::Withdraw { run, request }]);
+        let reason = host.view.requests[0].reason.as_ref();
+        assert_eq!(reason, Some(&WithdrawReason::NotAnswerable));
+    }
+}
+
+fn question(id: &str, options: &[&str]) -> Question {
+    Question {
+        id: id.to_owned(),
+        prompt: "Which?".to_owned(),
+        options: options.iter().map(|option| (*option).to_owned()).collect(),
+        free_text: false,
+        multiple: false,
+        secret: false,
+    }
+}
+
+/// RIG-EVT-005: a fence counts before a receipt, and only for its actor.
+#[test]
+fn a_command_from_before_a_fence_is_refused_even_if_it_was_recorded() {
+    let mut host = Host::new();
+    let recorded = host.message("phone", "cmd_1", "Build it");
+    let unseen = host.message("phone", "cmd_2", "Test it");
+    let other = host.message("laptop", "cmd_3", "Ship it");
+    host.send("phone", &recorded);
+    let actor = actor("phone");
+    host.commit(&[ActorFenced { actor }.into()]);
+
+    for command in [recorded, unseen] {
+        let fenced = refused(Reason::Fenced);
+        assert_eq!(host.turns_down("phone", &command), fenced);
+    }
+    let new = host.message("phone", "cmd_4", "Test it");
+    for (name, command) in [("laptop", other), ("phone", new)] {
+        let busy = rejected(Reason::Busy);
+        assert_eq!(host.turns_down(name, &command), busy);
+    }
+}
+
+/// RIG-EVT-005: the host puts `history.lost` in front of the first commit. Nobody has
+/// access until it admits them again, and what they sent before never counts.
+#[test]
+fn a_command_from_a_lost_history_has_no_effect() {
+    let mut host = Host::asking();
+    let recorded = host.choice("phone", "cmd_1", "allow");
+    host.send("phone", &recorded);
+    let unseen = host.choice("laptop", "cmd_2", "deny");
+
+    host.incarnation = IncarnationId::new("inc_2").unwrap();
+    let step = host
+        .session
+        .decide(Input::Restarted, &mut || unreachable!());
+    let lost = EventBody::from(HistoryLost {});
+    host.commit(&[&[lost], &step.events[..]].concat());
+    assert_eq!(host.view.actors, []);
+
+    for (name, command) in [("phone", recorded), ("laptop", unseen)] {
+        let unknown = refused(Reason::NotAdmitted);
+        assert_eq!(host.turns_down(name, &command), unknown);
+        host.admit(name, &["decide"]);
+        let old = refused(Reason::WrongIncarnation);
+        assert_eq!(host.turns_down(name, &command), old);
+    }
+}
+
+/// RIG-EVT-005: nothing in an older copy of the log shows what it lacks, and the run
+/// number comes again. A command about the lost run must not find another target.
+#[test]
+fn a_restored_copy_never_gives_an_old_id_to_something_new() {
+    let asking = |host: &mut Host| {
+        host.start_run();
+        host.signal(Signal::TurnStarted { turn: TURN });
+        host.ask(approval(Some(Access::NoMarker)));
+        let turn = host.view.turns.last().unwrap().id.clone();
+        let stop = CommandBody::Interrupt(Interrupt { turn });
+        [
+            host.command("phone", "cmd_1", stop),
+            host.choice("phone", "cmd_2", "allow"),
+        ]
+    };
+    let mut host = Host::new();
+    host.restart();
+    let mut copy = host.clone();
+    let [stop, allow] = asking(&mut host);
+
+    copy.restart();
+    asking(&mut copy);
+    assert_eq!(host.view.run, copy.view.run);
+    for (command, reason) in [(stop, Reason::UnknownTurn), (allow, Reason::UnknownRequest)] {
+        assert_eq!(copy.turns_down("phone", &command), rejected(reason));
+    }
+}
+
+/// RIG-EVT-003, RIG-AUTH-002: such as a log from a newer host.
+#[test]
+fn a_log_with_an_unusable_event_takes_only_revocations() {
+    let mut host = Host::asking();
+    let recorded = host.choice("phone", "cmd_1", "allow");
+    let new = host.message("laptop", "cmd_2", "Go on");
+    host.send("phone", &recorded);
+    let mut event = serde_json::to_value(host.log.last().unwrap()).unwrap();
+    event["kind"] = "budget.set".into();
+    let mut session = host.session;
+    session.apply(&serde_json::from_value(event).unwrap());
+    let decide = |input| session.decide(input, &mut || unreachable!());
+
+    let step = decide(sent("phone", &recorded));
+    assert_eq!(reply(&step).0, &Outcome::Accepted);
+    let step = decide(sent("laptop", &new));
+    assert_eq!(reply(&step).0, &refused(Reason::UnsupportedEvent));
+    assert_eq!(step.events, []);
+    let label = "Tablet".to_owned();
+    for input in [
+        Input::Created,
+        Input::Restarted,
+        Input::StartRun {
+            label: label.clone(),
+        },
+        Input::Admit {
+            actor: actor("tablet"),
+            label,
+            can: Vec::new(),
+        },
+        Input::Signal {
+            run: 1,
+            signal: Signal::TurnStarted { turn: Name(9) },
+        },
+    ] {
+        assert_eq!(decide(input), Step::default());
+    }
+    let actor = actor("phone");
+    let revoked = ActorRevoked {
+        actor: actor.clone(),
+    };
+    assert_eq!(decide(Input::Revoke { actor }).events, [revoked.into()]);
+}
+
+/// RIG-AUTH-002: a repeated input changes nothing, and a revocation is final.
+#[test]
+fn access_is_written_only_when_it_changes() {
+    let mut host = Host::new();
+    let all = ["submit", "decide", "interrupt"];
+    assert_eq!(host.admit("phone", &all).events, []);
+    assert_eq!(host.admit("phone", &["submit"]).events.len(), 1);
+    assert_eq!(host.view.actors[0].can, [CommandKind::Submit]);
+
+    let revoke = |name| Input::Revoke { actor: actor(name) };
+    assert_eq!(host.step(revoke("tablet")).events, []);
+    assert_eq!(host.step(revoke("phone")).events.len(), 1);
+    assert_eq!(host.step(revoke("phone")).events, []);
+    assert_eq!(host.admit("phone", &all).events, []);
+    assert_eq!(host.step(Input::Created).events, []);
+}
+
+/// RIG-PRV-004: support that is no longer certain counts as lost, because `unknown`
+/// would not block a decision.
+#[test]
+fn a_lost_capability_is_never_written_as_unknown() {
+    let of = |support: &[(&str, Support)]| {
+        let support = support.iter().cloned();
+        support
+            .map(|(name, support)| (name.to_owned(), support))
+            .collect()
+    };
+    let mut host = Host::new();
+    use Support::{Supported, Unknown, Unsupported};
+    for (says, writes) in [
+        (
+            of(&[("interrupt", Unknown)]),
+            of(&[
+                ("command_approval", Unsupported),
+                ("interrupt", Unsupported),
+            ]),
+        ),
+        (
+            of(&[("interrupt", Supported), ("größe", Supported)]),
+            of(&[("command_approval", Unsupported), ("interrupt", Supported)]),
+        ),
+    ] {
+        let step = host.signal(supports(says));
+        assert_eq!(step.events.len(), 1);
+        assert_eq!(host.view.run.as_ref().unwrap().capabilities, writes);
+    }
+    // The same report again is no news.
+    let run = host.view.run.clone().unwrap();
+    let step = host.signal(supports(run.capabilities));
+    assert_eq!(step.events, []);
+}
+
+/// RIG-CMD-003, RIG-CMD-004: a message goes out once, and news about it counts until
+/// it is final. This provider neither asks nor confirms.
+#[test]
+fn a_message_shows_what_became_of_it() {
+    let mut host = Host::new();
+    host.ready(&[]);
+    let send = |host: &mut Host, id: &str| {
+        let message = host.message("phone", id, "Go on");
+        let step = host.send("phone", &message);
+        let dispatch = step.tasks.first().map(|task| match task {
+            Task::Dispatch { dispatch, .. } => dispatch.clone(),
+            _ => unreachable!(),
+        });
+        dispatch.ok_or_else(|| reply(&step).0.clone())
+    };
+    let news = |host: &mut Host, dispatch: &DispatchId, status, turn| {
+        let step = host.signal(Signal::Dispatch {
+            dispatch: dispatch.clone(),
+            status,
+            detail: None,
+            turn,
+        });
+        step.events.len()
+    };
+    let shown = |host: &Host, index: usize| {
+        let item = &host.view.items[index];
+        let status = item.dispatch.as_ref().unwrap().status;
+        (status, item.turn.clone())
+    };
+    let busy = Err(rejected(Reason::Busy));
+
+    let first = send(&mut host, "cmd_1").unwrap();
+    assert_eq!(shown(&host, 0), (DispatchStatus::Pending, None));
+    assert_eq!(send(&mut host, "cmd_2"), busy);
+    assert_eq!(news(&mut host, &first, DispatchStatus::Sent, None), 1);
+    assert_eq!(news(&mut host, &first, DispatchStatus::Sent, None), 0);
+
+    // The provider starts a turn with the message, in the same commit.
+    let second = send(&mut host, "cmd_3").unwrap();
+    let taken = DispatchStatus::Acknowledged;
+    assert_eq!(news(&mut host, &second, taken, Some(TURN)), 2);
+    let turn = host.view.turns[0].id.clone();
+    assert_eq!(shown(&host, 1), (taken, Some(turn)));
+    assert_eq!(
+        news(&mut host, &second, DispatchStatus::Unresolved, None),
+        0
+    );
+    let unknown = DispatchId::new("dsp_1").unwrap();
+    assert_eq!(news(&mut host, &unknown, taken, Some(Name(7))), 0);
+    assert_eq!(send(&mut host, "cmd_4"), busy);
+
+    host.restart();
+    assert_eq!(shown(&host, 0).0, DispatchStatus::Unresolved);
+    assert_eq!(shown(&host, 1).0, taken);
+    assert_eq!(send(&mut host, "cmd_5"), Err(rejected(Reason::NotReady)));
+}
+
+/// A provider need not follow its own order. Nothing that it says gets lost.
+#[test]
+fn output_that_comes_late_or_belongs_nowhere_is_still_shown() {
+    let mut host = Host::new();
+    let output = |item, text: &str| Signal::ItemOutput {
+        item,
+        text: text.to_owned(),
+    };
+    let ended = |item, text: Option<&str>, exit_code| Signal::ItemEnded {
+        item,
+        outcome: ItemOutcome::Completed,
+        text: text.map(str::to_owned),
+        exit_code,
+    };
+    let tool = tool(Name(5));
+    host.signal(tool.clone());
+    let ends = turn_ended(TurnOutcome::Interrupted);
+    host.signal(ends.clone());
+    // The tool outlives its turn.
+    host.signal(output(Name(5), "one "));
+    host.signal(output(Name(5), "two"));
+    host.signal(ended(Name(5), Some("one two"), Some(i64::MAX)));
+    host.signal(output(Name(5), "three"));
+    host.signal(output(Name(6), "four"));
+    host.signal(ended(Name(6), Some("five"), None));
+    host.signal(Signal::Notice {
+        text: "six".to_owned(),
+    });
+
+    let items = host.view.items.iter();
+    let shown: Vec<_> = items
+        .map(|item| (item.kind.as_str(), item.text.as_str()))
+        .collect();
+    let notices = ["three", "four", "five", "six"].map(|text| ("notice", text));
+    assert_eq!(shown[0], ("tool", "one two"));
+    assert_eq!(shown[1..], notices);
+    // No reader takes the number.
+    assert_eq!(host.view.items[0].exit_code, None);
+
+    // Said again, or with nothing in it, it is no news.
+    for signal in [
+        tool,
+        ends,
+        output(Name(5), ""),
+        ended(Name(5), Some("one two"), None),
+        ended(Name(6), None, None),
+        Signal::Notice {
+            text: String::new(),
+        },
+        Signal::TurnStarted { turn: TURN },
+        closed(ASKED, false),
+    ] {
+        assert_eq!(host.signal(signal), Step::default());
+    }
+}
+
+/// RIG-CMD-006: the attempt to stop stays visible, and so does what the tool still
+/// does. Nobody knows whether a tool that was cut off has had its effect.
+#[test]
+fn a_refused_interrupt_hides_nothing() {
+    let mut host = Host::asking();
+    host.signal(tool(Name(5)));
+    let turn = host.view.turns[0].id.clone();
+    for (id, status, text) in [
+        ("cmd_1", DispatchStatus::Refused, "one "),
+        ("cmd_2", DispatchStatus::Acknowledged, "two"),
+    ] {
+        let turn = turn.clone();
+        let stop = CommandBody::Interrupt(Interrupt { turn });
+        let stop = host.command("phone", id, stop);
+        let step = host.send("phone", &stop);
+        let Task::Dispatch { dispatch, .. } = &step.tasks[0] else {
+            unreachable!()
+        };
+        host.signal(Signal::Dispatch {
+            dispatch: dispatch.clone(),
+            status,
+            detail: None,
+            turn: None,
+        });
+        host.signal(Signal::ItemOutput {
+            item: Name(5),
+            text: text.to_owned(),
+        });
+    }
+    host.signal(turn_ended(TurnOutcome::Interrupted));
+    host.signal(Signal::ItemEnded {
+        item: Name(5),
+        outcome: ItemOutcome::Unresolved,
+        text: None,
+        exit_code: None,
+    });
+
+    let interrupts = host.view.turns[0].interrupts.iter();
+    let attempts = interrupts.map(|attempt| attempt.dispatch.as_ref().unwrap().status);
+    let (refused, taken) = (DispatchStatus::Refused, DispatchStatus::Acknowledged);
+    assert_eq!(attempts.collect::<Vec<_>>(), [refused, taken]);
+    let item = &host.view.items[0];
+    assert_eq!(item.text, "one two");
+    assert_eq!(item.outcome, Some(ItemOutcome::Unresolved));
+    let reason = host.view.requests[0].reason.as_ref();
+    assert_eq!(reason, Some(&WithdrawReason::Interrupted));
+}
+
+/// RIG-CMD-006: only its own end closes a request that belongs to no turn.
+#[test]
+fn a_request_without_a_turn_outlives_turns_and_interrupts() {
+    let mut host = Host::asking();
+    let (request, item) = (Name(u64::MAX), Name(8));
+    host.signal(Signal::RequestOpened {
+        request,
+        turn: None,
+        item: Some(item),
+        ask: approval(Some(Access::NoMarker)),
+    });
+    let allow = host.choice("phone", "cmd_1", "allow");
+    let turn = host.view.turns[0].id.clone();
+    let stop = host.command(
+        "laptop",
+        "cmd_2",
+        CommandBody::Interrupt(Interrupt { turn }),
+    );
+    let step = host.send("laptop", &stop);
+    let withdraw = Task::Withdraw {
+        run: 1,
+        request: ASKED,
+    };
+    assert_eq!(step.tasks[1..], [withdraw]);
+    host.signal(turn_ended(TurnOutcome::Interrupted));
+
+    let step = host.send("phone", &allow);
+    assert_eq!(reply(&step).0, &Outcome::Accepted);
+    let closed = closed(request, true);
+    assert_eq!(host.signal(closed.clone()).events.len(), 1);
+    assert_eq!(host.signal(closed).events, []);
+    let decision = host.view.requests[1].decision.as_ref().unwrap();
+    let dispatch = decision.dispatch.as_ref().unwrap();
+    assert_eq!(dispatch.status, DispatchStatus::Closed);
+
+    // The tool that it is about can start after the question.
+    host.signal(tool(item));
+    let item = &host.view.items[0].id;
+    assert_eq!(host.view.requests[1].item.as_ref(), Some(item));
+}
+
+/// What an old run still says does not touch the next one, which uses the same names.
+/// Nor is the next one asked what the old one was waiting for.
+#[test]
+fn a_run_that_has_ended_says_nothing_more() {
+    let mut host = Host::asking();
+    let allow = host.choice("phone", "cmd_1", "allow");
+    let starting = |host: &mut Host| {
+        let label = "Another".to_owned();
+        host.step(Input::StartRun { label }).tasks
+    };
+    assert_eq!(starting(&mut host), []);
+    host.signal(Signal::Ended {
+        reason: RunEnd::Exited,
+        exit_code: Some(1),
+        detail: None,
+    });
+    let ends = turn_ended(TurnOutcome::Completed);
+    assert_eq!(host.signal(ends.clone()), Step::default());
+    assert_eq!(starting(&mut host), [Task::StartRun { run: 2 }]);
+    host.signal(Signal::TurnStarted { turn: TURN });
+    let late = Input::Signal {
+        run: 1,
+        signal: ends,
+    };
+    assert_eq!(host.step(late), Step::default());
+    let outcomes = host.view.turns.iter().map(|turn| turn.outcome);
+    assert_eq!(
+        outcomes.collect::<Vec<_>>(),
+        [Some(TurnOutcome::Lost), None]
+    );
+    let withdrawn = rejected(Reason::Withdrawn);
+    assert_eq!(host.turns_down("phone", &allow), withdrawn);
+}
+
+/// What can happen to the request of [`Host::asking`] and around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    /// The phone allows and the laptop denies what both showed at the start, or the
+    /// laptop stops the turn. Each is one command. A second time it is a retry.
+    Allow,
+    Deny,
+    Stop,
+    /// The phone allows what it shows now.
+    AllowNow,
+    /// The phone loses its access.
+    Revoke,
+
+    /// The provider asks something else under the same name.
+    Changes,
+    Closes,
+    TurnEnds,
+    RefusesStop,
+    /// The provider no longer says what it supports.
+    LosesSupport,
+    RunEnds,
+
+    Restart,
+}
+
+use Move::*;
+
+const MOVES: [Move; 12] = [
+    Allow,
+    Deny,
+    Stop,
+    AllowNow,
+    Revoke,
+    Changes,
+    Closes,
+    TurnEnds,
+    RefusesStop,
+    LosesSupport,
+    RunEnds,
+    Restart,
+];
+
+/// The host with a provider that asks one thing at a time.
+#[derive(Clone)]
+struct Race {
+    host: Host,
+    at_the_start: [Command; 3],
+    /// What the provider waits for. It never stops waiting by itself.
+    waits: Option<Ask>,
+    asked: u32,
+    /// Every recorded answer and its sequence.
+    answers: Vec<(CommandId, Outcome, u64)>,
+}
+
+impl Race {
+    fn new() -> Self {
+        let host = Host::asking();
+        let turn = host.view.turns[0].id.clone();
+        let stop = CommandBody::Interrupt(Interrupt { turn });
+        Self {
+            at_the_start: [
+                host.choice("phone", "allow", "allow"),
+                host.choice("laptop", "deny", "deny"),
+                host.command("laptop", "stop", stop),
+            ],
+            waits: Some(host.view.requests[0].ask.clone()),
+            asked: 1,
+            answers: Vec::new(),
+            host,
+        }
+    }
+
+    fn is_possible(&self, next: Move) -> bool {
+        let live = self.host.view.run.as_ref().unwrap().status == RunStatus::Ready;
+        match next {
+            Changes | TurnEnds | RefusesStop | LosesSupport | RunEnds => live,
+            Closes => live && self.waits.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Plays one move and checks every promise. Returns the answer to a command.
+    fn play(&mut self, next: Move) -> Option<Outcome> {
+        let mut outcome = None;
+        match next {
+            Allow => outcome = Some(self.send("phone", self.at_the_start[0].clone())),
+            Deny => outcome = Some(self.send("laptop", self.at_the_start[1].clone())),
+            Stop => outcome = Some(self.send("laptop", self.at_the_start[2].clone())),
+            AllowNow => {
+                let request = self.host.view.requests.last().unwrap();
+                let id = format!("now-{}-{}", self.host.view.requests.len(), request.revision);
+                outcome = Some(self.send("phone", self.host.choice("phone", &id, "allow")));
+            }
+            Revoke => {
+                let actor = actor("phone");
+                assert_eq!(self.host.step(Input::Revoke { actor }).tasks, []);
+            }
+            Changes => {
+                self.asked += 1;
+                let mut ask = approval(Some(Access::NoMarker));
+                if let Ask::Approval { reason, .. } = &mut ask {
+                    *reason = Some(format!("Attempt {}", self.asked));
+                }
+                self.waits = Some(ask.clone());
+                let step = self.host.ask(ask);
+                self.tell(&step);
+            }
+            Closes => {
+                self.waits = None;
+                let (request, after_answer) = (ASKED, false);
+                let step = self.host.signal(closed(request, after_answer));
+                self.tell(&step);
+            }
+            TurnEnds => {
+                let step = self.host.signal(turn_ended(TurnOutcome::Completed));
+                self.tell(&step);
+            }
+            RefusesStop => {
+                let interrupts = self.host.view.turns[0].interrupts.iter();
+                let sent = interrupts.filter_map(|interrupt| interrupt.dispatch.clone());
+                for dispatch in sent.collect::<Vec<_>>() {
+                    self.host.signal(Signal::Dispatch {
+                        dispatch: dispatch.id,
+                        status: DispatchStatus::Refused,
+                        detail: None,
+                        turn: None,
+                    });
+                }
+            }
+            LosesSupport => {
+                self.host.ready(&[]);
+            }
+            RunEnds | Restart => {
+                self.waits = None;
+                let step = match next {
+                    Restart => self.host.restart(),
+                    _ => self.host.signal(Signal::Ended {
+                        reason: RunEnd::Exited,
+                        exit_code: Some(0),
+                        detail: None,
+                    }),
+                };
+                assert_eq!(step.tasks, []);
+            }
+        }
+
+        // RIG-CMD-006: a person can decide exactly what the provider waits for.
+        let pending = self.host.view.requests.iter();
+        let mut pending = pending.filter(|r| r.status == RequestStatus::Pending);
+        assert_eq!(pending.next().map(|r| &r.ask), self.waits.as_ref());
+        assert_eq!(pending.next(), None);
+        outcome
+    }
+
+    fn send(&mut self, name: &str, command: Command) -> Outcome {
+        let before = self.host.clone();
+        let shown = controls(&before.view, &actor(name));
+        let step = self.host.send(name, &command);
+        let (outcome, recorded) = reply(&step);
+        let earlier = self.answers.iter().find(|(id, ..)| *id == command.id);
+        let admitted = !before
+            .view
+            .actors
+            .iter()
+            .any(|a| a.id == actor(name) && a.revoked);
+
+        // RIG-AUTH-002: whoever lost access has no effect and learns nothing.
+        // RIG-CMD-001, RIG-CMD-004: a retry has no effect and gets the same answer.
+        if !admitted || earlier.is_some() {
+            let expected = match earlier {
+                Some((_, outcome, sequence)) if admitted => (outcome, Some(*sequence)),
+                _ => (&refused(Reason::NotAdmitted), None),
+            };
+            assert_eq!((outcome, recorded), expected);
+            assert_eq!(step.tasks, []);
+            assert_eq!(self.host.log, before.log);
+            return outcome.clone();
+        }
+
+        // The host accepts what the view offered, and nothing else.
+        let action = match &command.body {
+            CommandBody::Decide(decide) => Action::Decide {
+                request: decide.request.clone(),
+                revision: decide.revision,
+            },
+            CommandBody::Interrupt(interrupt) => Action::Interrupt {
+                turn: interrupt.turn.clone(),
+            },
+            _ => unreachable!(),
+        };
+        let blocked = shown.blocked.iter().find(|b| b.action == action);
+        let accepted = shown.actions.contains(&action);
+        assert_eq!(*outcome == Outcome::Accepted, accepted);
+        if let Some(blocked) = blocked {
+            assert_eq!(*outcome, rejected(blocked.reason.clone()));
+        }
+
+        // The receipt ends the commit. Its effect comes first and is dispatched once.
+        assert_eq!(recorded, None);
+        let written = &self.host.log[before.log.len()..];
+        let kinds: Vec<&str> = written.iter().map(|event| event.kind.as_str()).collect();
+        assert_eq!(kinds.last(), Some(&"command.recorded"));
+        assert_eq!(kinds.contains(&"dispatch.intended"), accepted);
+        assert_eq!(kinds.len(), if accepted { 3 } else { 1 });
+        assert_eq!(calls(&step).len(), usize::from(accepted));
+        let sequence = self.host.log.len() as u64;
+        let answer = (command.id.clone(), outcome.clone(), sequence);
+        self.answers.push(answer);
+
+        // RIG-AUTH-003: an answer is for what the provider asks at this moment.
+        if let (CommandBody::Decide(decide), true) = (&command.body, accepted) {
+            assert_eq!(digest(self.waits.as_ref().unwrap()), decide.digest);
+        }
+        self.tell(&step);
+        outcome.clone()
+    }
+
+    /// The provider does what it is told, in this order.
+    fn tell(&mut self, step: &Step) {
+        let mut stopping = false;
+        for task in &step.tasks {
+            match task {
+                Task::Dispatch { call, .. } => match call {
+                    Call::Interrupt { turn } => {
+                        assert_eq!(*turn, TURN);
+                        stopping = true;
+                    }
+                    Call::Answer { request, .. } => {
+                        assert_eq!(*request, ASKED);
+                        self.waits = None;
+                    }
+                    Call::Submit { .. } => unreachable!(),
+                },
+                Task::Decline { request, .. } | Task::Withdraw { request, .. } => {
+                    assert_eq!(*request, ASKED);
+                    // A turn that is to stop must not go on with a refused tool first.
+                    let interrupt = matches!(step.tasks[0], Task::Dispatch { .. });
+                    assert_eq!(stopping, interrupt);
+                    self.waits = None;
+                }
+                Task::StartRun { .. } => unreachable!(),
+            }
+        }
+    }
+}
+
+/// The table "Races" of the contract, and what follows from it.
+/// RIG-CMD-002, RIG-CMD-005, RIG-CMD-006, RIG-AUTH-002
+#[test]
+fn whatever_commits_first_counts() {
+    let accepted = Outcome::Accepted;
+    for (moves, last) in [
+        (&[Stop, Allow][..], rejected(Reason::Withdrawn)),
+        (&[Allow, Stop], accepted.clone()),
+        (&[Allow, Stop, Allow], accepted.clone()),
+        (&[Stop, RefusesStop, AllowNow], rejected(Reason::Withdrawn)),
+        (&[Stop, Changes, AllowNow], rejected(Reason::Withdrawn)),
+        (&[Stop, RefusesStop, Changes, AllowNow], accepted.clone()),
+        // The phone was not connected when the provider changed its request.
+        (&[Changes, Allow], rejected(Reason::StaleRevision)),
+        (
+            &[Changes, AllowNow, Allow],
+            rejected(Reason::AlreadyDecided),
+        ),
+        (&[Changes, Allow, AllowNow], accepted.clone()),
+        // The change came too late for the first answer. That is another request.
+        (&[Allow, Changes, Deny], rejected(Reason::AlreadyDecided)),
+        (&[Allow, Changes, AllowNow], accepted.clone()),
+        (&[Closes, Allow], rejected(Reason::Withdrawn)),
+        (&[TurnEnds, Allow], rejected(Reason::Withdrawn)),
+        (&[TurnEnds, Stop], rejected(Reason::TurnEnded)),
+        (&[TurnEnds, Changes, AllowNow], rejected(Reason::Withdrawn)),
+        (&[LosesSupport, Allow], rejected(Reason::Unsupported)),
+        (&[LosesSupport, Stop], rejected(Reason::Unsupported)),
+        (&[RunEnds, Allow], rejected(Reason::Withdrawn)),
+        (&[Restart, Allow], rejected(Reason::Withdrawn)),
+        (&[Restart, Stop], rejected(Reason::TurnEnded)),
+        (&[Allow, Restart, Allow], accepted.clone()),
+        (&[Revoke, Allow], refused(Reason::NotAdmitted)),
+        (&[Allow, Revoke, Allow], refused(Reason::NotAdmitted)),
+        (&[Allow, Revoke, Deny], rejected(Reason::AlreadyDecided)),
+        (&[Revoke, Deny], accepted.clone()),
+        (&[Allow, Allow], accepted),
+    ] {
+        let mut race = Race::new();
+        let outcomes: Vec<_> = moves.iter().map(|next| race.play(*next)).collect();
+        assert_eq!(outcomes.last(), Some(&Some(last)), "{moves:?}");
+    }
+}
+
+/// Names the moves that led to a failure.
+struct Path(Vec<Move>);
+
+impl Drop for Path {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("after {:?}", self.0);
+        }
+    }
+}
+
+/// RIG-CMD-001, RIG-CMD-002, RIG-CMD-004, RIG-CMD-005, RIG-CMD-006, RIG-AUTH-002,
+/// RIG-AUTH-003: the promises in [`Race`] hold in every order.
+#[test]
+fn every_order_of_moves_keeps_the_promises() {
+    fn explore(race: &Race, path: &mut Path, more: usize) -> usize {
+        let mut orders = 0;
+        for next in MOVES.into_iter().filter(|next| race.is_possible(*next)) {
+            let mut race = race.clone();
+            path.0.push(next);
+            race.play(next);
+            orders += 1 + if more > 1 {
+                explore(&race, path, more - 1)
+            } else {
+                0
+            };
+            path.0.pop();
+        }
+        orders
+    }
+    let moves = std::env::var("ZRIG_MOVES").map_or(4, |moves| moves.parse().unwrap());
+    let orders = explore(&Race::new(), &mut Path(Vec::new()), moves);
+    println!("{orders} orders of up to {moves} moves");
 }
