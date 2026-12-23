@@ -32,6 +32,8 @@ enum Step {
     Offered(Value),
     Command(Value),
     Resend(Value),
+    SendsAgain(Value),
+    Settled(Value),
     Reconnect(Value),
     Expect(Value),
 }
@@ -141,13 +143,33 @@ fn every_checkpoint_matches() {
                     let id = serde_json::from_value(expected["id"].clone()).unwrap();
                     let body = json!({"kind": expected["kind"], "body": expected["body"]});
                     let body = serde_json::from_value(body).unwrap();
-                    let replica = &replicas[&session(&expected["session"])];
+                    let session = session(&expected["session"]);
+                    let replica = replicas.get_mut(&session).unwrap();
                     let actual = serde_json::to_value(replica.command(&viewer, id, body)).unwrap();
                     (expected, actual)
                 }
                 Step::Resend(mut expected) => {
                     let actual = resend[&session(&expected["session"])];
                     (expected["allowed"].take(), json!(actual))
+                }
+                Step::SendsAgain(mut expected) => {
+                    let session = session(&expected["session"]);
+                    let commands = replicas.get_mut(&session).unwrap().resend();
+                    let ids: Vec<_> = commands.iter().map(|command| &command.id).collect();
+                    (expected["commands"].take(), json!(ids))
+                }
+                Step::Settled(mut expected) => {
+                    let session = session(&expected["session"]);
+                    let settled = replicas.get_mut(&session).unwrap().settled();
+                    let settled = settled.iter().map(|settled| {
+                        let mut value = match &settled.outcome {
+                            Some(outcome) => serde_json::to_value(outcome).unwrap(),
+                            None => json!({"status": "unknown"}),
+                        };
+                        value["command"] = json!(settled.command.id);
+                        value
+                    });
+                    (expected["commands"].take(), settled.collect())
                 }
                 Step::Reconnect(mut expected) => {
                     let replica = &replicas[&session(&expected["session"])];

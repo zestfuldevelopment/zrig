@@ -340,6 +340,7 @@ The host never continues from the middle of a commit. It answers such a position
 - **Everything that the host says in one history has to agree.** The replica remembers each event, also one that it only held, ignored or took for a duplicate. It remembers each position that was named as the end of a commit: the `head` in `attached`, a snapshot with the ID of its last event, and the sequence of a result. It compares every frame with all of this before it does anything else with the frame. It does not matter which of the two came first. Only answers to an earlier attach, and snapshots for one, do not count.
 - One sequence with two events, or one event ID at two sequences, is a conflict. The replica compares values, not bytes. If the event at a named end does not end its commit, the host contradicts itself in the same way.
 - The first event has sequence 1. An event, a snapshot or a result at 0 is invalid.
+- A result names a `sequence` unless the command was refused. One that does not fit this is invalid too.
 - A snapshot does not end this comparison, and neither does an attach whose position the host confirms. What the replica held before such an attach only serves to compare until the host sends it again. Only `diverged`, or the answer to an attach that named no position, starts a new history in which nothing known before counts.
 - Up to its position, the replica remembers at least the last 256 events and the last 256 named ends. It takes an older event for a duplicate.
 - A result or an event for a later sequence than the replica has shows that events were lost on the way.
@@ -364,9 +365,15 @@ In every status but `live`, all actions are blocked with the status as the reaso
 
 ### Unanswered commands
 
-After a lost connection, a client sends a command again only if its latest attach named a position and the host confirmed that with `events` or `snapshot`. In every other case the receipt that would stop a second dispatch may be gone: after `diverged`, after an attach without a position, and when the command itself is refused as `fenced` or `wrong_incarnation`. The client then never sends the command again, not under a new fence and not after a later attach that the host confirms.
+A client keeps each command until it knows what became of it. In `zrig-core` the replica does this, because only the replica knows whether a result can be right.
 
-**It shows the outcome as unknown.** It does not say that the command was refused or that nothing happened, because the first copy may have run before the log went back. If the state has a message, a decision or an interrupt by the same actor with the ID of the command, it was accepted after all.
+- **A result counts only if the replica accepts it.** One that stops the replica settles nothing. Any other counts once the replica has every event up to its `sequence`. After a refusal, that is every event that it knew of when the refusal came.
+- **A command that the state shows was accepted,** whatever else the host says about it, and also before any result. The state shows it as a message, a decision or an interrupt by the same actor with the ID of the command.
+- **A refusal speaks only for the copy that it answers.** If the client had sent the command more than once, another copy may have run.
+
+After a lost connection, a client sends its open commands again, but only if its latest attach named a position and the host confirmed that with `events` or `snapshot`. In every other case the receipt that would stop a second dispatch may be gone: after `diverged`, and after an attach without a position. The client then never sends the command again, not under a new fence and not after a later attach that the host confirms.
+
+**The outcome of such a command is unknown,** and so is that of a repeated command that was refused. The client says so once it is live again, or as soon as the connection is closed for a final reason. It does not say that the command was refused or that nothing happened, because the first copy may have run before the log went back.
 
 ## Crashes
 
@@ -470,6 +477,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | --- | --- | --- |
 | Order, duplicates, gaps and conflicts (RIG-EVT-002) | Replica | Fixtures `reorder-and-duplicate`, `lost-events`, `whole-commits`, `unfinished-commits`, `conflict`, `contradictions`, `snapshot-overlap`, `older-snapshot`, `stale-answers`, `bad-answers`, `unreadable` |
 | A client notices that the log went back, and does not send its command again (RIG-EVT-005) | Replica and client | `diverged`, `fenced`, `went-back` |
+| A client hears what became of each of its commands, once, and never more than the host has said (RIG-CMD-001, RIG-EVT-005) | Replica | `settled`, `sends-again`, and every short order of frames, commands and lost connections in `tests/commands.rs` |
 | A client connects again by itself only when that can help (RIG-AUTH-002) | Replica and client | `closed`, `revoked` |
 | Each session has its own cursor (RIG-EVT-001) | Replica | `two-sessions` |
 | Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
