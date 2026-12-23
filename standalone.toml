@@ -10,6 +10,19 @@ build = [
   ["cargo", "test", "--workspace", "--locked"],
 ]
 
+# The program of the demonstration. It starts itself again as the scripted
+# provider.
+install = [["cargo", "install", "--locked", "--path", "demo", "--root", "{prefix}"]]
+
+# The first demonstration without its two real views: the real host, session logic
+# and bridge, a scripted provider, and two simulated clients on a local socket and
+# loopback. It is not the whole of ZH-M0.
+[[demonstration]]
+name = "first-demo-headless"
+run = ["zrig-demo", "first", "--json"]
+exit = 0
+stdout_contains = "the provider counts one start, one message and one answer"
+
 # Tests that the commands above leave out.
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/schema.rs"
@@ -47,6 +60,4 @@ reason = "the 11 tests marked ignore run the installed codex against a local sta
 runs_on = "by hand: last passed 2026-12-22 on Ubuntu 24.04, Linux ARM64, with codex-cli 0.179.0"
 blocked_in_ci = "codex is not installed on the CI runners"
 
-# There is no install step, demonstration or baseline yet: zrig has no program a
-# user can run. A passing result shows only that the workspace builds and tests
-# alone. Tests marked `ignore` in the source are not run; see the entries above.
+# There is no baseline yet: the demonstration's output is not settled. Tests marked `ignore` in the source are not run; see the entries above.

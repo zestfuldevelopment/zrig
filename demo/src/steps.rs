@@ -1,5 +1,8 @@
-//! The steps of the run, as ZRIG-22 plans them, and the linked run with a
-//! real terminal view and the iOS app, which is a command of its own.
+//! The steps of the run, as ZRIG-22 plans them. `first` is the first
+//! demonstration, `run` the whole M0 run without a screen, and `linked` the run
+//! with a real terminal view and the iOS app.
+
+use crate::stage::Stage;
 
 /// What a step came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,12 +29,21 @@ impl Outcome {
     }
 }
 
+/// How a step comes to its outcome.
+#[derive(Clone, Copy)]
+pub enum How {
+    /// On the stage that the steps before it left.
+    Runs(fn(&mut Stage) -> Result<String, String>),
+    /// It cannot run yet. The text says what it waits for.
+    Waits(&'static str),
+}
+
 pub struct Step {
     /// What the step shows, for somebody watching.
     pub shows: &'static str,
     /// The matrix rows it is evidence for.
     pub rows: &'static [&'static str],
-    pub run: fn() -> Outcome,
+    pub how: How,
 }
 
 /// Exit 0 only when there is something to show and every step was met.
@@ -45,93 +57,89 @@ pub fn exit_code(outcomes: &[Outcome]) -> u8 {
     }
 }
 
-fn needs_the_host() -> Outcome {
-    Outcome::Blocked(
-        "needs a host that runs a provider with the session logic (ZRIG-12, ZRIG-33, ZRIG-35)"
-            .into(),
-    )
-}
+const NOT_WRITTEN: How = How::Waits("not written yet");
 
-fn needs_a_recorded_log() -> Outcome {
-    Outcome::Blocked(
-        "needs a log recorded from a host; `zrig-demo redeliver` runs it on a log given by hand"
-            .into(),
-    )
-}
-
-/// Has its own command, so that the run without it never stands for it.
-pub const LINKED: Step = Step {
-    shows: "A terminal and the iPhone app on one session, one of them leaving and returning",
-    rows: &["RIG-SES-001", "RIG-REN-001"],
-    run: || {
-        Outcome::Blocked(
-            "needs a terminal on a real host (ZRIG-36) and the iPhone steps (ZRIG-37)".into(),
-        )
-    },
+const ATTACH: Step = Step {
+    shows: "A terminal and a phone attach: one provider start, one session",
+    rows: &["RIG-SES-001"],
+    how: How::Runs(Stage::attach),
+};
+const AWAY: Step = Step {
+    shows: "The phone leaves while a command runs, returns and gets each missed event once",
+    rows: &["RIG-SES-002", "RIG-EVT-002"],
+    how: How::Runs(Stage::leave_and_return),
+};
+const ANSWER: Step = Step {
+    shows: "The phone approves; the terminal sees the outcome, and both hold the same state",
+    rows: &["RIG-SES-001", "RIG-SES-002"],
+    how: How::Runs(Stage::answer),
 };
 
-/// In order. None runs a host yet.
-pub const STEPS: &[Step] = &[
-    Step {
-        shows: "Two clients attach: one provider start, one session, local listeners only",
-        rows: &["RIG-SES-001", "RIG-PRIV-001"],
-        run: needs_the_host,
-    },
+/// The first demonstration, without its two real views. It is not M0.
+pub const FIRST: &[Step] = &[ATTACH, AWAY, ANSWER];
+
+/// The M0 run without a screen, in order.
+pub const RUN: &[Step] = &[
+    ATTACH,
     Step {
         shows: "Text that looks like an approval gives neither view a control",
         rows: &["RIG-REN-002"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
-    Step {
-        shows: "The phone leaves during a tool call, returns and gets exactly what it missed",
-        rows: &["RIG-SES-002", "RIG-EVT-002", "RIG-REN-001"],
-        run: needs_the_host,
-    },
+    AWAY,
+    ANSWER,
     Step {
         shows: "The phone's events again, twice over and out of order: the same state",
         rows: &["RIG-EVT-002"],
-        run: needs_a_recorded_log,
+        how: How::Runs(Stage::redeliver),
     },
     Step {
         shows: "A decision whose reply is lost is sent again, and reaches the provider once",
         rows: &["RIG-CMD-001"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "Opposite decisions on one approval: one result, which both see",
         rows: &["RIG-CMD-002"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "The phone answers a question while the desk competes",
         rows: &["RIG-CMD-002"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "Interrupt, acknowledged late, never, after the turn: both views agree",
         rows: &["RIG-CMD-003"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "A turn end, an interrupt and a provider exit, before and after a decision",
         rows: &["RIG-CMD-006"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "The host restarts, and a command sent again gets its first result",
         rows: &["RIG-CMD-005"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
     Step {
         shows: "The phone is revoked and gets nothing more, while the desk carries on",
         rows: &["RIG-AUTH-002"],
-        run: needs_the_host,
+        how: NOT_WRITTEN,
     },
 ];
 
+/// Has its own command, so that the run without it never stands for it.
+pub const LINKED: &[Step] = &[Step {
+    shows: "A terminal and the iPhone app on one session, one of them leaving and returning",
+    rows: &["RIG-SES-001", "RIG-REN-001"],
+    how: How::Waits("needs a terminal on a real host (ZRIG-36) and the iPhone steps (ZRIG-37)"),
+}];
+
 #[cfg(test)]
 mod tests {
-    use super::{LINKED, Outcome, STEPS, exit_code};
+    use super::{How, LINKED, Outcome, RUN, exit_code};
 
     #[test]
     fn rig_plat_001_nothing_passes_by_being_skipped() {
@@ -143,8 +151,9 @@ mod tests {
         assert_eq!(exit_code(&[met.clone(), blocked.clone()]), 2);
         assert_eq!(exit_code(&[blocked, not.clone()]), 1);
         assert_eq!(exit_code(&[not, met]), 1);
-        let outcomes: Vec<Outcome> = STEPS.iter().map(|step| (step.run)()).collect();
-        assert_ne!(exit_code(&outcomes), 0);
-        assert_eq!(exit_code(&[(LINKED.run)()]), 2);
+        // While a step of a command waits, the command cannot exit 0.
+        for steps in [RUN, LINKED] {
+            assert!(steps.iter().any(|step| matches!(step.how, How::Waits(_))));
+        }
     }
 }

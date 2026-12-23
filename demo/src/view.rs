@@ -1,0 +1,130 @@
+//! A simulated client: a connection to the host, the replica it feeds, and
+//! every event it was sent.
+
+use serde_json::Value;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+use zrig_client::connect::{Connection, Incoming, Target};
+use zrig_core::Replica;
+use zrig_core::proto::{ActorId, ClientFrame, CommandBody, CommandId, HostFrame, SessionId, State};
+
+/// How long anything that is waited for may take.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What a client keeps while it is away.
+pub struct Left {
+    pub replica: Replica,
+    /// The events sent to it over every connection, in the order they arrived.
+    pub events: Vec<Value>,
+    /// How often it was sent a whole copy of the state instead.
+    pub snapshots: usize,
+}
+
+pub struct View {
+    connection: Connection,
+    incoming: Receiver<Incoming>,
+    actor: ActorId,
+    pub had: Left,
+}
+
+impl View {
+    pub fn attach(target: Target, actor: ActorId, session: SessionId) -> Result<Self, String> {
+        let had = Left {
+            replica: Replica::new(session),
+            events: Vec::new(),
+            snapshots: 0,
+        };
+        Self::resume(target, actor, had)
+    }
+
+    /// Comes back with what it had.
+    pub fn resume(target: Target, actor: ActorId, had: Left) -> Result<Self, String> {
+        let (deliver, incoming) = channel();
+        let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok())
+            .map_err(|error| format!("no connection: {error}"))?;
+        Ok(Self {
+            connection,
+            incoming,
+            actor,
+            had,
+        })
+    }
+
+    /// Drops the connection, and returns what it has.
+    pub fn leave(self) -> Left {
+        let Self {
+            connection,
+            mut had,
+            ..
+        } = self;
+        drop(connection);
+        had.replica.disconnected();
+        had
+    }
+
+    pub fn state(&self) -> &State {
+        self.had.replica.state()
+    }
+
+    /// The sequence of the last event applied.
+    pub fn cursor(&self) -> u64 {
+        self.had
+            .replica
+            .cursor()
+            .map_or(0, |cursor| cursor.sequence)
+    }
+
+    /// Takes what the host sends until `ready`.
+    pub fn until(&mut self, what: &str, ready: impl Fn(&Replica) -> bool) -> Result<(), String> {
+        let deadline = Instant::now() + PATIENCE;
+        while !ready(&self.had.replica) {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let incoming = self
+                .incoming
+                .recv_timeout(wait)
+                .map_err(|_| format!("{} waited in vain for {what}", self.actor.as_str()))?;
+            self.take(incoming)?;
+        }
+        Ok(())
+    }
+
+    /// Sends a command made from what the replica shows.
+    pub fn send(&self, id: &str, body: CommandBody) -> Result<(), String> {
+        let id = CommandId::new(id).map_err(|error| format!("{error:?}"))?;
+        let command = self
+            .had
+            .replica
+            .command(&self.actor, id, body)
+            .ok_or("the replica is not live, or the actor has no access")?;
+        self.connection
+            .send(&ClientFrame::Command(command))
+            .map_err(|error| format!("not sent: {error}"))
+    }
+
+    fn take(&mut self, incoming: Incoming) -> Result<(), String> {
+        let frame = match incoming {
+            Incoming::Frame(frame) => *frame,
+            Incoming::Unreadable => return Err("the host sent an unreadable frame".into()),
+            Incoming::Disconnected => {
+                self.had.replica.disconnected();
+                return Ok(());
+            }
+        };
+        match &frame {
+            HostFrame::Welcome(_) => {
+                let attach = self.had.replica.attach();
+                self.connection
+                    .send(&ClientFrame::Attach(attach))
+                    .map_err(|error| format!("not attached: {error}"))?;
+            }
+            HostFrame::Event(event) => {
+                let event = serde_json::to_value(event).map_err(|error| error.to_string())?;
+                self.had.events.push(event);
+            }
+            HostFrame::Snapshot(_) => self.had.snapshots += 1,
+            _ => {}
+        }
+        self.had.replica.receive(frame);
+        Ok(())
+    }
+}
