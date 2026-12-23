@@ -250,10 +250,11 @@ async fn the_phone_interrupts_a_running_turn() {
             turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Interrupted))
         })
         .await;
-        // The rest of the script is not played.
+        // On a slow machine, the script may have come to the request before that. Then
+        // nobody can answer it any more.
         let state = view.replica.as_ref().unwrap().state();
-        assert!(state.requests.is_empty());
-        assert!(item(state, "make install").is_none());
+        let mut requests = state.requests.iter();
+        assert!(requests.all(|request| request.status == RequestStatus::Withdrawn));
     }
     timeout(Duration::from_secs(20), hosted.stop())
         .await

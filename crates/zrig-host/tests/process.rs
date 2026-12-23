@@ -147,10 +147,15 @@ impl Test {
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
-            limits: run::Limits {
-                news: 300,
-                exit: 300,
-                ..Default::default()
+            // Short only where the provider never answers. Any other one may take its
+            // time to start on a slow machine.
+            limits: match does {
+                "hang" | "parent" => run::Limits {
+                    news: 300,
+                    exit: 300,
+                    ..Default::default()
+                },
+                _ => run::Limits::default(),
             },
         };
         let hosted = Hosted::start(host, &directory, false, setup).await.unwrap();
