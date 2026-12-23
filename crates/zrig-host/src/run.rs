@@ -118,7 +118,7 @@ pub struct Run<B> {
     doubted: bool,
     /// Who decides approvals, as the adapter said last.
     approver: Option<Approver>,
-    /// Approvals that the provider waits for.
+    /// Approvals that the provider waits for and the session has not ended.
     approvals: BTreeMap<RequestId, Request>,
     stopping: bool,
     kill_at: Option<u64>,
@@ -226,9 +226,8 @@ impl<B: Bridge> Run<B> {
         if self.ended || std::mem::replace(&mut self.doubted, true) {
             return;
         }
-        // The host says this, so the limits for what a provider says don't count.
         let text = PROGRAM_CHANGED.into();
-        self.acts.push_back(Act::Report(Signal::Notice { text }));
+        let mut signals = vec![Signal::Notice { text }];
         let sandbox = Sandbox::Unknown;
         // Before the session is ready there is nothing to take back.
         let limits = self
@@ -237,9 +236,14 @@ impl<B: Bridge> Run<B> {
         // A new version of each request, so an answer to the old one fits nothing.
         let approvals = std::mem::take(&mut self.approvals).into_values();
         let run = self.connection.run();
-        for body in limits.into_iter().chain(approvals.map(Body::RequestOpened)) {
-            self.event(Event { run, body });
+        for mut body in limits.into_iter().chain(approvals.map(Body::RequestOpened)) {
+            self.judge(&mut body);
+            let event = Event { run, body };
+            signals.extend(self.bridge.event(event, self.connection.capabilities()));
         }
+        // The host says all this, so the limits for what a provider says don't count. The
+        // session grows by the notice only: the rest takes the place of what it has.
+        self.acts.extend(signals.into_iter().map(Act::Report));
     }
 
     /// Asks the provider to exit. [`has_ended`](Self::has_ended) says when it has.
@@ -292,6 +296,11 @@ impl<B: Bridge> Run<B> {
     }
 
     fn operate(&mut self, op: OpId, operation: Operation) {
+        // The session is done with it, also if the provider rejects the answer. The
+        // provider may take a while to close it.
+        if let Operation::Answer { request, .. } | Operation::Withdraw { request } = &operation {
+            self.approvals.remove(request);
+        }
         let mut out = Vec::new();
         self.connection.operate(op, operation, &mut out);
         self.perform(out);
@@ -340,7 +349,9 @@ impl<B: Bridge> Run<B> {
             }
             Body::RequestOpened(request) => {
                 let Ask::Approval(approval) = &mut request.ask else {
-                    // An answer to a question gives no access.
+                    // An answer to a question gives no access. It may have replaced an
+                    // approval.
+                    self.approvals.remove(&request.id);
                     return;
                 };
                 if self.doubted {
@@ -351,6 +362,11 @@ impl<B: Bridge> Run<B> {
             }
             Body::RequestClosed { request, .. } => {
                 self.approvals.remove(request);
+            }
+            // That ends its requests for the session.
+            Body::TurnEnded { turn, .. } => {
+                let ended = Some(&*turn);
+                self.approvals.retain(|_, it| it.turn.as_ref() != ended);
             }
             _ => {}
         }

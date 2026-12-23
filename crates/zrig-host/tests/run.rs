@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use plain::*;
-use zrig_core::{Call, Name, Signal, Task};
+use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_host::run::{Act, Bridge, Limits, Run, Seen};
 use zrig_proto::{DispatchId, DispatchStatus};
 use zrig_provider::*;
@@ -431,7 +431,13 @@ fn asks(id: &str, access: Access) -> Body {
         name: "tool".into(),
         input: String::new(),
     };
-    let choices = vec![];
+    let choices = vec![Choice {
+        id: "allow".into(),
+        label: "Allow".into(),
+        allows: true,
+        scope: Scope::Once,
+        ends_turn: false,
+    }];
     request(
         id,
         Ask::Approval(Approval {
@@ -542,4 +548,157 @@ fn a_program_that_changes_after_the_run_is_nobodys_concern() {
     acts(&mut run);
     run.program_changed(2);
     assert_eq!(acts(&mut run), []);
+}
+
+/// Enough for some requests.
+const ROOM: Limits = Limits {
+    run: 10_000,
+    ..LIMITS
+};
+
+/// A run with the real bridge and one open approval, in an active sandbox.
+fn asking(limits: Limits) -> (Run<zrig_bridge::Bridge>, Script) {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let bridge = zrig_bridge::Bridge::new(RunId(1), &connection.record);
+    let mut run = Run::start(Box::new(connection), bridge, limits, 0);
+    let says = [ready(Sandbox::Active), asks("a", within())];
+    script.borrow_mut().extend(says.map(event));
+    run.seen(1, read());
+    let shown = reports(&mut run);
+    assert!(matches!(shown[..], [.., Signal::RequestOpened { .. }]));
+    (run, script)
+}
+
+/// What the session is told. Nothing may be stopped.
+fn reports(run: &mut Run<zrig_bridge::Bridge>) -> Vec<Signal> {
+    let acts = std::iter::from_fn(|| run.next_act());
+    let reports = acts.filter_map(|act| match act {
+        Act::Report(signal) => Some(signal),
+        Act::Write(_) => None,
+        act => panic!("{act:?}"),
+    });
+    reports.collect()
+}
+
+fn asked_again(signals: &[Signal]) -> usize {
+    let again = |signal: &&Signal| matches!(signal, Signal::RequestOpened { .. });
+    signals.iter().filter(again).count()
+}
+
+/// RIG-AUTH-003. The provider closes a request some time after it got the answer. Until
+/// then nobody may ask it again, or the log would show a request that never was.
+#[test]
+fn a_request_that_was_answered_or_withdrawn_is_not_asked_again() {
+    let request = Asked {
+        name: Name(0),
+        version: 1,
+    };
+    let answer = Task::Dispatch {
+        run: 1,
+        dispatch: id("answer"),
+        call: Call::Answer {
+            request,
+            answer: zrig_proto::Answer::Option {
+                option: zrig_proto::OptionId::new("opt_1_1").unwrap(),
+            },
+        },
+    };
+    let withdraw = Task::Withdraw { run: 1, request };
+    for (task, again) in [(None, 1), (Some(answer), 0), (Some(withdraw), 0)] {
+        let (mut run, script) = asking(ROOM);
+        if let Some(task) = task.clone() {
+            run.task(2, task);
+            run.seen(2, Seen::Written);
+        }
+        assert_eq!(asked_again(&reports(&mut run)), 0);
+        run.program_changed(3);
+        assert_eq!(asked_again(&reports(&mut run)), again, "{task:?}");
+        // The provider's own next question under this name counts as always.
+        script.borrow_mut().push(event(asks("a", within())));
+        run.seen(4, read());
+        let shown = reports(&mut run);
+        let [Signal::RequestOpened { ask, .. }] = &shown[..] else {
+            panic!("{shown:?}");
+        };
+        let zrig_proto::Ask::Approval { access, .. } = ask else {
+            panic!("{ask:?}");
+        };
+        assert_eq!(*access, None);
+    }
+}
+
+/// RIG-AUTH-003. The end of a turn has ended its requests for everyone.
+#[test]
+fn a_request_whose_turn_has_ended_is_not_asked_again() {
+    for (ends, again) in [("turn", 1), ("other turn", 2)] {
+        let (mut run, script) = asking(ROOM);
+        let mut body = asks("b", within());
+        if let Body::RequestOpened(request) = &mut body {
+            request.turn = Some("turn".into());
+        }
+        let started = |turn: &str| Body::TurnStarted { turn: turn.into() };
+        let end = TurnEnd::Completed;
+        let turn = ends.into();
+        let ended = Body::TurnEnded { turn, end };
+        let says = [started("turn"), started("other turn"), body, ended];
+        script.borrow_mut().extend(says.map(event));
+        run.seen(2, read());
+        assert_eq!(asked_again(&reports(&mut run)), 1);
+        run.program_changed(3);
+        // The first request belongs to no turn, so it is still open.
+        assert_eq!(asked_again(&reports(&mut run)), again, "{ends}");
+    }
+}
+
+/// RIG-AUTH-003. A question gives no access, so it stays open as it is.
+#[test]
+fn a_question_in_the_place_of_an_approval_stays() {
+    let (mut run, script) = asking(ROOM);
+    let question = request("a", Ask::Question { fields: vec![] });
+    script.borrow_mut().push(event(question));
+    run.seen(2, read());
+    assert_eq!(asked_again(&reports(&mut run)), 1);
+    run.program_changed(3);
+    assert_eq!(asked_again(&reports(&mut run)), 0);
+}
+
+/// RIG-AUTH-003. The host says all this itself. So it neither counts as something that
+/// the provider said, nor gets lost when the provider has said too much.
+#[test]
+fn what_the_host_takes_back_is_told_whatever_the_provider_has_said() {
+    let stopped = |notices| {
+        let mut run = run_so_far(notices);
+        std::iter::from_fn(|| run.next_act()).any(|act| act == Act::Kill)
+    };
+    let first_too_many = (1..).find(|notices| stopped(*notices)).unwrap();
+    for said in [first_too_many - 1, first_too_many] {
+        let mut run = run_so_far(said);
+        while run.next_act().is_some() {}
+        run.program_changed(3);
+        let shown = reports(&mut run);
+        let [
+            Signal::Notice { text },
+            Signal::Ready { sandbox: None, .. },
+            Signal::RequestOpened { .. },
+        ] = &shown[..]
+        else {
+            panic!("{said} of {first_too_many}: {shown:?}");
+        };
+        assert!(text.contains("program file has changed"), "{text}");
+    }
+}
+
+/// A run with an open approval, whose provider has said this many notices.
+fn run_so_far(notices: usize) -> Run<zrig_bridge::Bridge> {
+    let (mut run, script) = asking(ROOM);
+    for _ in 0..notices {
+        let level = Level::Info;
+        let message = "x".to_owned();
+        script
+            .borrow_mut()
+            .push(event(Body::Notice { level, message }));
+        run.seen(2, read());
+    }
+    run
 }
