@@ -1088,6 +1088,34 @@ fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     assert!(app.leaving().is_empty());
 }
 
+/// Redirected output allows two columns for a character that some terminals draw
+/// wide. A quote full of them is still closed.
+#[test]
+fn rig_ren_002_a_quote_of_wide_characters_keeps_its_closing_mark() {
+    // A dash and a Cyrillic letter: each is one column or two.
+    for message in ["\u{2014}".repeat(60), "\u{416}".repeat(60)] {
+        for width in [24, 40, 50, 64, 80, 120] {
+            let now = Instant::now();
+            let mut printer = Plain::new(client(), width);
+            for frame in join(ready()) {
+                print(&mut printer, frame, now);
+            }
+            let Line::Send(command) = printer.line(&format!("say {message}"), now) else {
+                panic!("not sent");
+            };
+            let refused = Outcome::Refused {
+                reason: Reason::Overloaded,
+            };
+            let rows = print(&mut printer, result(&command, refused), now).0;
+            let quoting: Vec<&String> = rows.iter().filter(|r| r.contains('\u{2039}')).collect();
+            assert_eq!(quoting.len(), 1, "{width}: {rows:#?}");
+            let row = quoting[0];
+            let closed = row.ends_with("\u{2026}\u{203a}.") || row.ends_with("\u{2026}\u{203a}");
+            assert!(closed, "{width}: {rows:#?}");
+        }
+    }
+}
+
 /// A command that will never be settled must not look as if it were under way.
 #[test]
 fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
