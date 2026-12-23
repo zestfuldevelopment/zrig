@@ -27,6 +27,10 @@ use zrig_store::FsDisk;
 
 const SOON: Duration = Duration::from_secs(20);
 
+/// How long a provider takes to start. Its run is ready before that, and on a slow
+/// machine this shows. A test must not depend on the order.
+const LATE: Duration = Duration::from_millis(300);
+
 /// Not a test of its own. The others start copies of this program as the provider.
 #[test]
 #[ignore = "helper process"]
@@ -38,6 +42,7 @@ fn a_provider() {
         let mut file = file.create(true).append(true).open(&heard).unwrap();
         file.write_all(format!("{text}\n").as_bytes()).unwrap();
     };
+    std::thread::sleep(LATE);
     note("start");
     let endless = || -> ! {
         loop {

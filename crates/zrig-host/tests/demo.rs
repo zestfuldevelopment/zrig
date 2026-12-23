@@ -26,10 +26,15 @@ use zrig_store::{FsDisk, StoreError};
 const PACE: Duration = Duration::from_millis(60);
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"];
 
+/// How long a provider takes to start. Its run is ready before that, and on a slow
+/// machine this shows. A test must not depend on the order.
+const LATE: Duration = Duration::from_millis(300);
+
 /// Not a test of its own. The others start copies of this program as the provider.
 #[test]
 #[ignore = "helper process"]
 fn the_provider() {
+    std::thread::sleep(LATE);
     let record = PathBuf::from(std::env::var_os("ZRIG_TEST_RECORD").unwrap());
     let mut plan = demo::plan(PACE);
     match std::env::var("ZRIG_TEST_SCRIPT").unwrap().as_str() {
