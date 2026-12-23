@@ -11,7 +11,7 @@ An adapter in `crates/zrig-provider-…` reports what its provider does, in the 
 ## How a host uses it
 
 1. The session logic asks for a run. The host starts the provider and makes a `Bridge` for that run.
-2. `started` gives the first signal. The run then takes messages.
+2. If the provider can take a message at once, the host calls `started`, and the run [is ready](#when-a-run-is-ready). If the provider owes an answer first, the host leaves this out.
 3. The host gives every event to `event` and every task to `task`, each as soon as it is there and in order.
 4. The signals go to the session logic in the order in which they came back. They may arrive later than they were made.
 5. An operation goes to the adapter. A task without an operation needs nothing from the adapter.
@@ -19,13 +19,24 @@ An adapter in `crates/zrig-provider-…` reports what its provider does, in the 
 
 `session` and `resumable` give the provider's own session IDs. They aren't in the log, because they mean nothing to a view.
 
-The host itself reports what no adapter can say: that the provider didn't start, or that the host gave it up.
+The host itself reports what no adapter can say: that the provider didn't start, that it takes long to, or that the host gave it up.
+
+### When a run is ready
+
+The session logic takes no message for a run before its first `Ready`. That one comes
+
+- from `started`,
+- with `SessionReady`, or
+- right before the first signal that names a turn or a request. In a run that isn't ready, nobody could stop the one or answer the other.
+
+What a provider says about its limits and capabilities doesn't make its run ready. The bridge keeps it, and the first `Ready` has all of it.
 
 ## What an adapter reports
 
 | Event | What the session logic gets |
 | --- | --- |
-| `SessionReady`, `LimitsChanged`, `CapabilitiesChanged` | `Ready` with everything that is known now. An unknown sandbox or approver is left out. |
+| `SessionReady` | `Ready` with everything that is known now. An unknown sandbox or approver is left out. |
+| `LimitsChanged`, `CapabilitiesChanged` | The same, if the run is ready already. Otherwise nothing [yet](#when-a-run-is-ready). |
 | `SignIn` | A notice if the provider is signed out, otherwise nothing |
 | `OpAcknowledged`, `OpSent`, `OpRejected`, `OpUnresolved` | `Dispatch` as `acknowledged`, `sent`, `refused` or `unresolved`. For an operation of the host itself, see [below](#what-the-host-does-by-itself). |
 | `TurnStarted` | `TurnStarted` |

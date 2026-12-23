@@ -41,6 +41,8 @@ pub struct Bridge {
     /// What nobody has asked for except the host.
     own: BTreeMap<OpId, Own>,
     own_count: u64,
+    /// Whether the session has heard that the run takes messages.
+    is_ready: bool,
     capabilities: BTreeMap<String, proto::Support>,
     sandbox: Option<proto::Sandbox>,
     approver: Option<proto::Approver>,
@@ -89,6 +91,7 @@ impl Bridge {
             user_messages: BTreeMap::new(),
             own: BTreeMap::new(),
             own_count: 0,
+            is_ready: false,
             capabilities,
             sandbox: None,
             approver: None,
@@ -98,9 +101,12 @@ impl Bridge {
         }
     }
 
-    /// The connection has started, so the run takes messages. Some providers say nothing
-    /// before they get one.
-    pub fn started(&self) -> Vec<Signal> {
+    /// The run takes messages now, although the provider has said nothing yet. Some never
+    /// do before they get one.
+    ///
+    /// Leave it out while the provider still owes an answer. The run is then ready once
+    /// that has come.
+    pub fn started(&mut self) -> Vec<Signal> {
         vec![self.ready()]
     }
 
@@ -122,6 +128,14 @@ impl Bridge {
         if run != self.run {
             return Vec::new();
         }
+        let mut signals = self.signals(body, record);
+        if !self.is_ready && signals.iter().any(shows_work) {
+            signals.insert(0, self.ready());
+        }
+        signals
+    }
+
+    fn signals(&mut self, body: Body, record: &CapabilityRecord) -> Vec<Signal> {
         let signal = match body {
             Body::SessionReady {
                 session,
@@ -142,11 +156,11 @@ impl Bridge {
                 approver: by,
             } => {
                 (self.sandbox, self.approver) = (sandbox(is), approver(by));
-                self.ready()
+                return self.changed();
             }
             Body::CapabilitiesChanged { support } => {
                 self.capabilities = supports(support);
-                self.ready()
+                return self.changed();
             }
             Body::SignIn { state } => match state {
                 SignIn::SignedOut => notice("The provider is signed out."),
@@ -541,7 +555,15 @@ impl Bridge {
         signals
     }
 
-    fn ready(&self) -> Signal {
+    /// What the provider says about itself does not make its run ready. The session gets
+    /// it with whatever does.
+    fn changed(&mut self) -> Vec<Signal> {
+        let ready = self.is_ready.then(|| self.ready());
+        ready.into_iter().collect()
+    }
+
+    fn ready(&mut self) -> Signal {
+        self.is_ready = true;
         Signal::Ready {
             capabilities: self.capabilities.clone(),
             sandbox: self.sandbox.clone(),
@@ -589,6 +611,24 @@ impl<T: Ord> Names<T> {
     fn id(&self, name: Name) -> Option<&T> {
         let mut names = self.0.iter();
         names.find(|(_, number)| **number == name).map(|(id, _)| id)
+    }
+}
+
+/// Whether the provider is at work: there is a turn or a request. Nobody can stop the one
+/// or answer the other before the run is ready.
+fn shows_work(signal: &Signal) -> bool {
+    match signal {
+        Signal::TurnStarted { .. } | Signal::TurnEnded { .. } | Signal::RequestOpened { .. } => {
+            true
+        }
+        Signal::Dispatch { turn, .. } | Signal::ItemStarted { turn, .. } => turn.is_some(),
+        Signal::Delayed
+        | Signal::Ready { .. }
+        | Signal::ItemOutput { .. }
+        | Signal::ItemEnded { .. }
+        | Signal::RequestClosed { .. }
+        | Signal::Notice { .. }
+        | Signal::Ended { .. } => false,
     }
 }
 
