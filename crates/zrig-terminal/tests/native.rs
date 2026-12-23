@@ -2,10 +2,12 @@
 //! pseudo-terminal, over a session that the test holds. The test runs itself as
 //! the program in that terminal.
 //!
-//! RIG-PLAT-001: `fixtures/protocol/v0/fenced.json`, a recorded log with an
-//! approval, a restored host and two reconnects, is replayed through the full
-//! screen in that terminal and through redirected streams. Both must hold the
-//! state, request and decision IDs that the fixture expects.
+//! RIG-PLAT-001: `fixtures/protocol/v0/fenced.json` is replayed through the
+//! full screen in that terminal and through redirected streams. Both must hold
+//! the state, request and decision IDs that the fixture expects. It is a
+//! hand-written log whose run is labelled "Fake provider", not a recording of
+//! `zrig-provider-fake`. It has an approval, a restored host and two
+//! reconnects, but no tool call and only short texts.
 
 mod common;
 #[path = "common/pty.rs"]
@@ -140,8 +142,9 @@ impl Session for Recorded {
         for item in self.parts.pop_front().unwrap_or_default() {
             match item {
                 Some(mut value) => {
-                    if let Some(number) = value["body"].get_mut("attach") {
-                        *number = attach.attach.into();
+                    // Only the two answers to an attach carry its number.
+                    if value["kind"] == "attached" || value["kind"] == "snapshot" {
+                        value["body"]["attach"] = attach.attach.into();
                     }
                     deliver.frame(serde_json::from_value(value).unwrap());
                 }
