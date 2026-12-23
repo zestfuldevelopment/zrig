@@ -9,7 +9,7 @@ use std::rc::Rc;
 use plain::*;
 use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_host::run::{Act, Bridge, Limits, Run, Seen};
-use zrig_proto::{DispatchId, DispatchStatus};
+use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome};
 use zrig_provider::*;
 
 const LIMITS: Limits = Limits {
@@ -280,19 +280,27 @@ fn an_item_that_says_too_much_is_cut_and_says_so() {
         }
         run.seen(1, read());
         assert_eq!(shown(acts(&mut run)), expected);
-        // The final text replaces all of it, so it has the same limit.
+        // The final text replaces all of it, so it has the same limit. Everything else about
+        // the end stays.
         let text = Some("z".repeat(21));
         script.borrow_mut().push(event(Body::ItemEnded {
             item: "i".into(),
-            end: ItemEnd::Completed,
+            end: ItemEnd::Cancelled(StoppedBy::Person),
             exit_code: None,
             text,
         }));
         run.seen(1, read());
-        let [Act::Report(Signal::ItemEnded { text, .. })] = &acts(&mut run)[..] else {
+        let [Act::Report(end)] = &acts(&mut run)[..] else {
             panic!("one end");
         };
-        assert_eq!(*text, Some(format!("{}{rest}", "z".repeat(20))));
+        let expected = Signal::ItemEnded {
+            item: ITEM,
+            outcome: ItemOutcome::Cancelled,
+            stopped_by: Some(zrig_proto::StoppedBy::Person),
+            text: Some(format!("{}{rest}", "z".repeat(20))),
+            exit_code: None,
+        };
+        assert_eq!(*end, expected);
     }
 }
 

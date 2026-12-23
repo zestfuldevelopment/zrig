@@ -28,11 +28,14 @@ actor SampleSession: SessionSource {
     /// A turn's text keeps arriving, as in a real session, so that a test can type
     /// meanwhile.
     private let streaming: Bool
+    /// The turn was interrupted, and its tools ended in every way there is.
+    private let ended: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
-        unsettled: Bool = false, disconnected: Bool = false
+        unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false
     ) {
+        self.ended = ended
         self.unsettled = unsettled
         self.revoked = revoked
         self.disconnected = disconnected
@@ -91,6 +94,7 @@ actor SampleSession: SessionSource {
         if idle && disconnected { replica.disconnected() }
         if idle || unsettled { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
+        if ended { return endTools() }
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
             return
@@ -116,6 +120,28 @@ actor SampleSession: SessionSource {
             sending = true
             replica.disconnected()
         }
+    }
+
+    /// `testAToolSaysHowItEnded` has the words that belong to these.
+    private func endTools() {
+        let ends = [
+            #""completed","exit_code":0"#, #""failed","exit_code":2"#, #""cancelled","stopped_by":"person""#,
+            #""cancelled","stopped_by":"time_limit""#, #""cancelled""#,
+            #""cancelled","stopped_by":"unknown""#, #""cancelled","stopped_by":"quota""#, #""not_run""#,
+            #""not_run","stopped_by":"person""#, #""ended""#, #""unresolved""#, #""paused""#,
+        ]
+        for (index, end) in ends.enumerated() {
+            event(
+                "item.added",
+                #"{"item":"t\#(index)","turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"make step\#(index)"}}"#)
+            event("item.ended", #"{"item":"t\#(index)","outcome":\#(end)}"#)
+        }
+        event("item.added", #"{"item":"m4","turn":"trn_1","kind":"agent_message","text":"I will wait for"}"#)
+        event("item.ended", #"{"item":"m4","outcome":"unresolved"}"#)
+        event("interrupt.requested", #"{"turn":"trn_1","by":"act_phone","command":"c_stop"}"#)
+        event("dispatch.intended", #"{"dispatch":"d1","command":"c_stop","run":1,"target":{"turn":"trn_1"}}"#)
+        event("dispatch.updated", #"{"dispatch":"d1","target":{"turn":"trn_1"},"status":"acknowledged"}"#)
+        event("turn.ended", #"{"turn":"trn_1","outcome":"interrupted"}"#)
     }
 
     /// Through the replica's own rule: one command is called accepted and the

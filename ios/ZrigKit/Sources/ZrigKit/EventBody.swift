@@ -140,6 +140,7 @@ struct ItemDelta: Decodable {
 struct ItemEnded: Decodable {
     var item: ItemID
     var outcome: ItemOutcome
+    var stopped_by: StoppedBy?
     var text: WireString?
     var exit_code: Int64?
 }

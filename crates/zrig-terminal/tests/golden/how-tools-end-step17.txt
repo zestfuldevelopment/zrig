@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+! The provider exited with code 0.
+! Interrupt acknowledged; the turn was interrupted; tools may still be
+   running.
+! unsupported event ×3 ‹item.ended›
+! unsupported event ×1 ‹item.delta›
+tool [stopped by a person · exit 0] command
+  │ make docs
+tool [stopped at its time limit] command
+  │ make bench
+tool [stopped, cause unknown] command
+  │ make watch
+tool [stopped, cause unknown] command
+  │ make lint
+tool [stopped, cause unknown] command
+  │ make fuzz
+tool [not run] command
+  │ make install
+tool [not run, cancelled before it started] command
+  │ make publish
+tool [ended, result unknown] command
+  │ make package
+tool [outcome unresolved] command
+  │ make deploy
+tool [unknown outcome ‹paused›] command
+  │ make sync
+assistant (cut off):
+│ I will wait for
+tool [outcome unresolved] command
+  │ make serve
+> (the provider is not ready)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_ready"}

@@ -428,7 +428,7 @@ impl Adapter {
             }
             FromProcess::Done { item, declined } => {
                 let end = if declined {
-                    ItemEnd::Declined
+                    ItemEnd::NotRun
                 } else {
                     ItemEnd::Completed
                 };

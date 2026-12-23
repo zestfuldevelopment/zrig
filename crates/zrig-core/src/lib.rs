@@ -19,6 +19,7 @@ pub use digest::digest;
 pub use outbox::Settled;
 pub use project::{
     apply, check_decide, check_fence, check_interrupt, check_submit, controls, offered,
+    tools_may_run,
 };
 pub use replica::{Checkpoint, Delivery, Replica, ResyncReason, Sync};
 pub use session::{Asked, Call, Input, Name, Reply, Session, Signal, Step, Task};

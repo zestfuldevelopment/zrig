@@ -438,15 +438,12 @@ func toolStates() throws {
     #expect(try state() == .stillRunningTurnEnded)
     let turn = try #require(TurnID("t"))
     #expect(replica.state.toolsMayRun(in: turn))
-    replica.receive(try event(11, kind: "item.ended", body: #"{"item":"itm_9","outcome":"declined"}"#))
-    #expect(try state() == .ended(.declined))
-    var ended = replica.state
-    #expect(!ended.toolsMayRun(in: turn))
-    let tool = try #require(ended.items.firstIndex { $0.kind == .tool })
-    for (outcome, mayRun) in [(ItemOutcome.unresolved, true), (.completed, false), (.failed, false)] {
-        ended.items[tool].outcome = outcome
-        #expect(ended.toolsMayRun(in: turn) == mayRun)
-    }
+    replica.receive(
+        try event(
+            11, kind: "item.ended", body: #"{"item":"itm_9","outcome":"cancelled","stopped_by":"time_limit"}"#))
+    #expect(try state() == .ended(.cancelled))
+    #expect(replica.state.items.last?.stoppedBy == .timeLimit)
+    #expect(!replica.state.toolsMayRun(in: turn))
 }
 
 @Test("RIG-CMD-003: a device not let to interrupt is not offered it")

@@ -93,6 +93,38 @@ extension Checkpoint {
     }
 }
 
+extension Item {
+    /// How a tool ended, or nil if nothing has said that it did. What stopped it is
+    /// named only if the provider said so.
+    var endLabel: String? {
+        guard let outcome else { return nil }
+        return switch outcome {
+        case .completed: "Done"
+        // It may have run, in part or in full.
+        case .failed: "Failed"
+        case .cancelled:
+            switch stoppedBy {
+            case .person?: "Stopped by a person"
+            case .timeLimit?: "Stopped at its time limit"
+            default: "Stopped, cause unknown"
+            }
+        case .notRun: stoppedBy == nil ? "Not run" : "Not run, cancelled before it started"
+        case .ended: "Ended, result unknown"
+        case .unresolved: "Unresolved"
+        default: "Unknown outcome ‹\(outcome.rawValue)›"
+        }
+    }
+
+    /// Said under a message, unless all of it is here or it is still being written.
+    var cutLabel: String? {
+        switch outcome {
+        case nil, .completed?: nil
+        case .unresolved?: "Cut off"
+        default: endLabel
+        }
+    }
+}
+
 extension CommandProblem {
     var label: String {
         switch self {

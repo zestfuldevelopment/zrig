@@ -77,6 +77,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)
         }
+        if arguments.contains("--sample-ended") {
+            return SampleSession(ended: true)
+        }
         let environment = ProcessInfo.processInfo.environment
         if let port = environment["ZRIG_PORT"].flatMap(UInt16.init),
             let session = environment["ZRIG_SESSION"].flatMap(SessionID.init),

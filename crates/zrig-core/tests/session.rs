@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use zrig_core::proto::*;
-use zrig_core::{Asked, Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest};
+use zrig_core::{
+    Asked, Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest, tools_may_run,
+};
 
 // What the provider calls things. The driver has numbered the names.
 const TURN: Name = Name(1);
@@ -998,6 +1000,7 @@ fn output_that_comes_late_or_belongs_nowhere_is_still_shown() {
     let ended = |item, text: Option<&str>, exit_code| Signal::ItemEnded {
         item,
         outcome: ItemOutcome::Completed,
+        stopped_by: None,
         text: text.map(str::to_owned),
         exit_code,
     };
@@ -1075,6 +1078,7 @@ fn a_tool_shows_its_turn_and_all_of_its_output() {
         host.signal(Signal::ItemEnded {
             item,
             outcome: ItemOutcome::Failed,
+            stopped_by: None,
             text: text.map(str::to_owned),
             exit_code: Some(exit_code),
         });
@@ -1082,6 +1086,59 @@ fn a_tool_shows_its_turn_and_all_of_its_output() {
         assert_eq!((item.text.as_str(), item.exit_code), (shown, code));
         assert_eq!(item.outcome, Some(ItemOutcome::Failed));
         assert_eq!(item.turn.as_ref(), Some(&turn));
+    }
+}
+
+/// RIG-CMD-003: what the provider says about the end of a tool goes into the log as it
+/// is, also after an interrupt. A second end changes nothing.
+#[test]
+fn a_tool_ends_as_the_provider_says() {
+    let words = [
+        (ItemOutcome::Completed, None, false),
+        (ItemOutcome::Failed, None, false),
+        (ItemOutcome::Cancelled, None, false),
+        (ItemOutcome::Cancelled, Some(StoppedBy::Unknown), false),
+        (ItemOutcome::Cancelled, Some(StoppedBy::Person), false),
+        (ItemOutcome::Cancelled, Some(StoppedBy::TimeLimit), false),
+        (ItemOutcome::NotRun, None, false),
+        (ItemOutcome::NotRun, Some(StoppedBy::Unknown), false),
+        (ItemOutcome::Ended, None, false),
+        (ItemOutcome::Unresolved, None, true),
+    ];
+    for (outcome, stopped_by, may_run) in words {
+        let mut host = Host::asking();
+        host.signal(tool(TOOL));
+        let turn = host.view.turns[0].id.clone();
+        let stop = CommandBody::Interrupt(Interrupt { turn: turn.clone() });
+        host.send("phone", &host.command("phone", "cmd_1", stop));
+        host.signal(turn_ended(TurnOutcome::Interrupted));
+        assert_eq!(host.view.items[0].outcome, None);
+        assert!(tools_may_run(&host.view, &turn));
+
+        let ends = |outcome, stopped_by| Signal::ItemEnded {
+            item: TOOL,
+            outcome,
+            stopped_by,
+            text: None,
+            exit_code: None,
+        };
+        let step = host.signal(ends(outcome.clone(), stopped_by.clone()));
+        let [EventBody::ItemEnded(ended)] = &step.events[..] else {
+            panic!("{:?}", step.events)
+        };
+        assert_eq!((&ended.outcome, &ended.stopped_by), (&outcome, &stopped_by));
+        let shown = |host: &Host| {
+            let item = &host.view.items[0];
+            (item.outcome.clone(), item.stopped_by.clone())
+        };
+        assert_eq!(shown(&host), (Some(outcome.clone()), stopped_by.clone()));
+        assert_eq!(tools_may_run(&host.view, &turn), may_run, "{outcome}");
+
+        for again in [ItemOutcome::Completed, ItemOutcome::Cancelled] {
+            let again = host.signal(ends(again, Some(StoppedBy::Person)));
+            assert_eq!(again, Step::default());
+        }
+        assert_eq!(shown(&host), (Some(outcome), stopped_by));
     }
 }
 
@@ -1118,6 +1175,7 @@ fn a_refused_interrupt_hides_nothing() {
     host.signal(Signal::ItemEnded {
         item: Name(5),
         outcome: ItemOutcome::Unresolved,
+        stopped_by: None,
         text: None,
         exit_code: None,
     });
@@ -1423,6 +1481,8 @@ struct Race {
     slow: bool,
     /// What the provider has said and the host has not heard yet.
     on_its_way: VecDeque<Signal>,
+    /// How the tool ended, once the host has heard it.
+    tool_outcome: Option<ItemOutcome>,
     /// Every recorded answer and its sequence.
     answers: Vec<(CommandId, Outcome, u64)>,
 }
@@ -1449,6 +1509,7 @@ impl Race {
             supports: true,
             slow: false,
             on_its_way: VecDeque::new(),
+            tool_outcome: None,
             answers: Vec::new(),
             host,
         }
@@ -1505,6 +1566,7 @@ impl Race {
                 self.says(Signal::ItemEnded {
                     item: TOOL,
                     outcome: ItemOutcome::Completed,
+                    stopped_by: None,
                     text: None,
                     exit_code: None,
                 });
@@ -1553,6 +1615,16 @@ impl Race {
             assert!(shown.is_none_or(|request| self.asks_this(request)));
             assert_eq!(pending.next(), None);
         }
+
+        // RIG-CMD-003: only the provider says how its tool ended, and an interrupt does
+        // not. Once the run is over, nobody will.
+        let view = &self.host.view;
+        let over = view.run.as_ref().unwrap().status == RunStatus::Ended;
+        let unresolved = over.then_some(ItemOutcome::Unresolved);
+        let expected = self.tool_outcome.clone().or(unresolved);
+        assert_eq!(view.items[0].outcome, expected);
+        let may_run = tools_may_run(view, &view.turns[0].id);
+        assert_eq!(may_run, self.tool_outcome.is_none());
         outcome
     }
 
@@ -1569,6 +1641,9 @@ impl Race {
 
     fn arrive(&mut self) {
         while let Some(signal) = self.on_its_way.pop_front() {
+            if let Signal::ItemEnded { outcome, .. } = &signal {
+                self.tool_outcome = Some(outcome.clone());
+            }
             let step = self.host.signal(signal);
             self.tell(&step);
         }

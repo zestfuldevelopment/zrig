@@ -108,6 +108,7 @@ extension SessionState {
             guard let index = items.lastIndex(where: { $0.id == e.item }) else { return false }
             if let outcome = items[index].outcome { return outcome == e.outcome }
             items[index].outcome = e.outcome
+            items[index].stoppedBy = e.stopped_by
             items[index].exitCode = e.exit_code
             if let text = e.text { items[index].text = text }
         case .requestOpened(let e):

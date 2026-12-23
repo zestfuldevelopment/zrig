@@ -2,8 +2,8 @@
 
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, DispatchId, EventId, ItemId, ItemKind,
-    ItemOutcome, Operation, RequestId, RunEnd, RunProvider, Sandbox, Support, TurnId, TurnOutcome,
-    WithdrawReason,
+    ItemOutcome, Operation, RequestId, RunEnd, RunProvider, Sandbox, StoppedBy, Support, TurnId,
+    TurnOutcome, WithdrawReason,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -134,6 +134,9 @@ pub struct Item {
     /// Left out while the item is running or streaming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ItemOutcome>,
+    /// See [`ItemEnded`](crate::ItemEnded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

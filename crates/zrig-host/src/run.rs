@@ -483,6 +483,7 @@ impl<B: Bridge> Run<B> {
             Signal::ItemEnded {
                 item,
                 outcome,
+                stopped_by,
                 text,
                 exit_code,
             } => {
@@ -490,6 +491,7 @@ impl<B: Bridge> Run<B> {
                 Some(Signal::ItemEnded {
                     item,
                     outcome,
+                    stopped_by,
                     text: text.map(|text| cut(text, limit)),
                     exit_code,
                 })
