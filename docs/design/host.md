@@ -4,7 +4,7 @@
 
 Covers RIG-SES-001, RIG-SES-002, RIG-EVT-001, RIG-EVT-005, RIG-EVT-006, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication, listeners, the host struct, its driver, the client connection and the provider's process exist with tests. The host runs the session logic of `zrig-core`. The tests in `tests/host.rs` and `tests/serve.rs` still use a stand-in for it. Real providers have not been run by this host yet, only a scripted one. A frame that was already handed to a connection when its device is revoked may still arrive.
+Status: the store, framing, authentication, listeners, the host struct, its driver, the client connection and the provider's process exist with tests. The host and its tests run the session logic of `zrig-core`. Real providers have not been run by this host yet, only a scripted one. A frame that was already handed to a connection when its device is revoked may still arrive.
 
 ## Shape
 
@@ -128,14 +128,16 @@ The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with pr
 
 ## Guarantees
 
-What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-host/tests/host.rs` unless another place is given, and those use stand-in session logic for now. `tests/session.rs` uses the real one, and `tests/demo.rs` also a provider process and real sockets.
+What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-host/tests/host.rs` unless another place is given. `tests/session.rs` has what depends most on the session logic, and `tests/demo.rs` adds a provider process and real sockets.
+
+All of them use the real session logic. A stand-in remains for what the real one never does: a commit of more than 256 events, access given again right after a loss, an effect without an event, and a log with an event that the session logic would not write.
 
 | Guarantee | How | Test |
 | --- | --- | --- |
-| Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash`, also in `tests/session.rs`, and `nothing_is_visible_before_the_commit`. At a provider process: `rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_nothing_again` in `tests/demo.rs` |
+| Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash` in `tests/session.rs`, `nothing_is_visible_before_the_commit`. At a provider process: `rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_nothing_again` in `tests/demo.rs` |
 | A loss fences old commands and grants | See above | `after_a_loss_no_device_keeps_its_access`, `a_command_from_a_lost_history_is_refused_and_leaves_no_trace`, `a_session_that_keeps_access_after_a_loss_does_not_open` |
 | A client that is ahead of the log reveals an older copy, and its earlier commands are refused (RIG-EVT-005) | See above. Event IDs have a random part that is new at every start. | `a_command_from_before_a_restored_copy_is_refused`, `a_fence_counts_before_a_recorded_answer`, `a_client_hears_of_its_fence_only_once_it_is_durable`, `a_client_cannot_cause_fences_without_limit`, `a_client_from_a_future_that_was_rolled_back_is_told_and_others_are_not` |
-| An approval whose effect on access is unknown can't be allowed (RIG-AUTH-003) | The session logic declines it and refuses a decision | `an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it`, also in `tests/session.rs` |
+| An approval whose effect on access is unknown can't be allowed (RIG-AUTH-003) | The session logic declines it and refuses a decision | `an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it` in `tests/session.rs` |
 | A command that can't be used is refused in the order the protocol gives, and leaves no trace | The host checks everything up to the fence. A command that it can't read is refused as `malformed` if it names its session and ID. | `a_command_that_cannot_be_used_is_refused_and_leaves_no_trace` |
 | A retry is never run again | Results are part of the snapshot and kept for the life of the session, so none is ever too old | `rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart` |
 | The actor is authorized before a stored result is returned | Checked when the frame arrives and again when the result is sent | `a_revoked_device_gets_nothing_more_and_changes_nothing_more` |

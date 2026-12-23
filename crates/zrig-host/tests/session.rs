@@ -7,6 +7,7 @@ mod common;
 mod support;
 
 use common::{MemDisk, Rng};
+use support::stand_in::StandIn;
 use support::{World, actor, ask, made_from, submit};
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::{Asked, Call, Name, Session, Signal, Task};
@@ -443,7 +444,7 @@ fn everything_published_or_dispatched_survives_every_crash() {
         scenario(&disk, limits, &mut seen, &mut results, &mut tasks).unwrap_err();
         let mut survivors = vec![disk.after_kill()];
         survivors
-            .extend((0..8).map(|seed| disk.after_power_loss(&mut Rng(seed << 32 | op as u64))));
+            .extend((0..12).map(|seed| disk.after_power_loss(&mut Rng(seed << 32 | op as u64))));
         for (case, disk) in survivors.into_iter().enumerate() {
             let context = format!("crash at {op}, case {case}");
             let mut world: Real = World::open_with(disk, 2, Limits::default())
@@ -458,6 +459,7 @@ fn everything_published_or_dispatched_survives_every_crash() {
             let head = checker.replica.cursor().unwrap().sequence;
             for event in &seen {
                 assert!(event.cursor.sequence < head, "{context}: an event is gone");
+                assert_eq!(event.session, *world.host.session(), "{context}");
                 if let Some(stored) = checker.events().iter().find(|e| e.cursor == event.cursor) {
                     assert_eq!(*stored, event, "{context}: an event changed");
                 }
@@ -638,7 +640,8 @@ fn the_host_and_the_session_logic_refuse_for_the_same_reason() {
 fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
     let later = Access::Other("a_later_value".into());
     for access in [None, Some(Access::Expands), Some(later)] {
-        let mut world = open(&MemDisk::default(), 1, Limits::default());
+        let disk = MemDisk::default();
+        let mut world = open(&disk, 1, Limits::default());
         two_views(&mut world).unwrap();
         signal(&mut world, 1, Signal::TurnStarted { turn: TURN }).unwrap();
         signal(&mut world, 1, asks(access.clone())).unwrap();
@@ -663,6 +666,19 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
             assert_eq!(outcomes(&world, name), [rejected(Reason::Withdrawn)]);
         }
         assert_eq!(world.effects.len(), done, "nothing reaches the provider");
+
+        // Also refused while it is open, should the host not have closed it.
+        let mut state = State::default();
+        for event in on_disk(&disk) {
+            zrig_core::apply(&mut state, &event);
+            if event.kind == "request.opened" {
+                break;
+            }
+        }
+        let request = &state.requests[0];
+        assert_eq!(request.status, RequestStatus::Pending);
+        let allowed = zrig_core::check_decide(&state, &actor("phone"), &request.id, 1);
+        assert_eq!(allowed, Err(Reason::ExpandsAccess), "{access:?}");
     }
 }
 
@@ -748,10 +764,11 @@ fn after_a_loss_the_session_goes_on_without_its_devices() {
 #[test]
 fn a_loss_is_recorded_even_if_the_log_cannot_be_used() {
     let disk = MemDisk::default();
-    let mut writer = World::open(disk.clone(), 1, Limits::default()).unwrap();
+    let mut writer = World::<_, StandIn>::open_with(disk.clone(), 1, Limits::default()).unwrap();
     writer.admit("phone").unwrap();
-    // No run is live, so nothing can ask.
-    writer.provider(support::approval_with(None)).unwrap();
+    // No run is live, so nothing can ask. The real session logic would not write it.
+    let asks = support::stand_in::approval_with(None);
+    writer.input(Input::Provider(asks)).unwrap();
     writer.host.commit().unwrap();
     writer.admit("tablet").unwrap();
     writer.host.commit().unwrap();

@@ -444,6 +444,7 @@ async fn a_provider_that_calls_back_is_refused() {
 }
 
 /// The host's environment can hold secrets that are not meant for a provider.
+/// Part of RIG-PLAT-002.
 #[tokio::test]
 async fn a_provider_gets_only_the_variables_that_its_adapter_names() {
     let secret = std::env::var_os("CARGO_MANIFEST_DIR");
