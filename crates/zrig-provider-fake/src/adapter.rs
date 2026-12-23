@@ -9,6 +9,13 @@ use crate::wire::{About, FromProcess, ToProcess};
 const VERSION: &str = "0";
 const HOST: &str = "simulated";
 
+fn probed() -> Probed {
+    Probed {
+        provider_version: VERSION.into(),
+        host: HOST.into(),
+    }
+}
+
 /// The fake provider, as a host sees it.
 #[derive(Clone, Debug)]
 pub struct Fake {
@@ -46,7 +53,7 @@ impl Provider for Fake {
             transport: "json lines".into(),
             provider_version: VERSION.into(),
             host: HOST.into(),
-            probed: vec![],
+            probed: vec![probed()],
             entries: Capability::ALL.map(|c| (c, entry(c))).into(),
         }
     }
@@ -610,12 +617,10 @@ impl Adapter {
             }
         };
         let access = match (self.sandbox, expands) {
-            (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
+            // The process's own word counts, whatever the sandbox state is.
             (_, Some(true)) => Access::Expands,
-            (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(Probed {
-                provider_version: VERSION.into(),
-                host: HOST.into(),
-            })),
+            (Some(Sandbox::Inactive), _) => Access::Within(Basis::NoSandbox),
+            (Some(Sandbox::Active), Some(false)) => Access::Within(Basis::ProbedCase(probed())),
             _ => Access::Unknown,
         };
         let approval = Approval {
