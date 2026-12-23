@@ -23,6 +23,8 @@ On Linux and macOS, the host jobs also run `crates/zrig-host/tests/other_user.rs
 
 The `ios` job passes without testing anything only while `ios/ci.sh` is neither in the tree nor on the base branch, and says so in a notice. Once the base has it, a tree without it fails. When it runs, the job also fails unless at least one package test (Swift Testing) and one UI test passed. Skipped tests do not count. The test step is limited to 25 minutes.
 
+A pull request that changes only `.md` files, compared with `main`, skips the `ios` job's steps. The job still passes, because `main` requires it, and shows a step named `Skipped: only Markdown changed`. Such a run is not an iOS pass. On `main` the steps always run. When they run, the Markdown files are removed first, so a build or test that needs one fails.
+
 To run the host checks locally:
 
 ```sh
