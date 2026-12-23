@@ -29,7 +29,8 @@ final class HostTests: XCTestCase {
             XCTAssertTrue(report.hasPrefix("attached 1,"), "did not stay connected: \(report)")
         }
 
-        mark("attached", hold: true)
+        hold()
+        mark("attached")
         // Another view of the session may send the message instead.
         let sent = environment["ZRIG_SENT"]
         let message = sent ?? "install"
@@ -79,7 +80,8 @@ final class HostTests: XCTestCase {
         let install = cards.matching(NSPredicate(format: "label CONTAINS 'make install'")).firstMatch
         expect(install, "label CONTAINS 'Waiting for approval'")
         attach(app, named: "host-reconnected")
-        mark("back", hold: true)
+        mark("back")
+        hold()
         allow.tap()
 
         let decision = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'decision-'")).firstMatch
@@ -91,19 +93,22 @@ final class HostTests: XCTestCase {
         XCTAssertFalse(allow.exists)
         expect(install, "label CONTAINS 'Done'")
         attach(app, named: "host-answered")
-        mark("done", hold: true)
+        mark("done")
+        hold()
 
-        // Another view sends once more, and the phone stops that turn.
+        // Another view sends once more, and the phone stops that turn while its
+        // request is open.
         if let again = environment["ZRIG_STOP"] {
             XCTAssertTrue(app.staticTexts[again].waitForExistence(timeout: 60), app.debugDescription)
-            let stop = app.buttons["interrupt"]
-            expect(stop, "enabled == true")
-            mark("stopping", hold: true)
-            stop.tap()
+            XCTAssertTrue(allow.waitForExistence(timeout: 60), app.debugDescription)
+            mark("stopping")
+            hold()
+            app.buttons["interrupt"].tap()
             expect(app.staticTexts["interrupt-status"], "exists == true")
-            expect(stop, "enabled == false")
+            expect(allow, "exists == false")
             attach(app, named: "host-stopped-at-end")
-            mark("stopped", hold: true)
+            mark("stopped")
+            hold()
         }
     }
 
@@ -168,14 +173,16 @@ final class HostTests: XCTestCase {
     }
 
     /// Tells whoever is recording how far the test has got, with an empty file in
-    /// `ZRIG_MARKS`. To hold is to wait `ZRIG_PAUSE` seconds, so the screen can be
-    /// seen.
-    private func mark(_ step: String, hold: Bool = false) {
-        let environment = ProcessInfo.processInfo.environment
-        if let directory = environment["ZRIG_MARKS"] {
+    /// `ZRIG_MARKS`.
+    private func mark(_ step: String) {
+        if let directory = ProcessInfo.processInfo.environment["ZRIG_MARKS"] {
             XCTAssertTrue(FileManager.default.createFile(atPath: "\(directory)/\(step)", contents: nil))
         }
-        if hold, let seconds = environment["ZRIG_PAUSE"].flatMap(Double.init) {
+    }
+
+    /// Waits `ZRIG_PAUSE` seconds, so that whoever watches can see the screen.
+    private func hold() {
+        if let seconds = ProcessInfo.processInfo.environment["ZRIG_PAUSE"].flatMap(Double.init) {
             Thread.sleep(forTimeInterval: seconds)
         }
     }

@@ -136,7 +136,8 @@ these with a `TEST_RUNNER_` prefix: `ZRIG_SENT`, the text of a message that the
 other view sends, so the test types none; `ZRIG_AWAY`, the seconds the app stays
 away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; and
 `ZRIG_PAUSE`, the seconds it holds the screen at a step. `ZRIG_STOP` is the text
-of a second message from the other view, whose turn the test then stops.
+of a second message from the other view, whose turn the test stops while its
+request is open.
 
 ## Watching it
 
