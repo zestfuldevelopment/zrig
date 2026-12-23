@@ -108,6 +108,9 @@ impl Outbox {
         for sent in std::mem::take(&mut self.sent) {
             let outcome = match &sent.answer {
                 _ if shows(state, &sent.by, &sent.command) => Some(Outcome::Accepted),
+                // Nothing removes from the state what a command did. So the log has gone
+                // back since this answer, or the replica could not use the event.
+                Some((sequence, Outcome::Accepted)) if *sequence <= applied => None,
                 Some((sequence, outcome)) if *sequence <= applied => Some(outcome.clone()),
                 _ if sent.copies == Copies::Doubtful && is_all => None,
                 _ => {

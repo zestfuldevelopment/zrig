@@ -24,8 +24,10 @@ struct World {
     made: Vec<Command>,
     /// What the host has handed to the provider, in all its histories.
     ran: Vec<CommandId>,
-    /// These ran in a history that is lost, and the phone had not seen that part. So
-    /// nobody can tell. The contract names this limit under "Crashes".
+    /// The host has told the phone that it accepted these.
+    heard: Vec<CommandId>,
+    /// These ran in a history that is lost, and the phone had seen and heard nothing of
+    /// it. So nobody can tell. The contract names this limit under "Crashes".
     unknowable: Vec<CommandId>,
     /// These must not run any more.
     over: Vec<CommandId>,
@@ -71,6 +73,11 @@ fn phone() -> ActorId {
     ActorId::new("act_phone").unwrap()
 }
 
+/// Tells a command from any other.
+fn digest(command: &Command) -> String {
+    serde_json::to_string(command).unwrap()
+}
+
 impl World {
     /// The phone shows a turn with a request.
     fn new() -> Self {
@@ -86,6 +93,7 @@ impl World {
             to_phone: VecDeque::new(),
             made: Vec::new(),
             ran: Vec::new(),
+            heard: Vec::new(),
             unknowable: Vec::new(),
             over: Vec::new(),
             in_doubt: false,
@@ -227,6 +235,11 @@ impl World {
             }
             PhoneGets => {
                 for frame in self.next_frames() {
+                    if let HostFrame::Result(answer) = &frame
+                        && answer.outcome == Outcome::Accepted
+                    {
+                        self.heard.push(answer.command.clone());
+                    }
                     self.phone.receive(frame);
                     self.look();
                 }
@@ -245,7 +258,8 @@ impl World {
                     let made = self.made.iter();
                     self.over = made.map(|command| command.id.clone()).collect();
                 } else {
-                    self.unknowable.extend(self.ran.iter().cloned());
+                    let unheard = self.ran.iter().filter(|id| !self.heard.contains(id));
+                    self.unknowable.extend(unheard.cloned());
                 }
                 self.log.truncate(self.copy);
                 self.host = Session::new();
@@ -291,7 +305,7 @@ impl World {
         let id = command.id.clone();
         let step = self.step(Input::Command {
             actor: phone(),
-            digest: serde_json::to_string(&command).unwrap(),
+            digest: digest(&command),
             command,
         });
         if !step.tasks.is_empty() {
@@ -335,6 +349,17 @@ impl World {
         self.to_phone.drain(..count).collect()
     }
 
+    /// Whether the log, as it is now, has the command as accepted.
+    fn stands(&self, command: &Command) -> bool {
+        let digest = digest(command);
+        self.log.iter().any(|event| match event.decode() {
+            Ok(EventBody::CommandRecorded(e)) => {
+                e.digest == digest && e.outcome == Outcome::Accepted
+            }
+            _ => false,
+        })
+    }
+
     /// What a client does after anything has changed.
     fn look(&mut self) {
         let again = self.phone.resend().into_iter();
@@ -344,20 +369,19 @@ impl World {
             let before = self.told.iter().find(|told| told.command.id == *id);
             assert_eq!(before, None, "told twice");
             assert!(settled.outcome.is_some() || self.in_doubt, "{settled:?}");
+            let accepted = settled.outcome == Some(Outcome::Accepted);
+            assert!(!accepted || self.stands(&settled.command), "{settled:?}");
             self.told.push(settled);
         }
         if matches!(self.phone.sync(), Sync::Gap { .. } | Sync::Resync { .. }) {
             self.attach();
         }
+        // What the client calls rejected or refused does not run later either.
         for told in &self.told {
             let id = &told.command.id;
-            let ran = self.ran.contains(id);
-            let known = !self.unknowable.contains(id);
-            match &told.outcome {
-                Some(Outcome::Accepted) => assert!(ran, "{told:?}"),
-                Some(_) => assert!(!ran || !known, "{told:?}"),
-                None => {}
-            }
+            let ran = self.ran.contains(id) && !self.unknowable.contains(id);
+            let may_run = matches!(told.outcome, None | Some(Outcome::Accepted));
+            assert!(!ran || may_run, "{told:?}");
         }
     }
 

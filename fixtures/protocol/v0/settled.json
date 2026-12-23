@@ -1,7 +1,7 @@
 {
   "name": "settled",
   "requirements": ["RIG-CMD-001", "RIG-EVT-002"],
-  "about": "What a client may say about its commands, and when. A result that cannot be right stops the replica and settles nothing. One that names a later event waits for it. A command that the state shows was accepted. Whatever stays open when the client starts again from nothing is unknown. Each command is reported once.",
+  "about": "What a client may say about its commands, and when. A result that cannot be right stops the replica and settles nothing. One that names a later event waits for it. A command was accepted if the state shows it. If the state does not show one that the host calls accepted, the outcome is unknown. So is whatever stays open when the client starts again from nothing. Each command is reported once.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
@@ -26,7 +26,10 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":21},"id":"e21","at":12,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_2","revision":1,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":22},"id":"e22","at":13,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_2","revision":1,"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_10"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":23},"id":"e23","at":13,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_10","command":"cmd_10","run":1,"target":{"request":"req_2"}}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":24},"id":"e24","at":13,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_10","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000010","outcome":{"status":"accepted"}}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":24},"id":"e24","at":13,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_10","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000010","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":25},"id":"e25","at":14,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_4","turn":"trn_9","kind":"user_message","text":"Wait","outcome":"completed","by":"act_phone","command":"cmd_11"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":26},"id":"e26","at":14,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_11","command":"cmd_11","run":1,"target":{"item":"itm_4"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":27},"id":"e27","at":14,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_11","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000011","outcome":{"status":"accepted"}}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
@@ -102,6 +105,12 @@
     {"settled": {"session":"ses_1","commands":[{"command":"cmd_9","status":"refused","reason":"id_reused"}]}},
     {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_10","kind":"decide","body":{"request":"req_2","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
     {"deliver": ["e22","e23","e24"]},
-    {"settled": {"session":"ses_1","commands":[{"command":"cmd_10","status":"accepted"}]}}
+    {"settled": {"session":"ses_1","commands":[{"command":"cmd_10","status":"accepted"}]}},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_11","kind":"submit","body":{"text":"Wait"}}}},
+    {"deliver": ["e25","e26","e27"]},
+    {"settled": {"session":"ses_1","commands":[]}},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_11","status":"accepted","sequence":27}}},
+    {"settled": {"session":"ses_1","commands":[{"command":"cmd_11","status":"unknown"}]}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":27},"sync":{"status":"live"},"actions":[]}}
   ]
 }

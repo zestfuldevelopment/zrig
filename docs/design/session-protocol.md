@@ -369,6 +369,7 @@ A client keeps each command until it knows what became of it. In `zrig-core` the
 
 - **A result counts only if the replica accepts it.** One that stops the replica settles nothing. Any other counts once the replica has every event up to its `sequence`. After a refusal, that is every event that it knew of when the refusal came.
 - **A command that the state shows was accepted,** whatever else the host says about it, and also before any result. The state shows it as a message, a decision or an interrupt by the same actor with the ID of the command.
+- **One that the host calls accepted has to be in the state** once the events up to its `sequence` are here, because nothing removes a message, a decision or an interrupt from there. If it is missing, the log has gone back since the answer, or the replica could not use the event. The outcome is then unknown, not accepted.
 - **A refusal speaks only for the copy that it answers.** If the client had sent the command more than once, another copy may have run.
 
 After a lost connection, a client sends its open commands again, but only if its latest attach named a position and the host confirmed that with `events` or `snapshot`. In every other case the receipt that would stop a second dispatch may be gone: after `diverged`, and after an attach without a position. The client then never sends the command again, not under a new fence and not after a later attach that the host confirms.
