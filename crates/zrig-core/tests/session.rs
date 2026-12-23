@@ -1,12 +1,12 @@
 //! The host's side of a session: retries, races, and what the provider is told.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use zrig_core::proto::*;
-use zrig_core::{Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest};
+use zrig_core::{Asked, Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest};
 
 // What the provider calls things. The driver has numbered the names.
 const TURN: Name = Name(1);
-const ASKED: Name = Name(2);
+const REQUEST: Name = Name(2);
 
 /// A host with its log, and a view that gets nothing but the events.
 #[derive(Clone)]
@@ -121,12 +121,14 @@ impl Host {
     }
 
     fn ask(&mut self, ask: Ask) -> Step {
-        self.signal(Signal::RequestOpened {
-            request: ASKED,
-            turn: Some(TURN),
-            item: None,
-            ask,
-        })
+        self.signal(asks(ask))
+    }
+
+    /// The latest request, as a task names it.
+    fn asked(&self) -> Asked {
+        let digest = self.view.requests.last().unwrap().digest.clone();
+        let name = REQUEST;
+        Asked { name, digest }
     }
 
     /// A command as `name` makes it from what the host's clients show now.
@@ -201,6 +203,15 @@ fn turn_ended(outcome: TurnOutcome) -> Signal {
         turn,
         outcome,
         detail,
+    }
+}
+
+fn asks(ask: Ask) -> Signal {
+    Signal::RequestOpened {
+        request: REQUEST,
+        turn: Some(TURN),
+        item: None,
+        ask,
     }
 }
 
@@ -405,7 +416,7 @@ fn two_clients_cannot_approve_the_same_request_twice() {
             let answer = Answer::Option {
                 option: OptionId::new(first).unwrap(),
             };
-            let request = ASKED;
+            let request = host.asked();
             assert_eq!(calls(&step), [&Call::Answer { request, answer }]);
 
             let late = rejected(Reason::AlreadyDecided);
@@ -457,7 +468,7 @@ fn an_approval_that_may_add_access_is_refused_by_the_host() {
         assert_eq!(seen, [reason]);
         let decline = Task::Decline {
             run: 1,
-            request: ASKED,
+            request: host.asked(),
             option: OptionId::new("deny").unwrap(),
         };
         assert_eq!(step.tasks, [decline]);
@@ -497,7 +508,8 @@ fn the_host_refuses_with_a_denial_unless_the_turn_is_over() {
         if turn_over {
             host.signal(turn_ended(TurnOutcome::Completed));
         }
-        let (run, request) = (1, ASKED);
+        let step = host.ask(offering(None, options));
+        let (run, request) = (1, host.asked());
         let expected = match expected {
             Some(option) => Task::Decline {
                 run,
@@ -506,7 +518,7 @@ fn the_host_refuses_with_a_denial_unless_the_turn_is_over() {
             },
             None => Task::Withdraw { run, request },
         };
-        assert_eq!(host.ask(offering(None, options)).tasks, [expected]);
+        assert_eq!(step.tasks, [expected]);
         let request = &host.view.requests[0];
         assert_eq!(request.status, RequestStatus::Withdrawn);
         assert_eq!(request.decision, None);
@@ -603,7 +615,7 @@ fn a_question_that_nobody_can_answer_is_withdrawn() {
     ] {
         let mut host = Host::new();
         let step = host.ask(Ask::Question { questions });
-        let (run, request) = (1, ASKED);
+        let (run, request) = (1, host.asked());
         assert_eq!(step.tasks, [Task::Withdraw { run, request }]);
         let reason = host.view.requests[0].reason.as_ref();
         assert_eq!(reason, Some(&WithdrawReason::NotAnswerable));
@@ -900,7 +912,7 @@ fn output_that_comes_late_or_belongs_nowhere_is_still_shown() {
             text: String::new(),
         },
         Signal::TurnStarted { turn: TURN },
-        closed(ASKED, false),
+        closed(REQUEST, false),
     ] {
         assert_eq!(host.signal(signal), Step::default());
     }
@@ -958,6 +970,7 @@ fn a_refused_interrupt_hides_nothing() {
 #[test]
 fn a_request_without_a_turn_outlives_turns_and_interrupts() {
     let mut host = Host::asking();
+    let asked = host.asked();
     let (request, item) = (Name(u64::MAX), Name(8));
     host.signal(Signal::RequestOpened {
         request,
@@ -975,7 +988,7 @@ fn a_request_without_a_turn_outlives_turns_and_interrupts() {
     let step = host.send("laptop", &stop);
     let withdraw = Task::Withdraw {
         run: 1,
-        request: ASKED,
+        request: asked,
     };
     assert_eq!(step.tasks[1..], [withdraw]);
     host.signal(turn_ended(TurnOutcome::Interrupted));
@@ -1050,13 +1063,16 @@ enum Move {
     /// The provider no longer says what it supports.
     LosesSupport,
     RunEnds,
+    /// Whatever the provider says from now on is on its way until it arrives.
+    Slows,
+    Arrives,
 
     Restart,
 }
 
 use Move::*;
 
-const MOVES: [Move; 12] = [
+const MOVES: [Move; 14] = [
     Allow,
     Deny,
     Stop,
@@ -1068,6 +1084,8 @@ const MOVES: [Move; 12] = [
     RefusesStop,
     LosesSupport,
     RunEnds,
+    Slows,
+    Arrives,
     Restart,
 ];
 
@@ -1076,9 +1094,14 @@ const MOVES: [Move; 12] = [
 struct Race {
     host: Host,
     at_the_start: [Command; 3],
-    /// What the provider waits for. It never stops waiting by itself.
+    /// Whether the provider still runs, and what it waits for. It never stops waiting
+    /// by itself.
+    runs: bool,
     waits: Option<Ask>,
     asked: u32,
+    slow: bool,
+    /// What the provider has said and the host has not heard yet.
+    on_its_way: VecDeque<Signal>,
     /// Every recorded answer and its sequence.
     answers: Vec<(CommandId, Outcome, u64)>,
 }
@@ -1094,18 +1117,22 @@ impl Race {
                 host.choice("laptop", "deny", "deny"),
                 host.command("laptop", "stop", stop),
             ],
+            runs: true,
             waits: Some(host.view.requests[0].ask.clone()),
             asked: 1,
+            slow: false,
+            on_its_way: VecDeque::new(),
             answers: Vec::new(),
             host,
         }
     }
 
     fn is_possible(&self, next: Move) -> bool {
-        let live = self.host.view.run.as_ref().unwrap().status == RunStatus::Ready;
         match next {
-            Changes | TurnEnds | RefusesStop | LosesSupport | RunEnds => live,
-            Closes => live && self.waits.is_some(),
+            Changes | TurnEnds | RefusesStop | LosesSupport | RunEnds => self.runs,
+            Closes => self.runs && self.waits.is_some(),
+            Slows => self.runs && !self.slow,
+            Arrives => self.slow,
             _ => true,
         }
     }
@@ -1133,54 +1160,63 @@ impl Race {
                     *reason = Some(format!("Attempt {}", self.asked));
                 }
                 self.waits = Some(ask.clone());
-                let step = self.host.ask(ask);
-                self.tell(&step);
+                self.says(asks(ask));
             }
             Closes => {
                 self.waits = None;
-                let (request, after_answer) = (ASKED, false);
-                let step = self.host.signal(closed(request, after_answer));
-                self.tell(&step);
+                self.says(closed(REQUEST, false));
             }
-            TurnEnds => {
-                let step = self.host.signal(turn_ended(TurnOutcome::Completed));
-                self.tell(&step);
-            }
+            TurnEnds => self.says(turn_ended(TurnOutcome::Completed)),
             RefusesStop => {
                 let interrupts = self.host.view.turns[0].interrupts.iter();
                 let sent = interrupts.filter_map(|interrupt| interrupt.dispatch.clone());
                 for dispatch in sent.collect::<Vec<_>>() {
-                    self.host.signal(Signal::Dispatch {
-                        dispatch: dispatch.id,
-                        status: DispatchStatus::Refused,
-                        detail: None,
-                        turn: None,
-                    });
+                    self.says(refuses(dispatch.id));
                 }
             }
-            LosesSupport => {
-                self.host.ready(&[]);
+            LosesSupport => self.says(supports(BTreeMap::new())),
+            RunEnds => {
+                (self.runs, self.waits) = (false, None);
+                self.says(Signal::Ended {
+                    reason: RunEnd::Exited,
+                    exit_code: Some(0),
+                    detail: None,
+                });
             }
-            RunEnds | Restart => {
-                self.waits = None;
-                let step = match next {
-                    Restart => self.host.restart(),
-                    _ => self.host.signal(Signal::Ended {
-                        reason: RunEnd::Exited,
-                        exit_code: Some(0),
-                        detail: None,
-                    }),
-                };
-                assert_eq!(step.tasks, []);
+            Slows => self.slow = true,
+            Arrives => {
+                self.slow = false;
+                self.arrive();
+            }
+            Restart => {
+                (self.runs, self.waits, self.slow) = (false, None, false);
+                self.on_its_way.clear();
+                assert_eq!(self.host.restart().tasks, []);
             }
         }
 
         // RIG-CMD-006: a person can decide exactly what the provider waits for.
-        let pending = self.host.view.requests.iter();
-        let mut pending = pending.filter(|r| r.status == RequestStatus::Pending);
-        assert_eq!(pending.next().map(|r| &r.ask), self.waits.as_ref());
-        assert_eq!(pending.next(), None);
+        if self.on_its_way.is_empty() {
+            let pending = self.host.view.requests.iter();
+            let mut pending = pending.filter(|r| r.status == RequestStatus::Pending);
+            assert_eq!(pending.next().map(|r| &r.ask), self.waits.as_ref());
+            assert_eq!(pending.next(), None);
+        }
         outcome
+    }
+
+    fn says(&mut self, signal: Signal) {
+        self.on_its_way.push_back(signal);
+        if !self.slow {
+            self.arrive();
+        }
+    }
+
+    fn arrive(&mut self) {
+        while let Some(signal) = self.on_its_way.pop_front() {
+            let step = self.host.signal(signal);
+            self.tell(&step);
+        }
     }
 
     fn send(&mut self, name: &str, command: Command) -> Outcome {
@@ -1238,10 +1274,6 @@ impl Race {
         let answer = (command.id.clone(), outcome.clone(), sequence);
         self.answers.push(answer);
 
-        // RIG-AUTH-003: an answer is for what the provider asks at this moment.
-        if let (CommandBody::Decide(decide), true) = (&command.body, accepted) {
-            assert_eq!(digest(self.waits.as_ref().unwrap()), decide.digest);
-        }
         self.tell(&step);
         outcome.clone()
     }
@@ -1251,27 +1283,49 @@ impl Race {
         let mut stopping = false;
         for task in &step.tasks {
             match task {
-                Task::Dispatch { call, .. } => match call {
+                Task::Dispatch { dispatch, call, .. } => match call {
                     Call::Interrupt { turn } => {
                         assert_eq!(*turn, TURN);
                         stopping = true;
                     }
                     Call::Answer { request, .. } => {
-                        assert_eq!(*request, ASKED);
-                        self.waits = None;
+                        if !self.takes(request) {
+                            self.says(refuses(dispatch.clone()));
+                        }
                     }
                     Call::Submit { .. } => unreachable!(),
                 },
                 Task::Decline { request, .. } | Task::Withdraw { request, .. } => {
-                    assert_eq!(*request, ASKED);
                     // A turn that is to stop must not go on with a refused tool first.
                     let interrupt = matches!(step.tasks[0], Task::Dispatch { .. });
                     assert_eq!(stopping, interrupt);
-                    self.waits = None;
+                    self.takes(request);
                 }
                 Task::StartRun { .. } => unreachable!(),
             }
         }
+    }
+
+    /// RIG-AUTH-003: the provider stops waiting only for what it asks at this moment.
+    /// A task about anything else has crossed with news that is still on its way.
+    fn takes(&mut self, request: &Asked) -> bool {
+        assert_eq!(request.name, REQUEST);
+        let fits = self.waits.as_ref().map(digest).as_ref() == Some(&request.digest);
+        if fits {
+            self.waits = None;
+        } else {
+            assert!(!self.on_its_way.is_empty());
+        }
+        fits
+    }
+}
+
+fn refuses(dispatch: DispatchId) -> Signal {
+    Signal::Dispatch {
+        dispatch,
+        status: DispatchStatus::Refused,
+        detail: None,
+        turn: None,
     }
 }
 
@@ -1297,6 +1351,15 @@ fn whatever_commits_first_counts() {
         // The change came too late for the first answer. That is another request.
         (&[Allow, Changes, Deny], rejected(Reason::AlreadyDecided)),
         (&[Allow, Changes, AllowNow], accepted.clone()),
+        // The same, but the host answers before it hears about the change.
+        (
+            &[Slows, Changes, Allow, Arrives, AllowNow],
+            accepted.clone(),
+        ),
+        (
+            &[Slows, Changes, Stop, Arrives, AllowNow],
+            rejected(Reason::Withdrawn),
+        ),
         (&[Closes, Allow], rejected(Reason::Withdrawn)),
         (&[TurnEnds, Allow], rejected(Reason::Withdrawn)),
         (&[TurnEnds, Stop], rejected(Reason::TurnEnded)),
