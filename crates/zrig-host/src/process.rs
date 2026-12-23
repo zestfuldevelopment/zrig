@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
-use zrig_core::{Session, Signal, Task};
+use zrig_core::{Call, Session, Signal, Task};
 use zrig_proto::RunEnd;
 use zrig_provider::{CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
 use zrig_store::Disk;
@@ -265,9 +265,7 @@ where
             order = orders.recv() => match order {
                 Some(Order::Task(task)) => {
                     if task_run(&task) == number {
-                        // An answer counts too. A request can stay open for hours.
-                        let hands_over = matches!(task, Task::Dispatch { .. });
-                        if hands_over && program.has_changed() {
+                        if lets_go_on(&task) && program.has_changed() {
                             run.program_changed(now());
                         }
                         run.task(now(), task);
@@ -310,6 +308,19 @@ where
             }
         }
     }
+}
+
+/// Whether the provider can act on this. An answer counts, and a request can stay open
+/// for hours. An interrupt does not, and the session has ended the turn's requests by
+/// then.
+fn lets_go_on(task: &Task) -> bool {
+    matches!(
+        task,
+        Task::Dispatch {
+            call: Call::Submit { .. } | Call::Answer { .. },
+            ..
+        }
+    )
 }
 
 fn task_run(task: &Task) -> u64 {
