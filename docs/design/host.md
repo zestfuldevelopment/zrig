@@ -2,9 +2,9 @@
 
 **Proposed for ZH-M0** · [Architecture](../architecture.md) · [Requirements](../requirements.md)
 
-Covers RIG-SES-001, RIG-SES-002, RIG-EVT-005, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
+Covers RIG-SES-001, RIG-SES-002, RIG-EVT-001, RIG-EVT-005, RIG-EVT-006, RIG-PRIV-001 and RIG-PLAT-001, and the durability that RIG-CMD-001 and RIG-CMD-002 rely on. Event and command meanings belong to the session protocol, not to this page.
 
-Status: the store, framing, authentication, listeners and the host struct exist with tests. The host's tests use stand-in session logic until the command state machine exists. The driver and the client connection exist with tests over real sockets. A provider process is not connected yet. A frame that was already handed to a connection when its device is revoked may still arrive.
+Status: the store, framing, authentication, listeners, the host struct, its driver, the client connection and the provider's process exist with tests. The host runs the session logic of `zrig-core`. The tests in `tests/host.rs` and `tests/serve.rs` still use a stand-in for it. Real providers have not been run by this host yet, only a scripted one. A frame that was already handed to a connection when its device is revoked may still arrive.
 
 ## Shape
 
@@ -66,9 +66,13 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 
 ### Limits
 
+**What the host queues for one client (RIG-EVT-006)** is limited in events and in bytes: 10,000 events or 32 MiB of them, whichever comes first, and 64 answers. The events are the shared history, so ten slow clients need no more memory than one. The latest commit is always kept, even if it alone is larger. A client that falls further behind has no events waiting. It gets one snapshot, which is made when the client reads. Beyond this, each connection has one frame that is being written.
+
+`Host::waiting` says how much waits for a connection.
+
 | What | Limit | When it is reached |
 | --- | --- | --- |
-| Events kept for replay | 10,000 or 32 MiB | A client further behind gets a snapshot |
+| Events kept for replay | 10,000 or 32 MiB, as encoded JSON | A client further behind gets a snapshot |
 | Log before compaction | 5,000 records or 64 MiB | The host writes a snapshot |
 | Answers waiting for one client | 64 | The host stops reading from that client |
 | Frames from one client waiting for the host | 1 | The same |
@@ -77,28 +81,72 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 | Provider events waiting for the host | 1,024 | The provider's reader blocks |
 | New fences for one actor | 8 in a minute | The connection is closed with `protocol_error`, and nothing is written |
 | Time to take one frame | 45 seconds | The connection is dropped |
+| Text of one item from the provider | 256 KiB | The rest is left out, and the item says so |
+| What one run adds to the session | 8 MiB of JSON | The provider is stopped, and a notice says why |
+| Time without news about a dispatch | 30 seconds | It is `unresolved`. What the provider says later still counts. |
+| Time for a provider to exit after it was asked to | 5 seconds | It is killed |
 
-A state larger than 64 MiB is not compacted and the log grows. Not handled yet: a single event or a snapshot over the 16 MiB frame limit, which makes a client disconnect each time it gets there.
+A state larger than 64 MiB is not compacted and the log grows. Not handled yet: a snapshot over the 16 MiB frame limit, which makes a client disconnect each time it gets there. One run cannot cause it, but several long ones in the same session can.
+
+## The provider
+
+`Hosted` runs a host together with a provider that is a process. The provider has a thread of its own. It gets the tasks of the session logic, and its output goes to the session through the [bridge](bridge.md).
+
+| Part | What it does |
+| --- | --- |
+| `run.rs` | One run without I/O or clock. It decides what to write, report and stop, and when. |
+| `process.rs` | Starts the process, moves the bytes and says what time it is |
+| `logic.rs` | Connects the session logic of `zrig-core` to the host |
+
+**One start for each run (RIG-SES-001).** Only the session logic starts a run, and only when none is live. Another view, or asking twice, starts nothing.
+
+**A dispatch is `sent` once its bytes are written and flushed,** never before. If the write fails, it is not reported as sent. The provider can answer before the host has seen that its own write is done, so a view may show the answer while the message is `pending` for a moment.
+
+**The host outlives its provider.** Neither the host nor a client waits for it.
+
+| The provider | What happens |
+| --- | --- |
+| Can't be started | The run ends as `not_started`, with the reason |
+| Exits | The run ends as `exited`, with its code. The output is read to its end first, for up to 1 second. |
+| Doesn't exit when it is asked to | It is killed after 5 seconds |
+| Closes its output and goes on | The same |
+| Says more than a run may add | It is stopped |
+| Makes its adapter or the bridge panic | The run ends as `lost`, the process is killed, and another run can start |
+| Is too fast for the host | Its thread waits, and the full pipe slows it down |
+| Loses its host, short of a kill of the host | It is killed |
+
+On Unix, the process leads a group of its own, so its children are killed with it. It gets only the environment variables that its adapter names.
+
+The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, and `tests/demo.rs` with the scripted provider.
+
+**Not covered:**
+
+- A provider that calls back, such as Claude Code, is refused.
+- On Windows, processes that the provider started go on after it was killed.
+- What the provider writes to its standard error is discarded.
+- The provider's own session ID is not stored, so a new run does not resume it.
 
 ## Guarantees
 
-What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-host/tests/host.rs` unless another place is given. All of them use stand-in session logic for now.
+What the protocol types cannot ensure by themselves. Tests are in `crates/zrig-host/tests/host.rs` unless another place is given, and those use stand-in session logic for now. `tests/session.rs` uses the real one, and `tests/demo.rs` also a provider process and real sockets.
 
 | Guarantee | How | Test |
 | --- | --- | --- |
-| Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash`, `nothing_is_visible_before_the_commit` |
+| Receipt and dispatch intent are one durable record, and dispatch follows it | One decision is one record. Effects are released after the sync. | `everything_published_or_dispatched_survives_every_crash`, also in `tests/session.rs`, and `nothing_is_visible_before_the_commit`. At a provider process: `rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_nothing_again` in `tests/demo.rs` |
 | A loss fences old commands and grants | See above | `after_a_loss_no_device_keeps_its_access`, `a_command_from_a_lost_history_is_refused_and_leaves_no_trace`, `a_session_that_keeps_access_after_a_loss_does_not_open` |
 | A client that is ahead of the log reveals an older copy, and its earlier commands are refused (RIG-EVT-005) | See above. Event IDs have a random part that is new at every start. | `a_command_from_before_a_restored_copy_is_refused`, `a_fence_counts_before_a_recorded_answer`, `a_client_hears_of_its_fence_only_once_it_is_durable`, `a_client_cannot_cause_fences_without_limit`, `a_client_from_a_future_that_was_rolled_back_is_told_and_others_are_not` |
-| An approval whose effect on access is unknown can't be allowed (RIG-AUTH-003) | The session logic declines it, and `zrig-core` refuses a decision. The declining here is done by the stand-in. | `an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it` |
+| An approval whose effect on access is unknown can't be allowed (RIG-AUTH-003) | The session logic declines it and refuses a decision | `an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it`, also in `tests/session.rs` |
 | A command that can't be used is refused in the order the protocol gives, and leaves no trace | The host checks everything up to the fence. A command that it can't read is refused as `malformed` if it names its session and ID. | `a_command_that_cannot_be_used_is_refused_and_leaves_no_trace` |
 | A retry is never run again | Results are part of the snapshot and kept for the life of the session, so none is ever too old | `rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart` |
 | The actor is authorized before a stored result is returned | Checked when the frame arrives and again when the result is sent | `a_revoked_device_gets_nothing_more_and_changes_nothing_more` |
 | A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
-| Limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
+| Each session has its own cursor, and an event ID is used once (RIG-EVT-001) | The host counts the events of one session. Event IDs have a random part that is new at every start. | `rig_evt_001_two_sessions_written_in_turn_have_their_own_cursors` in `tests/session.rs` |
+| A client that stops reading stays in its limit, holds nobody up and converges later (RIG-EVT-006) | See above | `rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later` in `tests/session.rs`. Over sockets, in `tests/serve.rs`: `a_client_that_does_not_read_holds_nobody_up`, `a_client_that_reads_again_gets_a_snapshot_and_converges` |
+| Other limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
 | Events of one commit are delivered as a unit | One input makes one record, whose last event has the mark. No position inside a commit is continued. The client holds events until the mark. | `a_commit_is_marked_on_its_last_event_only`, `no_position_inside_a_commit_is_continued`, `a_commit_that_is_too_long_for_clients_does_not_stop_them` |
 | Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` has a digest in place of the content. The digest is keyed, because a short command could be guessed from a plain hash, and no client gets the key. The host makes the key, keeps it in the first record and in its snapshots, and computes the digest itself. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content`, `a_rejected_command_leaves_no_content`, `the_digest_of_a_command_has_a_key_that_no_client_sees` |
-| Tests can count dispatches | Every dispatch passes through `next_effect` | `rig_cmd_001_…`. The count at a provider process needs the fake provider. |
+| Tests can count dispatches | Every dispatch passes through `next_effect`, and the scripted provider writes down what it gets | `rig_cmd_001_…`. At the process: `tests/demo.rs` |
 
 ## Store
 
@@ -161,6 +209,10 @@ A local client reads the session ID from `endpoint.json` before it connects, and
 Either side may send a `ping` and the other answers with a `pong`. After `welcome` the host sends one every 15 seconds, also to a client that is busy reading. Either side drops the connection after 45 seconds without receiving anything. `zrig-client` answers pings itself, does not deliver them to the view, and sends none.
 
 ## Trying a client
+
+`cargo run -p zrig-host --example demo -- <directory> [milliseconds]` runs the real host with a scripted provider in a process of its own. It listens in that directory and on 127.0.0.1, and prints one line of JSON with `port`, `device_id`, `key` and `session`. Started again in the same directory, it goes on with the same session and the same key. Ctrl-C stops it. The provider runs nothing. Every message gets a command that needs no approval and one that does. Another program can do the same with `demo::serve` or `demo::serve_until`, behind the feature `demo`.
+
+There is also a host with stand-in session logic and without a provider's process:
 
 `cargo run -p zrig-host --example stand_in -- <new directory> [milliseconds]` runs a host with the real log, sockets and authentication, and with stand-in session logic. It listens in that directory and on 127.0.0.1, and prints one line of JSON with `port`, `device_id`, `key` and `session`. The key is new for every run.
 
