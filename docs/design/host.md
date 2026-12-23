@@ -136,7 +136,7 @@ On Unix, the process leads a group of its own, so its children are killed with i
 - The host notes the file before it starts it (`src/program.rs`) and compares it before it hands over a message, an answer or an interrupt. Links are followed once, at the start, so the file that was really started counts.
 - It compares the size, the time of the last write and which file it is: the file number on Linux and macOS, the time at which the file was made on Windows. Reading or starting a program changes none of them. A file that is missing or can't be read counts as changed.
 - After a change, the sandbox is unknown and so is the access of every request, whatever the adapter says. The session then refuses each approval, also one that was open already. Questions can still be answered. One notice tells the person.
-- The host restarts nothing by itself. The next run notes the file afresh, and everything counts again.
+- The host restarts nothing by itself. The next run looks for the program again, follows its link again and notes the file that it finds. Everything then counts again.
 
 What this can't see:
 
