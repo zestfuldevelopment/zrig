@@ -13,10 +13,7 @@ use zrig_terminal::{App, Key, Plain};
 
 /// What is said while the connection is live, and in its place when it is not.
 const WORDS: &[(&str, &str)] = &[
-    (
-        "· waiting for an answer ·",
-        "· was waiting for an answer ·",
-    ),
+    ("· waiting for an answer ·", "· was waiting for an answer ·"),
     ("[running]", "[was running]"),
     ("[waiting for approval]", "[was waiting for approval]"),
     ("[waiting for an answer]", "[was waiting for an answer]"),
@@ -147,6 +144,8 @@ fn rig_ren_001_nothing_is_going_on_while_the_screen_is_behind() {
     assert_last_received(&told(&mut gap));
 
     let mut behind = app(busy(), (80, 200));
+    behind.receive(event(24));
+    behind.recover();
     behind.receive(on(2, attached(30, Next::Events)));
     assert!(matches!(behind.client().sync(), Sync::CatchingUp { .. }));
     assert_last_received(&told(&mut behind));
@@ -267,7 +266,7 @@ fn rig_ren_001_an_answer_on_its_way_is_not_said_to_be_awaited() {
     person.now += Duration::from_secs(1);
     assert_eq!(person.press(&mut app, &[Key::Enter]).len(), 1);
     assert!(told(&mut app).contains("waiting for the host"));
-    app.receive(closed(CloseReason::Revoked));
+    app.disconnected();
     let screen = told(&mut app);
     assert!(!screen.contains("waiting for the host"), "{screen}");
     assert!(
@@ -297,9 +296,7 @@ fn rig_ren_001_redirected_output_says_what_stood_when_the_connection_closed() {
         for frame in join(state.clone()) {
             print(&mut printer, frame, now);
         }
-        let text = print(&mut printer, closed(reason.clone()), now)
-            .0
-            .join(" ");
+        let text = print(&mut printer, closed(reason.clone()), now).0.join(" ");
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(text.contains("The provider was starting."), "{text}");
         assert!(!text.contains("The provider is starting."), "{text}");
