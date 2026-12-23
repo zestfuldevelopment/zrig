@@ -14,7 +14,9 @@ use std::rc::Rc;
 use serde_json::value::RawValue;
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::proto::*;
-use zrig_core::{Asked, Delivery, Name, Replica, Signal, Sync, apply, check_decide, check_submit};
+use zrig_core::{
+    Asked, Delivery, Name, Replica, Settled, Signal, Sync, apply, check_decide, check_submit,
+};
 use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
 use zrig_store::{Disk, StoreError};
 
@@ -81,6 +83,12 @@ rules! {
     /// Without faults, every client is sent everything up to the last event and
     /// an answer to every command.
     Delivers,
+    /// A careful client says once what became of each of its commands. Accepted or
+    /// rejected is what the host recorded. Refused means that it never had an effect,
+    /// also later. Unknown is said only after something that makes it so, and once all
+    /// events are here. This is about `zrig-core`, not the host (RIG-CMD-001,
+    /// RIG-EVT-005).
+    Settles,
     /// Each client's replica gets to the same state as ordered replay. This is
     /// about `zrig-core`, not the host.
     Converges,
@@ -1279,11 +1287,22 @@ struct Client {
     conn: Option<ConnId>,
     /// Sent by the host and not read yet. Lost with the connection.
     inbox: VecDeque<HostFrame>,
-    /// Commands without an answer. They are sent again on every connection.
+    /// Commands without an answer. They are sent again on every connection. For a
+    /// careful client, only what its replica wants to send and the host has not read.
     waiting: Vec<Command>,
-    /// Sends a command again only once the host has confirmed its position, as the
-    /// protocol says. The others show that the host does not rely on it.
+    /// Leaves its commands to its replica, which sends them again only once the host
+    /// has confirmed the position, as the protocol says. The others show that the host
+    /// does not rely on it.
     careful: bool,
+    /// Commands that were open when the host did not confirm the position, or of which
+    /// a repeated copy was refused. Nobody can know what became of them.
+    doubted: BTreeSet<CommandId>,
+    /// Those sent more than once.
+    repeated: BTreeSet<CommandId>,
+    /// Those that it has not heard about.
+    open: BTreeSet<CommandId>,
+    /// The number of its latest attach, and whether that named a position.
+    attach: Option<(u64, bool)>,
     /// The latest event whose sequence the host named to it.
     told: Option<Position>,
     /// It has to attach again, once the host reads from it.
@@ -1361,6 +1380,11 @@ struct World<L: Driven> {
     fenced: BTreeMap<ActorId, Vec<u64>>,
     /// Every command that a client made, with its actor.
     made: BTreeMap<CommandId, (ActorId, Command)>,
+    /// Everything that was ever recorded about a command. No restore takes this back.
+    /// With the number of older copies put back by then.
+    recorded: BTreeMap<CommandId, Vec<(Outcome, u64)>>,
+    /// What careful clients said about their commands, with the same number.
+    settlements: BTreeMap<CommandId, (Option<Outcome>, u64)>,
     /// Those made before their client was told `diverged` by this log.
     outdated: BTreeSet<CommandId>,
     digests: BTreeMap<String, String>,
@@ -1420,6 +1444,7 @@ fn drive<L: Driven>(mut world: World<L>) -> (Breaches, Counts) {
     }
     if world.breaches.is_empty() {
         world.judge();
+        world.check_settlements();
     }
     let counts = std::mem::take(&mut world.disk.0.borrow_mut().counts);
     (world.breaches, counts)
@@ -1463,6 +1488,10 @@ impl<L: Driven> World<L> {
             conn: None,
             inbox: VecDeque::new(),
             waiting: vec![],
+            doubted: BTreeSet::new(),
+            repeated: BTreeSet::new(),
+            open: BTreeSet::new(),
+            attach: None,
             told: None,
             lost: false,
             rewound: false,
@@ -1504,6 +1533,8 @@ impl<L: Driven> World<L> {
             fencing: BTreeSet::new(),
             fenced: BTreeMap::new(),
             made: BTreeMap::new(),
+            recorded: BTreeMap::new(),
+            settlements: BTreeMap::new(),
             outdated: BTreeSet::new(),
             digests: BTreeMap::new(),
             carried: BTreeMap::new(),
@@ -1704,6 +1735,12 @@ impl<L: Driven> World<L> {
                 }
                 _ => before,
             };
+            for event in events.iter().skip(before.min(new)) {
+                if let Ok(EventBody::CommandRecorded(e)) = event.decode() {
+                    let known = self.recorded.entry(e.command).or_default();
+                    known.push((e.outcome, self.restores));
+                }
+            }
             let lost = *kept == Kept::Part;
             if !is_decided(&events[new..], &self.left, &notes.events, lost) {
                 let stored: Vec<_> = events[new..].iter().map(|e| e.kind.to_string()).collect();
@@ -2388,6 +2425,7 @@ impl<L: Driven> World<L> {
             // this device has started again.
             client.replica = None;
             client.waiting.clear();
+            client.open.clear();
         }
         client.replica.get_or_insert_with(|| Replica::new(session));
         let actor = client.actor.clone();
@@ -2440,6 +2478,10 @@ impl<L: Driven> World<L> {
 
     /// Give the host a frame if it is willing to read one.
     fn send(&mut self, who: usize, frame: &ClientFrame) -> bool {
+        if let ClientFrame::Attach(attach) = frame {
+            // Also a forged one, because its replica counts it too.
+            self.clients[who].attach = Some((attach.attach, attach.after.is_some()));
+        }
         let (Some(host), Some(id)) = (&self.host, self.clients[who].conn) else {
             return false;
         };
@@ -2562,7 +2604,101 @@ impl<L: Driven> World<L> {
         self.made.insert(command.id.clone(), made);
         self.next += 1;
         self.clients[who].waiting.push(command.clone());
-        self.send(who, &ClientFrame::Command(command));
+        if self.clients[who].careful {
+            self.clients[who].open.insert(command.id);
+            self.flush(who);
+        } else {
+            self.send(who, &ClientFrame::Command(command));
+        }
+    }
+
+    /// Sends what the replica of a careful client wants to send, as far as the host reads.
+    fn flush(&mut self, who: usize) {
+        while let Some(command) = self.clients[who].waiting.first().cloned() {
+            if !self.send(who, &ClientFrame::Command(command)) {
+                return;
+            }
+            self.clients[who].waiting.remove(0);
+        }
+    }
+
+    /// What a careful client says about a command, against what the host did.
+    fn settled(&mut self, who: usize, Settled { command, outcome }: Settled, is_live: bool) {
+        let id = command.id.clone();
+        let client = &self.clients[who];
+        let closed = client.replica.as_ref();
+        let closed = closed.is_some_and(|r| matches!(r.sync(), Sync::Closed { .. }));
+        let recorded = self.recorded.get(&id).map_or(&[][..], Vec::as_slice);
+        let mut accepted = recorded.iter().filter(|(o, _)| *o == Outcome::Accepted);
+        let was_accepted = accepted.clone().next().is_some();
+        // Told so by a log that has gone back since.
+        let gone = accepted.any(|(_, at)| *at < self.restores);
+        let wrong = if self.made.get(&id).map(|(_, made)| made) != Some(&command) {
+            Some("never made it like that")
+        } else {
+            match &outcome {
+                // Whether it had an effect is checked at the end.
+                Some(Outcome::Refused { .. }) => {
+                    let again = client.repeated.contains(&id);
+                    again.then_some("another copy may have run")
+                }
+                Some(outcome) => {
+                    let is_true = recorded.iter().any(|(known, _)| known == outcome);
+                    (!is_true).then_some("nothing like that was recorded")
+                }
+                None if closed || gone => None,
+                None if !client.doubted.contains(&id) => Some("nothing had put it in doubt"),
+                // The rest of the events can still show it.
+                None => (!is_live).then_some("it is still catching up"),
+            }
+        };
+        self.hit(match &outcome {
+            Some(Outcome::Accepted) => "client told: accepted",
+            Some(Outcome::Rejected { .. }) => "client told: rejected",
+            Some(Outcome::Refused { .. }) => "client told: refused",
+            None if was_accepted => "client told: unknown, and it was accepted",
+            None => "client told: unknown, and it was not accepted",
+        });
+        let said = format!("client {who} says that {id} is {outcome:?}");
+        self.note(said.clone());
+        self.clients[who].open.remove(&id);
+        if let Some(wrong) = wrong {
+            self.breach(Rule::Settles, format!("{said}, but {wrong}"));
+        }
+        if let Some(before) = self.settlements.insert(id, (outcome, self.restores)) {
+            self.breach(Rule::Settles, format!("{said}, and before {before:?}"));
+        }
+    }
+
+    /// Someone who hears that a command had no effect may do it again. So it must not have
+    /// one later either.
+    fn check_settlements(&mut self) {
+        let (mut wrong, mut limit) = (None, false);
+        for (id, (outcome, said)) in &self.settlements {
+            let accepted = self.recorded.get(id).into_iter().flatten();
+            let accepted = accepted.filter(|(outcome, _)| *outcome == Outcome::Accepted);
+            let mut effects = accepted.map(|(_, at)| at).chain(self.carried.get(id));
+            match outcome {
+                // Another copy was decided anew by an older log, and its client could not
+                // notice. A documented limit.
+                Some(Outcome::Rejected { .. }) => {
+                    if effects.clone().any(|at| at >= said) {
+                        wrong = Some(id);
+                    }
+                    limit |= effects.next().is_some();
+                }
+                // There was only one copy.
+                Some(Outcome::Refused { .. }) if effects.next().is_some() => wrong = Some(id),
+                _ => {}
+            }
+        }
+        let wrong = wrong.map(|id| format!("{id} had an effect, and its client heard of none"));
+        if limit {
+            self.hit("known limit: rejected after an older copy, and it had run");
+        }
+        if let Some(detail) = wrong {
+            self.breach(Rule::Settles, detail);
+        }
     }
 
     /// Repeat something on the same connection.
@@ -2665,10 +2801,9 @@ impl<L: Driven> World<L> {
             }
             1 => self.attach(who),
             _ => {
-                if let (Some(command), true) = (
-                    self.clients[who].waiting.first().cloned(),
-                    self.clients[who].may_resend(),
-                ) {
+                if self.clients[who].careful {
+                    self.flush(who);
+                } else if let Some(command) = self.clients[who].waiting.first().cloned() {
                     self.send(who, &ClientFrame::Command(command));
                 }
             }
@@ -2911,11 +3046,15 @@ impl<L: Driven> World<L> {
             self.attach(who);
         }
         let client = &mut self.clients[who];
-        let mut resend = false;
-        let mut again = false;
+        let mut settled = vec![];
+        let (mut again, mut ended) = (false, false);
         while let Some(frame) = client.inbox.pop_front() {
             if let HostFrame::Result(result) = &frame {
                 client.waiting.retain(|c| c.id != result.command);
+                let refused = matches!(result.outcome, Outcome::Refused { .. });
+                if refused && client.repeated.contains(&result.command) {
+                    client.doubted.insert(result.command.clone());
+                }
             }
             let closed = matches!(frame, HostFrame::Closed(_));
             let named = match &frame {
@@ -2937,15 +3076,36 @@ impl<L: Driven> World<L> {
             let Some(replica) = &mut client.replica else {
                 return;
             };
-            if let (Delivery::Attached { confirmed }, true) =
-                (replica.receive(frame), client.careful)
+            // By the contract, not by what the replica says about it.
+            let is_known = match &frame {
+                HostFrame::Attached(a) if client.careful => {
+                    let named = client.attach.filter(|(number, _)| *number == a.attach);
+                    named.map(|(_, named)| named && a.next != Next::Diverged)
+                }
+                _ => None,
+            };
+            if let (Delivery::Attached { confirmed }, Some(is_known)) =
+                (replica.receive(frame), is_known)
             {
-                resend = confirmed;
+                if confirmed != is_known {
+                    let detail = format!(
+                        "client {who} takes its position as confirmed: {confirmed}, \
+                         and the host confirmed it: {is_known}"
+                    );
+                    return self.breach(Rule::Settles, detail);
+                }
                 if !confirmed {
                     // Their outcome is unknown, and they are never sent again.
                     client.waiting.clear();
+                    client.doubted.extend(client.open.iter().cloned());
                 }
             }
+            // As the terminal does it, after every frame.
+            let more = replica.resend();
+            client.repeated.extend(more.iter().map(|c| c.id.clone()));
+            client.waiting.extend(more);
+            let is_live = *replica.sync() == Sync::Live;
+            settled.extend(replica.settled().into_iter().map(|said| (said, is_live)));
             if client.rewound && matches!(replica.sync(), Sync::Resync { .. }) {
                 // It was told of events that are gone, and starts from nothing.
                 client.rewound = false;
@@ -2958,17 +3118,29 @@ impl<L: Driven> World<L> {
                 return self.breach(Rule::Converges, detail);
             }
             if closed {
-                return self.disconnect(who);
+                ended = true;
+                break;
             }
+        }
+        for (said, is_live) in settled {
+            self.settled(who, said, is_live);
+        }
+        if ended {
+            let client = &self.clients[who];
+            let sync = client.replica.as_ref().map(Replica::sync);
+            let is_final = matches!(sync, Some(Sync::Closed { reason }) if reason.is_final());
+            if let (true, Some(id)) = (is_final, client.open.first()) {
+                let detail = format!("client {who} lost its access and hears nothing of {id}");
+                self.breach(Rule::Settles, detail);
+            }
+            return self.disconnect(who);
         }
         if again {
             self.hit("client saw a contradiction after an older copy");
             return;
         }
-        if resend {
-            for command in client.waiting.clone() {
-                self.send(who, &ClientFrame::Command(command));
-            }
+        if self.clients[who].careful {
+            self.flush(who);
         }
     }
 
@@ -3001,10 +3173,13 @@ impl<L: Driven> World<L> {
                 self.pull(who, 16);
                 self.read(who);
                 // Answers that did not fit before.
+                if self.clients[who].careful {
+                    self.flush(who);
+                    continue;
+                }
                 let conn = self.clients[who].conn.and_then(|c| self.conns.get(&c));
                 let sent = conn.map(|c| c.commands.as_slice()).unwrap_or_default();
-                let may = self.clients[who].may_resend();
-                let mut waiting = self.clients[who].waiting.iter().filter(|_| may);
+                let mut waiting = self.clients[who].waiting.iter();
                 let unsent = waiting
                     .find(|c| !sent.iter().any(|s| s.id == c.id))
                     .cloned();
@@ -3028,11 +3203,11 @@ impl<L: Driven> World<L> {
             }
             let conn = client.conn.and_then(|c| self.conns.get(&c));
             let sent = conn.and_then(|c| c.sent.filter(|_| !c.snapshot_due));
-            if sent != Some(self.truth.head()) || !client.waiting.is_empty() {
+            let open = client.waiting.len().max(client.open.len());
+            if sent != Some(self.truth.head()) || open > 0 {
                 let detail = format!(
-                    "client {who} was sent up to {sent:?} of {}, {} commands unanswered",
+                    "client {who} was sent up to {sent:?} of {}, {open} commands unanswered",
                     self.truth.head(),
-                    client.waiting.len()
                 );
                 self.breach(Rule::Delivers, detail);
                 continue;
@@ -3088,18 +3263,13 @@ fn vary(body: CommandBody, state: &State, rng: &mut Rng) -> CommandBody {
 }
 
 impl Client {
-    /// Whether its latest attach is answered, if it cares.
-    fn may_resend(&self) -> bool {
-        !self.careful
-            || self
-                .replica
-                .as_ref()
-                .is_some_and(|r| *r.sync() == Sync::Live)
-    }
-
     fn disconnect(&mut self) {
         self.conn = None;
         self.inbox.clear();
+        if self.careful {
+            // The replica gives them again.
+            self.waiting.clear();
+        }
         if let Some(replica) = &mut self.replica {
             replica.disconnected();
         }
