@@ -797,6 +797,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zrig-demo"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "zrig-core",
+]
+
+[[package]]
 name = "zrig-host"
 version = "0.0.0"
 dependencies = [
