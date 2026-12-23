@@ -1,0 +1,12 @@
+{"open":{"ask_first":true,"resumed":false,"run":1}}
+{"host":{"id":1,"method":"initialize","params":{"clientInfo":{"name":"zrig","title":"zrig","version":"0.0.0"}}}}
+{"provider":{"id":1,"result":{"userAgent":"zrig/0.179.0"}}}
+{"host":{"method":"initialized"}}
+{"host":{"id":2,"method":"account/read","params":{}}}
+{"host":{"id":3,"method":"thread/start","params":{"approvalsReviewer":"user","config":{"projects":{"/work":{"trust_level":"untrusted"}}},"cwd":"/work","sandbox":"workspace-write"}}}
+{"provider":{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}}
+{"provider":{"id":3,"result":{"approvalPolicy":"untrusted","approvalsReviewer":"user","cwd":"/work","sandbox":{"excludeSlashTmp":false,"excludeTmpdirEnvVar":false,"networkAccess":false,"type":"workspaceWrite","writableRoots":[]},"thread":{"cwd":"/work","id":"thread-1","name":null,"status":{"type":"idle"}}}}}
+{"host":{"id":"sandbox-check","method":"command/exec","params":{"command":["true"],"cwd":"/work","sandboxPolicy":{"excludeSlashTmp":false,"excludeTmpdirEnvVar":false,"networkAccess":false,"type":"workspaceWrite","writableRoots":[]},"timeoutMs":3000}}}
+{"provider":{"id":"sandbox-check","result":{"exitCode":0,"stderr":"","stdout":""}}}
+{"op":"op-1","operation":"shutdown"}
+{"exit":{"code":0}}
