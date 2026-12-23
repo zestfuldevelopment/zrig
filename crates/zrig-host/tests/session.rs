@@ -9,7 +9,7 @@ mod support;
 use common::{MemDisk, Rng};
 use support::{World, actor, ask, made_from, submit};
 use zrig_client::auth::{Bytes32, Key};
-use zrig_core::{Asked, Call, Name, Session, Signal, Task, digest};
+use zrig_core::{Asked, Call, Name, Session, Signal, Task};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
 use zrig_host::logic::Run;
 use zrig_proto::*;
@@ -63,13 +63,11 @@ fn tool() -> Signal {
     }
 }
 
-/// The version of the request that a task is about.
-fn asked(access: Option<Access>) -> Asked {
-    Asked {
-        name: ASKED,
-        digest: digest(&ask(access)),
-    }
-}
+/// The first version of the request.
+const FIRST: Asked = Asked {
+    name: ASKED,
+    version: 1,
+};
 
 fn output(text: &str) -> Signal {
     let text = text.to_owned();
@@ -78,7 +76,7 @@ fn output(text: &str) -> Signal {
 
 fn asks(access: Option<Access>) -> Signal {
     Signal::RequestOpened {
-        request: ASKED,
+        request: FIRST,
         turn: Some(TURN),
         item: Some(TOOL),
         ask: ask(access),
@@ -254,7 +252,7 @@ fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
         matches!(
             calls[..],
             [Call::Submit { .. }, Call::Answer { request, .. }]
-                if *request == asked(Some(Access::NoMarker))
+                if *request == FIRST
         ),
         "{calls:?}"
     );
@@ -289,6 +287,56 @@ fn rig_cmd_002_two_clients_cannot_decide_the_same_request_twice() {
             let request = &world.clients[first].replica.state().requests[0];
             assert_eq!(request.decision.as_ref().unwrap().by, actor(first));
         }
+    }
+}
+
+/// A provider can ask again under the same name in the same words, for example for a
+/// second call of the same tool. The answer on its way was for the first.
+/// RIG-AUTH-003.
+#[test]
+fn an_answer_does_not_reach_a_later_request_that_looks_the_same() {
+    for withdrawn in [false, true] {
+        let mut world = open(&MemDisk::default(), 1, Limits::default());
+        asking(&mut world).unwrap();
+        let before = dispatches(&world);
+        let allow = answer(&world, "phone", "yes");
+        if withdrawn {
+            let closed = Signal::RequestClosed {
+                request: ASKED,
+                after_answer: false,
+            };
+            signal(&mut world, 1, closed).unwrap();
+        }
+        let again = Signal::RequestOpened {
+            request: Asked {
+                name: ASKED,
+                version: 2,
+            },
+            turn: Some(TURN),
+            item: Some(TOOL),
+            ask: ask(Some(Access::NoMarker)),
+        };
+        signal(&mut world, 1, again).unwrap();
+        send(&mut world, "phone", "a1", allow).unwrap();
+        world.pump().unwrap();
+        let reason = match withdrawn {
+            false => Reason::StaleRevision,
+            true => Reason::Withdrawn,
+        };
+        assert_eq!(outcomes(&world, "phone"), [rejected(reason)]);
+        assert_eq!(dispatches(&world), before);
+        // Whoever has seen the new one can answer it.
+        let allow = answer(&world, "phone", "yes");
+        send(&mut world, "phone", "a2", allow).unwrap();
+        world.pump().unwrap();
+        assert_eq!(outcomes(&world, "phone").pop(), Some(Outcome::Accepted));
+        assert!(matches!(
+            world.effects.last(),
+            Some(Task::Dispatch {
+                call: Call::Answer { request, .. },
+                ..
+            }) if request.version == 2
+        ));
     }
 }
 
@@ -597,7 +645,7 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
         world.pump().unwrap();
         let declined = Task::Decline {
             run: 1,
-            request: asked(access.clone()),
+            request: FIRST,
             option: OptionId::new("no").unwrap(),
         };
         assert_eq!(world.effects.last(), Some(&declined), "{access:?}");
