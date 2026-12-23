@@ -222,12 +222,15 @@ fn the_program_in_the_terminal() {
         assert!(failed.is_err());
         // On Windows these read the console's mode, which is where line
         // editing and echo are. Elsewhere they are what crossterm remembers,
-        // and `stty` below shows the terminal's own settings.
+        // and the test outside reads the terminal's own settings.
         assert!(WAS_RAW.load(Ordering::Relaxed));
         assert!(!is_raw_mode_enabled().unwrap());
         println!("{AFTER}");
-        #[cfg(unix)]
-        assert!(Command::new("stty").arg("-a").status().unwrap().success());
+        // Stays until it has been looked at, so the terminal is still in use.
+        let seen = PathBuf::from(std::env::var_os(SENT).unwrap());
+        while !seen.exists() {
+            sleep(Duration::from_millis(20));
+        }
         std::process::exit(0);
     }
     let sent = std::env::var_os(SENT).unwrap();
@@ -493,9 +496,10 @@ fn rig_plat_001_a_failure_puts_the_terminal_back() {
         #[cfg(unix)]
         assert!(screen.screen().bracketed_paste());
     }
+    #[cfg(unix)]
+    assert_ne!(shown.terminal.settings(), shown.terminal.fresh);
     shown.terminal.press(&["go"]);
     shown.terminal.press(&["\r"]);
-    shown.terminal.wait();
     let text = shown.terminal.until(AFTER);
     {
         let screen = shown.terminal.screen.lock().unwrap();
@@ -505,12 +509,7 @@ fn rig_plat_001_a_failure_puts_the_terminal_back() {
     }
     // Line editing and echo, which the screen cannot show.
     #[cfg(unix)]
-    {
-        let settings = shown.terminal.until("icanon");
-        let off: Vec<&str> = settings
-            .split_whitespace()
-            .filter(|word| ["-icanon", "-echo", "-isig", "-opost"].contains(word))
-            .collect();
-        assert!(off.is_empty(), "{off:?}:\n{settings}");
-    }
+    assert_eq!(shown.terminal.settings(), shown.terminal.fresh);
+    File::create(&shown.sent).unwrap();
+    shown.terminal.wait();
 }

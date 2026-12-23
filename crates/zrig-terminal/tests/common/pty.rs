@@ -29,6 +29,20 @@ pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     /// While true, no more output is taken, as by a terminal that lags.
     pub held: Arc<AtomicBool>,
+    /// [`Self::settings`] before any program was in the terminal.
+    #[cfg(unix)]
+    pub fresh: String,
+}
+
+/// The terminal's own settings: line editing, echo and the rest, which the
+/// screen cannot show. They are read from outside, so no program is needed.
+#[cfg(unix)]
+fn settings(master: &(dyn MasterPty + Send)) -> String {
+    let it = master.get_termios().expect("a terminal has settings");
+    format!(
+        "{:?} {:?} {:?} {:?}",
+        it.input_flags, it.output_flags, it.control_flags, it.local_flags
+    )
 }
 
 impl Terminal {
@@ -53,6 +67,8 @@ impl Terminal {
         if command.get_cwd().is_none() {
             command.cwd(env!("CARGO_TARGET_TMPDIR"));
         }
+        #[cfg(unix)]
+        let fresh = settings(&*pty.master);
         let child = pty.slave.spawn_command(command).unwrap();
         drop(pty.slave);
         let keys = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
@@ -84,7 +100,14 @@ impl Terminal {
             screen,
             child,
             held,
+            #[cfg(unix)]
+            fresh,
         }
+    }
+
+    #[cfg(unix)]
+    pub fn settings(&self) -> String {
+        settings(&*self.master)
     }
 
     pub fn text(&self) -> String {
