@@ -298,13 +298,14 @@ class KeyTests(unittest.TestCase):
 
     def stop(self):
         self.stopped.append(True)
-        return []
 
     def run_and_end(self, end, stop=None):
         """A run that writes the key into its log and then ends as end does."""
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            with linked_compare.key_kept_out(self.KEY, self.log, self.out, stop or self.stop):
+            with linked_compare.key_kept_out(
+                    self.KEY, self.log, os.path.join(self.out, "derived", "Logs", "Test"),
+                    os.path.join(self.out, "pass.xcresult"), stop or self.stop):
                 self.write("phone.log", ("env KEY=%s\nmore\n" % self.KEY).encode())
                 end()
         return said.getvalue()
@@ -346,39 +347,19 @@ class KeyTests(unittest.TestCase):
     def test_a_second_ctrl_c_while_stopping_is_held_off(self):
         def stop():
             os.kill(os.getpid(), signal.SIGINT)
-            return []
         before = signal.getsignal(signal.SIGINT)
         self.run_and_end(lambda: None, stop)
         self.assert_taken_out()
         self.assertEqual(signal.getsignal(signal.SIGINT), before)
 
-    def test_the_folders_that_keep_the_key_are_removed(self):
-        kept = [os.path.join(self.out, "pass.xcresult"), os.path.join(self.out, "derived", "Logs")]
-        for folder in kept:
-            self.write(os.path.join(folder, "Data", "data.0"), b"KEY=" + self.KEY.encode())
-        said = self.run_and_end(lambda: None, lambda: kept)
-        self.assertEqual([os.path.exists(folder) for folder in kept], [False, False])
-        self.assertIn("was not found", said)
-
-    def test_a_folder_left_with_the_key_is_said(self):
-        self.write("pass.xcresult/data.0", b"KEY=" + self.KEY.encode())
+    def test_the_test_logs_are_removed_and_the_result_folder_is_kept(self):
+        logs = self.write("derived/Logs/Test/run.log", self.KEY.encode())
+        built = self.write("derived/Build/app", b"app")
+        results = self.write("pass.xcresult/Data/data.0", b"packed")
         said = self.run_and_end(lambda: None)
-        self.assertIn("THE DEVICE KEY IS IN", said)
-        self.assertIn("stays on this Mac", said)
+        self.assertEqual([os.path.exists(path) for path in (logs, built, results)], [False, True, True])
+        self.assertIn("pass.xcresult can hold the device key: it stays on this Mac", said)
         self.assertNotIn(self.KEY, said)
-
-    def test_what_cannot_be_read_is_said(self):
-        self.write("derived/data.1", b"\x28\xb5\x2f\xfd packed")
-        os.symlink(os.path.join(self.out, "gone"), os.path.join(self.out, "link"))
-        self.assertIn("1 file(s) could not be read", linked_compare.about_folder(self.out, self.KEY, None))
-
-    @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
-    def test_a_compressed_file_is_read(self):
-        packed = subprocess.run([shutil.which("zstd"), "-qc"], input=self.KEY.encode(), stdout=subprocess.PIPE,
-                                check=True).stdout
-        self.write("pass.xcresult/data.0", packed)
-        self.assertIn("THE DEVICE KEY IS IN",
-                      linked_compare.about_folder(self.out, self.KEY, shutil.which("zstd")))
 
 
 if __name__ == "__main__":

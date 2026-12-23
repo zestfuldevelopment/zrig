@@ -179,9 +179,8 @@ is left for a person to look at. At A4 it pauses the host while both views
 answer, and the pass fails unless the host took one answer and turned down the
 other. `check.sh` tries that comparison on made-up records
 (`linked_compare_test.py`, which needs no Mac). When it ends, the phone's key is
-taken out of its log and the folders that keep it, the test's results and Xcode's
-logs, are removed after the pictures are taken out; it says whether the key is
-still anywhere in the output folder.
+taken out of its log and Xcode's test logs are removed. `pass-*.xcresult` can
+hold the key and stays on the Mac.
 
 ## Watching it
 

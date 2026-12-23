@@ -16,10 +16,12 @@ not compare as "to be looked at".
 It exits non-zero when a step could not be taken (the phone's test fails, either
 side never shows what the next step needs, or the host does not end with the
 session's log summed up) and when the comparison finds a difference. The device
-key is passed in the environment. However the run ends, it is taken out of the
-phone's log, and the test's result folder and Xcode's logs, which keep that
-environment, are removed once the pictures are out of them. The script then looks
-through the output folder and says whether the key is still anywhere in it.
+key is passed to the test in its environment. However the run ends, it is taken
+out of the phone's log and Xcode's test logs under derived are removed. The
+result folder, pass-*.xcresult, is part of the evidence and is kept: it can hold
+the key, so it stays on the Mac. The key is good only for this run's host: both
+passes end by revoking the phone (at A6 and B6), and the host removes its
+session's folder when it stops. If that folder is left, the script says so.
 """
 import codecs, fcntl, importlib.util, json, os, pty, re, select, signal, struct, subprocess, sys, termios, threading, time
 
@@ -107,7 +109,9 @@ window1 = open(os.path.join(out, "window1-%s.txt" % which), "w")
 said = []
 
 host = subprocess.Popen([checkout + "/target/debug/zrig-demo", "linked", "--json"],
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True,
+                        # So that Ctrl-C does not end it before it has revoked the phone.
+                        start_new_session=True)
 
 def listen():
     for line in host.stdout:
@@ -117,7 +121,9 @@ def listen():
 
 first = host.stdout.readline()
 window1.write(first)
-listener = threading.Thread(target=listen)
+# A daemon: if the driver ends early it must not wait here, since the host stops
+# only once the driver's end of its input is gone.
+listener = threading.Thread(target=listen, daemon=True)
 listener.start()
 place = json.loads(first)
 with open(place["phone_line"]) as f:
@@ -259,27 +265,18 @@ def pass_b():
     go("go-B6")
     reached("B6")
 
-results = out + "/pass-%s.xcresult" % which
-
 def stop_test():
-    """The folders that keep the test's environment, the key in it, to be removed."""
     if test.poll() is None:
         test.kill()
         test.wait()
     log.close()
-    # The pictures are all that is wanted from the result folder. If they cannot
-    # be taken out it is left, and the search after this says that it holds the key.
-    exported = subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", results,
-                               "--output-path", out + "/phone-%s" % which],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    return [out + "/derived/Logs"] + ([results] if exported else [])
 
 status = 1
 path = os.path.join(out, "phone-%s.log" % which)
 # However the run ends: the test is stopped, the key is taken out of its log,
-# which others may read, what else keeps it is removed, and the output folder is
-# looked through for it.
-with linked_compare.key_kept_out(str(phone["key"]), path, out, stop_test):
+# which others may read, and Xcode's test logs are removed.
+with linked_compare.key_kept_out(str(phone["key"]), path, out + "/derived/Logs/Test",
+                                 out + "/pass-%s.xcresult" % which, stop_test):
     try:
         pass_a() if which == "A" else pass_b()
         status = test.wait(timeout=300)
@@ -300,6 +297,11 @@ with linked_compare.key_kept_out(str(phone["key"]), path, out, stop_test):
             host.kill()
             print("host did not stop and was killed")
         listener.join(timeout=5)
+        # The host removes its session's folder as it stops. One that was killed
+        # leaves it, and the phone may still be admitted there.
+        folder = os.path.dirname(place["session_folder"])
+        if os.path.exists(folder):
+            print("%s is still there, with the session and the phone's key: delete it" % folder)
         # A linked run ends with the session's log summed up, and judges nothing: 2.
         if host.returncode != 2 or "From the session's log:" not in "".join(said):
             print("the host did not end with the session's log summed up")
@@ -316,6 +318,8 @@ with open(path) as f:
             seen.append(line.rstrip())
         if line.startswith("ZRIG-SEEN") or "error: -[" in line:
             print(line.rstrip()[:300])
+subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", out + "/pass-%s.xcresult" % which,
+                "--output-path", out + "/phone-%s" % which], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 with open(os.path.join(out, "window1-%s.txt" % which)) as f:
     for words in linked_compare.compare(which, f.read(), seen, screens):
         print("DIFFERS: " + words)

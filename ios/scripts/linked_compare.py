@@ -5,7 +5,7 @@ window 1 sums it up, against the text that the phone and the terminal showed.
 And keeping the device key out of what a pass leaves behind.
 linked_compare_test.py tries both.
 """
-import contextlib, os, re, shutil, signal, subprocess, sys
+import contextlib, os, re, shutil, signal, sys
 
 # What would otherwise end the driver without running its `finally`, and Ctrl-C.
 ENDINGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -18,61 +18,31 @@ def end_by_exception():
 
 
 @contextlib.contextmanager
-def key_kept_out(key, log_path, out, stop):
+def key_kept_out(key, log_path, test_logs, results, stop):
     """However what is inside ends, by an error or a signal too: stop() is
-    called, the key is taken out of the log, the folders that stop() names are
-    removed, and it is said whether the output folder still holds the key."""
+    called, the key is taken out of the log, Xcode's test logs are removed, and
+    it is said that the test's result folder can hold the key."""
     try:
         yield
     finally:
         # A second Ctrl-C must not leave the key in the log.
         before = [(number, signal.signal(number, signal.SIG_IGN)) for number in ENDINGS]
-        doomed = []
         try:
             try:
-                doomed = stop()
+                stop()
             finally:
                 with open(log_path, errors="replace") as f:
                     text = f.read().replace(key, "<device key>")
                 with open(log_path, "w") as f:
                     f.write(text)
-                for folder in doomed:
-                    shutil.rmtree(folder, ignore_errors=True)
-                print(about_folder(out, key, shutil.which("zstd")))
+                shutil.rmtree(test_logs, ignore_errors=True)
+                # Its data is packed, so a search would not show that it is clean.
+                for folder in (test_logs, results):
+                    if os.path.exists(folder):
+                        print("%s can hold the device key: it stays on this Mac" % folder)
         finally:
             for number, handler in before:
                 signal.signal(number, handler)
-
-
-def about_folder(folder, key, zstd):
-    """Whether the files under folder hold the key, in words. Compressed ones are
-    read with the zstd program, where there is one."""
-    holding = unread = 0
-    for where, _, names in os.walk(folder):
-        for name in names:
-            path = os.path.join(where, name)
-            if not os.path.isfile(path):
-                continue  # a link to nothing, or no file at all
-            try:
-                with open(path, "rb") as f:
-                    data = f.read()
-            except OSError:
-                unread += 1
-                continue
-            if data.startswith(b"\x28\xb5\x2f\xfd"):
-                if zstd:
-                    read = subprocess.run([zstd, "-dqc", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                    unread += read.returncode != 0
-                    data = read.stdout
-                else:
-                    unread += 1
-            holding += key.encode() in data
-    if holding:
-        return "THE DEVICE KEY IS IN %s (%d file(s)): that folder stays on this Mac" % (folder, holding)
-    if unread:
-        return ("the device key was not seen in %s, but %d file(s) could not be read: that folder stays on this Mac"
-                % (folder, unread))
-    return "the device key was not found in %s" % folder
 
 
 def compare(which, record, seen, screens):
