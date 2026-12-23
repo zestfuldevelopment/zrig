@@ -1,5 +1,6 @@
 //! The commands of a client, until it is known what became of them.
 
+use std::collections::BTreeSet;
 use zrig_proto::*;
 
 /// What became of a command. Each one is reported once.
@@ -17,6 +18,9 @@ pub(crate) struct Outbox {
     /// The oldest first.
     sent: Vec<Sent>,
     settled: Vec<Settled>,
+    /// The IDs of all commands so far. An answer names only the ID and can come late, so
+    /// none is good for a second command.
+    used: BTreeSet<CommandId>,
 }
 
 #[derive(Clone, Debug)]
@@ -45,13 +49,20 @@ enum Copies {
 }
 
 impl Outbox {
-    pub fn add(&mut self, by: ActorId, command: Command) {
-        self.sent.push(Sent {
-            by,
-            command,
-            copies: Copies::One,
-            answer: None,
-        });
+    /// Changes nothing and returns `false` if the ID was used before, here or as `state`
+    /// shows it.
+    pub fn add(&mut self, state: &State, by: ActorId, command: Command) -> bool {
+        let is_new =
+            shown(state, &by, &command.id).is_none() && self.used.insert(command.id.clone());
+        if is_new {
+            self.sent.push(Sent {
+                by,
+                command,
+                copies: Copies::One,
+                answer: None,
+            });
+        }
+        is_new
     }
 
     pub fn unsettled(&self) -> impl Iterator<Item = &Command> {
@@ -106,8 +117,9 @@ impl Outbox {
     /// no others.
     pub fn compare(&mut self, state: &State, applied: u64, is_all: bool) {
         for sent in std::mem::take(&mut self.sent) {
+            let shown = shown(state, &sent.by, &sent.command.id);
             let outcome = match &sent.answer {
-                _ if shows(state, &sent.by, &sent.command) => Some(Outcome::Accepted),
+                _ if shown.as_ref() == Some(&sent.command.body) => Some(Outcome::Accepted),
                 // Nothing removes from the state what a command did. So the log has gone
                 // back since this answer, or the replica could not use the event.
                 Some((sequence, Outcome::Accepted)) if *sequence <= applied => None,
@@ -140,22 +152,31 @@ impl Outbox {
     }
 }
 
-/// Whether the effect of the command is in the state. Then it was accepted.
-fn shows(state: &State, actor: &ActorId, command: &Command) -> bool {
-    let is_it = |by: &ActorId, id: &CommandId| by == actor && *id == command.id;
-    match &command.body {
-        CommandBody::Submit(_) => state.items.iter().any(|item| {
-            let origin = item.by.as_ref().zip(item.command.as_ref());
-            origin.is_some_and(|(by, id)| is_it(by, id))
-        }),
-        CommandBody::Decide(_) => {
-            let decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
-            decisions.into_iter().any(|d| is_it(&d.by, &d.command))
-        }
-        CommandBody::Interrupt(_) => {
-            let interrupts = state.turns.iter().flat_map(|turn| &turn.interrupts);
-            interrupts.into_iter().any(|i| is_it(&i.by, &i.command))
-        }
-        CommandBody::Other(_) => false,
-    }
+/// The command of `actor` with this ID that was accepted, as far as the state shows it. It
+/// need not be the one that this client made. A second window of the device is the same
+/// actor and may have used the ID for something else.
+fn shown(state: &State, actor: &ActorId, id: &CommandId) -> Option<CommandBody> {
+    let is_it = |by: &ActorId, command: &CommandId| by == actor && command == id;
+    let messages = state.items.iter().filter_map(|item| {
+        let (by, command) = item.by.as_ref().zip(item.command.as_ref())?;
+        let text = is_it(by, command).then(|| item.text.clone())?;
+        Some(CommandBody::Submit(Submit { text }))
+    });
+    let decisions = state.requests.iter().filter_map(|request| {
+        let decision = request.decision.as_ref()?;
+        let answer = is_it(&decision.by, &decision.command).then(|| decision.answer.clone())?;
+        Some(CommandBody::Decide(Decide {
+            request: request.id.clone(),
+            revision: request.revision,
+            digest: request.digest.clone(),
+            answer,
+        }))
+    });
+    let interrupts = state.turns.iter().filter_map(|turn| {
+        let mut interrupts = turn.interrupts.iter();
+        interrupts.find(|interrupt| is_it(&interrupt.by, &interrupt.command))?;
+        let turn = turn.id.clone();
+        Some(CommandBody::Interrupt(Interrupt { turn }))
+    });
+    messages.chain(decisions).chain(interrupts).next()
 }

@@ -2,9 +2,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use zrig_core::proto::*;
-use zrig_core::{Asked, Input, Name, Replica, Session, Settled, Signal, Sync};
+use zrig_core::{Asked, Input, Name, Replica, Reply, Session, Settled, Signal, Sync};
 
-/// A phone, its host, and what is on its way between them.
+/// A phone, its host, and what is on its way between them. The phone has a second window,
+/// which is the same actor.
 #[derive(Clone)]
 struct World {
     host: Session,
@@ -23,14 +24,14 @@ struct World {
 
     made: Vec<Command>,
     /// What the host has handed to the provider, in all its histories.
-    ran: Vec<CommandId>,
+    ran: Vec<Command>,
     /// The host has told the phone that it accepted these.
     heard: Vec<CommandId>,
     /// These ran in a history that is lost, and the phone had seen and heard nothing of
     /// it. So nobody can tell. The contract names this limit under "Crashes".
-    unknowable: Vec<CommandId>,
+    unknowable: Vec<Command>,
     /// These must not run any more.
-    over: Vec<CommandId>,
+    over: Vec<Command>,
     /// Whether anything happened that can leave an outcome unknown.
     in_doubt: bool,
     told: Vec<Settled>,
@@ -54,11 +55,14 @@ enum Move {
     Reconnects,
     /// The same, and the host starts again from an older copy of its log.
     GoesBack,
+    /// The second window wants something else and uses the ID of the phone's latest
+    /// command for it. The host gets that at once.
+    OtherWindow,
 }
 
 use Move::*;
 
-const MOVES: [Move; 8] = [
+const MOVES: [Move; 9] = [
     Acts,
     HostTakes,
     HostIsBusy,
@@ -67,10 +71,33 @@ const MOVES: [Move; 8] = [
     Skips,
     Reconnects,
     GoesBack,
+    OtherWindow,
 ];
 
 fn phone() -> ActorId {
     ActorId::new("act_phone").unwrap()
+}
+
+/// What a person does: every other time send a message, or else answer the latest
+/// request.
+fn wish(number: usize, state: &State, text: &str, color: &str) -> CommandBody {
+    if number.is_multiple_of(2) {
+        return CommandBody::Submit(Submit {
+            text: text.to_owned(),
+        });
+    }
+    let request = state.requests.last().unwrap();
+    CommandBody::Decide(Decide {
+        request: request.id.clone(),
+        revision: request.revision,
+        digest: request.digest.clone(),
+        answer: Answer::Answers {
+            answers: vec![QuestionAnswer {
+                question: "color".to_owned(),
+                values: vec![color.to_owned()],
+            }],
+        },
+    })
 }
 
 /// Tells a command from any other.
@@ -138,7 +165,7 @@ impl World {
                     questions: vec![Question {
                         id: "color".to_owned(),
                         prompt: "Which?".to_owned(),
-                        options: vec!["red".to_owned()],
+                        options: vec!["red".to_owned(), "blue".to_owned()],
                         free_text: false,
                         multiple: false,
                         secret: false,
@@ -255,10 +282,10 @@ impl World {
                 self.starts += 1;
                 self.to_host.clear();
                 if self.phone.cursor().unwrap().sequence > self.copy as u64 {
-                    let made = self.made.iter();
-                    self.over = made.map(|command| command.id.clone()).collect();
+                    self.over = self.made.clone();
                 } else {
-                    let unheard = self.ran.iter().filter(|id| !self.heard.contains(id));
+                    let ran = self.ran.iter();
+                    let unheard = ran.filter(|command| !self.heard.contains(&command.id));
                     self.unknowable.extend(unheard.cloned());
                 }
                 self.log.truncate(self.copy);
@@ -268,29 +295,26 @@ impl World {
                 self.start_run();
                 self.reconnect();
             }
+            OtherWindow => {
+                self.in_doubt = true;
+                let mut command = self.made.last().unwrap().clone();
+                let state = self.host.state();
+                command.fence = state.actors[0].fence.clone();
+                command.body = wish(self.made.len() - 1, state, "Stop", "blue");
+                self.decide(command);
+            }
         }
     }
 
     /// Each command could be accepted the first time that the host gets it.
     fn act(&mut self) {
-        let request = self.phone.state().requests.last().unwrap();
         let number = self.made.len();
-        let body = match number % 2 {
-            0 => CommandBody::Submit(Submit {
-                text: "Go on".to_owned(),
-            }),
-            _ => CommandBody::Decide(Decide {
-                request: request.id.clone(),
-                revision: request.revision,
-                digest: request.digest.clone(),
-                answer: Answer::Answers {
-                    answers: vec![QuestionAnswer {
-                        question: "color".to_owned(),
-                        values: vec!["red".to_owned()],
-                    }],
-                },
-            }),
-        };
+        let body = wish(number, self.phone.state(), "Go on", "red");
+        // Whatever became of a command, its ID is used.
+        for made in &self.made {
+            let again = self.phone.command(&phone(), made.id.clone(), body.clone());
+            assert_eq!(again, None);
+        }
         let id = CommandId::new(format!("cmd_{number}")).unwrap();
         if let Some(command) = self.phone.command(&phone(), id, body) {
             self.made.push(command.clone());
@@ -303,16 +327,7 @@ impl World {
             return;
         };
         let id = command.id.clone();
-        let step = self.step(Input::Command {
-            actor: phone(),
-            digest: digest(&command),
-            command,
-        });
-        if !step.tasks.is_empty() {
-            assert!(!self.over.contains(&id), "{id:?} ran again");
-            self.ran.push(id.clone());
-        }
-        let answer = step.reply.unwrap();
+        let answer = self.decide(command);
         let recorded = !matches!(answer.outcome, Outcome::Refused { .. });
         let here = self.log.len() as u64;
         let mut sequence = recorded.then(|| answer.recorded.unwrap_or(here));
@@ -321,6 +336,19 @@ impl World {
             sequence = Some(0);
         }
         self.reply(connection, id, answer.outcome, sequence);
+    }
+
+    fn decide(&mut self, command: Command) -> Reply {
+        let step = self.step(Input::Command {
+            actor: phone(),
+            digest: digest(&command),
+            command: command.clone(),
+        });
+        if !step.tasks.is_empty() {
+            assert!(!self.over.contains(&command), "{command:?} ran again");
+            self.ran.push(command);
+        }
+        step.reply.unwrap()
     }
 
     fn reply(&mut self, to: u32, command: CommandId, outcome: Outcome, sequence: Option<u64>) {
@@ -378,8 +406,8 @@ impl World {
         }
         // What the client calls rejected or refused does not run later either.
         for told in &self.told {
-            let id = &told.command.id;
-            let ran = self.ran.contains(id) && !self.unknowable.contains(id);
+            let command = &told.command;
+            let ran = self.ran.contains(command) && !self.unknowable.contains(command);
             let may_run = matches!(told.outcome, None | Some(Outcome::Accepted));
             assert!(!ran || may_run, "{told:?}");
         }
@@ -401,8 +429,8 @@ impl World {
         assert_eq!(self.phone.unsettled().next(), None);
         assert_eq!(self.told.len(), self.made.len());
         for command in &self.made {
-            let times = self.ran.iter().filter(|id| **id == command.id).count();
-            let known = !self.unknowable.contains(&command.id);
+            let times = self.ran.iter().filter(|ran| *ran == command).count();
+            let known = !self.unknowable.contains(command);
             assert!(times <= 1 || !known, "{command:?} ran {times} times");
         }
     }
@@ -459,6 +487,30 @@ fn a_command_is_open_until_its_outcome_is_known_or_it_is_taken_back() {
     assert_eq!(open(&world), ["cmd_2"]);
 }
 
+/// RIG-CMD-001: a client that has started again gets no command with an ID that the state
+/// shows for its actor. The host would take it for a retry, call it accepted and not run it.
+#[test]
+fn an_id_that_the_state_shows_is_used() {
+    let mut world = World::new();
+    world.play(Acts);
+    world.play(Acts);
+    world.deliver_all();
+    world.phone = Replica::new(world.phone.session().clone());
+    world.reconnect();
+    world.deliver_all();
+    let mut make = |id: &CommandId, body: &CommandBody| {
+        let made = world.phone.command(&phone(), id.clone(), body.clone());
+        made.is_some()
+    };
+    let [message, answer] = &world.made[..] else {
+        panic!("the phone acted twice");
+    };
+    assert!(!make(&message.id, &message.body));
+    assert!(!make(&answer.id, &answer.body));
+    assert!(!make(&answer.id, &message.body));
+    assert!(make(&CommandId::new("cmd_2").unwrap(), &message.body));
+}
+
 /// Names the moves that led to a failure.
 struct Path(Vec<Move>);
 
@@ -477,7 +529,7 @@ fn a_client_tells_the_truth_about_its_commands_in_every_order() {
     fn explore(world: &World, path: &mut Path, more: usize) -> usize {
         world.clone().finish();
         let mut orders = 1;
-        for next in MOVES.into_iter().take(if more > 0 { 8 } else { 0 }) {
+        for next in MOVES.into_iter().filter(|_| more > 0) {
             let mut world = world.clone();
             path.0.push(next);
             world.play(next);

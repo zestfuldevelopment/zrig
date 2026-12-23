@@ -164,6 +164,8 @@ The host sends the result after every event up to its `sequence`. The loser of a
 
 ### Retries
 
+**An ID is for one command.** A client takes a new random one each time, for example a UUID. A counter would repeat: two windows of one device are one actor, and a client that starts again would count from the beginning.
+
 To retry, a client sends the same command again with the same ID. The host compares the actor and a digest of the command with the receipt, then returns the recorded answer. The same ID with other content, or from another actor, is refused as `id_reused`. That answer reveals nothing about the first command.
 
 A receipt has the actor, the command ID, the digest and the outcome. Receipts last as long as the session, also when the host restarts or the log is compacted, so none is ever too old to stop a second dispatch (RIG-CMD-005).
@@ -368,9 +370,10 @@ In every status but `live`, all actions are blocked with the status as the reaso
 A client keeps each command until it knows what became of it. In `zrig-core` the replica does this, because only the replica knows whether a result can be right.
 
 - **A result counts only if the replica accepts it.** One that stops the replica settles nothing. Any other counts once the replica has every event up to its `sequence`. After a refusal, that is every event that it knew of when the refusal came.
-- **A command that the state shows was accepted,** whatever else the host says about it, and also before any result. The state shows it as a message, a decision or an interrupt by the same actor with the ID of the command.
+- **A command that the state shows was accepted,** whatever else the host says about it, and also before any result. The state shows it as a message, a decision or an interrupt by the same actor, with the ID and the content of the command. The ID alone is not enough, because another window of the device may have used it for something else.
 - **One that the host calls accepted has to be in the state** once the events up to its `sequence` are here, because nothing removes a message, a decision or an interrupt from there. If it is missing, the log has gone back since the answer, or the replica could not use the event. The outcome is then unknown, not accepted.
 - **A refusal speaks only for the copy that it answers.** If the client had sent the command more than once, another copy may have run.
+- **No ID is used twice.** The replica makes no command with one that it has used before, or that the state shows for the same actor. An answer names only the ID, so it could otherwise settle the wrong command.
 
 After a lost connection, a client sends its open commands again, but only if its latest attach named a position and the host confirmed that with `events` or `snapshot`. In every other case the receipt that would stop a second dispatch may be gone: after `diverged`, and after an attach without a position. The client then never sends the command again, not under a new fence and not after a later attach that the host confirms.
 

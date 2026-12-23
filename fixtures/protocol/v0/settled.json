@@ -1,7 +1,7 @@
 {
   "name": "settled",
   "requirements": ["RIG-CMD-001", "RIG-EVT-002"],
-  "about": "What a client may say about its commands, and when. A result that cannot be right stops the replica and settles nothing. One that names a later event waits for it. A command was accepted if the state shows it. If the state does not show one that the host calls accepted, the outcome is unknown. So is whatever stays open when the client starts again from nothing. Each command is reported once.",
+  "about": "What a client may say about its commands, and when. A result that cannot be right stops the replica and settles nothing. One that names a later event waits for it. A command was accepted if the state shows it, by the same actor and with the same ID and content. If the state does not show one that the host calls accepted, the outcome is unknown. So is whatever stays open when the client starts again from nothing. Each command is reported once.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":2,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}},
@@ -27,9 +27,16 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":22},"id":"e22","at":13,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_2","revision":1,"answer":{"kind":"option","option":"deny"},"by":"act_phone","command":"cmd_10"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":23},"id":"e23","at":13,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_10","command":"cmd_10","run":1,"target":{"request":"req_2"}}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":24},"id":"e24","at":13,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_10","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000010","outcome":{"status":"accepted"}}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":25},"id":"e25","at":14,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_4","turn":"trn_9","kind":"user_message","text":"Wait","outcome":"completed","by":"act_phone","command":"cmd_11"}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":26},"id":"e26","at":14,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_11","command":"cmd_11","run":1,"target":{"item":"itm_4"}}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":27},"id":"e27","at":14,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_11","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000011","outcome":{"status":"accepted"}}}
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":25},"id":"e25","at":14,"kind":"request.opened","skippable":false,"ends_commit":true,"body":{"request":"req_3","revision":1,"ask":{"kind":"approval","operation":{"kind":"command","command":"make install"},"access":"no_marker","options":[{"id":"allow_once","label":"Allow once","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]},"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":26},"id":"e26","at":15,"kind":"request.decided","skippable":false,"ends_commit":false,"body":{"request":"req_3","revision":1,"answer":{"kind":"option","option":"allow_once"},"by":"act_phone","command":"cmd_11"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":27},"id":"e27","at":15,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_11","command":"cmd_11","run":1,"target":{"request":"req_3"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":28},"id":"e28","at":15,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_11","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000011","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":29},"id":"e29","at":16,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_4","turn":"trn_9","kind":"user_message","text":"Wait","outcome":"completed","by":"act_phone","command":"cmd_12"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":30},"id":"e30","at":16,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_12","command":"cmd_12","run":1,"target":{"item":"itm_4"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":31},"id":"e31","at":16,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_12","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000012","outcome":{"status":"accepted"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":32},"id":"e32","at":17,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_5","turn":"trn_9","kind":"user_message","text":"Stop","outcome":"completed","by":"act_phone","command":"cmd_13"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":33},"id":"e33","at":17,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_13","command":"cmd_13","run":1,"target":{"item":"itm_5"}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":34},"id":"e34","at":17,"kind":"command.recorded","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","command":"cmd_13","digest":"hmac-sha256:0000000000000000000000000000000000000000000000000000000000000013","outcome":{"status":"accepted"}}}
   ],
   "steps": [
     {"attach": {"session":"ses_1","attach":1}},
@@ -106,11 +113,24 @@
     {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_10","kind":"decide","body":{"request":"req_2","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
     {"deliver": ["e22","e23","e24"]},
     {"settled": {"session":"ses_1","commands":[{"command":"cmd_10","status":"accepted"}]}},
-    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_11","kind":"submit","body":{"text":"Wait"}}}},
-    {"deliver": ["e25","e26","e27"]},
+    {"deliver": ["e25"]},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_11","kind":"decide","body":{"request":"req_3","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
+    {"deliver": ["e26","e27","e28"]},
     {"settled": {"session":"ses_1","commands":[]}},
-    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_11","status":"accepted","sequence":27}}},
-    {"settled": {"session":"ses_1","commands":[{"command":"cmd_11","status":"unknown"}]}},
-    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":27},"sync":{"status":"live"},"actions":[]}}
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_11","status":"refused","reason":"id_reused"}}},
+    {"settled": {"session":"ses_1","commands":[{"command":"cmd_11","status":"refused","reason":"id_reused"}]}},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_12","kind":"submit","body":{"text":"Wait"}}}},
+    {"disconnect": "ses_1"},
+    {"attach": {"session":"ses_1","attach":7,"after":{"cursor":{"incarnation":"inc_1","sequence":28},"event":"e28"}}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":7,"incarnation":"inc_1","head":28,"next":"events"}}},
+    {"sends_again": {"session":"ses_1","commands":["cmd_12"]}},
+    {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e2","id":"cmd_13","kind":"submit","body":{"text":"Stop"}}}},
+    {"deliver": ["e29","e30","e31","e32","e33","e34"]},
+    {"settled": {"session":"ses_1","commands":[]}},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_12","status":"accepted","sequence":31}}},
+    {"settled": {"session":"ses_1","commands":[{"command":"cmd_12","status":"unknown"}]}},
+    {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_13","status":"accepted","sequence":34}}},
+    {"settled": {"session":"ses_1","commands":[{"command":"cmd_13","status":"unknown"}]}},
+    {"status": {"session":"ses_1","viewer":"act_phone","cursor":{"incarnation":"inc_1","sequence":34},"sync":{"status":"live"},"actions":[]}}
   ]
 }

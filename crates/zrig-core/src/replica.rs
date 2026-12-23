@@ -252,6 +252,9 @@ impl Replica {
     /// A new command that `actor` makes from what the replica shows, for the client to
     /// send. `None` unless the replica is live and the actor has access.
     ///
+    /// An ID is for one command, so take a new random one each time. `None` also if this
+    /// replica has used it before, or the actor has as far as the state shows.
+    ///
     /// The replica keeps it until it knows what became of it. After every call that
     /// takes something from the host, see [`Self::resend`] and [`Self::settled`].
     pub fn command(
@@ -271,8 +274,8 @@ impl Replica {
             id,
             body,
         };
-        self.outbox.add(actor.clone(), command.clone());
-        Some(command)
+        let is_new = self.outbox.add(&self.state, actor.clone(), command.clone());
+        is_new.then_some(command)
     }
 
     /// The commands whose outcome is still to come, the oldest first. Whoever leaves now
@@ -293,7 +296,7 @@ impl Replica {
         }
     }
 
-    /// What became of commands since the last call.
+    /// What became of commands since the last call. They are kept until someone asks.
     pub fn settled(&mut self) -> Vec<Settled> {
         self.outbox.settled()
     }
