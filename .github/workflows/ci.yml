@@ -63,6 +63,10 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: python3 -I .github/scripts/require-crate-rows.py
 
+      - name: No provider names in the protocol, core or bridge
+        if: matrix.name == 'linux-x86_64'
+        run: python3 -I .github/scripts/require-no-provider-names.py
+
       - name: standalone.toml lists every test its build leaves out
         if: matrix.name == 'linux-x86_64'
         run: python3 -I .github/scripts/require-omitted-tests.py
