@@ -66,12 +66,17 @@ const ATTACH: Step = Step {
 };
 const AWAY: Step = Step {
     shows: "The phone leaves while a command runs, returns and gets each missed event once",
-    rows: &["RIG-SES-002", "RIG-EVT-002"],
+    rows: &["RIG-EVT-002"],
     how: How::Runs(Stage::leave_and_return),
+};
+const SENDER_AWAY: Step = Step {
+    shows: "The phone sends a message and leaves during the tool call; the terminal completes it",
+    rows: &["RIG-SES-002", "RIG-EVT-002"],
+    how: How::Runs(Stage::sender_leaves),
 };
 const ANSWER: Step = Step {
     shows: "The phone approves; the terminal sees the outcome, and both hold the same state",
-    rows: &["RIG-SES-001", "RIG-SES-002"],
+    rows: &["RIG-SES-001"],
     how: How::Runs(Stage::answer),
 };
 
@@ -86,7 +91,7 @@ pub const RUN: &[Step] = &[
         rows: &["RIG-REN-002"],
         how: NOT_WRITTEN,
     },
-    AWAY,
+    SENDER_AWAY,
     ANSWER,
     Step {
         shows: "The phone's events again, twice over and out of order: the same state",
@@ -101,12 +106,12 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "Opposite decisions on one approval: one result, which both see",
         rows: &["RIG-CMD-002"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::opposite_decisions),
     },
     Step {
         shows: "The phone answers a question while the desk competes",
         rows: &["RIG-CMD-002"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::question),
     },
     Step {
         shows: "Interrupt, acknowledged late, never, after the turn: both views agree",

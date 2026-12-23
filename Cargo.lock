@@ -946,6 +946,7 @@ dependencies = [
  "zrig-core",
  "zrig-host",
  "zrig-provider",
+ "zrig-provider-fake",
  "zrig-store",
 ]
 
