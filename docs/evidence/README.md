@@ -78,3 +78,20 @@ Home-directory paths, host names, account identifiers, device keys, provider tra
 | Reviewer | |
 | Limits | |
 ```
+
+## ZH-M0 at `506c39c`
+
+The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. Every outcome is `Pending`.
+
+| Record | Covers |
+| --- | --- |
+| [Linux ARM64](2026-12-23T224335Z-506c39c-linux-arm64.md), [Linux x86-64](2026-12-23T224333Z-506c39c-linux-x86_64.md), [macOS ARM64](2026-12-23T224358Z-506c39c-macos-arm64.md), [Windows x86-64](2026-12-23T224333Z-506c39c-windows-x86_64.md) | The matrix rows, by this repository's CI |
+| [iOS simulator](2026-12-23T224334Z-506c39c-macos-arm64-ios.md) | The rows the phone's tests reach |
+| [`zrig-demo run`](2026-12-23T224447Z-506c39c-linux-arm64-demo.md) | What each step of the demonstration observed, Linux ARM64 |
+| [Claude Code probes](2026-12-23T224435Z-506c39c-linux-arm64-claude-code.md) | RIG-PRV-001, live, Linux ARM64 |
+| [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
+
+Not recorded yet, so `Pending`:
+
+- **The linked run** (RIG-SES-001 and RIG-REN-001 with a real terminal and the iPhone app). It waits for a Mac. A rehearsal of its drivers in CI (run 51451546234) is not evidence.
+- **Codex with a real model.** It can run from 2026-12-26 21:58 UTC, on the same revision. The [probes of 2026-12-22](../providers/codex.md) are earlier evidence, from before this revision, and fill no cell.
