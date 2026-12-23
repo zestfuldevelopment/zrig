@@ -7,6 +7,7 @@ struct ZrigApp: App {
     @Environment(\.scenePhase) private var phase
     #if DEBUG
         private static let vanishing = SampleSession(vanishing: true)
+        @State private var withdrawTaps = 0
     #endif
 
     var body: some Scene {
@@ -21,8 +22,12 @@ struct ZrigApp: App {
                     // For the UI test: the question goes away when it asks.
                     .overlay(alignment: .topLeading) {
                         if ProcessInfo.processInfo.arguments.contains("--sample-vanishing") {
-                            Button("Withdraw") { Task { await Self.vanishing.withdrawQuestion() } }
-                                .accessibilityIdentifier("sample-withdraw")
+                            Button("Withdraw") {
+                                withdrawTaps += 1
+                                Task { await Self.vanishing.withdrawQuestion() }
+                            }
+                            .accessibilityIdentifier("sample-withdraw")
+                            .accessibilityValue("tapped \(withdrawTaps)")
                         }
                     }
                 #endif

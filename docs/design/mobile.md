@@ -118,7 +118,16 @@ ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
 `ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
 does not replace running the app and its UI tests on one.
 
-CI's single entry point is `ios/ci.sh`, which runs both.
+CI's single entry point is `ios/ci.sh`, which runs both and then
+`ios/scripts/release-check.sh`: a release build holds none of the hooks the UI
+tests use.
+
+A loaded CI simulator sometimes loses a synthesized tap: nothing gets the focus,
+or the button's action does not run. The sample tests tap again, twice at most,
+and only while the app shows that the tap never arrived, by the field's focus or
+by a count of taps that a debug build keeps on sample data. A tap that arrives and
+does nothing fails the test, and one test plants such a Send to show that. Every
+tap made again is printed and listed in the CI job summary.
 
 `ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a

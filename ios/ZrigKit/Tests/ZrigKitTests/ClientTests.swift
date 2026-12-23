@@ -674,6 +674,30 @@ func revocationKeepsEvidence() async throws {
     #expect(!last.outcomeUnknown)
 }
 
+@Test("RIG-CMD-001, RIG-REN-001: a second tap on Send does not send the message again", .timeLimit(.minutes(1)))
+func secondTapSendsOnce() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let seen = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+    let model = await SessionModel(source: harness.client)
+    await model.apply(seen)
+
+    // Both taps before the client has taken the first: the screen has not changed.
+    let taps = await MainActor.run {
+        model.draft = "go"
+        return [model.submitDraft(), model.submitDraft()]
+    }
+    for tap in taps { await tap.value }
+    #expect(await model.draft.isEmpty)
+    let command = try await sent(&peer)
+    #expect(command.body["body"]?["text"] == .string("go"))
+    // Nothing else was written.
+    peer.drop()
+    #expect(try await peer.read() == nil)
+}
+
 @Test("RIG-EVT-005, RIG-REN-001: a message names what was on screen at the tap", .timeLimit(.minutes(1)))
 func submitNamesTheViewOfTheTap() async throws {
     var harness = Harness()

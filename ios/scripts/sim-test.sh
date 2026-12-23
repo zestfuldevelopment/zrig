@@ -26,9 +26,20 @@ xcrun simctl bootstatus "$udid" -b
 result=$build/ZrigApp.xcresult
 rm -rf "$result" "$build/screenshots"
 status=0
+log=$build/ui-test.log
 xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
-  -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} || status=$?
+  -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
+
+# Taps the simulator lost and a test made again. Said where people will see it,
+# so that it is noticed if it becomes frequent.
+lost=$(grep '^ZRIG-LOST-TAP:' "$log" || true)
+if [ -n "$lost" ]; then
+  printf '%s\n' "$lost"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '### UI test taps that did not arrive\n\n```\n%s\n```\n' "$lost" >>"$GITHUB_STEP_SUMMARY"
+  fi
+fi
 if [ -d "$result" ]; then
   xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots" || true
 fi

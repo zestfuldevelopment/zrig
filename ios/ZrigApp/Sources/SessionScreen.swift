@@ -138,6 +138,8 @@ struct SessionScreen: View {
                 Button("Send") {
                     #if DEBUG
                         sendTaps += 1
+                        // For the UI test: a Send that arrives and does nothing.
+                        if model.isSample, ProcessInfo.processInfo.arguments.contains("--sample-dead-send") { return }
                     #endif
                     let sending = model.submitDraft()
                     Task {
