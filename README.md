@@ -83,7 +83,7 @@ Read steps 1 to 4 before you start: the script does not wait for you.
 4. Open ZrigApp again on the phone. What happened while it was away is there, each message once, and the request is waiting.
 5. On the phone, tap **allow**. The terminal shows that the phone answered, and both show the rest of the turn.
 
-If you were too slow at step 2, send another message and try again. You can also answer in the terminal (Tab, 1, Enter), and send from the phone. After the phone has answered, the terminal asks you to press Esc before you type again.
+If you were too slow at step 2, answer the request first, then send another message. You can also answer in the terminal (Tab, 1, Enter), and send from the phone. After the phone has answered, the terminal asks you to press Esc before you type again.
 
 ### Stop
 
