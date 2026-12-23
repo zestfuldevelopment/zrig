@@ -43,7 +43,7 @@ Every header and record carries a CRC-32 and the log's incarnation. A record als
 
 The second sync adds about 1 ms, and 3 ms at 300 records per second, where records start to wait for the commit before them. The store still keeps up there. Single commits took up to 31 ms with two syncs and 21 ms with one.
 
-This was measured on 23 December 2026 at 059129c80234f8a2b6dc92ae2caadef2f5dc4871, on one Linux ARM64 machine with 20 cores, ext4 and an NVMe drive, with records of 600 bytes. Each number is the median of five rounds. The machine was not idle: its load average was 2.4 to 2.9. Other drives and file systems, macOS and Windows have not been measured.
+This was measured on 23 December 2026 at 059129c80234f8a2b6dc92ae2caadef2f5dc4871, on one Linux ARM64 machine with 20 cores, ext4 and an NVMe drive, with records of 600 bytes. Each number is the median of five rounds. The machine was not idle: its load average was 2.4 to 2.9, and other jobs built, tested and once wrote 128 MB to the disk during these rounds. The medians of the five rounds are at most 0.4 ms apart, so the difference between one and two syncs is clear. The p99 and the longest times are less certain. Other drives and file systems, macOS and Windows have not been measured.
 
 ## Crash table
 
