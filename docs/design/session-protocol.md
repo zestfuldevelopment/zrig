@@ -1,18 +1,16 @@
 # Session protocol v0
 
-**Proposed, in review** · [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
+**Proposed for ZH-M0** · [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
 
 One host process runs a provider session. A terminal and a phone show it and act on it. This page defines what they send each other, what each event means, and what is left after a crash.
 
 | Where | What |
 | --- | --- |
 | `crates/zrig-proto` | The types, and a reader that enforces the wire format |
-| `crates/zrig-core` | The projection, the available actions and the client's replica |
+| `crates/zrig-core` | The projection, the available actions, the client's replica and the host's session logic |
 | `fixtures/protocol/v0` | Examples for Rust and Swift, with the expected result of each step |
 
-**Not built yet:** the state machine that evaluates commands on the host. It comes in a second pull request, with the tests for retries, competing decisions and races. Until then nothing here is evidence for RIG-CMD-001 or RIG-CMD-002. Every entry in the verification matrix stays Pending.
-
-Version 0 can still change in incompatible ways until ZH-M0 is accepted.
+Every entry in the verification matrix stays Pending. Version 0 can still change in incompatible ways until ZH-M0 is accepted.
 
 ## Who does what
 
@@ -57,6 +55,8 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 
 **An event ID is never used again,** not even after the log was replaced by an older copy. Each has random data that is new at every start of the host. A counter alone would repeat, and [fences](#fences) depend on this.
 
+**Neither is the ID of a turn, an item or a request.** The host makes these from the event that started their run. So a command from a lost history never finds another target, even if the run number comes again.
+
 **When committed events are lost,** for example to a damaged disk, the host starts a new incarnation with `history.lost` (RIG-EVT-005). The sequence goes on from the last event that survived. Without a new incarnation, a sequence that is used twice would silently mix two histories in a client.
 
 ### Kinds
@@ -86,7 +86,7 @@ An event is skippable only when it cannot change what anyone can do.
 
 **A run is ready as soon as the host can hand it a message.** Some providers say nothing until they get one, so waiting for them would wait forever. The host writes another `run.ready` when the provider has reported its version. Until then it calls no capability `supported`.
 
-What a provider says after its run has ended is dropped, because the next run may use the same IDs.
+What a provider says after its run has ended is dropped, because the next run may use the same names. Output that belongs to no open item is kept as a `notice`.
 
 ### Events a reader cannot use
 
@@ -94,7 +94,7 @@ These are kinds that it does not know, bodies that it cannot read, events of ano
 
 Such an event is kept as it is and changes nothing. The state counts it in `unsupported`, and views say so. If it may not be skipped, the reader offers **no action at all** until a snapshot replaces its state. It cannot know which actions the event affects.
 
-A host that finds such an event in its own log refuses every command with `unsupported_event`. It writes nothing but revocations and fences, which must always work. A snapshot in schema N promises that a reader of N can work out from it what is available.
+A host that finds such an event in its own log refuses every command with `unsupported_event`. It writes nothing but `history.lost`, revocations and fences, which must always work. A snapshot in schema N promises that a reader of N can work out from it what is available.
 
 ## What an event closes
 
@@ -110,6 +110,7 @@ This is part of what the events mean (RIG-CMD-006). A host that had to write a w
 - A request without a turn is not touched by interrupts or turns. It stays pending until it is decided or withdrawn, or the run ends.
 - A request can only be opened while a run is live. A pending request therefore always belongs to the current run.
 - A provider may still ask something for a turn that was interrupted or is over. The host withdraws it in the commit that opens it. Should it forget, the decision is blocked anyway.
+- The host tells the provider about an interrupt first and then withdraws the turn's requests. Otherwise the provider could go on in between, with a refused tool.
 - The end of an item withdraws nothing, because item events are skippable. When a provider drops a request together with its item, the host writes `request.withdrawn`.
 - Closing something again in the same way changes nothing. Ending a turn with two different outcomes is a contradiction.
 
@@ -140,7 +141,7 @@ Every action that could apply is either available or blocked with a reason: `sub
 
 | Kind | What it does | Its commit, when accepted |
 | --- | --- | --- |
-| `submit` | Sends a message | `item.added`, `dispatch.intended`, `command.recorded` |
+| `submit` | Sends a message. A blank one is `malformed`. | `item.added`, `dispatch.intended`, `command.recorded` |
 | `decide` | Answers one revision of a request | `request.decided`, `dispatch.intended`, `command.recorded` |
 | `interrupt` | Asks to stop the named turn, so a late one cannot stop the next turn | `interrupt.requested`, `dispatch.intended`, `command.recorded` |
 
@@ -206,9 +207,9 @@ In the same state, the host accepts exactly the actions that a view shows as ava
 
 ## Requests
 
-A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision.
+A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision. What it asks after that is a new request.
 
-`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003). The digest goes with the answer to the provider too, because the request can change on the way. An answer to anything but the current version is dropped.
 
 ### Approvals
 
@@ -221,7 +222,7 @@ An approval shows an operation, what allowing it does to the provider's access, 
 | `no_sandbox` | There is no sandbox, so there is no limit to expand | `inactive` | It runs without a sandbox |
 | `never_sandboxed` | This tool never runs in the sandbox, so the sandbox does not limit it either way | Anything | It runs outside the sandbox. The view shows the full path or address and never presents this as safe. |
 
-1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. It answers the provider with a denial that holds once, if the request offers one. Otherwise the adapter cancels the request in the way its provider expects. In both cases the log has `request.withdrawn` with the reason, and names no person.
+1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise the adapter cancels the request in the way its provider expects. In both cases the log has `request.withdrawn` with the reason, and names no person.
 2. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `access`. A file change that also moves the file shows both paths.
 3. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
 4. **When the sandbox or the approver changes,** every open approval was judged by the old state. The adapter replaces each one with its next revision or closes it. Until then a basis that no longer counts blocks it.
@@ -239,7 +240,7 @@ After a refusal, a provider may ask for the same thing again. That is a new requ
 A question lets the user choose or type something and grants the provider nothing, so it stays answerable whatever the sandbox state. If any answer could grant a permission, the adapter reports an approval instead.
 
 - An answer covers every question once. Each value is one of the options, byte for byte, or any text that is not blank when `free_text` is set. Several values need `multiple`.
-- A secret question cannot be answered in v0, because answers are stored in the log. Neither can one with no options and no free text. The host withdraws both as `not_answerable`.
+- A secret question cannot be answered in v0, because answers are stored in the log. Neither can one with no options and no free text. The host withdraws both as `not_answerable`. It does the same when two questions, or two options of an approval, have the same ID, because an answer could mean either.
 - Someone who does not want to answer interrupts the turn. That withdraws the question. On a run that cannot be interrupted, the question stays until it is answered or the run ends.
 
 ### Capabilities
@@ -286,6 +287,7 @@ Whatever commits first counts.
 | A decision | Another decision on the same request | `already_decided`, also when both chose the same |
 | An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
 | A new revision | A decision on the old one | `stale_revision` |
+| A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, and its dispatch is `refused`. The change is a new request. |
 | An interrupt | A decision for that turn | `withdrawn` |
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
@@ -454,7 +456,9 @@ The host limits its queues, frame sizes and connections. A client that reads too
 
 ## Who keeps each promise
 
-The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures exist. The other tests come with the state machine, the host and the adapters.
+The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures and the tests of the session logic exist. The other tests come with the host and the adapters.
+
+The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a changed request, a lost capability, the end of the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
 
 | Promise | Kept by | Tests |
 | --- | --- | --- |
@@ -466,9 +470,11 @@ The types and the projection cannot ensure everything on this page. This table s
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
-| One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | State machine | Second pull request |
-| Interrupts and revocations that race with commands | State machine | Second pull request, in every order |
-| A command with an old fence is refused before its receipt is looked up (RIG-EVT-005) | State machine | `check_fence` has a test. The rest comes with the second pull request. |
+| One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
+| Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
+| A provider is told about each request that nobody can answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same, and approvals that may add access |
+| No command from before a fence or a loss has an effect (RIG-EVT-005) | Session logic | Fences, a lost history and a restored copy |
+| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. The host compares it. The adapter gives each version new IDs. | Every short order with late news. The rest in tests of the host and the adapters. |
 | A new fence is synced before `diverged`, and one actor cannot cause them without limit (RIG-EVT-005) | Host | Host tests |
 | An event ID is never used again (RIG-EVT-005) | Host and store | Host tests that restore an older copy |
 | Effect, receipt and intent are one durable record. Nothing leaves before the sync (RIG-EVT-004, RIG-CMD-004). | Host and store | Host tests with crashes |

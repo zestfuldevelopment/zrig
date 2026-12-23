@@ -11,8 +11,8 @@ use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
     Access, Answer, ApprovalPosture, Approver, Basis, Body, Checker, ChoiceId, Connection, Event,
-    Exit, Input, OpId, OpenSession, Operation, Output, Probed, Provider, ProviderSessionId,
-    Rejection, RequestClose, RunId, Sandbox, Subject, Support,
+    Exit, Input, Level, OpId, OpenSession, Operation, Output, Probed, Provider, ProviderSessionId,
+    Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
@@ -549,6 +549,59 @@ fn a_withdrawal_is_sent_once_and_only_while_the_request_is_open() {
 }
 
 #[test]
+fn rig_auth_003_a_choice_that_adds_a_rule_is_never_offered() {
+    // A rule lets later commands out of the sandbox without a request.
+    let command = json!({"acceptWithExecpolicyAmendment":
+        {"execpolicy_amendment": ["touch"]}});
+    let network = json!({"applyNetworkPolicyAmendment":
+        {"network_policy_amendment": {"host": "example.com", "action": "allow"}}});
+    for rule in [command, network] {
+        let mut connection = running(1, TESTED_VERSION);
+        let offered = json!({"availableDecisions": [rule, "accept", "cancel"]});
+        let (events, _) = feed(&mut *connection, &[approval(json!(0), offered)]);
+        let Some(Body::RequestOpened(request)) = events.last() else {
+            panic!("{events:?}")
+        };
+        let approval = request.approval().expect("approval");
+        assert!(approval.choices.iter().all(|c| c.scope == Scope::Once));
+        let allowing: Vec<_> = approval.choices.iter().filter(|c| c.allows).collect();
+        assert_eq!(allowing.len(), 1, "{rule}");
+
+        // What is sent for it is the plain answer, without a rule.
+        let answer = Operation::Answer {
+            request: request.id.clone(),
+            answer: Answer::Choice(allowing[0].id.clone()),
+        };
+        let (_, written) = operate(&mut *connection, "allow", answer);
+        assert_eq!(
+            written,
+            [json!({"id": 0, "result": {"decision": "accept"}})]
+        );
+    }
+}
+
+#[test]
+fn rig_auth_003_an_active_sandbox_comes_with_a_note_about_the_users_rules() {
+    use ApprovalPosture::{AskFirst, ProviderDefault};
+    for (version, posture, sandbox, noted) in [
+        (TESTED_VERSION, AskFirst, "workspaceWrite", true),
+        (TESTED_VERSION, ProviderDefault, "readOnly", true),
+        (TESTED_VERSION, ProviderDefault, "dangerFullAccess", false),
+        ("0.180.0", AskFirst, "workspaceWrite", false),
+    ] {
+        let mut connection = connect(1, None, posture);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+        let (events, _) = feed(&mut *connection, &[agent, opened("untrusted", sandbox)]);
+        let note = |body: &Body| {
+            matches!(body, Body::Notice { level: Level::Info, message }
+                if message.contains("Your own Codex rules and hooks"))
+        };
+        assert_eq!(events.iter().any(note), noted, "{version} {sandbox}");
+    }
+}
+
+#[test]
 fn lasting_choices_are_not_offered() {
     let mut connection = running(1, TESTED_VERSION);
     let rule = json!({"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["rm"]}});
@@ -951,7 +1004,9 @@ fn the_sandbox_is_active_only_where_it_was_probed() {
         let (events, _) = feed(&mut *connection, &[agent, opened("on-request", sandbox)]);
         let Some(Body::SessionReady {
             sandbox: reported, ..
-        }) = events.last()
+        }) = events
+            .iter()
+            .find(|e| matches!(e, Body::SessionReady { .. }))
         else {
             panic!("{events:?}")
         };
@@ -1442,7 +1497,10 @@ fn the_user_is_named_as_approver_only_when_codex_says_so() {
         let mut open = opened("on-request", "workspaceWrite");
         open["result"]["approvalsReviewer"] = reviewer.clone();
         let (events, _) = feed(&mut *connection, &[agent, open]);
-        let Some(Body::SessionReady { approver, .. }) = events.last() else {
+        let Some(Body::SessionReady { approver, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Body::SessionReady { .. }))
+        else {
             panic!("{events:?}")
         };
         assert_eq!(*approver, expected, "{version} {reviewer}");

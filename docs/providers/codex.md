@@ -83,7 +83,17 @@ base_url = "http://127.0.0.1:<port>/v1"
 wire_api = "responses"
 ```
 
-**A possible way to tell.** With the experimental opt-in and `experimentalRawEvents`, Codex sends the model's own call, including `require_escalated`, before the request (1 run each way). The adapter does not use it.
+**A possible way to tell.** With the experimental opt-in and `experimentalRawEvents`, Codex sends the model's own call, including `require_escalated`, before the request (1 run each way). The adapter does not use it. The generated schema calls the option "for internal use only (e.g. Codex Cloud)", only `thread/start` accepts it, and after `thread/resume` no such call arrived (1 run with the option set again, 1 without).
+
+### The user's own rules and hooks let commands out unasked
+
+Codex's own rules can allow a command prefix. With a rule that allows `touch`, `touch` wrote outside the workspace and Codex sent no request. That happened in a session that asks first, with `on-request` and with `never` (1 run each, codex-cli 0.179.0 on Linux ARM64, with the local stand-in and a rule in an isolated configuration directory). So an active sandbox does not mean that every command runs in it.
+
+App Server does not say whether such rules exist. `config/read` with its layers, `configRequirements/read` and `thread/start` gave the same answers with and without the rule (1 run each), apart from a file name with a time in it. The generated schema has no request that lists rules. `codex exec` has `--ignore-rules`, but App Server's help shows no such option.
+
+A `PermissionRequest` hook of the user's own can do the same. With a trusted hook that allows everything, a call with `require_escalated` wrote outside the workspace and Codex sent no request (6 runs, same version, host and stand-in, in a session that asks first). `hooks/list` does list hooks, but not what they decide.
+
+The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
 ### Is there a setting that stops it?
 

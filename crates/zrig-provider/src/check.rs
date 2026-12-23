@@ -102,8 +102,8 @@ impl Checker {
                 if let Some(approval) = request.approval() {
                     let probed_here = |version| self.version.as_ref() == Some(version);
                     let fits = match (&approval.access, self.sandbox) {
-                        (Access::Unknown, _) => true,
-                        (Access::Expands, sandbox) => sandbox != Some(Sandbox::Inactive),
+                        // The provider's own word that it asks for more always counts.
+                        (Access::Unknown | Access::Expands, _) => true,
                         (Access::Within(_), None) => false,
                         (Access::Within(basis), Some(sandbox)) => match basis {
                             Basis::NoSandbox => sandbox == Sandbox::Inactive,
@@ -374,7 +374,7 @@ mod tests {
         // Which of: not ready, unknown, active and inactive. Version 2 is running.
         for (access, allowed) in [
             (Access::Unknown, [true, true, true, true]),
-            (Access::Expands, [true, true, true, false]),
+            (Access::Expands, [true, true, true, true]),
             (
                 Access::Within(Basis::NoSandbox),
                 [false, false, false, true],

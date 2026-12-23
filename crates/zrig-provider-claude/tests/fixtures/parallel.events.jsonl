@@ -1,0 +1,21 @@
+{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356","sandbox":"unknown","approver":"user"}
+{"run":1,"type":"notice","level":"info","message":"A sandbox, if one is on, may not hold every command: your own Claude Code settings can let some run outside it without asking you."}
+{"run":1,"type":"turn_started","turn":"1-t1"}
+{"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"touch one.txt","cwd":null}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Claude's description: Create one.txt file","ask":{"approval":{"subject":{"command":{"command":"touch one.txt","cwd":null}},"access":"unknown","choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
+{"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_04","kind":{"command":{"command":"touch two.txt","cwd":null}}}
+{"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
+{"run":1,"type":"op_sent","op":"op-2"}
+{"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"completed","exit_code":null,"text":"(Bash completed with no output)"}
+{"run":1,"type":"request_opened","id":"1-2","turn":"1-t1","item":"toolu_synthetic_04","reason":"Claude's description: Create two.txt file","ask":{"approval":{"subject":{"command":{"command":"touch two.txt","cwd":null}},"access":"unknown","choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
+{"run":1,"type":"request_closed","request":"1-2","close":"after_answer"}
+{"run":1,"type":"op_sent","op":"op-3"}
+{"run":1,"type":"item_ended","item":"toolu_synthetic_04","end":"completed","exit_code":null,"text":"(Bash completed with no output)"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_05:0","kind":"message"}
+{"run":1,"type":"item_output","item":"msg_synthetic_05:0","text":"DONE"}
+{"run":1,"type":"item_ended","item":"msg_synthetic_05:0","end":"completed","exit_code":null,"text":"DONE"}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}
+{"run":1,"type":"op_sent","op":"op-4"}
+{"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}

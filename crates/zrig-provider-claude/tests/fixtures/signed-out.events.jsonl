@@ -1,0 +1,10 @@
+{"run":1,"type":"session_ready","session":"00000000-0000-4000-8000-000000000001","resumed":false,"provider_version":"2.1.356","sandbox":"unknown","approver":"user"}
+{"run":1,"type":"notice","level":"info","message":"A sandbox, if one is on, may not hold every command: your own Claude Code settings can let some run outside it without asking you."}
+{"run":1,"type":"turn_started","turn":"1-t1"}
+{"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
+{"run":1,"type":"item_started","turn":"1-t1","item":"00000000-0000-4000-8000-000000000002:b1","kind":"message"}
+{"run":1,"type":"item_ended","item":"00000000-0000-4000-8000-000000000002:b1","end":"completed","exit_code":null,"text":"Not logged in · Please run /login"}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"turn_ended","turn":"1-t1","end":{"failed":{"message":"Not logged in · Please run /login"}}}
+{"run":1,"type":"op_sent","op":"op-2"}
+{"run":1,"type":"run_ended","exit":{"code":1},"resumable":"00000000-0000-4000-8000-000000000001"}
