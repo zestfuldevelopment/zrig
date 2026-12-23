@@ -80,11 +80,13 @@ pub fn join(state: State) -> Vec<HostFrame> {
 }
 
 pub fn result(command: &ClientFrame, outcome: Outcome) -> HostFrame {
+    // Nothing is recorded about a refused command.
+    let recorded = !matches!(outcome, Outcome::Refused { .. });
     HostFrame::Result(CommandResult {
         session: session(),
         command: sent(command).id.clone(),
         outcome,
-        sequence: Some(20),
+        sequence: recorded.then_some(20),
     })
 }
 

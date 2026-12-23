@@ -60,7 +60,7 @@
       "blocked": [{"kind":"submit","reason":"busy"}]
     }},
     {"command": {"viewer":"act_phone","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"r8","id":"cmd_2","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
-    {"command": {"viewer":"act_tablet","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e3","id":"cmd_9","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
+    {"command": {"viewer":"act_tablet","command":{"schema":0,"session":"ses_1","incarnation":"inc_1","fence":"e3","id":"cmd_10","kind":"decide","body":{"request":"req_1","revision":1,"digest":"sha256:8f93dbc8c710e40d8f25e25d0928427c22f1e9fbfb5bad7b6fea0ec7ea21013c","answer":{"kind":"option","option":"deny"}}}}},
     {"deliver": ["r9","r10","r11"]},
     {"frame": {"kind":"result","body":{"session":"ses_1","command":"cmd_2","status":"accepted","sequence":11}}},
     {"deliver": ["r12","r13"]},

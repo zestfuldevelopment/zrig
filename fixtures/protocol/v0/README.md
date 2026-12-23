@@ -18,6 +18,8 @@ Each `.json` file has the committed events in `events` and a delivery script in 
 | `offered` | Compare the IDs of the options that a person may choose for `request` |
 | `command` | Make a command with the same `id`, `kind` and `body` as `viewer`, from what the replica of its session shows, and compare all of it |
 | `resend` | Compare whether the client may now send its unanswered commands again. After `false`, the ones it has at that point are never sent again. |
+| `sends_again` | Take the commands that the client sends again now, and compare their IDs, in this order |
+| `settled` | Take what the client now says about commands that it made in a `command` step. Compare the ID, and the `status` and `reason` as in a result, in this order. The status `unknown` means that nobody knows. Nothing is said twice. |
 | `reconnect` | Compare whether the client connects again by itself. The replica is closed. |
 | `expect` | Compare everything: cursor, sync status, state, actions and blocked actions |
 

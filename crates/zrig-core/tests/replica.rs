@@ -283,6 +283,7 @@ fn only_a_live_view_makes_a_command() {
             text: "Go".to_owned(),
         };
         let id = CommandId::new("cmd_1").unwrap();
+        let mut replica = replica.clone();
         replica.command(actor, id, CommandBody::Submit(submit))
     };
 

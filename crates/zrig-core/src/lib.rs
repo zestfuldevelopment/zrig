@@ -10,11 +10,13 @@
 //! docs/design/session-protocol.md is the contract behind all of it.
 
 mod digest;
+mod outbox;
 mod project;
 mod replica;
 mod session;
 
 pub use digest::digest;
+pub use outbox::Settled;
 pub use project::{
     apply, check_decide, check_fence, check_interrupt, check_submit, controls, offered,
 };

@@ -1,5 +1,6 @@
 //! A client's copy of one session.
 
+use crate::outbox::{Outbox, Settled};
 use crate::project;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,9 +50,8 @@ pub enum ResyncReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     /// The latest attach was answered. `confirmed` says that the host has the
-    /// position that the attach named. Only then may the client send its
-    /// unanswered commands again. Otherwise it never sends these again, and shows
-    /// their outcome as unknown.
+    /// position that the attach named. See [`Replica::resend`] for what this means
+    /// for commands.
     Attached {
         confirmed: bool,
     },
@@ -126,6 +126,7 @@ pub struct Replica {
     /// the cursor only serve to compare.
     held: BTreeSet<u64>,
 
+    outbox: Outbox,
     sync: Sync,
 }
 
@@ -145,6 +146,7 @@ impl Replica {
             events: BTreeMap::new(),
             ends: BTreeMap::new(),
             held: BTreeSet::new(),
+            outbox: Outbox::default(),
             sync: Sync::Closed { reason },
         }
     }
@@ -225,10 +227,7 @@ impl Replica {
                 self.snapshot(snapshot)
             }
             HostFrame::Event(event) if event.session == self.session => self.event(event),
-            HostFrame::Result(result) if result.session == self.session => match result.sequence {
-                Some(sequence) => self.committed(sequence),
-                None => Ok(Delivery::Ignored),
-            },
+            HostFrame::Result(result) if result.session == self.session => self.result(result),
             HostFrame::Closed(closed) => Ok(self.closed(closed.reason)),
             _ => Ok(Delivery::Ignored),
         };
@@ -250,21 +249,62 @@ impl Replica {
         project::list(&self.state, |_| Err(reason.clone()))
     }
 
-    /// A new command that `actor` makes from what the replica shows. A retry sends
-    /// the same command again and does not come here. `None` unless the replica is
-    /// live and the actor has access.
-    pub fn command(&self, actor: &ActorId, id: CommandId, body: CommandBody) -> Option<Command> {
+    /// A new command that `actor` makes from what the replica shows, for the client to
+    /// send. `None` unless the replica is live and the actor has access.
+    ///
+    /// An ID is for one command, so take a new random one each time. `None` also if this
+    /// replica has used it before, or the actor has as far as the state shows.
+    ///
+    /// The replica keeps it until it knows what became of it. After every call that
+    /// takes something from the host, see [`Self::resend`] and [`Self::settled`].
+    pub fn command(
+        &mut self,
+        actor: &ActorId,
+        id: CommandId,
+        body: CommandBody,
+    ) -> Option<Command> {
         let cursor = self.cursor.as_ref().filter(|_| self.sync == Sync::Live)?;
         let mut actors = self.state.actors.iter();
-        let actor = actors.find(|known| known.id == *actor && !known.revoked)?;
-        Some(Command {
+        let known = actors.find(|known| known.id == *actor && !known.revoked)?;
+        let command = Command {
             schema: SCHEMA,
             session: self.session.clone(),
             incarnation: cursor.incarnation.clone(),
-            fence: actor.fence.clone(),
+            fence: known.fence.clone(),
             id,
             body,
-        })
+        };
+        let is_new = self.outbox.add(&self.state, actor.clone(), command.clone());
+        is_new.then_some(command)
+    }
+
+    /// The commands whose outcome is still to come, the oldest first. Whoever leaves now
+    /// does not learn it.
+    pub fn unsettled(&self) -> impl Iterator<Item = &Command> {
+        self.outbox.unsettled()
+    }
+
+    /// The commands to send again on this connection, once. There are some only after a
+    /// lost connection, and only if the host still has the receipts that stop a second
+    /// dispatch.
+    pub fn resend(&mut self) -> Vec<Command> {
+        // An attach on this connection has to be answered. If the host did not confirm the
+        // position, that has left every command in doubt.
+        match self.incarnation() {
+            Some(_) => self.outbox.resend(),
+            None => Vec::new(),
+        }
+    }
+
+    /// What became of commands since the last call. They are kept until someone asks.
+    pub fn settled(&mut self) -> Vec<Settled> {
+        self.outbox.settled()
+    }
+
+    /// Takes back a command that never left the client, for example because it is too
+    /// large to send.
+    pub fn forget(&mut self, id: &CommandId) -> Option<Command> {
+        self.outbox.forget(id)
     }
 
     pub fn checkpoint(&self, actor: &ActorId) -> Checkpoint {
@@ -373,6 +413,10 @@ impl Replica {
                 }
             }
         };
+        if matches!(self.phase, Phase::Events) {
+            let (applied, is_all) = (self.applied(), self.sync == Sync::Live);
+            self.outbox.compare(&self.state, applied, is_all);
+        }
     }
 
     /// Final. A device that is paired again starts with a new replica.
@@ -392,6 +436,10 @@ impl Replica {
     }
 
     fn close(&mut self, reason: CloseReason) {
+        self.outbox.disconnected();
+        if reason.is_final() {
+            self.outbox.give_up();
+        }
         self.phase = Phase::Closed(reason);
         self.asked = None;
     }
@@ -451,16 +499,31 @@ impl Replica {
             self.replace(start, State::default());
         }
         self.ends_at(attached.head, None)?;
+        if !confirmed {
+            self.outbox.doubt();
+        }
         Ok(Delivery::Attached { confirmed })
     }
 
-    /// A result says that a commit ends at `sequence`. It comes after the events up
-    /// to there, so any that are not here were lost.
-    fn committed(&mut self, sequence: u64) -> Result<Delivery, ResyncReason> {
-        if self.incarnation().is_some() {
-            self.ends_at(sequence, None)?;
-            self.expect(sequence)?;
+    /// The answer to a command. One that was recorded says that a commit ends there. It
+    /// comes after the events up to there, so any that are not here were lost.
+    fn result(&mut self, result: CommandResult) -> Result<Delivery, ResyncReason> {
+        if self.incarnation().is_none() {
+            return Ok(Delivery::Ignored);
         }
+        let refused = matches!(result.outcome, Outcome::Refused { .. });
+        let sequence = match result.sequence {
+            Some(sequence) if !refused => {
+                self.ends_at(sequence, None)?;
+                self.expect(sequence)?;
+                sequence
+            }
+            // It names no event. So whatever the host had said before has to be here.
+            None if refused => self.head,
+            _ => return Err(ResyncReason::Invalid),
+        };
+        self.outbox
+            .answered(&result.command, sequence, result.outcome);
         Ok(Delivery::Ignored)
     }
 

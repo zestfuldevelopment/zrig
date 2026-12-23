@@ -174,6 +174,8 @@ fn run(fixture: &Value, session: &str, viewer: &str) -> Vec<(usize, String)> {
             // Which options core offers, and how it builds a command, are checked
             // in core. The client builds every command there.
             "offered" | "command" => {}
+            // The client does not take this from core yet.
+            "settled" | "sends_again" => {}
             other => panic!("{at}: unknown step {other}"),
         }
     }
