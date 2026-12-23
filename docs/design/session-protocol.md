@@ -71,6 +71,7 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 | `actor.revoked` | no | The actor lost its access. This is final for the actor ID. |
 | `actor.fenced` | no | The actor has seen events that the log does not have. Its earlier commands no longer count. |
 | `run.starting` | no | The host is about to start the provider. Runs count up from 1. |
+| `run.delayed` | yes | The run is still starting, and the time that the host allows for that is over. The provider may still get there. |
 | `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, who decides approvals, and which provider versions were tested on which systems. The host writes it again when any of this changes. Each one replaces all that the one before said. |
 | `run.ended` | no | The run is over: `not_started`, `exited` or `lost` |
 | `turn.started`, `turn.ended` | no | A turn ends as `completed`, `interrupted`, `failed` or `lost` |
@@ -86,6 +87,8 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 An event is skippable only when it cannot change what anyone can do.
 
 **A run is ready as soon as the host can hand it a message.** Some providers say nothing until they get one, so waiting for them would wait forever. The host writes another `run.ready` when the provider has reported its version. Until then it calls no capability `supported`.
+
+**When a start takes long, the host says so once,** with `run.delayed`. The run in the state then has `delayed`, until it is ready or has ended. This changes nothing that anyone can do. The same event again changes nothing either. For a run that is ready, has ended or is not the latest, it contradicts the log.
 
 What a provider says after its run has ended is dropped, because the next run may use the same names. Output that belongs to no open item is kept as a `notice`.
 
@@ -492,6 +495,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
+| A start that takes long shows, and nobody can send anything before it is over (RIG-PRV-004, RIG-OBS-001) | Session logic and projection | `slow-start`, and a slow start in `tests/session.rs` |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |

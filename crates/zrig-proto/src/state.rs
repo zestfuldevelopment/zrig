@@ -40,6 +40,10 @@ pub struct Run {
     pub id: u64,
     pub label: String,
     pub status: RunStatus,
+    /// It is still starting after the time that the host allows for that. Views say
+    /// so. It changes nothing that anyone can do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delayed: bool,
     /// Empty until the run is ready.
     pub capabilities: BTreeMap<String, Support>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
