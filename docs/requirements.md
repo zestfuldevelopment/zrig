@@ -86,7 +86,7 @@ Report whether interruption was requested, acknowledged or unresolved.
 
 ### RIG-CMD-004
 
-Record the intent to dispatch a command before sending it. After a crash, show an unconfirmed dispatch as unresolved and do not send it again by default.
+Record the intent to dispatch a command before sending it. After a crash, show an unconfirmed dispatch as unresolved, unless its turn had already ended before the crash, and do not send it again by default.
 
 [ZH-M0 · Command dispatcher](verification-matrix.md#zh-m0)
 
