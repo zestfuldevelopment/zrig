@@ -12,7 +12,9 @@ use std::time::Duration;
 use plain::{Silent, Words};
 
 use support::running::{Remote, random_ids};
-use tokio::time::{Instant, sleep, timeout};
+#[cfg(unix)]
+use tokio::time::sleep;
+use tokio::time::{Instant, timeout};
 use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
 use zrig_host::host::{Host, Limits, stored_events};
@@ -168,6 +170,7 @@ impl Test {
         Remote::attach(target, self.session.clone())
     }
 
+    #[cfg(unix)]
     fn heard(&self) -> Vec<String> {
         let heard = std::fs::read_to_string(self.root.path().join("heard"));
         heard
