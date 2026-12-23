@@ -2623,11 +2623,11 @@ impl<L: Driven> World<L> {
     }
 
     /// What a careful client says about a command, against what the host did.
-    fn settled(&mut self, who: usize, Settled { command, outcome }: Settled, is_live: bool) {
+    /// `unfounded` is why "unknown" would be wrong.
+    fn settled(&mut self, who: usize, said: Settled, unfounded: Option<&'static str>) {
+        let Settled { command, outcome } = said;
         let id = command.id.clone();
         let client = &self.clients[who];
-        let closed = client.replica.as_ref();
-        let closed = closed.is_some_and(|r| matches!(r.sync(), Sync::Closed { .. }));
         let recorded = self.recorded.get(&id).map_or(&[][..], Vec::as_slice);
         let was_accepted = recorded.iter().any(|(o, _)| *o == Outcome::Accepted);
         let wrong = if self.made.get(&id).map(|(_, made)| made) != Some(&command) {
@@ -2643,10 +2643,7 @@ impl<L: Driven> World<L> {
                     let is_true = recorded.iter().any(|(known, _)| known == outcome);
                     (!is_true).then_some("nothing like that was recorded")
                 }
-                None if closed => None,
-                None if !client.doubted.contains(&id) => Some("nothing had put it in doubt"),
-                // The rest of the events can still show it.
-                None => (!is_live).then_some("it is still catching up"),
+                None => unfounded,
             }
         };
         self.hit(match &outcome {
@@ -3105,8 +3102,19 @@ impl<L: Driven> World<L> {
             }
             client.repeated.extend(more.iter().map(|c| c.id.clone()));
             client.waiting.extend(more);
-            let is_live = *replica.sync() == Sync::Live;
-            settled.extend(replica.settled().into_iter().map(|said| (said, is_live)));
+            // Judged now, because a later frame excuses nothing.
+            for said in replica.settled() {
+                let in_doubt = client.doubted.contains(&said.command.id);
+                let unfounded = match replica.sync() {
+                    // Any other close is no reason. The client connects again and asks.
+                    Sync::Closed { reason } if reason.is_final() => None,
+                    _ if !in_doubt => Some("nothing had put it in doubt"),
+                    Sync::Live => None,
+                    // The rest of the events can still show it.
+                    _ => Some("it is still catching up"),
+                };
+                settled.push((said, unfounded));
+            }
             if client.rewound && matches!(replica.sync(), Sync::Resync { .. }) {
                 // It was told of events that are gone, and starts from nothing.
                 client.rewound = false;
@@ -3123,8 +3131,8 @@ impl<L: Driven> World<L> {
                 break;
             }
         }
-        for (said, is_live) in settled {
-            self.settled(who, said, is_live);
+        for (said, unfounded) in settled {
+            self.settled(who, said, unfounded);
         }
         if ended {
             let client = &self.clients[who];
