@@ -333,13 +333,8 @@ impl Bridge {
                 request, option, ..
             } => {
                 let answer = self.answer(request, proto::Answer::Option { option });
-                match answer {
-                    Some(answer) => {
-                        let op = self.own_op(Own::Decline(request));
-                        (Some((op, answer)), Vec::new())
-                    }
-                    None => (None, self.may_wait(request, None)),
-                }
+                let operation = answer.map(|answer| (self.own_op(Own::Decline(request)), answer));
+                (operation, Vec::new())
             }
             Task::Withdraw { request, .. } => {
                 // One that has closed or changed since then needs nothing.
@@ -375,17 +370,6 @@ impl Bridge {
         }
     }
 
-    /// The log says that a request has ended. If it is still open, the provider may not
-    /// know that, and someone should.
-    fn may_wait(&self, request: Asked, why: Option<String>) -> Vec<Signal> {
-        if self.open(request).is_none() {
-            return Vec::new();
-        }
-        let text = "The provider may still wait for an answer to a request that has ended here.";
-        let why = why.map(|why| format!(" {why}")).unwrap_or_default();
-        vec![notice(format!("{text}{why}"))]
-    }
-
     /// No ID in the protocol has a colon, so this is never the ID of a dispatch.
     fn own_op(&mut self, own: Own) -> OpId {
         self.own_count += 1;
@@ -394,17 +378,25 @@ impl Bridge {
         op
     }
 
+    /// The log says that a request has ended. If it is still open, the provider may not
+    /// know that, and someone should.
     fn own_rejected(&self, own: Own, reason: Rejection, message: String) -> Vec<Signal> {
         let request = match (own, reason) {
             // The provider is about to exit, or has done so.
             (Own::Shutdown, _) | (_, Rejection::NotReady) => return Vec::new(),
             // An adapter also says this after it has ended the request itself.
             (Own::Withdraw(_), Rejection::RequestNotPending) => return Vec::new(),
-            // It says the same when the tool or turn has ended first. The provider may
-            // then go on waiting.
-            (Own::Decline(request) | Own::Withdraw(request), _) => request,
+            // It has reached the provider, so the withdrawal after it did nothing.
+            (Own::Decline(request), Rejection::Provider) => request,
+            // The withdrawal after it ends the request.
+            (Own::Decline(_), _) => return Vec::new(),
+            (Own::Withdraw(request), _) => request,
         };
-        self.may_wait(request, Some(why(reason, message)))
+        if self.open(request).is_none() {
+            return Vec::new();
+        }
+        let text = "The provider may still wait for an answer to a request that has ended here.";
+        vec![notice(format!("{text} {}", why(reason, message)))]
     }
 
     /// RIG-AUTH-003: only while the provider still asks exactly this version.

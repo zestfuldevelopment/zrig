@@ -227,7 +227,7 @@ An approval shows an operation, what allowing it does to the provider's access, 
 | `no_sandbox` | There is no sandbox, so there is no limit to expand | `inactive` | It runs without a sandbox |
 | `never_sandboxed` | This tool never runs in the sandbox, so the sandbox does not limit it either way | Anything | It runs outside the sandbox. The view shows the full path or address and never presents this as safe. |
 
-1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise the adapter cancels the request in the way its provider expects. In both cases the log has `request.withdrawn` with the reason, and names no person.
+1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise, or if the adapter does not take the denial, the adapter cancels the request in the way its provider expects. In each case the log has `request.withdrawn` with the reason, and names no person.
 2. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `access`. A file change that also moves the file shows both paths.
 3. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
 4. **When the sandbox or the approver changes,** every open approval was judged by the old state. The adapter replaces each one with its next revision or closes it. Until then a basis that no longer counts blocks it.
@@ -293,6 +293,7 @@ Whatever commits first counts.
 | An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
 | A new revision | A decision on the old one | `stale_revision` |
 | A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, however alike the two look, and its dispatch is `refused`. The change is a new request. |
+| A decision | The turn or the tool ends before the answer arrives | The decision stands, and its dispatch is `refused`, because an adapter takes no more answers then. The host also withdraws the request, so that the provider does not go on waiting. It does the same after any other refused answer. |
 | An interrupt | A decision for that turn | `withdrawn` |
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
