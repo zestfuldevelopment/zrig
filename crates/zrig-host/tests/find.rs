@@ -261,6 +261,21 @@ fn a_link_into_the_project_is_followed() {
     assert!(reason.contains("leads into the project"), "{reason}");
 }
 
+/// The project would choose what runs, although the program itself is outside.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_project_is_not_taken() {
+    let root = tempfile::tempdir().unwrap();
+    let place = |name: &str| root.path().join(name);
+    let real = tool(&place("real"));
+    let other = tool(&place("other"));
+    std::fs::create_dir_all(place("project/bin")).unwrap();
+    std::os::unix::fs::symlink(&other, place("project/bin").join(NAME)).unwrap();
+    let path = joined(&[place("project/bin"), place("real")]);
+    let folders = Folders::new(&path, &place("project"), Some(root.path()));
+    assert_eq!(folders.find(NAME.as_ref()), Ok(real));
+}
+
 /// The same folder in other letters, where the file system takes them as the same.
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
