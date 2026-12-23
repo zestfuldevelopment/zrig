@@ -31,9 +31,10 @@ xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
   -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
 
-# Taps the simulator lost and a test made again, typed text that showed late,
-# and what the app recorded before a test failed. Said where people will see it.
-lost=$(grep -E '^ZRIG-(LOST-TAP|LATE-TEXT|HISTORY):' "$log" || true)
+# Taps the simulator lost and a test made again, typed text that showed late, a
+# keyboard that never got ready, and what the app recorded before a test failed.
+# Said where people will see it.
+lost=$(grep -E '^ZRIG-(LOST-TAP|LATE-TEXT|KEYBOARD|HISTORY):' "$log" || true)
 if [ -n "$lost" ]; then
   printf '%s\n' "$lost"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
