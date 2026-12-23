@@ -11,6 +11,10 @@ const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
        zrig-demo linked [--json] [--slow]
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
+/// Said first by every command that runs a step, so that its output is never
+/// taken for a real provider's or a real view's.
+const NOTICE: &str = "The provider is scripted and runs nothing: no AI takes part. \
+                      The terminal and the phone are simulated clients, with no screen.";
 /// How long a person gets to read what the next step shows.
 const PAUSE: Duration = Duration::from_secs(3);
 /// How long the scripted provider waits before each thing it does.
@@ -35,9 +39,9 @@ fn main() -> ExitCode {
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
         // The host starts this program again as its provider.
-        [PROVIDER, record, pace] => provider(record, pace),
+        [PROVIDER, record, pace, late] => provider(record, pace, late),
         // What the adapter adds when it resumes a session.
-        [PROVIDER, record, pace, "--resume", _] => provider(record, pace),
+        [PROVIDER, record, pace, late, "--resume", _] => provider(record, pace, late),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -45,11 +49,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn provider(record: &str, pace: &str) -> ExitCode {
-    let played = pace
-        .parse()
-        .map_err(|_| "not a number of milliseconds".to_owned())
-        .and_then(|pace| play_the_provider(PathBuf::from(record), pace));
+fn provider(record: &str, pace: &str, late: &str) -> ExitCode {
+    let millis = |text: &str| {
+        text.parse::<u64>()
+            .map_err(|_| "not a number of milliseconds".to_owned())
+    };
+    let played = millis(late).and_then(|late| {
+        std::thread::sleep(Duration::from_millis(late));
+        play_the_provider(PathBuf::from(record), millis(pace)?)
+    });
     match played {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(why) => {
@@ -65,6 +73,13 @@ fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
     let mut stage = None;
     let mut failed = false;
     let mut outcomes = Vec::new();
+    if steps.iter().any(|step| matches!(step.how, How::Runs(_))) {
+        if as_json {
+            println!("{}", json!({"notice": NOTICE}));
+        } else {
+            println!("{NOTICE}");
+        }
+    }
     for (number, step) in steps.iter().enumerate() {
         let number = number + 1;
         if !as_json {

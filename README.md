@@ -39,7 +39,7 @@ cargo install --locked --path demo --root target/demo
 target/demo/bin/zrig-demo first --json
 ```
 
-It worked if the second command exits with status 0 and prints three lines that each say `"result":"met"`. [`demo/`](demo/README.md) has the other commands.
+It worked if the second command exits with status 0 and prints a line that says what is simulated, then three lines that each say `"result":"met"`. [`demo/`](demo/README.md) has the other commands.
 
 ## Review the design
 

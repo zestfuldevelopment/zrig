@@ -5,8 +5,9 @@
 use crate::redeliver::Log;
 use crate::view::View;
 use serde_json::Value;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zrig_bridge::Bridge;
 use zrig_client::auth::Key;
 use zrig_client::connect::Target;
@@ -26,6 +27,8 @@ use zrig_store::FsDisk;
 pub const PROVIDER: &str = "play-the-provider";
 /// The device that stands for the phone.
 const PHONE: &str = "phone";
+/// How long the provider's record may take to say what it should.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// The actor of a client on the host's own machine.
 const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 
@@ -50,6 +53,11 @@ impl Stage {
     /// Starts the host and its provider, and two clients. `program` is this
     /// program, which the host starts again as the provider.
     pub fn open(program: &Path, pace: Duration) -> Result<Self, String> {
+        Self::open_late(program, pace, Duration::ZERO)
+    }
+
+    /// The same, with a provider that takes `late` before it does anything.
+    pub fn open_late(program: &Path, pace: Duration, late: Duration) -> Result<Self, String> {
         let said = |error: &dyn std::fmt::Display| error.to_string();
         let root = tempfile::tempdir().map_err(|e| said(&e))?;
         let directory = root.path().join("s");
@@ -84,6 +92,7 @@ impl Stage {
                     PROVIDER.into(),
                     record.clone().into(),
                     pace.as_millis().to_string().into(),
+                    late.as_millis().to_string().into(),
                 ],
                 env: vec![],
                 confirms: true,
@@ -154,7 +163,7 @@ impl Stage {
             return Err(format!("sessions seen: {desk:?} and {mobile:?}"));
         }
         self.expect_record("started", 1)?;
-        Ok("both are live on one session; the provider counts one start".into())
+        Ok("both are live on one session; the scripted provider counts one start".into())
     }
 
     /// The phone leaves while a command runs, and comes back.
@@ -246,8 +255,8 @@ impl Stage {
         self.expect_record("received ", 2)?;
         self.expect_record("ran make install", 1)?;
         Ok(format!(
-            "`make install` completed once; both hold the same state at event {head}; the provider \
-             counts one start, one message and one answer"
+            "`make install` completed once; both hold the same state at event {head}; the scripted \
+             provider counts one start, one message and one answer"
         ))
     }
 
@@ -288,17 +297,33 @@ impl Stage {
         }
     }
 
-    /// The provider's record must hold `count` lines that start with `what`.
     fn expect_record(&self, what: &str, count: usize) -> Result<(), String> {
-        let text = std::fs::read_to_string(&self.record).map_err(|error| error.to_string())?;
+        expect_record(&self.record, what, count, PATIENCE)
+    }
+}
+
+/// The provider's record must hold `count` lines that start with `what`. It is
+/// written by another process, which the host does not wait for, so this waits
+/// for as many, and then takes no other number.
+fn expect_record(record: &Path, what: &str, count: usize, within: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + within;
+    loop {
+        let text = match std::fs::read_to_string(record) {
+            Ok(text) => text,
+            // The provider has not written its first line.
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.to_string()),
+        };
         let found = text.lines().filter(|line| line.starts_with(what)).count();
         if found == count {
-            Ok(())
-        } else {
-            Err(format!(
-                "the provider counts {found} lines of `{what}`, not {count}: {text:?}"
-            ))
+            return Ok(());
         }
+        if found > count || Instant::now() >= deadline {
+            return Err(format!(
+                "the provider counts {found} lines of `{what}`, not {count}: {text:?}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -327,4 +352,25 @@ fn allow(state: &State) -> Result<CommandBody, String> {
             option: option.ok_or("nothing allows it")?.id.clone(),
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expect_record;
+    use std::time::Duration;
+
+    #[test]
+    fn rig_ses_001_no_other_count_of_the_provider_is_taken() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let record = directory.path().join("provider.txt");
+        let wait = Duration::from_millis(50);
+        let one = || expect_record(&record, "started", 1, wait);
+        assert!(one().is_err(), "no record");
+        std::fs::write(&record, "received a\n").expect("written");
+        assert!(one().is_err(), "no start");
+        std::fs::write(&record, "started\n").expect("written");
+        assert_eq!(one(), Ok(()));
+        std::fs::write(&record, "started\nstarted\n").expect("written");
+        assert!(one().is_err(), "two starts");
+    }
 }

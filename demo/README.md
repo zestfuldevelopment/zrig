@@ -6,7 +6,7 @@ cargo run -p zrig-demo -- run          # the M0 run without a screen
 cargo run -p zrig-demo -- linked       # with a terminal and the iPhone app, on a Mac
 ```
 
-The host, the session logic, the bridge and the two transports are the real ones. The provider follows a script and runs nothing. The terminal and the phone are simulated clients. A command exits 0 only when every step of it ran and was met, 1 when one was not met, and 2 when one is blocked.
+The host, the session logic, the bridge and the two transports are the real ones. The provider follows a script and runs nothing. The terminal and the phone are simulated clients. A command that runs a step says so before the first one. A command exits 0 only when every step of it ran and was met, 1 when one was not met, and 2 when one is blocked.
 
 - `first`: two clients attach, the phone leaves during a tool call, returns and gets each missed event once, and approves; both end with the same state. **It is not M0.**
 - `run`: **it cannot show M0 yet.** Eight of its steps are not written and are reported as blocked, so it exits 2.

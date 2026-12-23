@@ -21,7 +21,7 @@ install = [["cargo", "install", "--locked", "--path", "demo", "--root", "{prefix
 name = "first-demo-headless"
 run = ["zrig-demo", "first", "--json"]
 exit = 0
-stdout_contains = "the provider counts one start, one message and one answer"
+stdout_contains = "the scripted provider counts one start, one message and one answer"
 
 # Tests that the commands above leave out.
 [[omitted_tests]]
