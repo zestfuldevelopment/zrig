@@ -192,6 +192,9 @@ fn a_phone_is_told_how_to_reach_the_running_host() {
     {
         let listed = Command::new("icacls").arg(&file).output().unwrap();
         let text = String::from_utf8_lossy(&listed.stdout);
+        // Past the harness's capture, so that the job's log shows the list.
+        let shown = text.replace(&*file.to_string_lossy(), "phone.json");
+        writeln!(std::io::stderr(), "icacls: {}", shown.trim()).unwrap();
         assert_eq!(text.matches(":(").count(), 1, "{text}");
         assert!(text.contains("OWNER RIGHTS"), "{text}");
     }

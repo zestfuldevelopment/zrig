@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
-use zrig_core::proto::{ClientFrame, HostFrame, SCHEMA, State, Welcome};
+use zrig_core::proto::{ClientFrame, HostFrame, ItemKind, Operation, SCHEMA, State, Welcome};
 use zrig_terminal::{Deliver, Incoming, Session};
 
-use common::{approval_of, command, ids, join, ready, said, snapshot, waiting};
+use common::{approval_of, command, ids, item, join, ready, said, snapshot, waiting};
 use pty::Terminal;
 
 /// Which state the program in the terminal shows, and where it writes what it
@@ -196,6 +196,17 @@ fn the_program_in_the_terminal() {
         ready()
     };
     state.items.push(said("m9", 9, LOOKALIKE));
+    if show == "text" {
+        // The same words as a session's name, and as a tool's name, input and
+        // output.
+        state.title = Some(LOOKALIKE.into());
+        let mut tool = item("t9", 10, ItemKind::Tool, LOOKALIKE);
+        tool.operation = Some(Operation::Tool {
+            name: LOOKALIKE.into(),
+            input: LOOKALIKE.into(),
+        });
+        state.items.push(tool);
+    }
     let sent = File::create(sent).unwrap();
     // A request that arrives later, and is far more to write than a terminal
     // takes at once.
@@ -246,15 +257,23 @@ impl Drop for Shown {
     }
 }
 
-/// Every row with the provider's words on it has the gutter in front.
+/// Every row with the provider's words on it has the gutter in front, or has
+/// them between the marks that a name is shown in.
 fn quoted(screen: &str, words: &str) -> bool {
+    let named = |row: &str| {
+        let mut names = row.split('‹').skip(1);
+        names.any(|n| n.split('›').next().is_some_and(|n| n.contains(words)))
+    };
     let rows: Vec<&str> = screen.lines().filter(|r| r.contains(words)).collect();
-    !rows.is_empty() && rows.iter().all(|r| r.trim_start().starts_with('│'))
+    !rows.is_empty()
+        && rows
+            .iter()
+            .all(|r| r.trim_start().starts_with('│') || named(r))
 }
 
 #[test]
 fn rig_ren_002_approval_like_text_offers_no_control_in_a_real_terminal() {
-    let shown = Shown::new("text");
+    let shown = Shown::sized("text", 100, 70);
     let screen = shown.terminal.until("Allow? [y/N]");
     for words in ["your answer to the approval", "Allow once", "Allow? [y/N]"] {
         assert!(quoted(&screen, words), "{screen}");
@@ -262,6 +281,13 @@ fn rig_ren_002_approval_like_text_offers_no_control_in_a_real_terminal() {
     // The sequences did not act: what follows them is where it was said.
     assert!(screen.starts_with("zrig · connected"), "{screen}");
     assert!(quoted(&screen, "(answering; Esc goes back)"), "{screen}");
+
+    // With details, the tool's output is on screen as well.
+    shown.terminal.press(&["\u{f}"]);
+    let details = shown.terminal.until("output");
+    for words in ["your answer to", "Allow once", "Allow? [y/N]"] {
+        assert!(quoted(&details, words), "{details}");
+    }
 
     // There is nothing to focus, so these are a message and no decision.
     shown.terminal.press(&["\t", "1"]);
