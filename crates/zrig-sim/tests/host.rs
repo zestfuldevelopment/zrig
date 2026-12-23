@@ -11,10 +11,14 @@ const SEEDS: u64 = 240;
 const REAL_SEEDS: u64 = 150;
 const THREADS: u64 = 4;
 
-const FAULTS: [&str; 27] = [
+const FAULTS: [&str; 31] = [
     "client broke the protocol",
     "client named a position inside a commit",
     "client named an unknown position",
+    "client told: accepted",
+    "client told: rejected",
+    "client told: unknown, and it was accepted",
+    "client told: unknown, and it was not accepted",
     "client up to date while another is past its limit",
     "command for another session",
     "command with an old fence",
@@ -42,8 +46,13 @@ const FAULTS: [&str; 27] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 28] = [
+const SITUATIONS: [&str; 33] = [
     "answer left out, because the request changed",
+    "client told: accepted",
+    "client told: refused",
+    "client told: rejected",
+    "client told: unknown, and it was accepted",
+    "client told: unknown, and it was not accepted",
     "client up to date while another is past its limit",
     "command with an old fence",
     "decision accepted",

@@ -102,7 +102,7 @@ Each seed uses its own mix of faults. Faults stop before the end so that recover
 
 `host.rs` is a second driver of `zrig-host`, next to the real process. It calls the host from one thread, supplies its disk, IDs and clock, and reads the files itself after every commit. What the files say, and what the session logic was asked and decided, is compared with what the host does. The host's own report is never used for that.
 
-Three real replicas are the clients. Some send unanswered commands again only when the host has confirmed their position, as the protocol says. The others send them again at once, and also send very old ones, to show that the host does not rely on good clients.
+Three real replicas are the clients. Some are *careful*: they leave their commands to the replica, as the terminal does. It sends them again only when the host has confirmed the position, and says what became of each. The others send them again at once, and also send very old ones, to show that the host does not rely on good clients.
 
 | Rule | What is checked | Requirement |
 | --- | --- | --- |
@@ -116,12 +116,13 @@ Three real replicas are the clients. Some send unanswered commands again only wh
 | `OnlyAdmitted`, `TrueCloses`, `BoundedAnswers` | Nothing but a true reason is sent to a device without access. A client that leaves its answers unread is not read from. | RIG-AUTH-002, RIG-EVT-006 |
 | `Bounded` | Events wait for a client one by one only up to the limit in number and size, or up to the latest commit. Past that it gets a snapshot. What the host reports as waiting is what the files hold and the client was not sent. | RIG-EVT-006 |
 | `Independent` | Once all is committed, a client that takes frames is given all that it is owed, also while others do not read | RIG-EVT-006 |
+| `Settles` | A careful client hears once what became of each of its commands. `accepted` and `rejected` are what the files record. After `refused` or `rejected`, the command has no effect, also later. It hears "unknown" only after something that makes it so: the host did not confirm its position, a repeated copy was refused, the log went back behind the answer, or its access ended. This checks `zrig-core`, not the host. | RIG-CMD-001, RIG-EVT-005 |
 
 **Faults:** kills before, during and after every disk call, failed writes and syncs, power loss, and stored files that are changed, cut or deleted. An older copy of the whole directory is put back while the host is stopped. Clients forge positions, name positions inside a commit, cause more fences than allowed, reuse another device's command ID, send commands for another session and break the framing.
 
 **Queue limits.** Each seed has its own small limits: 1 to 39 events, up to 20,000 bytes and 1 to 4 answers. Clients stop reading at random, for example in the middle of a snapshot or before a crash. The fixed seeds must include a client that is up to date while another is past its limit, and a snapshot for one that is. A host that gives a snapshot sooner than it has to is not noticed. That is allowed, and the tests of the host cover it. How much the operating system holds for a socket is not part of this.
 
-**The known limit is tested too.** A client that saw an event which the older copy does not have cannot run its command twice. A client that saw nothing newer can, and nothing shows it. Two scripted tests in `host.rs` show both, for clients that wait for the confirmation and for clients that do not. [Session host](host.md) describes the limit.
+**The known limit is tested too.** A client that saw an event which the older copy does not have cannot run its command twice. A client that saw nothing newer can, and nothing shows it. Two scripted tests in `host.rs` show both, for clients that wait for the confirmation and for clients that do not. A client that saw nothing newer can also hear that its command was rejected, although it had run before the older copy was put back: the older log decides the second copy anew. The simulator accepts that only if the effect came before the copy was put back, and counts it. [Session host](host.md) describes the limit.
 
 Not covered here: sockets, real files, and damage to the last batch together with a power loss, which [the store](store.md) can't always notice. A lying disk is planted, and it is caught.
 
