@@ -134,6 +134,10 @@ ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
 `ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
 does not replace running the app and its UI tests on one.
 
+`sim-test.sh` also replays the shared fixtures inside its simulator
+(`sim-replay.sh`, RIG-REN-001): the test that `check.sh` runs on the Mac itself,
+and once with a checkpoint changed, which has to fail.
+
 CI's single entry point is `ios/ci.sh`, which runs both and then
 `ios/scripts/release-check.sh`: a release build holds none of the hooks the UI
 tests use.

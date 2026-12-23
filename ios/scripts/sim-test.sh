@@ -44,4 +44,10 @@ fi
 if [ -d "$result" ]; then
   xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots" || true
 fi
+
+# The shared fixtures on the simulator that is already up, unless only some UI
+# tests were asked for.
+if [ -z "${ZRIG_TESTS:-}" ]; then
+  scripts/sim-replay.sh "$udid" || status=1
+fi
 exit "$status"
