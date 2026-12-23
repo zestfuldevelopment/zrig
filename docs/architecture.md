@@ -33,4 +33,4 @@ Use a versioned event envelope, durable local log and deterministic projections.
 
 ## Optional execution services
 
-An investigation receives a scoped question, snapshot and budget. Preserve evidence, uncertainty and usage when presenting the result. If a sandbox was requested, check its supported guarantees before starting. Refuse unsupported profiles. Treat interrupted side effects as unresolved until their disposition can be established. An unpaired local session needs neither a relay nor a phone.
+An investigation receives a scoped question, snapshot and budget. Preserve evidence, uncertainty and usage when presenting the result. If a sandbox was requested, check its supported guarantees before starting. Refuse unsupported profiles. Treat interrupted side effects as unresolved until their disposition can be established. Until there is a supported way to approve an action that zcage refused, zrig shows that zcage refused it, why, and that the owner has to do it themselves. An unpaired local session needs neither a relay nor a phone.

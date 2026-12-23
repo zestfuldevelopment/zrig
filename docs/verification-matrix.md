@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**58 checks planned for 54 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**59 checks planned for 55 requirements. No results recorded.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -60,6 +60,10 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-CMD-006](requirements.md#rig-cmd-006) | Decision store | Force both orderings of a decision against a turn end, an interrupt and a provider exit. If withdrawal wins, require it recorded, the late answer rejected and no dispatch. If the decision wins, require one committed decision and no second outcome. | Pending |
 | [RIG-AUTH-004](requirements.md#rig-auth-004) | Local transport | Connect as an unauthenticated local process and, where reachable, as a web page. Require no session data, no accepted command and no dispatch, while an authenticated control client works. | Pending |
 | [RIG-PRIV-004](requirements.md#rig-priv-004) | Event log | Create a session on each native host. Require that a separate unprivileged user cannot read or change the log or other stored session state, while the owner can. | Pending |
+
+### Definitions for RIG-CMD-002
+
+- **zcage requests.** For a zcage request, the one decision that zrig accepts is zcage's outcome. An answer to a provider's request never counts as an answer to a zcage request.
 
 ### Definitions for RIG-EVT-005
 
@@ -135,6 +139,7 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | --- | --- | --- | --- |
 | [RIG-DEL-003](requirements.md#rig-del-003) | Execution adapter | Simulate an unavailable backend and verify zero unsandboxed launches. | Pending |
 | [RIG-LIFE-003](requirements.md#rig-life-003) | Verification coordinator | Change the revision after review and require fresh checks before acceptance. | Pending |
+| [RIG-AUTH-005](requirements.md#rig-auth-005) | Mobile approval signer | Give the app requests with an unknown field, an unknown version, text that can't be drawn and a changed byte. Require no approval control for the ones that can't be shown in full, and compare the signed bytes with the displayed request. On a real iPhone, sign twice in a row and require the person's presence each time. | Pending |
 
 ## ZH-M7
 
