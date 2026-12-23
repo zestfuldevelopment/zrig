@@ -698,6 +698,28 @@ func secondTapSendsOnce() async throws {
     #expect(try await peer.read() == nil)
 }
 
+@Test("RIG-REN-001: a message of only white space is not sent", .timeLimit(.minutes(1)))
+func blankIsNotSent() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let seen = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+    let model = await SessionModel(source: harness.client)
+    await model.apply(seen)
+
+    let blank = " \n\t\u{a0}"
+    let sending = await MainActor.run {
+        model.draft = blank
+        return model.submitDraft()
+    }
+    await sending.value
+    // It stays where it was typed, and nothing was written.
+    #expect(await model.draft == blank)
+    peer.drop()
+    #expect(try await peer.read() == nil)
+}
+
 @Test("RIG-EVT-005, RIG-REN-001: a message names what was on screen at the tap", .timeLimit(.minutes(1)))
 func submitNamesTheViewOfTheTap() async throws {
     var harness = Harness()

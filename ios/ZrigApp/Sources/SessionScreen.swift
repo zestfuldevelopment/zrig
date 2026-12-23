@@ -156,7 +156,7 @@ struct SessionScreen: View {
                         if model.draft.isEmpty { typing = false }
                     }
                 }
-                .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
+                .disabled(!view.allows(.submit) || model.draftIsBlank || model.update.sending)
                 .accessibilityIdentifier("send")
                 #if DEBUG
                     .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
