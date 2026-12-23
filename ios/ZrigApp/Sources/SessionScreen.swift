@@ -27,6 +27,7 @@ private enum Entry: Identifiable {
 
 struct SessionScreen: View {
     @Bindable var model: SessionModel
+    @FocusState private var typing: Bool
     #if DEBUG
         /// For the UI test on sample data: how often Send has run.
         @State private var sendTaps = 0
@@ -132,12 +133,18 @@ struct SessionScreen: View {
             HStack {
                 TextField("Message", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
+                    .focused($typing)
                     .accessibilityIdentifier("composer")
                 Button("Send") {
                     #if DEBUG
                         sendTaps += 1
                     #endif
-                    model.submitDraft()
+                    let sending = model.submitDraft()
+                    Task {
+                        await sending.value
+                        // Queued, so make room to read what comes back.
+                        if model.draft.isEmpty { typing = false }
+                    }
                 }
                 .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
                 .accessibilityIdentifier("send")

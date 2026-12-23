@@ -1,7 +1,8 @@
 import XCTest
 
-/// Against a real host on this machine. Skipped unless the host's address and
-/// device key are in the environment, which `ios/scripts/host-test.sh` arranges.
+/// Against a real host on this machine: the `demo` example of `zrig-host`, with
+/// its scripted provider. Skipped unless the host's address and device key are in
+/// the environment, which `ios/scripts/host-test.sh` arranges.
 final class HostTests: XCTestCase {
     private static let names = ["ZRIG_PORT", "ZRIG_SESSION", "ZRIG_DEVICE_ID", "ZRIG_DEVICE_KEY"]
 
@@ -33,10 +34,10 @@ final class HostTests: XCTestCase {
         composer.typeText("install")
         app.buttons["send"].tap()
 
-        // Away during the tool call: its card is up, and it has not finished.
-        let tool = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool-'"))
-            .firstMatch
-        XCTAssertTrue(tool.waitForExistence(timeout: 15))
+        // Away during the tool call: the card of `make test` says it is running.
+        let cards = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool-'"))
+        let running = cards.matching(NSPredicate(format: "label CONTAINS 'Running'")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 20), app.debugDescription)
         attach(app, named: "host-tool-running")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
@@ -56,29 +57,26 @@ final class HostTests: XCTestCase {
         resumed.lifetime = .keepAlways
         add(resumed)
 
-        let yes = app.buttons.matching(
-            NSPredicate(format: "identifier BEGINSWITH 'option-' AND identifier ENDSWITH '-yes'")
+        let allow = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'option-' AND label BEGINSWITH[c] 'allow'")
         ).firstMatch
-        XCTAssertTrue(yes.waitForExistence(timeout: 15))
+        XCTAssertTrue(allow.waitForExistence(timeout: 30), app.debugDescription)
         // Each thing once, replayed or not.
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'install'")).count, 1)
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Stand-in request. Nothing is run.'")).count, 1)
+        for text in [
+            "install", "I'll run the tests first.", "The tests are running.", "Half of them are done.",
+            "The last ones are running.",
+        ] {
+            XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", text)).count, 1, text)
+        }
         attach(app, named: "host-reconnected")
-
-        // The tool's output arrives in pieces, so one replayed twice would show.
-        tool.tap()
-        let output = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'compiling'"))
-        XCTAssertTrue(output.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertEqual(output.count, 1)
-        XCTAssertEqual(
-            output.firstMatch.label.trimmingCharacters(in: .whitespacesAndNewlines), "compiling\nlinking")
-        attach(app, named: "host-tool-output")
-        yes.tap()
+        allow.tap()
 
         let decision = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'decision-'")).firstMatch
         XCTAssertTrue(decision.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["Installed."].waitForExistence(timeout: 15))
-        XCTAssertFalse(yes.exists)
+        let last = app.staticTexts.matching(NSPredicate(format: "label == 'That was the last step.'"))
+        XCTAssertTrue(last.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(last.count, 1)
+        XCTAssertFalse(allow.exists)
         attach(app, named: "host-answered")
     }
 

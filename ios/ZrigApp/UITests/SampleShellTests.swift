@@ -59,6 +59,8 @@ final class SampleShellTests: XCTestCase {
         expectation(for: empty, evaluatedWith: composer)
         waitForExpectations(timeout: 10)
 
+        // The keyboard went away with the queued message.
+        composer.tap()
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
         XCTAssertEqual(composer.value as? String, "next")

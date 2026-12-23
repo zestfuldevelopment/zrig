@@ -13,6 +13,11 @@ host_work=
 # Stops the host if this script started it.
 stop_host() {
   [ -n "$host" ] && kill "$host" 2>/dev/null
+  # The demo host's scripted provider counts its own starts and what reached it.
+  local record=$host_work/session.provider.txt
+  if [ -n "$host_work" ] && [ -f "$record" ]; then
+    echo "the provider's record: $(grep -c '^started' "$record") start(s), $(grep -c '^received' "$record") message(s) or answer(s) received"
+  fi
   [ -n "$host_work" ] && rm -rf "$host_work"
   return 0
 }
