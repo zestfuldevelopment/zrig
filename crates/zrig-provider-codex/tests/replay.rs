@@ -74,6 +74,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     let mut unread = Vec::new();
     let mut session = None;
     let mut input_closed = false;
+    let mut opening = false;
     for line in trace.lines() {
         let line: Value = serde_json::from_str(line).expect("trace line");
         if let Some(message) = line.get("provider") {
@@ -105,6 +106,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
             connection = Some(next);
             checker = Checker::default();
             input_closed = false;
+            opening = true;
         } else if let Some(operation) = line.get("operation") {
             let op = OpId(line["op"].as_str().expect("op").into());
             let operation: Operation =
@@ -120,6 +122,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 .as_mut()
                 .expect("open")
                 .receive(Input::Exited(exit), &mut out);
+            opening = false;
         }
         for output in out {
             match output {
@@ -131,16 +134,20 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                     }
                     written.push(message);
                 }
-                Output::CloseInput => input_closed = true,
+                Output::CloseInput => (input_closed, opening) = (true, false),
                 Output::CallbackReply { .. } => panic!("no callback was made"),
                 Output::Event(event) => {
                     checker.observe(&event).expect("event rules");
                     if let Body::SessionReady { session: id, .. } = &event.body {
                         session = id.as_ref().map(|id| id.0.clone());
+                        opening = false;
                     }
                     events.push(event);
                 }
             }
+        }
+        if let Some(connection) = &connection {
+            assert_eq!(connection.opening(), opening, "after {line}");
         }
         if let Some(message) = line.get("host") {
             assert!(
@@ -1380,6 +1387,8 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
             let mut connection = connect(1, None, approvals);
             let mut checker = Checker::default();
             let mut closed = 0;
+            let mut ready = false;
+            // Says whether the session is still to open.
             let mut step = |out: Vec<Output>, checker: &mut Checker| {
                 for output in out {
                     match output {
@@ -1389,6 +1398,7 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
                         }
                         Output::CloseInput => closed += 1,
                         Output::Event(event) => {
+                            ready |= matches!(event.body, Body::SessionReady { .. });
                             assert!(
                                 closed == 0 || !matches!(event.body, Body::SessionReady { .. }),
                                 "{name} cut at {cut}"
@@ -1400,10 +1410,11 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
                         Output::CallbackReply { .. } => panic!("no callback was made"),
                     }
                 }
+                closed == 0 && !ready
             };
             let mut out = Vec::new();
             connection.start(&mut out);
-            step(out, &mut checker);
+            assert!(step(out, &mut checker) && connection.opening(), "{name}");
             for at in 0..=lines.len() {
                 let mut out = Vec::new();
                 if at == cut {
@@ -1423,11 +1434,13 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
                     }
                     _ => {}
                 }
-                step(out, &mut checker);
+                let opening = step(out, &mut checker);
+                assert_eq!(connection.opening(), opening, "{name} cut at {cut}, {at}");
             }
             let mut out = Vec::new();
             connection.receive(Input::Exited(Exit { code: Some(0) }), &mut out);
             step(out, &mut checker);
+            assert!(!connection.opening(), "{name} cut at {cut}");
             assert_eq!(closed, 1, "{name} cut at {cut}");
         }
     }
@@ -1650,6 +1663,7 @@ fn rig_auth_003_a_sandbox_that_cannot_start_is_not_reported_as_active() {
     for (reply, expected) in cases {
         let (mut connection, events, written) = checking(TESTED_HOST, "workspaceWrite");
         assert!(events.is_empty(), "ready before the check: {events:?}");
+        assert!(connection.opening(), "open before the check");
         assert!(
             written.len() == 1 && is_sandbox_check(&written[0]),
             "{written:?}"
@@ -1660,6 +1674,7 @@ fn rig_auth_003_a_sandbox_that_cannot_start_is_not_reported_as_active() {
         );
 
         let (events, written) = feed_exactly(&mut *connection, &reply);
+        assert!(!connection.opening(), "with a result or without one");
         let [
             Body::SessionReady { sandbox, .. },
             Body::Notice {
