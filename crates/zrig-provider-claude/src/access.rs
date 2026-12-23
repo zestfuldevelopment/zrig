@@ -2,9 +2,11 @@
 //! does.
 //!
 //! Claude Code does not say whether its sandbox is on, so each request is
-//! judged by itself. A call gives no more access only when it is a kind that was
-//! probed: a shell command with no sign of leaving the sandbox, or an edit by a
-//! file tool, which the sandbox never limits. An edit to Claude Code's own
+//! judged by itself. Only one kind of call is taken to give no more access: an
+//! edit by a file tool, which the sandbox never limits. A shell command is
+//! never one. It is documented and was probed that the model leaves by setting a
+//! field, but no document says that this is the only way a request can.
+//! An edit to Claude Code's own
 //! configuration always gives more: it changes what later calls may do, and an
 //! approved one let an unmarked command out of a running sandbox. Its plan and
 //! memory files are the exception.
@@ -35,7 +37,8 @@ pub(crate) enum Reach {
     More,
     /// Something that could change what the sandbox allows, or not.
     Unclear,
-    /// A probed shell command with no sign of either.
+    /// A probed shell command with no sign of either. That is not known to mean
+    /// that it stays inside, but running it ends nothing that was known.
     Unmarked,
     /// A probed call to a tool that never runs in the sandbox.
     Outside,

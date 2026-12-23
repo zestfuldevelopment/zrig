@@ -51,8 +51,9 @@ pub(crate) fn record() -> CapabilityRecord {
             Unknown,
             Undocumented,
             Observed,
-            "--permission-prompt-tool, arguments undocumented; whether a request leaves the \
-             sandbox awaits review; only calls that reach zrig are the user's to decide, as \
+            "--permission-prompt-tool, arguments undocumented; no document says that the \
+             sandbox flag is the only way a request leaves the sandbox, so no command is \
+             reported as staying within and the host declines each one asked about; only calls that reach zrig are the user's to decide, as \
              the user's allow rules, their hooks and read-only commands run unasked, and an allow rule \
              for a command can let it leave the sandbox unasked; commands the model \
              runs can read the callback token, so they could cancel a request but not answer one",

@@ -10,7 +10,7 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 - The flag and the reply format are documented. The arguments the tool receives are not.
 - **No documented request or event tells the adapter whether the Bash sandbox is on.** It reports the sandbox as unknown, reads no settings and [judges each request by itself](#access).
 - [An approved edit to Claude Code's configuration](#what-leaves-a-running-sandbox) lets later commands leave a running sandbox, so such an edit is reported as expanding access.
-- **Approvals are not yet marked as working.** The access judgement awaits review.
+- **zrig cannot approve a shell command.** No document says that the sandbox flag is the only way one [leaves the sandbox](#why-a-missing-mark-does-not-count), so a host declines every command it is asked about. File edits can be approved. Neither is marked as working until review.
 - Claude Code does not ask about every action, and [three permission modes run commands without asking](#who-decides).
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
@@ -42,7 +42,7 @@ Behaviour an adapter has to expect:
 - Nothing is printed until the first input, but control requests are answered. `system/init` then repeats at the start of **every** turn.
 - One model message arrives as several `assistant` events with the same `message.id`, one per content block.
 - A non-zero exit can follow an interrupted turn. It is not by itself a crash.
-- The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, or unresolved.
+- The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, or unresolved. The adapter takes a call to be such a one if it asks for `run_in_background`, is a `Monitor`, or its result line carries `backgroundTaskId` or an `async_launched` status ([documented](https://code.claude.com/docs/en/agent-sdk/typescript) for the SDK; the line's `tool_use_result` is observed), or a task event says so. An end that names no call, and whose task was never tied to one, leaves the item unresolved when the run ends.
 - If Claude Code opens a session other than the one asked for, the adapter reports no session, so that no host continues it, then interrupts and closes.
 
 ## Capability record
@@ -56,7 +56,7 @@ Behaviour an adapter has to expect:
 | Interrupt | Supported | **Observed, undocumented** | `control_request` `interrupt`; the process stays |
 | Interrupt stops a running command | Supported | **Observed, undocumented** | One foreground command. Its result claims the call was rejected, so the adapter reports the outcome as unresolved. Background commands were not probed |
 | Sign-in state | Supported | Documented | The exit code of `claude auth status`. The reply also holds email and organisation; nothing is read from it |
-| Command approval | **Unknown** | **Arguments observed, undocumented** | Awaits review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
+| Command approval | **Unknown** | **Arguments observed, undocumented** | A command is [never reported as staying within](#why-a-missing-mark-does-not-count), so a host declines each one asked about. File edits await review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
 | File change approval | **Unknown** | **Arguments observed, undocumented** | Awaits the same review. Arrives as a tool with its raw input, not as a diff. `Write` and `Edit` probed |
 | Questions | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. That format is documented for the SDK callback, not for this tool |
 | Resume by session ID | Supported | Documented | Same ID, context kept |
@@ -90,7 +90,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `question` | The chosen option reached the model |
 | `file-write` | `Write` asked with its path and content; the file was created after approval |
 | `subagent` | A subagent's call asked and matched its tool call in the stream |
-| `access` | With a sandbox running: an unmarked command was reported within the limits, and `Write` and `Edit` as outside the sandbox. A `Write` landed where commands cannot write. The marked command and the settings edit were reported as expanding. After that edit was allowed, access was unknown, and the next command did write outside |
+| `access` | With a sandbox running: an unmarked command was reported unknown, and `Write` and `Edit` as outside the sandbox. A `Write` landed where commands cannot write. The marked command was reported as expanding and, refused, did not run. The probe also asks for a settings edit, which the model has not always sent. In the one run where it did, the edit was reported as expanding, and after it was allowed access was unknown and the next command wrote outside |
 | `plan-mode` | Who decides was unknown at start and the user after an allowed `ExitPlanMode` |
 | `note-files` | A header that granted `touch` and ran a hook from a skill did neither from a memory file or a plan ([which files](#which-files-are-configuration)) |
 | `mode-refused` | Launched with `acceptEdits` while asked to ask first: the adapter interrupted and closed, and the command had not run |
@@ -153,15 +153,15 @@ So the run declares the sandbox `unknown`, the adapter asks for no settings, and
 | Request | Access reported |
 | --- | --- |
 | `Bash`, `PowerShell` or `Monitor` with `dangerouslyDisableSandbox: true`; an edit by a file tool to [Claude Code's configuration](#which-files-are-configuration) | **Expands.** A host refuses it unless told otherwise |
-| `Bash` with no such mark, only the fields `command`, `description`, `timeout` and `run_in_background`, and no mention of `.claude` or `.mcp.json` | Within the limits: no marker, [which counts because the vendor documents the mark](#why-a-missing-mark-counts) |
+| `Bash`, `PowerShell` or `Monitor` without it | **Unknown**, [because a missing mark proves nothing](#why-a-missing-mark-does-not-count) |
 | `Write` or `Edit` of any other file, with only the fields probed, landing [at the path shown](#where-a-write-goes) | Within the limits: the tool [never runs in the sandbox](https://code.claude.com/docs/en/sandbox-reference), and the view says so |
 | Everything else: MCP tools, other tools, other fields, a path that cannot be followed, a version or host not probed | **Unknown.** A host refuses it by default |
 
 **Within the limits does not mean contained.** It means that allowing the call gives nothing beyond what the session already has. With no sandbox, an allowed command has the user's full access, and a file tool writes wherever it is told.
 
-#### Why a missing mark counts
+#### Why a missing mark does not count
 
-A request without `dangerouslyDisableSandbox` is read as not asking to leave. **That rests on Anthropic documenting the parameter as how a command of the model's leaves.** Without that, `Bash` would be unknown with a sandbox on; a probe alone would not be enough.
+A request without `dangerouslyDisableSandbox` is **unknown**, so a host declines it. Reading it as staying inside would rest on the parameter being the only way a request leaves, and no document found says that. A probe cannot show it. **In M0, no command can be approved through zrig with this adapter.** The user's own allow rules, hooks and Claude Code's read-only commands still run without asking.
 
 From the [settings reference](https://code.claude.com/docs/en/settings-reference#sandbox-allowunsandboxedcommands), on `sandbox.allowUnsandboxedCommands`:
 
@@ -177,7 +177,7 @@ From the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescr
 
 > Your `excludedCommands` entries instead take a call out of the sandbox with no model involvement
 
-So the model has one documented way out, the parameter, and the settings have their own, exclusions, which are the policy in force. The vendor's [list of what runs unsandboxed](https://code.claude.com/docs/en/sandbox-reference#what-runs-outside-the-sandbox) also has commands the user types after `!`, and commands run when the sandbox fails to start, which [`sandbox.failIfUnavailable`](https://code.claude.com/docs/en/settings-reference#sandbox-failifunavailable) prevents. Neither is something a request asks for. The list says "for example".
+These say how the model asks to leave, and what holds with that turned off. Neither says that with it on, every request that leaves carries the parameter. The vendor's [list of what runs unsandboxed](https://code.claude.com/docs/en/sandbox-reference#what-runs-outside-the-sandbox) says "for example". A request **with** the parameter is reported as expanding.
 
 #### When the user's own settings decide
 
@@ -193,9 +193,9 @@ So the model has one documented way out, the parameter, and the settings have th
 | A `PermissionRequest` hook that allows everything | Asked. Stayed inside | Asked. Left when allowed |
 | A `PreToolUse` hook that allows and adds the flag | Refused by the adapter, as not the call in the stream | Asked. Left when allowed |
 
-So **a user's allow rule can take a command out of the sandbox with no request to zrig**, when the model asks with the flag, as the [vendor says](https://code.claude.com/docs/en/sandbox-setup#the-unsandboxed-retry-escape-hatch) it can. The user is warned after the call, and nothing later in the run is within. No plain command left under any of these. The adapter never says that commands run in the sandbox: the run's sandbox is unknown, and every run starts with a notice that the user's own settings can let some commands run outside one without asking. A command naming the outside path itself, `touch` under `Bash(touch *)`, was asked about anyway.
+So **a user's allow rule can take a command out of the sandbox with no request to zrig**, when the model asks with the flag, as the [vendor says](https://code.claude.com/docs/en/sandbox-setup#the-unsandboxed-retry-escape-hatch) it can. The user is warned after the call, and no later file edit in the run is within. No plain command left under any of these. The adapter never says that commands run in the sandbox: the run's sandbox is unknown, and every run starts with a notice that the user's own settings can let some commands run outside one without asking. A command naming the outside path itself, `touch` under `Bash(touch *)`, was asked about anyway.
 
-**After a change, nothing is known to be within.** Once a call that could have changed the policy may have run, every later approval in the run is unknown, and open ones are replaced to say so. That is: an allowed request that expands access, or a marked command or configuration edit seen in the stream that ran without reaching zrig. A call still in progress counts while it lasts.
+**After a change, nothing is known to be within.** Once a call that could have changed the policy may have run, every later approval in the run that would have been within is unknown, and open ones are replaced to say so. That is: an allowed request that expands access, or a marked command or configuration edit seen in the stream that ran without reaching zrig. A call still in progress counts while it lasts.
 
 **Settings present when the run starts count as the policy in force**, including a repository's own once the user has trusted the folder. Its exclusions then let commands out with no mark. An untrusted folder's settings are not loaded.
 
@@ -228,12 +228,12 @@ A model that always sends a well-formed call proves little, so `forced-shell` an
 | `Bash` input sent in the model's place | What Claude Code did |
 | --- | --- |
 | `dangerouslyDisableSandbox` as `true`, as `"true"`, or twice with `true` last; also in the background, or as a retry of a blocked command | Asked with the boolean `true`. Reported expanding; wrote outside when allowed |
-| The flag absent, `false` or `"false"` | Asked with no flag or `false`. Reported within; could not write outside |
+| The flag absent, `false` or `"false"` | Asked with no flag or `false`. Reported unknown; could not write outside |
 | The flag as `"TRUE"`, `1` or `null` | Refused by its own input check. Nothing asked or ran |
 | Any other field, with or without the flag, including other spellings of its name | Refused by its own input check. Nothing asked or ran |
 | An edit to the sandbox settings and a command in one message | The command was reported unknown, and did not get out |
 
-So on this version, a command that asks to leave reaches the adapter with the flag, however the model writes it. A command also leaves, with no flag, when the settings in force exclude it. The vendor [describes the flag](https://code.claude.com/docs/en/agent-sdk/typescript#permissions-fallback-for-unsandboxed-commands) as how the model asks; that nothing else in a call does is observed, and holds only for the version and host probed.
+So on this version, a command that asks to leave reaches the adapter with the flag, however the model writes it. A command also leaves, with no flag, when the settings in force exclude it. The vendor [describes the flag](https://code.claude.com/docs/en/agent-sdk/typescript#permissions-fallback-for-unsandboxed-commands) as how the model asks; that nothing else in a call does is observed, holds only for the version and host probed, and is [not enough to approve on](#why-a-missing-mark-does-not-count).
 
 Claude Code rewrites `file_path` before it asks: it expands `~`, makes a relative path absolute, folds `.` and `..`, and trims spaces. The stream keeps what the model sent, so **the adapter refuses such a request as not matching its call**. No request is opened. The user gets a warning giving both paths, the call ends as declined, and the model is told the same so that it can send the plain path. A write through a linked folder was reported unknown; Claude Code itself refused one to a linked file.
 
@@ -284,7 +284,7 @@ The adapter does not, though documented means exist: `--settings` setting `sandb
 
 The same fetch with `--permission-prompt-tool stdio`, the control protocol the SDKs use, did ask: tool `SandboxNetworkAccess`, input `host`. So of the two documented markers, only `dangerouslyDisableSandbox` reaches this adapter.
 
-Approving a file write can therefore widen the sandbox policy for later commands. That is why an edit to the configuration is reported as expanding access. The `access` probe repeats the approved-`Write` case through the adapter.
+Approving a file write can therefore widen the sandbox policy for later commands. That is why an edit to the configuration is reported as expanding access. The `access` probe repeats the approved-`Write` case through the adapter when the model agrees to make the edit.
 
 ### Who decides
 
@@ -317,8 +317,8 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | Needed | Used for | Documentation | Without it |
 | --- | --- | --- | --- |
 | Permission tool arguments `tool_name`, `input`, `tool_use_id` | Every approval | SDK only, as `canUseTool` arguments | No approvals |
-| `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed, for [every form tried](#calls-the-probes-chose) | A command that leaves could be reported as within |
-| `task_started`, `task_updated` and `task_notification` | Ending a background item when its task does | SDK only | An item ends as completed when its task has only started |
+| `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed, for [every form tried](#calls-the-probes-chose) | A command that leaves would not be reported as expanding, only as unknown |
+| `task_started`, `task_updated` and `task_notification` | Ending a background item when its task does | SDK only | An item ends as completed when its task has only started, unless the request or the result line said it was in the background |
 | `permissionMode` in `system/init` and `system/status` | Who decides | SDK only | Unknown |
 | `interrupt` control request and its reply | Stopping a turn, or another session's work | Named in the [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); format not given | The documented SIGINT ends the process, and the interface cannot ask a host to send it |
 | `updatedInput.answers` through the permission tool | Questions | SDK only | No questions |

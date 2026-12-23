@@ -3,7 +3,7 @@
 {"run":1,"type":"turn_started","turn":"1-t1"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
 {"run":1,"type":"item_started","turn":"1-t1","item":"toolu_synthetic_03","kind":{"command":{"command":"touch eof.txt","cwd":null}}}
-{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Claude's description: Create empty file eof.txt","ask":{"approval":{"subject":{"command":{"command":"touch eof.txt","cwd":null}},"access":{"within":{"no_marker":{"provider_version":"2.1.356","host":"linux-aarch64"}}},"choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
+{"run":1,"type":"request_opened","id":"1-1","turn":"1-t1","item":"toolu_synthetic_03","reason":"Claude's description: Create empty file eof.txt","ask":{"approval":{"subject":{"command":{"command":"touch eof.txt","cwd":null}},"access":"unknown","choices":[{"id":"allow","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"deny","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"completed","exit_code":null,"text":"(Bash completed with no output)"}

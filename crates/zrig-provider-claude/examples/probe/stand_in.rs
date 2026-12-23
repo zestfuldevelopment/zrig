@@ -764,6 +764,10 @@ pub fn background_task(dir: &Path, _: &mut Trace) {
             };
             let shown: String = shown.chars().take(420).collect();
             observed!("    {shown}");
+            if let Some(report) = said["tool_use_result"].as_object() {
+                let keys: Vec<&String> = report.keys().collect();
+                observed!("    the result line also has {keys:?}");
+            }
         }
         for body in &host.events {
             if matches!(

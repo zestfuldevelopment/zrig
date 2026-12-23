@@ -596,15 +596,16 @@ impl ClaudeConnection {
                 .filter(|other| *other != item && !self.denied.contains(&other.0));
             others.any(|other| self.could_have_widened(other))
         };
-        let basis: fn(Probed) -> Basis = match self.judge.reach(tool, input) {
+        match self.judge.reach(tool, input) {
             Reach::More => return Access::Expands,
-            Reach::Unmarked => Basis::NoMarker,
-            Reach::Outside => Basis::NeverSandboxed,
-            Reach::Unclear | Reach::Unjudged => return Access::Unknown,
-        };
+            Reach::Outside => {}
+            // A command without the mark may well stay inside, but no document
+            // says that the mark is the only way out.
+            Reach::Unmarked | Reach::Unclear | Reach::Unjudged => return Access::Unknown,
+        }
         // Only on a version and host where this was probed.
         if self.capabilities.is_probed() && !self.widened && !elsewhere() {
-            Access::Within(basis(Probed {
+            Access::Within(Basis::NeverSandboxed(Probed {
                 provider_version: self.capabilities.provider_version.clone(),
                 host: self.capabilities.host.clone(),
             }))
@@ -716,6 +717,8 @@ impl ClaudeConnection {
                     if self.start_item(sink, item.clone(), kind, None) {
                         if let Some(item) = self.items.get_mut(&item) {
                             item.call = Some((name.to_owned(), block["input"].clone()));
+                            let background = starts_in_background(name, &block["input"]);
+                            item.background = background.then(Background::default);
                             let parent = message["parent_tool_use_id"].as_str();
                             item.parent = parent.map(|id| ItemId(id.to_owned()));
                         }
@@ -774,13 +777,18 @@ impl ClaudeConnection {
         let Some(blocks) = content.as_array() else {
             return sink.malformed("user message without content");
         };
+        // What Claude Code says of a result covers the whole line.
+        let report = match blocks.as_slice() {
+            [_] => &message["tool_use_result"],
+            _ => &Value::Null,
+        };
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") if delegated => {}
                 Some("text") => {
                     self.text(sink, block["text"].as_str().unwrap_or_default(), echo);
                 }
-                Some("tool_result") => self.tool_result(sink, block),
+                Some("tool_result") => self.tool_result(sink, block, report),
                 _ => sink.unrecognized("user content block"),
             }
         }
@@ -802,7 +810,7 @@ impl ClaudeConnection {
         }
     }
 
-    fn tool_result(&mut self, sink: &mut Sink, block: &Value) {
+    fn tool_result(&mut self, sink: &mut Sink, block: &Value, report: &Value) {
         let Some(tool_use) = block["tool_use_id"].as_str() else {
             return sink.malformed("tool result without a call ID");
         };
@@ -820,6 +828,16 @@ impl ClaudeConnection {
             self.widen(sink);
         }
         let text = result_text(&block["content"]);
+        // A command moved to the background did not ask for it, and the event
+        // that says so may name no call.
+        let task = report["backgroundTaskId"].as_str();
+        let status = report["status"].as_str();
+        if task.is_some() || matches!(status, Some("async_launched" | "remote_launched")) {
+            self.in_background(&item);
+            if let Some(task) = task {
+                self.tasks.insert(task.to_owned(), item.clone());
+            }
+        }
         if !failed
             && !declined
             && let Some(background) = self
@@ -1431,6 +1449,13 @@ fn choice(id: &str, label: &str, allows: bool) -> Choice {
         scope: Scope::Once,
         ends_turn: false,
     }
+}
+
+/// Whether a call's own input says that it only starts something. Its result is
+/// then no outcome, whether or not a task event can be tied to the call.
+fn starts_in_background(tool: &str, input: &Value) -> bool {
+    let asked = input.get("run_in_background");
+    tool == "Monitor" || !matches!(asked, None | Some(Value::Null | Value::Bool(false)))
 }
 
 /// A shell command is shown as one only when nothing else about it would be

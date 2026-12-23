@@ -628,6 +628,66 @@ fn rig_cmd_003_a_background_command_ends_when_its_task_does() {
     assert_eq!(ended(&run), [ItemEnd::Unresolved]);
 }
 
+/// A result line, with what Claude Code says about the result beside it.
+fn reported(id: &str, report: &Value) -> Value {
+    let mut line = result_of(id, false);
+    line["tool_use_result"] = report.clone();
+    line
+}
+
+#[test]
+fn rig_cmd_003_a_background_launch_is_not_its_end() {
+    let unlinked = json!({"type": "system", "subtype": "task_started",
+        "task_id": "b1", "is_backgrounded": true});
+    let failed = json!({"type": "system", "subtype": "task_notification",
+        "task_id": "b1", "status": "failed"});
+    let mut named = failed.clone();
+    named["tool_use_id"] = json!("t1");
+
+    // No start, or one that names no call: the request itself said.
+    for start in [None, Some(&unlinked)] {
+        // Without a start to tie it to the call, a task's ID alone says nothing.
+        for (end, expected) in [(&named, ItemEnd::Failed), (&failed, ItemEnd::Unresolved)] {
+            let mut run = Run::start(TESTED_VERSION);
+            run.calls("t1", &background());
+            if let Some(start) = start {
+                run.says(start);
+            }
+            run.says(&result_of("t1", false));
+            run.says(&finished());
+            assert_eq!(ended(&run), []);
+            run.says(end);
+            run.exits(0);
+            assert_eq!(ended(&run), [expected]);
+        }
+    }
+
+    // Moved there while it ran, which only the result line ties to the call.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &touch());
+    run.says(&unlinked);
+    run.says(&reported("t1", &json!({"backgroundTaskId": "b1"})));
+    run.says(&finished());
+    assert_eq!(ended(&run), []);
+    run.says(&failed);
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+
+    // An agent that the request did not ask to be in the background, and a
+    // tool that always is.
+    for (tool, report) in [
+        ("Agent", json!({"status": "async_launched"})),
+        ("Monitor", Value::Null),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("t1", tool, &json!({"prompt": "go"}));
+        run.says(&reported("t1", &report));
+        run.says(&finished());
+        assert_eq!(ended(&run), [], "{tool}");
+        run.exits(0);
+        assert_eq!(ended(&run), [ItemEnd::Unresolved], "{tool}");
+    }
+}
+
 #[test]
 fn rig_cmd_003_a_foreground_task_ends_with_its_result() {
     let mut run = Run::start(TESTED_VERSION);
@@ -868,11 +928,6 @@ fn probed() -> Probed {
     }
 }
 
-/// A shell command with no sign of leaving the sandbox.
-fn within() -> Access {
-    Access::Within(Basis::NoMarker(probed()))
-}
-
 /// A file tool, which the sandbox never limits.
 fn outside() -> Access {
     Access::Within(Basis::NeverSandboxed(probed()))
@@ -884,6 +939,11 @@ fn absolute(rest: &str) -> String {
     dir.join(rest).display().to_string()
 }
 
+/// An edit that stays within, until something could have changed the policy.
+fn plain() -> Value {
+    write_to(&absolute("plain.txt"))
+}
+
 fn write_to(path: &str) -> Value {
     json!({"file_path": path, "content": "x"})
 }
@@ -893,14 +953,15 @@ fn rig_prv_003_a_request_is_judged_by_its_own_markers() {
     let flag = |value: Value| json!({"command": "touch x", "dangerouslyDisableSandbox": value});
     let plain = write_to(&absolute("plain.txt"));
     for (tool, input, expected) in [
-        ("Bash", touch(), within()),
-        ("Bash", flag(json!(false)), within()),
+        // No mark, and still not known to stay inside.
+        ("Bash", touch(), Access::Unknown),
+        ("Bash", flag(json!(false)), Access::Unknown),
         ("Bash", flag(json!(true)), Access::Expands),
         ("Bash", flag(json!("true")), Access::Unknown),
         (
             "Bash",
             json!({"command": "make", "run_in_background": true}),
-            within(),
+            Access::Unknown,
         ),
         // A field nobody probed could be a second way out.
         (
@@ -1085,7 +1146,7 @@ fn rig_prv_003_the_users_plan_and_memory_files_are_ordinary_edits() {
     let mut run = at_home(&home);
     run.calls_tool("w", "Write", &write_to(&format!("{home}/plans/a.md")));
     run.says(&result_of("w", false));
-    assert_eq!(judged(&mut run, "Bash", &touch()), within());
+    assert_eq!(judged(&mut run, "Write", &plain()), outside());
 
     // A directory the user chose by name, which is not called `.claude`.
     let chosen = absolute("chosen");
@@ -1291,7 +1352,7 @@ mod links {
         let mut run = at_home(&home);
         assert_eq!(judged(&mut run, "Write", &plan), Access::Unknown);
         run.says(&result_of("c0", false));
-        assert_eq!(judged(&mut run, "Bash", &touch()), within());
+        assert_eq!(judged(&mut run, "Write", &plain()), outside());
 
         // With no directory named there is no exception.
         let provider = ClaudeCode {
@@ -1421,7 +1482,7 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     let request = run.requests().pop().expect("a request");
     run.answer(&request.id, "allow");
     run.says(&result_of("w", false));
-    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
     assert!(
         run.events
             .iter()
@@ -1430,14 +1491,14 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
 
     // Never asked about, as under an allow rule.
     let mut run = Run::start(TESTED_VERSION);
-    assert_eq!(judged(&mut run, "Bash", &json!({"command": "a"})), within());
+    assert_eq!(judged(&mut run, "Write", &plain()), outside());
     let open = run.requests().pop().expect("open");
     run.calls_tool("w", "Write", &settings);
     run.says(&result_of("w", false));
     let replaced = run.requests().pop().expect("replaced");
     assert_eq!(replaced.id, open.id);
     assert_eq!(approval(&replaced).access, Access::Unknown);
-    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
     // What gives more is still said to.
     let marked = json!({"command": "x", "dangerouslyDisableSandbox": true});
     assert_eq!(judged(&mut run, "Bash", &marked), Access::Expands);
@@ -1445,7 +1506,7 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     // Not yet finished.
     let mut run = Run::start(TESTED_VERSION);
     run.calls_tool("w", "Write", &settings);
-    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
 
     // Refused, so nothing changed.
     let mut run = Run::start(TESTED_VERSION);
@@ -1454,7 +1515,7 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     let request = run.requests().pop().expect("a request");
     run.answer(&request.id, "deny");
     run.says(&result_of("w", true));
-    assert_eq!(judged(&mut run, "Bash", &touch()), within());
+    assert_eq!(judged(&mut run, "Write", &plain()), outside());
 
     // Refused here but run all the same, as when a forged request stands in for
     // a call that the user's own rule allows.
@@ -1464,7 +1525,7 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     let request = run.requests().pop().expect("a request");
     run.answer(&request.id, "deny");
     run.says(&result_of("w", false));
-    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
 }
 
 #[test]
@@ -1475,7 +1536,7 @@ fn rig_prv_003_allowing_a_marked_command_ends_what_is_known() {
     assert_eq!(request.reason.as_deref(), Some("Runs outside the sandbox"));
     run.answer(&request.id, "allow");
     run.says(&result_of("t1", false));
-    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
 }
 
 fn approvers(run: &Run) -> Vec<Approver> {
