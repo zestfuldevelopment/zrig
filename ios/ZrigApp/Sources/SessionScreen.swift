@@ -107,6 +107,10 @@ struct SessionScreen: View {
                 Text("Sample data, not connected to a host")
                     .font(.caption2)
                     .accessibilityIdentifier("sample-notice")
+                #if DEBUG
+                    // For the UI test. It changes only when the draft does.
+                    .accessibilityValue(model.draftHistory.map { "[\($0)]" }.joined())
+                #endif
             }
         }
         .frame(maxWidth: .infinity)

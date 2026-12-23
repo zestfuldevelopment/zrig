@@ -7,7 +7,18 @@ public final class SessionModel {
     public private(set) var update = SessionUpdate()
     public var view: Checkpoint { update.view }
     /// The message being typed.
-    public var draft = ""
+    public var draft = "" {
+        didSet {
+            #if DEBUG
+                if isSample { draftHistory = Array((draftHistory + [draft]).suffix(200)) }
+            #endif
+        }
+    }
+    #if DEBUG
+        /// Each value the draft of a sample has had, so that a UI test can tell a
+        /// letter that never reached the app from one the app lost or replaced.
+        @ObservationIgnored public private(set) var draftHistory: [String] = []
+    #endif
     /// Nothing but white space, which is not sent. The terminal has the same rule.
     public var draftIsBlank: Bool { draft.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     public let isSample: Bool
