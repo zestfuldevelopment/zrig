@@ -40,6 +40,14 @@ It downloads the Codex version that the adapter was tested with, checks npm's pu
 - `tests/schema.rs` checks the message format once.
 - `tests/sandbox.rs` checks what commands may do, five times.
 
+Codex's own sandbox needs some set-up first. A pass counts only for this set-up, whose versions are in the job's summary:
+
+- **Linux:** the job installs `bubblewrap` and loads the AppArmor profile `bwrap-userns-restrict`, as [OpenAI describes for Ubuntu 24.04](https://learn.chatgpt.com/docs/sandboxing). It uses `sudo` on the temporary runner.
+- **Windows:** the tests choose the `unelevated` sandbox in their own configuration, because it needs no administrator. [OpenAI calls it a fallback](https://learn.chatgpt.com/docs/windows/windows-sandbox) with weaker network isolation than `elevated`.
+- **macOS:** nothing.
+
+Before the sandbox tests, one test checks that a command starts in the sandbox with the access we ask for. If it does not, the job fails with **NOT TESTED**. That says nothing about what commands may do.
+
 To change the Codex version, change `CODEX_VERSION`, the four checksums (`npm view @openai/codex@<version>-<package> dist.integrity`) and `TESTED_VERSION` together. The tests fail if the versions differ.
 
 ## Branch protection on `main`
