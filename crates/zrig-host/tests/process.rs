@@ -12,9 +12,7 @@ use std::time::Duration;
 use plain::{Silent, Words};
 
 use support::running::{Remote, random_ids};
-#[cfg(unix)]
-use tokio::time::sleep;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
 use zrig_host::host::{Host, Limits, stored_events};
@@ -63,6 +61,17 @@ fn a_provider() {
             // It never ends by itself.
             child.spawn().unwrap().wait().unwrap();
         }
+        // The same, but the child ends after a while, wherever nobody stops it.
+        "holder" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "hold");
+            child.spawn().unwrap().wait().unwrap();
+        }
+        "hold" => {
+            note("holds");
+            std::thread::sleep(HELD);
+            std::process::exit(0);
+        }
         "beat" => loop {
             note("beat");
             std::thread::sleep(Duration::from_millis(20));
@@ -81,6 +90,9 @@ fn a_provider() {
     }
     std::process::exit(0);
 }
+
+/// Much longer than a stop may take.
+const HELD: Duration = Duration::from_secs(40);
 
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
 
@@ -110,6 +122,7 @@ impl Provider for Plain {
     fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
         Box::new(Silent {
             loud: true,
+            sticks: self.does == "stuck",
             ..Silent::default()
         })
     }
@@ -150,7 +163,7 @@ impl Test {
             // Short only where the provider never answers. Any other one may take its
             // time to start on a slow machine.
             limits: match does {
-                "hang" | "parent" => run::Limits {
+                "hang" | "parent" | "holder" | "stuck" => run::Limits {
                     news: 300,
                     exit: 300,
                     ..Default::default()
@@ -175,7 +188,6 @@ impl Test {
         Remote::attach(target, self.session.clone())
     }
 
-    #[cfg(unix)]
     fn heard(&self) -> Vec<String> {
         let heard = std::fs::read_to_string(self.root.path().join("heard"));
         heard
@@ -356,6 +368,34 @@ async fn a_provider_that_cannot_start_is_reported() {
     assert_eq!(run.reason, Some(RunEnd::NotStarted));
     assert!(run.detail.unwrap().contains("no-such-program"));
     assert_eq!(heard, [""; 0]);
+}
+
+/// Whatever is wrong, a person who stops the host gets the terminal back.
+#[tokio::test]
+async fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
+    let test = Test::start("stuck").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let (state, _) = test.stop().await;
+    // Nobody could say how it ended. The next start of the host does.
+    assert!(is_ready(&state, 1));
+}
+
+/// It has the provider's output pipe. On Windows it outlives the provider.
+#[tokio::test]
+async fn a_child_of_the_provider_does_not_keep_the_host_from_stopping() {
+    let test = Test::start("holder").await;
+    let held = timeout(SOON, async {
+        while !test.heard().contains(&"holds".to_owned()) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    held.await.expect("the child has started");
+    let began = Instant::now();
+    let (state, _) = test.stop().await;
+    assert!(began.elapsed() < HELD / 2, "{:?}", began.elapsed());
+    assert!(has_ended(&state, 1));
 }
 
 /// A killed provider takes its children with it.

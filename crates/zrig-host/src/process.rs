@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 use zrig_core::{Session, Signal, Task};
 use zrig_proto::RunEnd;
 use zrig_provider::{CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
@@ -26,6 +26,9 @@ use crate::serve::{Inputs, Server};
 /// How long to wait for the rest of the output once the process has exited. A
 /// process that it started can still hold the pipe open.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
+
+/// How much longer than a provider may take to exit, a stop waits for its thread.
+const STOP_MARGIN: Duration = Duration::from_secs(5);
 
 const READ: usize = 16 * 1024;
 
@@ -56,6 +59,8 @@ pub struct Hosted {
     orders: mpsc::UnboundedSender<Order>,
     thread: Option<JoinHandle<()>>,
     done: Option<oneshot::Receiver<()>>,
+    /// How long a stop waits for the provider's thread.
+    patience: Duration,
 }
 
 impl Hosted {
@@ -84,11 +89,16 @@ impl Hosted {
             .build()?;
         let inputs = server.inputs();
         let label = setup.label.clone();
+        let exit = Duration::from_millis(setup.limits.exit);
+        let patience = exit + LAST_OUTPUT + STOP_MARGIN;
         let (finished, done) = oneshot::channel();
         let thread = std::thread::Builder::new()
             .name("zrig-provider".into())
             .spawn(move || {
                 runtime.block_on(provide(setup, received, inputs));
+                // On Windows, a read that a child of the provider holds up may still be
+                // going on. Dropping the runtime would wait for it.
+                runtime.shutdown_background();
                 let _ = finished.send(());
             })?;
         let hosted = Self {
@@ -97,6 +107,7 @@ impl Hosted {
             orders,
             thread: Some(thread),
             done: Some(done),
+            patience,
         };
         hosted.start_run();
         Ok(hosted)
@@ -120,12 +131,17 @@ impl Hosted {
     }
 
     /// Stops the provider, records how it ended, and then stops the host.
+    ///
+    /// An adapter that is stuck does not hold this up for more than a few seconds. Its
+    /// thread then ends with this process, and so does the provider's input. The next
+    /// start of the host records that the run was lost.
     pub async fn stop(mut self) -> Result<(), HostError> {
         let _ = self.orders.send(Order::Stop);
+        let mut finished = true;
         if let Some(done) = self.done.take() {
-            let _ = done.await;
+            finished = timeout(self.patience, done).await.is_ok();
         }
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = self.thread.take_if(|_| finished) {
             // It has nothing left to do.
             let _ = thread.join();
         }

@@ -548,7 +548,12 @@ async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
 /// Found in review: the host forgot that it was stopping, and waited for ever.
 #[tokio::test]
 async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
-    for bug in [Bug::WhenAskedToStop, Bug::WhileItStops] {
+    let bugs = [
+        Bug::AtTheFirstMessage,
+        Bug::WhenAskedToStop,
+        Bug::WhileItStops,
+    ];
+    for bug in bugs {
         let root = tempfile::tempdir().unwrap();
         let (hosted, session) = start(root.path(), Script::Whole, move |run, record| {
             Panics::new(Bridge::new(run, record), bug)
@@ -558,7 +563,16 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
         let mut view = Remote::attach(target, session);
         view.until("a run", |replica, _| is_ready(replica.state(), 1))
             .await;
-        let stopped = timeout(Duration::from_secs(20), hosted.stop()).await;
+        if bug == Bug::AtTheFirstMessage {
+            view.submit("c1", "Hello.");
+            view.until("its end", |replica, _| {
+                let run = replica.state().run.as_ref();
+                run.is_some_and(|run| run.status == RunStatus::Ended)
+            })
+            .await;
+        }
+        // The host gives up on a provider's thread after 11 seconds. This is not that.
+        let stopped = timeout(Duration::from_secs(10), hosted.stop()).await;
         stopped
             .unwrap_or_else(|_| panic!("it does not stop: {bug:?}"))
             .unwrap();

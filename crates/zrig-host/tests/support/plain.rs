@@ -14,6 +14,8 @@ pub struct Silent {
     pub record: CapabilityRecord,
     /// Shows all output as notices.
     pub loud: bool,
+    /// Never comes back when it is asked to shut down.
+    pub sticks: bool,
     /// What it does with its next input.
     pub next: Rc<RefCell<Vec<Output>>>,
 }
@@ -32,6 +34,7 @@ impl Default for Silent {
         Self {
             record,
             loud: false,
+            sticks: false,
             next: Rc::default(),
         }
     }
@@ -47,6 +50,11 @@ impl Connection for Silent {
     fn start(&mut self, _: &mut Vec<Output>) {}
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         if operation == Operation::Shutdown {
+            if self.sticks {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
             out.push(Output::CloseInput);
             return;
         }
