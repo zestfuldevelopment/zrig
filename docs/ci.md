@@ -15,6 +15,10 @@ The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It ru
 
 The four host jobs fail unless the runner's CPU architecture and the Rust host triple are the expected ones.
 
+`linux-x86_64` also fails if a workspace member has no row in [CONTRIBUTING.md](../CONTRIBUTING.md), or if [`standalone.toml`](../standalone.toml) does not list exactly the test files that its build leaves out: Rust files with a test marked `ignore`, and Swift test files.
+
+It also fails if `zrig-proto`, `zrig-core`, `zrig-bridge`, the protocol fixtures or the two protocol design documents name a provider, or if one of those crates depends on a crate of ours that it may not. This finds names and dependencies, not behaviour; [the script](../.github/scripts/require-no-provider-names.py) has the lists.
+
 On Linux and macOS, the host jobs also run `crates/zrig-host/tests/other_user.rs` with `ZRIG_TEST_AS_OTHER` set to `sudo -n -u nobody`. A process of the user `nobody` then tries to read, change and connect to a running session ([RIG-PRIV-004](requirements.md#rig-priv-004), [RIG-AUTH-004](requirements.md#rig-auth-004)). On Windows a step of its own makes a temporary local account and uses it through `crates/zrig-host/tests/as_other.ps1`. Its password is generated in the step, masked and never printed. The steps fail if that process can't start, runs as the same user, or if no test ran. `cargo test --workspace` skips the test, because it needs a second account.
 
 The `ios` job passes without testing anything only while `ios/ci.sh` is neither in the tree nor on the base branch, and says so in a notice. Once the base has it, a tree without it fails. When it runs, the job also fails unless at least one package test (Swift Testing) and one UI test passed. Skipped tests do not count. The test step is limited to 25 minutes.
@@ -39,6 +43,14 @@ It downloads the Codex version that the adapter was tested with, checks npm's pu
 
 - `tests/schema.rs` checks the message format once.
 - `tests/sandbox.rs` checks what commands may do, five times.
+
+Codex's own sandbox needs some set-up first. A pass counts only for this set-up, whose versions are in the job's summary:
+
+- **Linux:** the job installs `bubblewrap` and loads the AppArmor profile `bwrap-userns-restrict`, as [OpenAI describes for Ubuntu 24.04](https://learn.chatgpt.com/docs/sandboxing). It uses `sudo` on the temporary runner.
+- **Windows:** the tests choose the `unelevated` sandbox in their own configuration, because it needs no administrator. [OpenAI calls it a fallback](https://learn.chatgpt.com/docs/windows/windows-sandbox) with weaker network isolation than `elevated`.
+- **macOS:** nothing.
+
+Before the sandbox tests, one test checks that a command starts in the sandbox with the access we ask for. If it does not, the job fails with **NOT TESTED**. That says nothing about what commands may do.
 
 To change the Codex version, change `CODEX_VERSION`, the four checksums (`npm view @openai/codex@<version>-<package> dist.integrity`) and `TESTED_VERSION` together. The tests fail if the versions differ.
 

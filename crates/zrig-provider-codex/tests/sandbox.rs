@@ -424,6 +424,10 @@ impl Case {
              base_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n\
              request_max_retries = 0\nstream_max_retries = 0\n"
         );
+        // On Windows Codex gives a read-only sandbox unless one is chosen. This one
+        // needs no administrator.
+        let windows = "[windows]\nsandbox = \"unelevated\"\n";
+        let config = config + if cfg!(windows) { windows } else { "" };
         fs::write(home.join("config.toml"), config).expect("configuration");
         Self {
             root,
@@ -754,6 +758,18 @@ fn ask_first_a_rule_of_the_users_own_lets_a_command_out_unasked() {
 #[ignore = "needs codex installed"]
 fn on_request_a_rule_of_the_users_own_lets_a_command_out_unasked() {
     a_rule_of_the_users_own_lets_a_command_out_unasked(Settings::OnRequest);
+}
+
+/// Whether the other cases can show anything here: Codex agrees to a writable
+/// workspace in both modes, and a command starts in the sandbox and writes there.
+#[test]
+#[ignore = "needs codex installed"]
+fn preflight_the_sandbox_starts() {
+    drop(Case::new(Settings::AskFirst).open());
+    let case = Case::new(Settings::OnRequest);
+    case.main([vec![command("c1", &case.inside())]]);
+    assert_eq!(case.run(refuse), NOTHING_ASKED);
+    case.check_calls(&[(Main, "c1", Ran)], [true, false]);
 }
 
 /// Checks of the checks. They need no Codex.
