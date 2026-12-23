@@ -4,7 +4,7 @@ zrig · connected · waiting for an answer · ‹Demo› · ‹Fake provider›
 │ Remove the build directory
 assistant:
 │ I will remove it.
-tool [running] command
+tool [waiting for approval] command
   │ rm -r build
   (output lines: 0; Ctrl-O shows details)
 approval needed:

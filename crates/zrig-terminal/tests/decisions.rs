@@ -1188,3 +1188,23 @@ fn rig_ren_001_the_screen_uses_plain_words_until_asked_for_details() {
         assert!(detailed.contains(internal), "{internal}:\n{detailed}");
     }
 }
+
+#[test]
+fn rig_ren_001_a_tool_that_waits_for_approval_does_not_read_as_running() {
+    let mut state = waiting();
+    let mut tool = item("t1", 7, ItemKind::Tool, "");
+    tool.operation = Some(command("make install"));
+    tool.outcome = None;
+    state.items.push(tool);
+    let now = Instant::now();
+    let running = shown(&mut app(state.clone(), (64, 30)), now);
+    assert!(running.contains("tool [running] command"), "{running}");
+
+    state.requests[0].item = Some(id("t1"));
+    let held = shown(&mut app(state, (64, 30)), now);
+    assert!(
+        held.contains("tool [waiting for approval] command"),
+        "{held}"
+    );
+    assert!(!held.contains("[running]"), "{held}");
+}

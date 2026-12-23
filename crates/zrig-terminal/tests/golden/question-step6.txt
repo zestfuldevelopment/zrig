@@ -7,7 +7,7 @@ question 2 of 3:
 │ Anything else?
 question 3 of 3, choose any:
 │ Which parts?
-tool [running] ‹ask›
+tool [waiting for an answer] ‹ask›
   │ branch
   (output lines: 0; Ctrl-O shows details)
 

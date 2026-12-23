@@ -800,10 +800,16 @@ pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
                     .iter()
                     .any(|t| t.id == *id && t.outcome.is_some())
             });
-            if turn_over {
-                "still running, turn ended"
-            } else {
-                "running"
+            // A request that names this item holds it up.
+            let held = state
+                .requests
+                .iter()
+                .find(|r| r.status == RequestStatus::Pending && r.item.as_ref() == Some(&item.id));
+            match held.map(|r| &r.ask) {
+                _ if turn_over => "still running, turn ended",
+                Some(Ask::Approval { .. }) => "waiting for approval",
+                Some(Ask::Question { .. }) => "waiting for an answer",
+                None => "running",
             }
         }
         Some(ItemOutcome::Completed) => "completed",

@@ -6,7 +6,7 @@ reasoning (cut off):
   (1 lines; Ctrl-O shows them)
 notice:
 │ Part of this session's history was lost.
-tool [running] command
+tool [waiting for approval] command
   │ make install
   (output lines: 1; Ctrl-O shows details)
 approval request:
