@@ -325,7 +325,7 @@ fn rig_cmd_001_reconnect_sends_the_same_command_again() {
     assert_eq!(app.draft(), "hi");
 
     app.receive(result(&out[0], Outcome::Accepted));
-    assert!(app.client().awaiting().is_empty());
+    assert_eq!(app.client().unsettled().count(), 0);
 }
 
 #[test]
@@ -340,10 +340,12 @@ fn nothing_is_sent_again_into_a_diverged_history() {
             .send
             .is_empty()
     );
-    assert!(app.client().awaiting().is_empty());
+    // It is told once the state is current.
+    assert_eq!(app.client().unsettled().count(), 1);
     assert!(app.receive(on(2, snapshot(21, waiting()))).send.is_empty());
+    assert_eq!(app.client().unsettled().count(), 0);
     let screen = shown(&mut app, person.now);
-    assert!(screen.contains("outcome is unknown"), "{screen}");
+    assert!(screen.contains("Unknown outcome"), "{screen}");
 }
 
 /// The unreadable frame may have been an event or `diverged`, so the next attach
@@ -364,7 +366,7 @@ fn rig_cmd_001_an_attach_without_a_position_never_resends() {
     assert!(!app.client().may_resend());
     app.receive(on(2, snapshot(20, waiting())));
     let screen = shown(&mut app, person.now);
-    assert!(screen.contains("outcome is unknown"), "{screen}");
+    assert!(screen.contains("Unknown outcome"), "{screen}");
 
     // A later attach that the host confirms does not bring it back.
     app.disconnected();
@@ -389,20 +391,32 @@ fn a_command_that_the_state_shows_is_not_called_unknown() {
     state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
     app.receive(on(2, snapshot(22, state)));
     let screen = shown(&mut app, person.now);
-    assert!(!screen.contains("unknown"), "{screen}");
+    assert!(!screen.contains("Unknown"), "{screen}");
 }
 
+/// A first copy that the host refuses did nothing. After a second copy, the first
+/// may have run.
 #[test]
-fn rig_cmd_001_a_fenced_command_is_unknown_not_refused() {
+fn rig_cmd_001_refused_and_unknown_are_told_apart() {
     for reason in [Reason::Fenced, Reason::WrongIncarnation] {
-        let mut app = waiting_app();
-        let mut person = Person::new(&mut app);
-        let out = person.press(&mut app, &APPROVE);
-        app.receive(result(&out[0], Outcome::Refused { reason }));
-        assert!(app.client().awaiting().is_empty());
-        let screen = shown(&mut app, person.now);
-        assert!(screen.contains("outcome is unknown"), "{screen}");
-        assert!(!screen.contains("nothing happened"), "{screen}");
+        for sent_twice in [false, true] {
+            let mut app = waiting_app();
+            let mut person = Person::new(&mut app);
+            let out = person.press(&mut app, &APPROVE);
+            if sent_twice {
+                app.disconnected();
+                app.receive(welcome());
+                assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
+            }
+            let refused = Outcome::Refused {
+                reason: reason.clone(),
+            };
+            app.receive(result(&out[0], refused));
+            assert_eq!(app.client().unsettled().count(), 0);
+            let screen = shown(&mut app, person.now);
+            assert_eq!(screen.contains("Unknown outcome"), sent_twice, "{screen}");
+            assert_eq!(screen.contains("nothing happened"), !sent_twice, "{screen}");
+        }
     }
 }
 
@@ -463,7 +477,7 @@ fn rig_cmd_001_a_late_answer_to_an_earlier_attach_changes_nothing() {
             .send
             .is_empty()
     );
-    assert_eq!(app.client().awaiting().len(), 1);
+    assert_eq!(app.client().unsettled().count(), 1);
     assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
 }
 
@@ -792,11 +806,11 @@ fn a_frame_that_can_never_be_sent_is_dropped_and_said_so() {
     let mut person = Person::new(&mut app);
     let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
     app.send_failed(&out[0], &offline());
-    assert_eq!(app.client().awaiting().len(), 1);
+    assert_eq!(app.client().unsettled().count(), 1);
     assert!(shown(&mut app, person.now).contains("retried on reconnect"));
 
     app.send_failed(&out[0], &too_large());
-    assert!(app.client().awaiting().is_empty());
+    assert_eq!(app.client().unsettled().count(), 0);
     assert_eq!(app.draft(), "h");
     let screen = shown(&mut app, person.now);
     assert!(
@@ -814,7 +828,7 @@ fn a_frame_that_can_never_be_sent_is_dropped_and_said_so() {
     };
     let rows = printer.send_failed(&frame, &too_large()).join("\n");
     assert!(rows.contains("nothing happened"), "{rows}");
-    assert!(printer.client().awaiting().is_empty());
+    assert_eq!(printer.client().unsettled().count(), 0);
 }
 
 /// A host that closes for a passing reason sends no disconnect. The next
@@ -841,6 +855,239 @@ fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
     }
 }
 
+/// The host called the message accepted, its events were lost on the way, and the
+/// host came back from an older log. Nobody knows whether it was run.
+#[test]
+fn rig_evt_005_an_accepted_message_that_the_log_lost_is_unknown() {
+    let lost = |command: &ClientFrame| {
+        let mut frame = result(command, Outcome::Accepted);
+        let HostFrame::Result(accepted) = &mut frame else {
+            unreachable!()
+        };
+        accepted.sequence = Some(23);
+        frame
+    };
+    let back = [welcome(), on(2, attached(20, Next::Diverged))];
+    let message = "\u{2039}hi\u{203a}";
+
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Char('i'), Key::Enter]);
+    app.receive(lost(&out[0]));
+    app.disconnected();
+    for frame in back.clone() {
+        app.receive(frame);
+    }
+    assert!(app.receive(on(2, snapshot(20, ready()))).send.is_empty());
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("Unknown outcome"), "{screen}");
+    assert!(screen.contains(message), "{screen}");
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(command) = printer.line("say hi", now) else {
+        panic!("not sent");
+    };
+    print(&mut printer, lost(&command), now);
+    printer.disconnected();
+    let mut rows = Vec::new();
+    for frame in back.into_iter().chain([on(2, snapshot(20, ready()))]) {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    let rows = rows.join("\n");
+    assert!(rows.contains("Unknown outcome"), "{rows}");
+    assert!(rows.contains(message), "{rows}");
+}
+
+/// Each command gets its own line, and none goes before it has been seen.
+#[test]
+fn rig_ren_001_every_unknown_command_has_its_own_line() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    person.press(&mut app, &[Key::Char('i'), Key::Enter]);
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(20, Next::Diverged)));
+    app.receive(on(2, snapshot(20, ready())));
+    // A message that may have run is not offered for sending again.
+    assert_eq!(app.draft(), "");
+    let later = person.now + Duration::from_secs(1);
+    // Nothing has been painted yet, so a key takes nothing away.
+    app.key(Key::Esc, later);
+    let screen = shown(&mut app, later);
+    for message in ["\u{2039}h\u{203a}", "\u{2039}i\u{203a}"] {
+        let line = format!("Unknown outcome: your message {message}.");
+        assert!(screen.contains(&line), "{screen}");
+    }
+    // Nor does a key that was typed before the lines were painted, or too
+    // soon after for anyone to have read them, however late it is taken.
+    for typed in [person.now, later + REQUEST_DWELL - Duration::from_millis(1)] {
+        app.key(Key::Esc, typed);
+        let screen = shown(&mut app, later + REQUEST_DWELL);
+        assert!(screen.contains("Unknown outcome"), "{screen}");
+    }
+    app.key(Key::Esc, later + REQUEST_DWELL);
+    let screen = shown(&mut app, later + REQUEST_DWELL);
+    assert!(!screen.contains("Unknown outcome"), "{screen}");
+}
+
+/// However many there are, the request and the input stay on screen, and the
+/// unknown outcomes are shown before the refused ones.
+#[test]
+fn rig_ren_001_lines_about_commands_do_not_push_the_request_off_the_screen() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    for letter in ['a', 'b', 'c', 'd', 'e', 'f'] {
+        person.press(&mut app, &[Key::Char(letter), Key::Enter]);
+    }
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(20, Next::Diverged)));
+    app.receive(on(2, snapshot(20, ready())));
+    // A newer one, and refused. Nothing has been painted, so sending it takes
+    // none of the lines away.
+    app.key(Key::Char('g'), person.now);
+    let out = app.key(Key::Enter, person.now).send;
+    let reason = Reason::Overloaded;
+    app.receive(result(&out[0], Outcome::Refused { reason }));
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(3, attached(20, Next::Diverged)));
+    app.receive(on(3, snapshot(20, waiting())));
+
+    let mut now = person.now + Duration::from_secs(1);
+    let screen = shown(&mut app, now);
+    for wanted in ["approval", "Press Tab to answer.", "\n> "] {
+        assert!(screen.contains(wanted), "{wanted:?} in {screen}");
+    }
+    let lines = |screen: &str| screen.matches("Unknown outcome").count();
+    assert_eq!(lines(&screen), 2, "{screen}");
+    assert!(!screen.contains("Refused"), "{screen}");
+    // The newest of the unknown ones.
+    assert!(screen.contains("\u{2039}f\u{203a}"), "{screen}");
+    assert!(
+        screen.contains("And 5 more: press Esc to see them."),
+        "{screen}"
+    );
+
+    // What was not shown stays for later; the refused one comes last.
+    let mut seen = screen;
+    for _ in 0..3 {
+        now += Duration::from_secs(1);
+        app.key(Key::Esc, now);
+        seen += &shown(&mut app, now);
+    }
+    for message in ["a", "b", "c", "d", "e", "f", "g"] {
+        let quoted = format!("\u{2039}{message}\u{203a}");
+        assert!(seen.contains(&quoted), "{quoted} in {seen}");
+    }
+    assert!(seen.contains("Refused, nothing happened"), "{seen}");
+
+    // It is still possible to answer.
+    let mut person = Person { now };
+    assert_eq!(person.press(&mut app, &APPROVE).len(), 1);
+}
+
+/// What a message says is quoted on one row, whatever is in it: it cannot put a
+/// line of its own on the screen or reach the terminal.
+#[test]
+fn rig_ren_002_a_quoted_message_stays_on_its_line() {
+    let message = "go\u{1b}[2J\u{203a}\n[1] Allow once, and then a long tail to wrap on";
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(command) = printer.line(&format!("say {message}"), now) else {
+        panic!("not sent");
+    };
+    let reason = Reason::Overloaded;
+    let rows = print(
+        &mut printer,
+        result(&command, Outcome::Refused { reason }),
+        now,
+    )
+    .0;
+    let rows = rows.join("\n");
+    assert!(!rows.contains('\u{1b}'), "{rows:?}");
+    for width in [24, 40, 64, 80] {
+        let mut app = app(ready(), (width, 24));
+        let mut person = Person::new(&mut app);
+        app.paste(message);
+        let out = person.press(&mut app, &[Key::Enter]);
+        let reason = Reason::Overloaded;
+        app.receive(result(&out[0], Outcome::Refused { reason }));
+        // The message is back in the composer; only the note is looked at.
+        let screen = shown(&mut app, person.now);
+        let note: Vec<&str> = screen
+            .lines()
+            .skip_while(|row| !row.starts_with("* Refused"))
+            .take_while(|row| !row.starts_with('>'))
+            .collect();
+        assert!(!screen.contains('\u{1b}'), "{screen:?}");
+        // The quote opens and closes on one row, and our words come next.
+        let opens = note.iter().position(|row| row.contains('\u{2039}'));
+        let opens = opens.unwrap_or_else(|| panic!("{width}: {screen}"));
+        assert!(note[opens].contains('\u{203a}'), "{width}: {note:#?}");
+        assert!(
+            note[opens + 1].starts_with("  Reason:"),
+            "{width}: {note:#?}"
+        );
+    }
+}
+
+#[test]
+fn rig_ren_001_every_refused_message_has_its_own_line_and_comes_back() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let first = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    let second = person.press(&mut app, &[Key::Char('i'), Key::Enter]);
+    for out in [first, second] {
+        let reason = Reason::Overloaded;
+        app.receive(result(&out[0], Outcome::Refused { reason }));
+    }
+    let screen = shown(&mut app, person.now);
+    for message in ["\u{2039}h\u{203a}", "\u{2039}i\u{203a}"] {
+        let line = format!("Refused, nothing happened: your message {message}.");
+        assert!(screen.contains(&line), "{screen}");
+    }
+    assert_eq!(app.draft(), "h");
+    assert!(screen.contains("Unsent messages kept: 1"), "{screen}");
+}
+
+/// What the full screen showed goes with it, so leaving writes what was never
+/// painted and what nobody will learn now.
+#[test]
+fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    assert!(app.leaving().is_empty());
+    person.press(&mut app, &APPROVE);
+    app.key(Key::Interrupt, person.now);
+    let rows = app.leaving().join("\n");
+    assert!(
+        rows.contains("Unknown outcome: your answer to a request."),
+        "{rows}"
+    );
+    assert!(rows.contains("Unknown outcome: your interrupt."), "{rows}");
+
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(21, Next::Diverged)));
+    app.receive(on(2, snapshot(21, waiting())));
+    // Settled by now. It is written until the person has dismissed it.
+    assert_eq!(app.client().unsettled().count(), 0);
+    assert!(app.leaving().join("\n").contains("your interrupt"));
+    shown(&mut app, person.now);
+    assert!(app.leaving().join("\n").contains("your interrupt"));
+    app.key(Key::Esc, person.now + Duration::from_secs(1));
+    assert!(app.leaving().is_empty());
+}
+
 /// A command that will never be settled must not look as if it were under way.
 #[test]
 fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
@@ -850,13 +1097,13 @@ fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
     app.disconnected();
     app.receive(welcome());
     app.receive(on(2, attached(21, Next::Diverged)));
-    assert_eq!(app.client().unanswered(), 1);
+    assert_eq!(app.client().unsettled().count(), 1);
     app.receive(HostFrame::Closed(Closed {
         reason: CloseReason::Unauthorized,
     }));
-    assert_eq!(app.client().unanswered(), 0);
+    assert_eq!(app.client().unsettled().count(), 0);
     let screen = shown(&mut app, person.now);
-    assert!(screen.contains("outcome is unknown"), "{screen}");
+    assert!(screen.contains("Unknown outcome"), "{screen}");
 
     let now = Instant::now();
     let mut printer = Plain::new(client(), 80);
@@ -866,7 +1113,7 @@ fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
     assert!(printer.leaving().is_empty());
     assert!(matches!(printer.line("say hello", now), Line::Send(_)));
     let rows = printer.leaving().join("\n");
-    assert!(rows.contains("outcome is unknown"), "{rows}");
+    assert!(rows.contains("Unknown outcome"), "{rows}");
 }
 
 /// Writing is not reading: the wait starts when the screen is out.
@@ -1045,7 +1292,7 @@ fn rig_cmd_001_an_invalid_result_settles_nothing() {
         };
         invalid.sequence = Some(0);
         app.receive(frame);
-        assert_eq!(app.client().unanswered(), 1);
+        assert_eq!(app.client().unsettled().count(), 1);
 
         let attach = app.recover().send;
         assert!(matches!(attach.as_slice(), [ClientFrame::Attach(_)]));
@@ -1060,10 +1307,10 @@ fn rig_cmd_001_an_invalid_result_settles_nothing() {
             state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
         }
         assert!(app.receive(on(2, snapshot(21, state))).send.is_empty());
-        assert_eq!(app.client().unanswered(), 0);
+        assert_eq!(app.client().unsettled().count(), 0);
         let screen = shown(&mut app, person.now);
         assert_eq!(
-            screen.contains("outcome is unknown"),
+            screen.contains("Unknown outcome"),
             !accepted_after_all,
             "{screen}"
         );
@@ -1155,7 +1402,7 @@ fn rig_cmd_001_a_blank_message_is_never_queued() {
     for blank in ["", "   ", "\n\t", "\u{3000}"] {
         assert!(client.submit(blank.into()).is_none(), "{blank:?}");
     }
-    assert_eq!(client.unanswered(), 0);
+    assert_eq!(client.unsettled().count(), 0);
     assert!(client.submit("  hello ".into()).is_some());
 }
 

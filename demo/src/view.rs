@@ -6,7 +6,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_core::Replica;
-use zrig_core::proto::{ActorId, ClientFrame, CommandBody, CommandId, HostFrame, SessionId, State};
+use zrig_core::proto::{
+    ActorId, ClientFrame, CommandBody, CommandId, HostFrame, Outcome, SessionId, State,
+};
 
 /// How long anything that is waited for may take.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -89,7 +91,8 @@ impl View {
     }
 
     /// Sends a command made from what the replica shows.
-    pub fn send(&mut self, id: &str, body: CommandBody) -> Result<(), String> {
+    pub fn send(&mut self, body: CommandBody) -> Result<(), String> {
+        let id = uuid::Uuid::new_v4().to_string();
         let id = CommandId::new(id).map_err(|error| format!("{error:?}"))?;
         let command = self
             .had
@@ -99,6 +102,40 @@ impl View {
         self.connection
             .send(&ClientFrame::Command(command))
             .map_err(|error| format!("not sent: {error}"))
+    }
+
+    /// Fails with one line for each command that was not accepted.
+    fn heard(&mut self) -> Result<(), String> {
+        let who = self.actor.as_str();
+        let lines: Vec<String> = self
+            .had
+            .replica
+            .settled()
+            .into_iter()
+            .filter_map(|settled| {
+                let what = match settled.command.body {
+                    CommandBody::Submit(_) => "message",
+                    CommandBody::Decide(_) => "answer",
+                    CommandBody::Interrupt(_) => "interrupt",
+                    CommandBody::Other(_) => "command",
+                };
+                match settled.outcome {
+                    Some(Outcome::Accepted) => None,
+                    Some(Outcome::Rejected { reason }) => {
+                        Some(format!("{who}'s {what} was rejected: {reason:?}"))
+                    }
+                    Some(Outcome::Refused { reason }) => Some(format!(
+                        "{who}'s {what} was refused, nothing happened: {reason:?}"
+                    )),
+                    None => Some(format!("what became of {who}'s {what} is unknown")),
+                }
+            })
+            .collect();
+        if lines.is_empty() {
+            Ok(())
+        } else {
+            Err(lines.join("\n"))
+        }
     }
 
     fn take(&mut self, incoming: Incoming) -> Result<(), String> {
@@ -125,6 +162,12 @@ impl View {
             _ => {}
         }
         self.had.replica.receive(frame);
-        Ok(())
+        // Only after a lost connection, and only what the replica names.
+        for command in self.had.replica.resend() {
+            self.connection
+                .send(&ClientFrame::Command(command))
+                .map_err(|error| format!("not sent again: {error}"))?;
+        }
+        self.heard()
     }
 }

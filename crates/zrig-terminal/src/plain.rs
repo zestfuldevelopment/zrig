@@ -140,16 +140,19 @@ impl Plain {
     }
 
     /// The last rows of a run: what is left open behind it.
-    pub fn leaving(&self) -> Vec<String> {
+    pub fn leaving(&mut self) -> Vec<String> {
+        let mut heard = Reaction::default();
+        self.client.hear(&mut heard);
+        let unsettled = self.client.unsettled();
+        let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
+        let notes: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
         let mut rows = Vec::new();
         if !pending(self.client.state()).is_empty() {
             let words = "* Detached with a request still waiting.";
             self.page.say(&mut rows, Style::Chrome, words);
         }
-        let unanswered = self.client.unanswered();
-        if unanswered > 0 {
-            let note = Note::Unknown(unanswered);
-            note_rows(self.page, &self.client, &note, &mut rows);
+        for note in &notes {
+            note_rows(self.page, &self.client, note, &mut rows);
         }
         texts(rows)
     }

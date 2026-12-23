@@ -212,12 +212,8 @@ pub fn interactive(
     stop.store(true, Ordering::Relaxed);
     let _ = reader.join();
     drop(restore);
-    let unanswered = app.client().unanswered();
-    if unanswered > 0 {
-        writeln!(
-            io::stdout(),
-            "zrig: commands whose outcome is unknown: {unanswered}. They are not sent again."
-        )?;
+    for row in app.leaving() {
+        writeln!(io::stdout(), "{row}")?;
     }
     result
 }

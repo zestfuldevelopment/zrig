@@ -171,7 +171,7 @@ impl Stage {
         let message = CommandBody::Submit(Submit {
             text: "Please install it.".into(),
         });
-        self.terminal.send("demo-message", message)?;
+        self.terminal.send(message)?;
         let mut phone = self.phone.take().ok_or("no phone")?;
         phone.until("a running command", |replica| {
             command(replica.state(), "make test").is_some_and(|item| item.outcome.is_none())
@@ -222,7 +222,7 @@ impl Stage {
         phone.until("an open request", |replica| {
             *replica.sync() == Sync::Live && !replica.state().requests.is_empty()
         })?;
-        phone.send("demo-answer", allow(phone.state())?)?;
+        phone.send(allow(phone.state())?)?;
         let done = |state: &State| {
             let turn = state.turns.last();
             turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Completed))
@@ -237,6 +237,12 @@ impl Stage {
                     .cursor()
                     .is_some_and(|cursor| cursor.sequence >= head)
             })?;
+        }
+        for view in [&mut self.terminal, phone] {
+            let replica = &mut view.had.replica;
+            if replica.unsettled().next().is_some() || !replica.settled().is_empty() {
+                return Err("a replica still holds a command".into());
+            }
         }
         let (desk, mobile) = (self.terminal.state(), phone.state());
         if desk != mobile {

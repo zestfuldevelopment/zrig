@@ -12,6 +12,7 @@ publish.workspace = true
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+uuid = { version = "1", features = ["v4"] }
 zrig-bridge = { path = "../crates/zrig-bridge" }
 zrig-client = { path = "../crates/zrig-client" }
 zrig-core = { path = "../crates/zrig-core" }

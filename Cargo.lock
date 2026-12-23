@@ -940,6 +940,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
  "zrig-bridge",
  "zrig-client",
  "zrig-core",
