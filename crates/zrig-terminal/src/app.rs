@@ -1,7 +1,7 @@
 //! Interactive state: scroll, focus, drafts and what has been chosen but not
 //! sent. Session state is core's, held by the [`Client`].
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -72,8 +72,10 @@ struct Presented {
     digest: String,
     step: usize,
     sandbox: Option<Sandbox>,
-    since: Instant,
-    selected: Option<(BTreeSet<usize>, Instant)>,
+    /// When this was first painted; `None` until then.
+    since: Option<Instant>,
+    /// The choice drawn as marked, and when that was first painted.
+    selected: Option<(BTreeSet<usize>, Option<Instant>)>,
     seen: HashSet<usize>,
     rows: usize,
 }
@@ -103,6 +105,8 @@ pub struct App {
     focus: Option<RequestId>,
     picking: Picking,
     draft: String,
+    /// Messages that were not sent while another draft was being written.
+    kept: VecDeque<String>,
     details: bool,
     scroll: Scroll,
     notice: Option<Notice>,
@@ -135,6 +139,7 @@ impl App {
             focus: None,
             picking: Picking::default(),
             draft: String::new(),
+            kept: VecDeque::new(),
             details: false,
             scroll: Scroll::default(),
             notice: None,
@@ -195,10 +200,8 @@ impl App {
         let words = match self.client.unsent(frame, error) {
             None => RETRY,
             Some(returned) => {
-                if let Some(text) = returned
-                    && self.draft.is_empty()
-                {
-                    self.draft = text;
+                if let Some(text) = returned {
+                    self.give_back(text);
                 }
                 NEVER
             }
@@ -207,10 +210,8 @@ impl App {
     }
 
     fn react(&mut self, reaction: Reaction) -> Effect {
-        if let Some(text) = reaction.returned
-            && self.draft.is_empty()
-        {
-            self.draft = text;
+        if let Some(text) = reaction.returned {
+            self.give_back(text);
         }
         if let Some(note) = reaction.notes.into_iter().next_back() {
             self.notice = Some(Notice::From(note));
@@ -218,6 +219,16 @@ impl App {
         Effect {
             send: reaction.send,
             detach: false,
+        }
+    }
+
+    /// A message that was not sent goes back to its author, without touching
+    /// what they are writing now.
+    fn give_back(&mut self, text: String) {
+        if self.draft.is_empty() {
+            self.draft = text;
+        } else {
+            self.kept.push_back(text);
         }
     }
 
@@ -340,6 +351,10 @@ impl App {
             }
             Key::Enter => {
                 if self.draft.trim().is_empty() {
+                    // Brought back only when asked, and not sent by this key.
+                    if let Some(text) = self.kept.pop_front() {
+                        self.draft = text;
+                    }
                 } else if self.client.offered().contains(&Action::Submit) {
                     let text = std::mem::take(&mut self.draft);
                     self.notice = None;
@@ -419,10 +434,23 @@ impl App {
         if self.picking.selected.is_empty() {
             return self.refuse("Choose a number first.");
         }
-        let waited = |since: Instant, min| now.saturating_duration_since(since) >= min;
+        let waited = |since: Option<Instant>, min| {
+            since
+                .and_then(|since| now.checked_duration_since(since))
+                .is_some_and(|waited| waited >= min)
+        };
+        // Frames may have arrived since the last paint.
+        let sandbox = self
+            .client
+            .state()
+            .run
+            .as_ref()
+            .and_then(|r| r.sandbox.clone());
         let shown = self.presented.as_ref().filter(|p| {
             p.request == request.id
                 && p.revision == request.revision
+                && p.digest == request.digest
+                && p.sandbox == sandbox
                 && p.step == self.picking.step
                 && waited(p.since, REQUEST_DWELL)
                 && p.selected.as_ref().is_some_and(|(s, at)| {
@@ -559,6 +587,12 @@ impl App {
             page.say(&mut out, Style::Chrome, &format!("  {hint}"));
         }
         self.notice_rows(page, &mut out);
+        if !self.kept.is_empty() {
+            let count = self.kept.len();
+            let words =
+                format!("* Unsent messages kept: {count}. Enter on an empty line returns one.");
+            page.say(&mut out, Style::Alert, &words);
+        }
 
         let why_not_send = blocked
             .iter()
@@ -635,8 +669,9 @@ impl App {
         }
     }
 
-    /// Lays out the screen and records what the person can now see.
-    pub fn frame(&mut self, now: Instant) -> Screen {
+    /// Lays out the screen and records what it holds. Say when it has been
+    /// painted with [`App::painted`]; until then it counts as unread.
+    pub fn frame(&mut self) -> Screen {
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -704,7 +739,7 @@ impl App {
                         digest: request.digest.clone(),
                         step,
                         sandbox,
-                        since: now,
+                        since: None,
                         selected: None,
                         seen: HashSet::new(),
                         rows: block.len(),
@@ -712,7 +747,7 @@ impl App {
                 }
                 if let Some(p) = &mut self.presented {
                     if p.selected.as_ref().map(|(s, _)| s) != Some(&self.picking.selected) {
-                        p.selected = Some((self.picking.selected.clone(), now));
+                        p.selected = Some((self.picking.selected.clone(), None));
                     }
                     let visible = block.start.max(top)..block.end.min(top + room);
                     p.seen.extend(visible.map(|row| row - block.start));
@@ -733,6 +768,17 @@ impl App {
             rows,
             height,
             too_small: false,
+        }
+    }
+
+    /// The last frame was written out at `at`. Time spent writing it is not
+    /// time the person had to read it.
+    pub fn painted(&mut self, at: Instant) {
+        if let Some(p) = &mut self.presented {
+            p.since.get_or_insert(at);
+            if let Some((_, since)) = &mut p.selected {
+                since.get_or_insert(at);
+            }
         }
     }
 }

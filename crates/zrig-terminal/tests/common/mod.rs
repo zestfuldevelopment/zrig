@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Client, Key, Screen};
+use zrig_terminal::{App, Client, Key, Plain, Screen};
 
 pub fn id<T: std::str::FromStr>(s: &str) -> T
 where
@@ -288,7 +288,7 @@ pub struct Person {
 impl Person {
     pub fn new(app: &mut App) -> Self {
         let now = Instant::now();
-        app.frame(now);
+        draw(app, now);
         Self { now }
     }
 
@@ -297,8 +297,26 @@ impl Person {
         for key in keys {
             self.now += Duration::from_secs(1);
             sent.extend(app.key(*key, self.now).send);
-            app.frame(self.now);
+            draw(app, self.now);
         }
         sent
     }
+}
+
+/// Lays out a frame that is painted at once.
+pub fn draw(app: &mut App, at: Instant) -> Screen {
+    let screen = app.frame();
+    app.painted(at);
+    screen
+}
+
+/// Takes a frame in plain mode whose rows are written out at once.
+pub fn print(
+    printer: &mut Plain,
+    frame: HostFrame,
+    at: Instant,
+) -> (Vec<String>, Vec<ClientFrame>) {
+    let out = printer.receive(frame);
+    printer.shown(at);
+    out
 }

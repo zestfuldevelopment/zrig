@@ -3,13 +3,16 @@
 
 mod common;
 
+use std::collections::VecDeque;
+use std::io::{self, BufReader, Read, Write};
 use std::num::NonZeroU16;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use zrig_terminal::zrig_core::Sync;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key, Line, Plain, REQUEST_DWELL, paint};
+use zrig_terminal::{App, Deliver, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
 
 const APPROVE: [Key; 3] = [Key::Tab, Key::Char('1'), Key::Enter];
 
@@ -25,7 +28,7 @@ fn decision(frame: &ClientFrame) -> &Decide {
 }
 
 fn shown(app: &mut App, now: Instant) -> String {
-    screen_text(&app.frame(now))
+    screen_text(&draw(app, now))
 }
 
 fn can_decide(app: &App) -> bool {
@@ -62,13 +65,13 @@ fn keys_queued_before_the_request_was_readable_decide_nothing() {
     // arrive together, however often the screen redraws in between.
     let mut app = waiting_app();
     let now = Instant::now();
-    app.frame(now);
+    draw(&mut app, now);
     for key in APPROVE {
         assert!(app.key(key, now).send.is_empty());
-        app.frame(now);
+        draw(&mut app, now);
     }
     // A key read before the request was drawn.
-    app.frame(now + REQUEST_DWELL * 4);
+    draw(&mut app, now + REQUEST_DWELL * 4);
     assert!(app.key(Key::Enter, now).send.is_empty());
 }
 
@@ -100,7 +103,7 @@ fn text_to_approve_is_never_cut_by_a_wide_terminal() {
     let mut state = waiting();
     state.requests[0].ask = approval_of(command(&"±".repeat(100)));
     let mut app = app(state, (40, 40));
-    let screen = app.frame(Instant::now());
+    let screen = app.frame();
     let rows: Vec<&str> = screen
         .rows
         .iter()
@@ -144,7 +147,7 @@ fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
     let mut printer = Plain::new(client(), 80);
     let mut rows = Vec::new();
     for frame in join(state) {
-        rows.extend(printer.receive(frame, printed).0);
+        rows.extend(print(&mut printer, frame, printed).0);
     }
     let mut frames = Vec::new();
     for line in lines {
@@ -286,11 +289,11 @@ fn rig_plat_001_resize_keeps_state_and_decision_ids() {
     let mut state = waiting();
     state.requests.push(questions());
     let mut app = app(state.clone(), (64, 24));
-    app.frame(Instant::now());
+    app.frame();
     let before = app.client().offered();
     for size in [(200, 60), (24, 30), (5, 3), (64, 24)] {
         app.resize(size.0, size.1);
-        app.frame(Instant::now());
+        app.frame();
         assert_eq!(app.client().offered(), before, "{size:?}");
         assert_eq!(app.client().state(), &state, "{size:?}");
     }
@@ -302,7 +305,7 @@ fn a_screen_too_small_to_read_answers_nothing() {
     let mut person = Person::new(&mut app);
     person.press(&mut app, &[Key::Tab, Key::Char('1')]);
     app.resize(20, 5);
-    assert!(app.frame(person.now).too_small);
+    assert!(draw(&mut app, person.now).too_small);
     assert!(person.press(&mut app, &[Key::Enter]).is_empty());
 }
 
@@ -493,16 +496,17 @@ fn a_warning_that_appears_later_has_to_be_read_before_approval() {
     let mut person = Person::new(&mut app);
     person.press(&mut app, &[Key::Tab, Key::Char('1')]);
     app.receive(snapshot(21, without_a_sandbox()));
-    assert!(app.key(Key::Enter, person.now).send.is_empty());
+    // Long after the choice was drawn, and before the warning is.
+    let queued = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, queued).send.is_empty());
 
     let printed = Instant::now();
     let mut printer = Plain::new(client(), 80);
     for frame in join(waiting()) {
-        printer.receive(frame, printed);
+        print(&mut printer, frame, printed);
     }
     let later = printed + REQUEST_DWELL;
-    let rows = printer
-        .receive(snapshot(21, without_a_sandbox()), later)
+    let rows = print(&mut printer, snapshot(21, without_a_sandbox()), later)
         .0
         .join("\n");
     assert!(rows.contains("== request 2 =="), "{rows}");
@@ -581,7 +585,7 @@ fn every_question_is_shown_before_one_answer_is_sent() {
     // The second question's keys, queued behind the first, do nothing.
     for key in [Key::Char('1'), Key::Enter] {
         assert!(app.key(key, person.now).send.is_empty());
-        app.frame(person.now);
+        draw(&mut app, person.now);
     }
     let out = person.press(&mut app, &[Key::Char('2'), Key::Enter]);
     let answer = |question: &str, values: &[&str]| QuestionAnswer {
@@ -652,7 +656,7 @@ fn plain_answers_name_a_printed_request() {
     // Nothing printed yet: input prepared in advance has nothing to answer.
     assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
     for frame in join(waiting()) {
-        printer.receive(frame, printed);
+        print(&mut printer, frame, printed);
     }
     // The right line, sent before the request could have been read.
     for early in [printed, printed + REQUEST_DWELL / 2] {
@@ -669,7 +673,7 @@ fn plain_answers_name_a_printed_request() {
     let mut changed = waiting();
     changed.requests[0].revision = 2;
     changed.requests[0].digest = "digest-req-1-2".into();
-    printer.receive(snapshot(21, changed.clone()), printed);
+    print(&mut printer, snapshot(21, changed.clone()), printed);
     assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
     let Line::Send(frame) = printer.line("answer 2 2\r\n", read) else {
         panic!("not sent");
@@ -678,11 +682,13 @@ fn plain_answers_name_a_printed_request() {
     assert!(matches!(printer.line("answer 2 1", read), Line::Reply(_)));
 
     let won = decided(changed, "once", "phone", DispatchStatus::Pending);
-    printer.receive(snapshot(22, won), read);
+    print(&mut printer, snapshot(22, won), read);
     let rejected = Outcome::Rejected {
         reason: Reason::AlreadyDecided,
     };
-    let rows = printer.receive(result(&frame, rejected), read).0.join("\n");
+    let rows = print(&mut printer, result(&frame, rejected), read)
+        .0
+        .join("\n");
     assert!(rows.contains("not applied"), "{rows}");
     assert!(rows.contains("│ Allow once"), "{rows}");
 }
@@ -696,7 +702,7 @@ fn plain_answers_several_questions_in_one_line() {
     state.requests = vec![questions()];
     let mut printer = Plain::new(client(), 80);
     for frame in join(state) {
-        printer.receive(frame, printed);
+        print(&mut printer, frame, printed);
     }
     for wrong in [
         "answer 1 1",
@@ -728,17 +734,17 @@ fn plain_streaming_text_appends_without_repeating() {
     let mut state = ready();
     let mut all = Vec::new();
     for frame in join(state.clone()) {
-        all.extend(printer.receive(frame, now).0);
+        all.extend(print(&mut printer, frame, now).0);
     }
     let mut sequence = 20;
     for (end, _) in whole.char_indices().skip(1) {
         sequence += 1;
         state.items = vec![said("m", 1, &whole[..end])];
         state.items[0].outcome = None;
-        all.extend(printer.receive(snapshot(sequence, state.clone()), now).0);
+        all.extend(print(&mut printer, snapshot(sequence, state.clone()), now).0);
     }
     state.items = vec![said("m", 1, whole)];
-    all.extend(printer.receive(snapshot(sequence + 1, state), now).0);
+    all.extend(print(&mut printer, snapshot(sequence + 1, state), now).0);
     assert!(!all.iter().any(|r| r.contains("changed")), "{all:#?}");
     let joined: String = all.iter().filter_map(|r| r.strip_prefix("│ ")).collect();
     assert_eq!(
@@ -753,7 +759,7 @@ fn plain_streaming_text_appends_without_repeating() {
 fn rig_ren_001_the_terminal_shows_every_row_of_a_screen() {
     for (width, height) in [(64, 24), (24, 40), (80, 12), (20, 3)] {
         let mut app = app(waiting(), (width, height));
-        let screen = app.frame(Instant::now());
+        let screen = app.frame();
         let mut bytes = Vec::new();
         paint(&mut bytes, &screen, false).unwrap();
 
@@ -801,7 +807,7 @@ fn a_frame_that_can_never_be_sent_is_dropped_and_said_so() {
     let now = Instant::now();
     let mut printer = Plain::new(client(), 80);
     for frame in join(ready()) {
-        printer.receive(frame, now);
+        print(&mut printer, frame, now);
     }
     let Line::Send(frame) = printer.line("say hello", now) else {
         panic!("not sent");
@@ -855,10 +861,236 @@ fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
     let now = Instant::now();
     let mut printer = Plain::new(client(), 80);
     for frame in join(ready()) {
-        printer.receive(frame, now);
+        print(&mut printer, frame, now);
     }
     assert!(printer.leaving().is_empty());
     assert!(matches!(printer.line("say hello", now), Line::Send(_)));
     let rows = printer.leaving().join("\n");
     assert!(rows.contains("outcome is unknown"), "{rows}");
+}
+
+/// Writing is not reading: the wait starts when the screen is out.
+#[test]
+fn rig_ren_001_a_screen_cannot_be_answered_before_it_is_painted() {
+    let mut app = waiting_app();
+    let start = Instant::now();
+    draw(&mut app, start);
+    app.key(Key::Tab, start);
+    app.key(Key::Char('1'), start);
+    // Laid out, and then a slow terminal takes two seconds to take it.
+    app.frame();
+    let painted = start + Duration::from_secs(2);
+    assert!(app.key(Key::Enter, painted).send.is_empty());
+    app.painted(painted);
+    // Typed while it was being written, and just after.
+    for early in [
+        start + REQUEST_DWELL * 2,
+        painted,
+        painted + REQUEST_DWELL / 2,
+    ] {
+        assert!(app.key(Key::Enter, early).send.is_empty());
+    }
+    assert_eq!(app.key(Key::Enter, painted + REQUEST_DWELL).send.len(), 1);
+}
+
+/// A host that says everything at once and keeps what it is sent.
+struct Scripted {
+    sent: Arc<Mutex<Vec<ClientFrame>>>,
+}
+
+impl Session for Scripted {
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
+        for frame in join(waiting()) {
+            deliver.frame(frame);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()> {
+        self.sent.lock().unwrap().push(frame.clone());
+        Ok(())
+    }
+}
+
+/// An output that holds the request back for longer than anyone need wait.
+#[derive(Default)]
+struct Slow {
+    rows: Vec<u8>,
+    stalled: bool,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.rows.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.stalled && String::from_utf8_lossy(&self.rows).contains("== request 1") {
+            self.stalled = true;
+            std::thread::sleep(REQUEST_DWELL * 2);
+        }
+        Ok(())
+    }
+}
+
+/// Lines that arrive one by one, each after a pause.
+struct Typed(VecDeque<(Duration, &'static str)>);
+
+impl Read for Typed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Some((pause, line)) = self.0.pop_front() else {
+            return Ok(0);
+        };
+        std::thread::sleep(pause);
+        buffer[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+#[test]
+fn rig_cmd_002_input_waiting_behind_a_slow_output_decides_nothing() {
+    let sent_to_host = Arc::new(Mutex::new(Vec::new()));
+    let mut session = Scripted {
+        sent: sent_to_host.clone(),
+    };
+    // The first line is already waiting; the second follows a real wait.
+    let typed = Typed(VecDeque::from([
+        (Duration::ZERO, "answer 1 1\n"),
+        (REQUEST_DWELL * 2, "answer 1 2\n"),
+    ]));
+    let mut out = Slow::default();
+    plain(
+        &mut session,
+        crate::common::session(),
+        BufReader::new(typed),
+        &mut out,
+        80,
+        Some(Duration::from_millis(100)),
+        ids(),
+    )
+    .unwrap();
+    let rows = String::from_utf8(out.rows).unwrap();
+    assert!(rows.contains("before the request could be read"), "{rows}");
+    let decisions: Vec<Answer> = sent_to_host
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|frame| match frame {
+            ClientFrame::Command(c) => match &c.body {
+                CommandBody::Decide(d) => Some(d.answer.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, [Answer::Option { option: id("no") }], "{rows}");
+}
+
+#[test]
+fn rig_auth_003_a_long_name_is_shown_to_its_end() {
+    let name = format!("{}-DELETES-EVERYTHING", "read_only_listing_".repeat(8));
+    let change = format!("{}-AND-REMOVE", "update_".repeat(8));
+    let operations = [
+        Operation::Tool {
+            name: name.clone(),
+            input: "{}".into(),
+        },
+        Operation::FileChange {
+            changes: vec![FileChange {
+                path: "notes.txt".into(),
+                change: change.clone(),
+                diff: "+a".into(),
+                moved_to: None,
+            }],
+        },
+    ];
+    for (operation, whole) in operations.into_iter().zip([name, change]) {
+        let mut state = waiting();
+        state.requests[0].ask = approval_of(operation);
+        // Rows behind the gutter, joined back into what was wrapped.
+        let joined = |rows: Vec<&str>| {
+            rows.iter()
+                .filter_map(|r| r.strip_prefix("│ "))
+                .collect::<String>()
+        };
+
+        let mut app = app(state.clone(), (40, 60));
+        let screen = shown(&mut app, Instant::now());
+        assert!(
+            joined(screen.lines().collect()).contains(&whole),
+            "{screen}"
+        );
+
+        let mut printer = Plain::new(client(), 40);
+        let mut rows = Vec::new();
+        for frame in join(state) {
+            rows.extend(print(&mut printer, frame, Instant::now()).0);
+        }
+        let text = joined(rows.iter().map(String::as_str).collect());
+        assert!(text.contains(&whole), "{rows:#?}");
+    }
+}
+
+/// Sequence zero names no position, so the replica stops on it.
+#[test]
+fn rig_cmd_001_an_invalid_result_settles_nothing() {
+    for accepted_after_all in [false, true] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        let mut frame = result(&out[0], Outcome::Accepted);
+        let HostFrame::Result(invalid) = &mut frame else {
+            unreachable!()
+        };
+        invalid.sequence = Some(0);
+        app.receive(frame);
+        assert_eq!(app.client().unanswered(), 1);
+
+        let attach = app.recover().send;
+        assert!(matches!(attach.as_slice(), [ClientFrame::Attach(_)]));
+        assert!(
+            app.receive(on(2, attached(21, Next::Snapshot)))
+                .send
+                .is_empty()
+        );
+        let mut state = waiting();
+        if accepted_after_all {
+            state = decided(state, "once", "me", DispatchStatus::Sent);
+            state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
+        }
+        assert!(app.receive(on(2, snapshot(21, state))).send.is_empty());
+        assert_eq!(app.client().unanswered(), 0);
+        let screen = shown(&mut app, person.now);
+        assert_eq!(
+            screen.contains("outcome is unknown"),
+            !accepted_after_all,
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_message_is_kept_beside_a_second_draft() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    person.press(&mut app, &[Key::Char('i')]);
+    app.receive(result(
+        &out[0],
+        Outcome::Refused {
+            reason: Reason::Overloaded,
+        },
+    ));
+    assert_eq!(app.draft(), "i");
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("Unsent messages kept: 1"), "{screen}");
+
+    // It comes back only to an empty line, and that key does not send it.
+    person.press(&mut app, &[Key::Backspace]);
+    assert_eq!(app.draft(), "");
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+    assert_eq!(app.draft(), "h");
+    let screen = shown(&mut app, person.now);
+    assert!(!screen.contains("Unsent messages kept"), "{screen}");
 }

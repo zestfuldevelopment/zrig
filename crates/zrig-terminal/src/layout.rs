@@ -461,11 +461,14 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
         }
         Operation::FileChange { changes } => {
             for change in changes {
-                page.line(
-                    out,
-                    Style::Chrome,
-                    &format!("file change {}:", text::quoted(&change.change, 16)),
-                );
+                if exact {
+                    page.say(out, Style::Chrome, "file change:");
+                    show(out, &change.change);
+                    page.say(out, Style::Chrome, "path:");
+                } else {
+                    let kind = text::quoted(&change.change, 16);
+                    page.line(out, Style::Chrome, &format!("file change {kind}:"));
+                }
                 show(out, &change.path);
                 if let Some(to) = &change.moved_to {
                     page.say(out, Style::Chrome, "moved to:");
@@ -476,11 +479,14 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
             }
         }
         Operation::Tool { name, input } => {
-            page.line(
-                out,
-                Style::Chrome,
-                &format!("tool {}:", text::quoted(name, NAME_WIDTH)),
-            );
+            if exact {
+                page.say(out, Style::Chrome, "tool:");
+                show(out, name);
+                page.say(out, Style::Chrome, "input:");
+            } else {
+                let name = text::quoted(name, NAME_WIDTH);
+                page.line(out, Style::Chrome, &format!("tool {name}:"));
+            }
             show(out, input);
         }
     }

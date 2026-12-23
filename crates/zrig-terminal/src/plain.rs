@@ -45,8 +45,8 @@ struct Listed {
     digest: String,
     /// Whether it was printed with a warning about the sandbox.
     sandbox: Option<Sandbox>,
-    /// When this revision was printed.
-    since: Instant,
+    /// When this revision had been written out; `None` until then.
+    since: Option<Instant>,
     status: RequestStatus,
     receipt: &'static str,
 }
@@ -113,9 +113,18 @@ impl Plain {
     }
 
     /// Takes a frame from the host: rows to append and frames to send.
-    pub fn receive(&mut self, frame: HostFrame, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
+    pub fn receive(&mut self, frame: HostFrame) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
-        self.react(reaction, now)
+        self.react(reaction)
+    }
+
+    /// The rows returned so far were written out at `at`. Until this is said, a
+    /// request they print cannot be answered: writing may take any length of
+    /// time, and none of it is time to read.
+    pub fn shown(&mut self, at: Instant) {
+        for listed in self.requests.values_mut() {
+            listed.since.get_or_insert(at);
+        }
     }
 
     /// Asks again for what was lost. Call it after [`Plain::receive`], which
@@ -125,9 +134,9 @@ impl Plain {
     }
 
     /// The host sent a frame that could not be read.
-    pub fn unreadable(&mut self, now: Instant) -> Vec<String> {
+    pub fn unreadable(&mut self) -> Vec<String> {
         self.client.unreadable();
-        self.react(Reaction::default(), now).0
+        self.react(Reaction::default()).0
     }
 
     /// The last rows of a run: what is left open behind it.
@@ -146,9 +155,9 @@ impl Plain {
     }
 
     /// The connection dropped.
-    pub fn disconnected(&mut self, now: Instant) -> Vec<String> {
+    pub fn disconnected(&mut self) -> Vec<String> {
         self.client.disconnected();
-        self.react(Reaction::default(), now).0
+        self.react(Reaction::default()).0
     }
 
     /// A frame could not be handed over.
@@ -164,7 +173,7 @@ impl Plain {
         texts(rows)
     }
 
-    fn react(&mut self, reaction: Reaction, now: Instant) -> (Vec<String>, Vec<ClientFrame>) {
+    fn react(&mut self, reaction: Reaction) -> (Vec<String>, Vec<ClientFrame>) {
         if self.client.connecting() {
             return (Vec::new(), reaction.send);
         }
@@ -218,7 +227,7 @@ impl Plain {
         for entry in timeline(&state) {
             match entry {
                 Entry::Item(item) => self.item(&state, item, &mut out),
-                Entry::Request(request) => self.request(&state, request, now, &mut out),
+                Entry::Request(request) => self.request(&state, request, &mut out),
             }
         }
 
@@ -337,13 +346,13 @@ impl Plain {
         }
     }
 
-    fn request(&mut self, state: &State, request: &Request, now: Instant, out: &mut Vec<String>) {
+    fn request(&mut self, state: &State, request: &Request, out: &mut Vec<String>) {
         let page = self.page;
         let waiting = request.status == RequestStatus::Pending;
         let receipt = receipt_words(request);
         let known = self.requests.get(&request.id);
         let mut number = known.map_or(0, |k| k.number);
-        let mut since = known.map_or(now, |k| k.since);
+        let mut since = known.and_then(|k| k.since);
         let mut rows = Vec::new();
         let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
         if known.is_none_or(|k| {
@@ -360,7 +369,7 @@ impl Plain {
             }
             self.listed += 1;
             number = self.listed;
-            since = now;
+            since = None;
             page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
             let refused = self.client.unanswerable(request);
             let run = state.run.as_ref();
@@ -557,7 +566,8 @@ impl Plain {
             })
             .ok_or("* Not sent: no waiting request has that number.")?;
         let (since, revision, digest) = listed;
-        if at.saturating_duration_since(since) < REQUEST_DWELL {
+        let read = since.and_then(|since| at.checked_duration_since(since));
+        if read.is_none_or(|read| read < REQUEST_DWELL) {
             return Err("* Not sent: that came before the request could be read. Send it again.");
         }
         let answer = match word {

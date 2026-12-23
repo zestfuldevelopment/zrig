@@ -27,7 +27,7 @@ Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation
 Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them.
 
 - **Controls are spelled out.** C0, C1, DEL, line and paragraph separators, bidirectional overrides and isolates, and other invisible characters appear as `<U+XXXX>`. A lone carriage return counts as a control.
-- **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In the operation a request asks about nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces.
+- **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In the operation a request asks about nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces. Nothing of it is clipped either: a tool name or kind of file change is wrapped in full and counts towards what has to be read.
 - **Stacked combining marks are capped** at eight per character.
 - **Provider text cannot pose as a control.** A row holding it either starts with the gutter `│ `, or is our own wording with the text quoted in `‹ ›` and clipped. `‹` and `›` inside provider text are escaped. We wrap it ourselves, and the full-screen mode turns the terminal's own wrapping off.
 - **Controls come from typed state only.** Actions come from core's `Controls`. Nothing reads message or tool text to offer one (RIG-REN-002).
@@ -37,7 +37,7 @@ Every string in the state may come from a provider or the network. It reaches a 
 An approval is hard to take back, so it takes deliberate input.
 
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
-- The request must have been on screen for 500 ms and the choice for 100 ms, so type-ahead and pasted keystrokes decide nothing. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
+- The request must have been on screen for 500 ms and the choice for 100 ms, counted from when the screen had been written out, so type-ahead and pasted keystrokes decide nothing, however slow the terminal. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
@@ -56,7 +56,7 @@ Core keeps what was decided, whether the provider took it and what the operation
 
 ## Commands in flight
 
-A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same, and so does detaching before an answer. A message the host turns down goes back to the composer. Nothing in flight survives a restart of the client.
+A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on. The client keeps it until its result arrives. After a reconnect it is sent again, with the same ID, only when the latest attach named a position and the host confirmed it (RIG-CMD-001). Otherwise, and when the host refuses it as `fenced` or `wrong_incarnation`, it is never sent again and its outcome is shown as unknown, unless the current state shows that it was accepted. A final close reason does the same, and so does detaching before an answer. A message the host turns down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. Nothing in flight survives a restart of the client.
 
 ## Lost events
 
@@ -74,7 +74,7 @@ interrupt
 detach
 ```
 
-Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after that number was printed, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
+Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after the output holding that number was written, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
 
 Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 

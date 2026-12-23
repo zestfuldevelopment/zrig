@@ -28,7 +28,7 @@ fn check(name: &str, actual: String) {
 }
 
 fn drawn(app: &mut App) -> String {
-    let screen = app.frame(Instant::now());
+    let screen = app.frame();
     let controls = app.client().controls();
     let mut out = screen_text(&screen);
     out.push_str("--- offered ---\n");
@@ -361,11 +361,11 @@ fn rig_ren_001_unhappy_states() {
         }
         for frame in frames {
             app.receive(frame.clone());
-            rows.extend(printer.receive(frame, now).0);
+            rows.extend(print(&mut printer, frame, now).0);
         }
         if dropped {
             app.disconnected();
-            rows.extend(printer.disconnected(now));
+            rows.extend(printer.disconnected());
         }
         check(&format!("{name}.txt"), drawn(&mut app));
         for row in rows {

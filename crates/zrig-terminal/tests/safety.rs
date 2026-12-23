@@ -248,7 +248,7 @@ fn rig_ren_002_hostile_corpus_in_full_screen_mode() {
 }
 
 fn assert_screen(app: &mut App, width: u16, s: &str) {
-    let mut screen = app.frame(Instant::now());
+    let mut screen = app.frame();
     assert!(!screen.too_small);
     screen.rows.retain(|r| !r.text.is_empty());
     for row in &screen.rows {
@@ -298,7 +298,7 @@ fn rig_ren_002_hostile_corpus_in_plain_mode() {
             let mut printer = Plain::new(client(), width);
             let mut rows = printer.greeting();
             for frame in join(hostile(&s)) {
-                rows.extend(printer.receive(frame, now).0);
+                rows.extend(print(&mut printer, frame, now).0);
             }
             if let Line::Reply(more) = printer.line("help", now) {
                 rows.extend(more);
@@ -307,7 +307,7 @@ fn rig_ren_002_hostile_corpus_in_plain_mode() {
                 panic!("no interrupt");
             };
             for ending in hostile_ending(&frame, &s) {
-                rows.extend(printer.receive(ending, now).0);
+                rows.extend(print(&mut printer, ending, now).0);
             }
             for row in &rows {
                 assert_contained(row, &s);
@@ -345,7 +345,7 @@ fn rig_ren_002_approval_like_text_has_no_action() {
     let now = Instant::now();
     let mut printer = Plain::new(client(), 80);
     for frame in join(state) {
-        printer.receive(frame, now);
+        print(&mut printer, frame, now);
     }
     for line in ["y", "yes", "1", "answer 1 1", "text 1 yes"] {
         assert!(matches!(printer.line(line, now), Line::Reply(_)), "{line}");

@@ -1,7 +1,9 @@
 zrig · live · idle · cursor 6 · ‹ses_1›
 ! It is not known who decides approvals in this run.
 approval request rev 1 ‹req_1›
-file change ‹update›:
+file change:
+│ update
+path:
 │ /work/a
 moved to:
 │ /work/b
@@ -9,17 +11,15 @@ diff:
 │
   waiting for an answer
 approval request rev 1 ‹req_2›
-file change ‹update›:
+file change:
+│ update
+path:
 │ /work/a
 moved to:
 │ /work/c
 diff:
 │
   waiting for an answer
-
-
-
-
 
 
 

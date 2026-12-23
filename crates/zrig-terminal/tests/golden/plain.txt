@@ -102,7 +102,9 @@ in directory:
 approval request rev 1 ‹req-4›
 the provider's reason:
 │ The command deletes files
-file change ‹update›:
+file change:
+│ update
+path:
 │ notes/old.txt
 moved to:
 │ notes/new.txt

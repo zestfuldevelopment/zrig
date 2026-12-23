@@ -163,7 +163,8 @@ pub fn interactive(
 
     let result = (|| -> io::Result<()> {
         loop {
-            paint(&mut out, &app.frame(Instant::now()), color)?;
+            paint(&mut out, &app.frame(), color)?;
+            app.painted(Instant::now());
             let mut next = rx.recv_timeout(Duration::from_millis(500)).ok();
             if next.is_none() && reader.is_finished() {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -269,14 +270,12 @@ pub fn plain(
         };
         let (rows, send) = match message {
             Message::Host(Incoming::Frame(frame)) => {
-                let (rows, mut send) = printer.receive(*frame, Instant::now());
+                let (rows, mut send) = printer.receive(*frame);
                 send.extend(printer.recover());
                 (rows, send)
             }
-            Message::Host(Incoming::Unreadable) => (printer.unreadable(Instant::now()), Vec::new()),
-            Message::Host(Incoming::Disconnected) => {
-                (printer.disconnected(Instant::now()), Vec::new())
-            }
+            Message::Host(Incoming::Unreadable) => (printer.unreadable(), Vec::new()),
+            Message::Host(Incoming::Disconnected) => (printer.disconnected(), Vec::new()),
             Message::Line(line, at) => match printer.line(&line, at) {
                 Line::Send(frame) => (Vec::new(), vec![frame]),
                 Line::Reply(rows) => (rows, Vec::new()),
@@ -299,6 +298,7 @@ pub fn plain(
             }
         }
         output.flush()?;
+        printer.shown(Instant::now());
         let ready = match printer.client().sync() {
             Sync::Live => true,
             Sync::Closed { .. } => !printer.client().connecting(),

@@ -198,7 +198,8 @@ impl Client {
             }
             _ => None,
         };
-        if let Delivery::Attached { confirmed } = self.replica.receive(frame) {
+        let delivery = self.replica.receive(frame);
+        if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
             if !confirmed {
                 // The receipt that would stop a second run may be gone.
@@ -208,7 +209,11 @@ impl Client {
                     .extend(self.outbox.iter().cloned().map(ClientFrame::Command));
             }
         }
-        if let Some(result) = result {
+        // A result that stops the replica contradicts what came before it, so
+        // it settles nothing.
+        if let Some(result) = result
+            && delivery != Delivery::Stopped
+        {
             self.settle(result, &mut out);
         }
         self.reconcile(&mut out);

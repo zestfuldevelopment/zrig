@@ -1,16 +1,16 @@
 zrig · live · turn running · cursor 16 · ‹ses_1›
 ! It is not known who decides approvals in this run.
-│ make install
-  waiting for an answer
-approval request rev 1 ‹req_2›
-file change ‹update›:
+│ update
+path:
 │ src/main.rs
 diff:
 │ -a
 │ +b
   waiting for an answer
 approval request rev 1 ‹req_3›
-tool ‹deploy›:
+tool:
+│ deploy
+input:
 │ {"to":"test"}
   waiting for an answer
 question request rev 1 ‹req_4›
