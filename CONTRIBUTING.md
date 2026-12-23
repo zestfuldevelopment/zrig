@@ -20,6 +20,8 @@ Keep IDs stable. When changing an obligation materially, allocate a new ID, reta
 | [`zrig-provider-claude`](crates/zrig-provider-claude) | Drives Claude Code through its command line | providers |
 | [`zrig-provider-fake`](crates/zrig-provider-fake) | Scripted provider for simulated sessions | reliability |
 | [`zrig-sim`](crates/zrig-sim) | Fault-injection simulator, so far against a stand-in host | reliability |
+| [`zrig-terminal`](crates/zrig-terminal) | Terminal view of a session: full screen and plain text | terminal |
+| [`zrig-cli`](crates/zrig-cli) | The `zrig` command | terminal |
 
 A pull request that adds a crate adds its row here. CI fails if a directory under `crates/` has none.
 
@@ -29,7 +31,7 @@ With [rustup](https://rustup.rs) installed, `rustup toolchain install` in the ch
 cargo build --workspace --locked
 ```
 
-The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). There is no command to run zrig itself yet: the crates are libraries, apart from the simulator and provider probes. The simulator runs with `cargo run --release --locked -p zrig-sim`.
+The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). The `zrig` command so far has only a demo, which runs the terminal view against a simulated session and runs no provider: `cargo run --locked -p zrig-cli -- demo`. It doesn't attach to a session host yet. The simulator runs with `cargo run --release --locked -p zrig-sim`.
 
 The reasons for the main design choices are in [docs/decisions](docs/decisions/README.md).
 

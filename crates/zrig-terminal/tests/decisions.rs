@@ -1,0 +1,1160 @@
+//! RIG-CMD-001/002 as seen by the client, and RIG-PLAT-001 across resize and
+//! reconnect. The host's own atomicity is tested with the host.
+
+mod common;
+
+use std::collections::VecDeque;
+use std::io::{self, BufReader, Read, Write};
+use std::num::NonZeroU16;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::*;
+use zrig_terminal::zrig_core::Sync;
+use zrig_terminal::zrig_core::proto::*;
+use zrig_terminal::{App, Deliver, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
+
+const APPROVE: [Key; 3] = [Key::Tab, Key::Char('1'), Key::Enter];
+
+fn waiting_app() -> App {
+    app(waiting(), (64, 24))
+}
+
+fn decision(frame: &ClientFrame) -> &Decide {
+    match &sent(frame).body {
+        CommandBody::Decide(decide) => decide,
+        other => panic!("not a decision: {other:?}"),
+    }
+}
+
+fn shown(app: &mut App, now: Instant) -> String {
+    screen_text(&draw(app, now))
+}
+
+fn can_decide(app: &App) -> bool {
+    app.client()
+        .offered()
+        .iter()
+        .any(|a| matches!(a, Action::Decide { .. }))
+}
+
+#[test]
+fn rig_cmd_002_choose_then_confirm_sends_one_decision() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        *decision(&out[0]),
+        Decide {
+            request: id("req-1"),
+            revision: 1,
+            digest: "digest-req-1-1".into(),
+            answer: Answer::Option { option: id("once") },
+        }
+    );
+    assert_eq!(sent(&out[0]).incarnation, id("inc-1"));
+    // While it is in flight the request offers nothing further.
+    assert!(person.press(&mut app, &APPROVE).is_empty());
+    assert!(!can_decide(&app));
+}
+
+#[test]
+fn keys_queued_before_the_request_was_readable_decide_nothing() {
+    // Type-ahead or a paste on a console without bracketed paste: the keys
+    // arrive together, however often the screen redraws in between.
+    let mut app = waiting_app();
+    let now = Instant::now();
+    draw(&mut app, now);
+    for key in APPROVE {
+        assert!(app.key(key, now).send.is_empty());
+        draw(&mut app, now);
+    }
+    // A key read before the request was drawn.
+    draw(&mut app, now + REQUEST_DWELL * 4);
+    assert!(app.key(Key::Enter, now).send.is_empty());
+}
+
+#[test]
+fn enter_alone_chooses_nothing_and_paste_cannot_choose() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    assert!(person.press(&mut app, &[Key::Tab, Key::Enter]).is_empty());
+    app.paste("1\r\n");
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+}
+
+#[test]
+fn an_operation_must_be_read_to_the_end_before_approval() {
+    let mut state = waiting();
+    let long: Vec<String> = (0..60).map(|i| format!("step {i}")).collect();
+    state.requests[0].ask = approval_of(command(&long.join("\n")));
+    let mut app = app(state, (64, 20));
+    let mut person = Person::new(&mut app);
+    assert!(person.press(&mut app, &APPROVE).is_empty());
+    assert!(shown(&mut app, person.now).contains("Read the whole request first"));
+    person.press(&mut app, &[Key::PageDown; 14]);
+    assert_eq!(person.press(&mut app, &[Key::Enter]).len(), 1);
+}
+
+#[test]
+fn text_to_approve_is_never_cut_by_a_wide_terminal() {
+    // These draw one or two columns wide depending on the terminal.
+    let mut state = waiting();
+    state.requests[0].ask = approval_of(command(&"±".repeat(100)));
+    let mut app = app(state, (40, 40));
+    let screen = app.frame();
+    let rows: Vec<&str> = screen
+        .rows
+        .iter()
+        .map(|r| r.text.as_str())
+        .filter(|r| r.contains('±'))
+        .collect();
+    assert_eq!(rows.concat().matches('±').count(), 100);
+    assert!(
+        rows.iter().all(|r| r.matches('±').count() <= 19),
+        "{rows:?}"
+    );
+}
+
+/// The waiting state with its approval changed.
+fn asking(basis: Option<Access>, choices: Vec<ApprovalOption>) -> State {
+    let mut state = waiting();
+    let Ask::Approval {
+        options, access, ..
+    } = &mut state.requests[0].ask
+    else {
+        unreachable!()
+    };
+    *access = basis;
+    *options = choices;
+    state
+}
+
+#[test]
+fn a_label_cannot_disguise_what_an_option_does() {
+    let choice = option("a", "Deny", Effect::Allow, Scope::Session);
+    let mut app = app(asking(Some(Access::NoMarker), vec![choice]), (80, 30));
+    let screen = shown(&mut app, Instant::now());
+    assert!(
+        screen.contains("[1] (allow for the SESSION) ‹Deny›"),
+        "{screen}"
+    );
+}
+
+fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut rows = Vec::new();
+    for frame in join(state) {
+        rows.extend(print(&mut printer, frame, printed).0);
+    }
+    let mut frames = Vec::new();
+    for line in lines {
+        match printer.line(line, printed + REQUEST_DWELL) {
+            Line::Send(frame) => frames.push(frame),
+            Line::Reply(more) => rows.extend(more),
+            Line::Detach => {}
+        }
+    }
+    (rows.join("\n"), frames)
+}
+
+#[test]
+fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
+    let choices = || {
+        vec![
+            option("once", "Allow once", Effect::Allow, Scope::Once),
+            option("no", "Deny", Effect::Deny, Scope::Once),
+        ]
+    };
+    let unknown = Access::Other("trusted".into());
+    // The last says there is no sandbox, and the run does not say so.
+    for access in [
+        Some(Access::Expands),
+        None,
+        Some(unknown),
+        Some(Access::NoSandbox),
+    ] {
+        let state = asking(access, choices());
+        let mut app = app(state.clone(), (80, 40));
+        assert!(!can_decide(&app));
+        let mut person = Person::new(&mut app);
+        assert!(person.press(&mut app, &APPROVE).is_empty());
+        let screen = shown(&mut app, person.now);
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words(&screen).contains("cannot be allowed"), "{screen}");
+        assert!(screen.contains("Answering is off"), "{screen}");
+        assert!(!screen.contains("[1]"), "{screen}");
+
+        let (out, frames) = plain_after(state, &["answer 1 1", "answer 1 2"]);
+        assert!(frames.is_empty());
+        assert!(words(&out).contains("cannot be allowed"), "{out}");
+        assert!(!out.contains("to answer"), "{out}");
+    }
+}
+
+#[test]
+fn rig_auth_003_only_what_core_offers_is_numbered() {
+    let state = asking(
+        Some(Access::NoMarker),
+        vec![
+            option("always", "Always", Effect::Allow, Scope::Persistent),
+            option("once", "Allow once", Effect::Allow, Scope::Once),
+            option("no", "Deny", Effect::Deny, Scope::Once),
+        ],
+    );
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("[1] (allow once)"), "{screen}");
+    assert!(!screen.contains("REMEMBER"), "{screen}");
+    assert!(
+        screen.contains("Not every choice the provider gave"),
+        "{screen}"
+    );
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    let once = Answer::Option { option: id("once") };
+    assert_eq!(decision(&out[0]).answer, once);
+
+    let (_, frames) = plain_after(state, &["answer 1 3", "answer 1 1"]);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(decision(&frames[0]).answer, once);
+}
+
+#[test]
+fn a_refusal_by_the_host_says_why_the_grant_was_not_offered() {
+    let mut state = asking(
+        None,
+        vec![option("once", "Allow once", Effect::Allow, Scope::Once)],
+    );
+    state.requests[0].status = RequestStatus::Withdrawn;
+    state.requests[0].reason = Some(WithdrawReason::ExpandsAccess);
+    let mut app = app(state, (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("does not say whether"), "{screen}");
+    assert!(
+        screen.contains("refused by the host: it might widen access"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_new_revision_clears_the_choice() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    let mut changed = waiting();
+    changed.requests[0].revision = 2;
+    changed.requests[0].digest = "digest-req-1-2".into();
+    changed.requests[0].ask = approval_of(command("rm -r /"));
+    app.receive(snapshot(21, changed));
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+    let out = person.press(&mut app, &[Key::Char('2'), Key::Enter]);
+    assert_eq!(decision(&out[0]).revision, 2);
+    assert_eq!(decision(&out[0]).digest, "digest-req-1-2");
+}
+
+#[test]
+fn rig_cmd_002_losing_the_race_shows_the_winner() {
+    let won = || decided(waiting(), "no", "phone", DispatchStatus::Acknowledged);
+    // The protocol sends the events first; the other order must also be safe.
+    for result_first in [false, true] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        let rejection = result(
+            &out[0],
+            Outcome::Rejected {
+                reason: Reason::AlreadyDecided,
+            },
+        );
+        if result_first {
+            app.receive(rejection);
+            app.receive(snapshot(21, won()));
+        } else {
+            app.receive(snapshot(21, won()));
+            app.receive(rejection);
+        }
+        let screen = shown(&mut app, person.now);
+        assert!(screen.contains("not applied"), "{screen}");
+        assert!(screen.contains("‹Phone› answered:"), "{screen}");
+        assert!(screen.contains("│ Deny"), "{screen}");
+        assert!(!can_decide(&app));
+    }
+}
+
+#[test]
+fn rig_plat_001_resize_keeps_state_and_decision_ids() {
+    let mut state = waiting();
+    state.requests.push(questions());
+    let mut app = app(state.clone(), (64, 24));
+    app.frame();
+    let before = app.client().offered();
+    for size in [(200, 60), (24, 30), (5, 3), (64, 24)] {
+        app.resize(size.0, size.1);
+        app.frame();
+        assert_eq!(app.client().offered(), before, "{size:?}");
+        assert_eq!(app.client().state(), &state, "{size:?}");
+    }
+}
+
+#[test]
+fn a_screen_too_small_to_read_answers_nothing() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.resize(20, 5);
+    assert!(draw(&mut app, person.now).too_small);
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+}
+
+#[test]
+fn rig_cmd_001_reconnect_sends_the_same_command_again() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    person.press(&mut app, &[Key::Char('h'), Key::Char('i')]);
+
+    app.disconnected();
+    assert!(app.client().offered().is_empty());
+
+    let attach = app.receive(welcome()).send;
+    assert!(matches!(attach.as_slice(), [ClientFrame::Attach(a)] if a.after.is_some()));
+    assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
+    assert_eq!(app.draft(), "hi");
+
+    app.receive(result(&out[0], Outcome::Accepted));
+    assert!(app.client().awaiting().is_empty());
+}
+
+#[test]
+fn nothing_is_sent_again_into_a_diverged_history() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(2, attached(21, Next::Diverged)))
+            .send
+            .is_empty()
+    );
+    assert!(app.client().awaiting().is_empty());
+    assert!(app.receive(on(2, snapshot(21, waiting()))).send.is_empty());
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("outcome is unknown"), "{screen}");
+}
+
+/// The unreadable frame may have been an event or `diverged`, so the next attach
+/// names no position, and nothing is safe to send again after it.
+#[test]
+fn rig_cmd_001_an_attach_without_a_position_never_resends() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &APPROVE);
+    app.unreadable();
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(2, attached(20, Next::Snapshot)))
+            .send
+            .is_empty()
+    );
+    assert!(!app.client().may_resend());
+    app.receive(on(2, snapshot(20, waiting())));
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("outcome is unknown"), "{screen}");
+
+    // A later attach that the host confirms does not bring it back.
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(3, attached(20, Next::Events)))
+            .send
+            .is_empty()
+    );
+    assert!(app.client().may_resend());
+}
+
+#[test]
+fn a_command_that_the_state_shows_is_not_called_unknown() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(22, Next::Diverged)));
+    let mut state = decided(waiting(), "once", "me", DispatchStatus::Sent);
+    state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
+    app.receive(on(2, snapshot(22, state)));
+    let screen = shown(&mut app, person.now);
+    assert!(!screen.contains("unknown"), "{screen}");
+}
+
+#[test]
+fn rig_cmd_001_a_fenced_command_is_unknown_not_refused() {
+    for reason in [Reason::Fenced, Reason::WrongIncarnation] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        app.receive(result(&out[0], Outcome::Refused { reason }));
+        assert!(app.client().awaiting().is_empty());
+        let screen = shown(&mut app, person.now);
+        assert!(screen.contains("outcome is unknown"), "{screen}");
+        assert!(!screen.contains("nothing happened"), "{screen}");
+    }
+}
+
+#[test]
+fn rig_auth_003_a_tool_outside_the_sandbox_and_an_unknown_approver_are_said() {
+    let mut state = waiting();
+    state.run.as_mut().unwrap().approver = None;
+    if let Ask::Approval { access, .. } = &mut state.requests[0].ask {
+        *access = Some(Access::NeverSandboxed);
+    }
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("runs OUTSIDE the sandbox"), "{screen}");
+    assert!(screen.contains("not known who decides"), "{screen}");
+    assert!(screen.contains("[1] (allow once)"), "{screen}");
+    let (out, _) = plain_after(state, &[]);
+    assert!(out.contains("runs OUTSIDE the sandbox"), "{out}");
+}
+
+#[test]
+fn a_gap_blocks_actions_and_asks_once() {
+    let mut app = waiting_app();
+    assert!(app.receive(event(25)).send.is_empty());
+    assert_eq!(*app.client().sync(), Sync::Gap { missing: 21 });
+    assert!(app.client().offered().is_empty());
+
+    let asked = app.recover().send;
+    assert!(
+        matches!(asked.as_slice(), [ClientFrame::Attach(a)] if a.attach == 2 && a.after.is_some())
+    );
+    assert!(app.recover().send.is_empty());
+    assert!(app.receive(event(26)).send.is_empty());
+    assert!(app.client().offered().is_empty());
+    let screen = shown(&mut app, Instant::now());
+    assert!(screen.contains("Events were lost on the way"), "{screen}");
+    assert!(app.key(Key::Interrupt, Instant::now()).detach);
+}
+
+#[test]
+fn rig_evt_003_after_an_unreadable_frame_the_attach_starts_from_nothing() {
+    let mut app = waiting_app();
+    app.unreadable();
+    assert!(app.client().offered().is_empty());
+    app.disconnected();
+    let attach = app.receive(welcome()).send;
+    assert!(matches!(attach.as_slice(), [ClientFrame::Attach(a)] if a.after.is_none()));
+}
+
+#[test]
+fn rig_cmd_001_a_late_answer_to_an_earlier_attach_changes_nothing() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    assert!(
+        app.receive(on(1, attached(3, Next::Diverged)))
+            .send
+            .is_empty()
+    );
+    assert_eq!(app.client().awaiting().len(), 1);
+    assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
+}
+
+fn without_a_sandbox() -> State {
+    let mut state = waiting();
+    state.run.as_mut().unwrap().sandbox = Some(Sandbox::Inactive);
+    if let Ask::Approval { access, .. } = &mut state.requests[0].ask {
+        *access = Some(Access::NoSandbox);
+    }
+    state
+}
+
+#[test]
+fn rig_ren_001_an_approval_says_when_there_is_no_sandbox() {
+    let mut app = app(without_a_sandbox(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    // Once for the session and once on the request itself.
+    assert_eq!(screen.matches("NO SANDBOX").count(), 2, "{screen}");
+    let (out, _) = plain_after(without_a_sandbox(), &[]);
+    let request = &out[out.find("== request 1 ==").unwrap()..];
+    assert!(
+        request.find("NO SANDBOX") < request.find("to answer"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_warning_that_appears_later_has_to_be_read_before_approval() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.receive(snapshot(21, without_a_sandbox()));
+    // Long after the choice was drawn, and before the warning is.
+    let queued = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, queued).send.is_empty());
+
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(waiting()) {
+        print(&mut printer, frame, printed);
+    }
+    let later = printed + REQUEST_DWELL;
+    let rows = print(&mut printer, snapshot(21, without_a_sandbox()), later)
+        .0
+        .join("\n");
+    assert!(rows.contains("== request 2 =="), "{rows}");
+    for line in ["answer 1 1", "answer 2 1"] {
+        assert!(
+            matches!(printer.line(line, later), Line::Reply(_)),
+            "{line}"
+        );
+    }
+    assert!(matches!(
+        printer.line("answer 2 1", later + REQUEST_DWELL),
+        Line::Send(_)
+    ));
+}
+
+#[test]
+fn rig_auth_003_a_move_shows_both_paths_before_approval() {
+    let mut state = waiting();
+    state.requests = vec![request(
+        "req-1",
+        7,
+        approval_of(Operation::FileChange {
+            changes: vec![FileChange {
+                path: "notes/old.txt".into(),
+                moved_to: Some("/etc/elsewhere".into()),
+                change: "update".into(),
+                diff: "+x".into(),
+            }],
+        }),
+    )];
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    for shown in ["│ notes/old.txt", "moved to:", "│ /etc/elsewhere"] {
+        assert!(screen.contains(shown), "{screen}");
+    }
+    let (out, _) = plain_after(state, &[]);
+    assert!(out.contains("│ /etc/elsewhere"), "{out}");
+}
+
+#[test]
+fn a_request_of_an_interrupted_turn_offers_no_choice() {
+    let mut state = waiting();
+    state.turns[0].interrupts = vec![InterruptState {
+        by: id("phone"),
+        command: id("cmd-7"),
+        dispatch: None,
+    }];
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains("[1]"), "{screen}");
+    assert!(
+        screen.contains("Answering is off: the turn was interrupted"),
+        "{screen}"
+    );
+    let (out, frames) = plain_after(state, &["answer 1 1"]);
+    assert!(frames.is_empty());
+    assert!(!out.contains("to answer"), "{out}");
+}
+
+#[test]
+fn every_question_is_shown_before_one_answer_is_sent() {
+    let mut state = ready();
+    state.turns = vec![turn()];
+    state.requests = vec![questions()];
+    let mut app = app(state, (64, 30));
+    let mut person = Person::new(&mut app);
+    let first = [
+        Key::Tab,
+        Key::Char('3'),
+        Key::Char('d'),
+        Key::Char('e'),
+        Key::Char('v'),
+        Key::Enter,
+    ];
+    assert!(person.press(&mut app, &first).is_empty());
+    // The second question's keys, queued behind the first, do nothing.
+    for key in [Key::Char('1'), Key::Enter] {
+        assert!(app.key(key, person.now).send.is_empty());
+        draw(&mut app, person.now);
+    }
+    let out = person.press(&mut app, &[Key::Char('2'), Key::Enter]);
+    let answer = |question: &str, values: &[&str]| QuestionAnswer {
+        question: question.into(),
+        values: values.iter().map(|v| v.to_string()).collect(),
+    };
+    assert_eq!(
+        decision(&out[0]).answer,
+        Answer::Answers {
+            answers: vec![
+                answer("branch", &["dev"]),
+                answer("targets", &["main", "release"]),
+            ]
+        }
+    );
+}
+
+#[test]
+fn a_secret_question_cannot_be_answered() {
+    let mut state = ready();
+    state.turns = vec![turn()];
+    let mut ask = questions();
+    let Ask::Question { questions } = &mut ask.ask else {
+        unreachable!()
+    };
+    questions[0].secret = true;
+    state.requests = vec![ask];
+    let mut app = app(state, (64, 30));
+    let mut person = Person::new(&mut app);
+    assert!(person.press(&mut app, &APPROVE).is_empty());
+    assert!(!can_decide(&app));
+}
+
+#[test]
+fn interrupt_names_the_turn_once_then_the_key_detaches() {
+    let mut app = waiting_app();
+    let now = Instant::now();
+    let first = app.key(Key::Interrupt, now);
+    assert_eq!(
+        sent(&first.send[0]).body,
+        CommandBody::Interrupt(Interrupt { turn: id("turn-1") })
+    );
+    assert!(!first.detach);
+    let second = app.key(Key::Interrupt, now + Duration::from_millis(5));
+    assert!(second.send.is_empty() && second.detach);
+}
+
+#[test]
+fn a_refused_message_returns_to_the_composer() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    assert_eq!(app.draft(), "");
+    app.receive(result(
+        &out[0],
+        Outcome::Refused {
+            reason: Reason::Overloaded,
+        },
+    ));
+    assert_eq!(app.draft(), "h");
+}
+
+#[test]
+fn plain_answers_name_a_printed_request() {
+    let printed = Instant::now();
+    let read = printed + REQUEST_DWELL;
+    let mut printer = Plain::new(client(), 80);
+    // Nothing printed yet: input prepared in advance has nothing to answer.
+    assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+    for frame in join(waiting()) {
+        print(&mut printer, frame, printed);
+    }
+    // The right line, sent before the request could have been read.
+    for early in [printed, printed + REQUEST_DWELL / 2] {
+        assert!(matches!(printer.line("answer 1 1", early), Line::Reply(_)));
+    }
+    for wrong in ["answer 1 3", "answer 1 0", "answer 2 1", "answer 1", "y"] {
+        assert!(
+            matches!(printer.line(wrong, read), Line::Reply(_)),
+            "{wrong}"
+        );
+    }
+
+    // A new revision is a new number; the old line no longer applies.
+    let mut changed = waiting();
+    changed.requests[0].revision = 2;
+    changed.requests[0].digest = "digest-req-1-2".into();
+    print(&mut printer, snapshot(21, changed.clone()), printed);
+    assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+    let Line::Send(frame) = printer.line("answer 2 2\r\n", read) else {
+        panic!("not sent");
+    };
+    assert_eq!(decision(&frame).answer, Answer::Option { option: id("no") });
+    assert!(matches!(printer.line("answer 2 1", read), Line::Reply(_)));
+
+    let won = decided(changed, "once", "phone", DispatchStatus::Pending);
+    print(&mut printer, snapshot(22, won), read);
+    let rejected = Outcome::Rejected {
+        reason: Reason::AlreadyDecided,
+    };
+    let rows = print(&mut printer, result(&frame, rejected), read)
+        .0
+        .join("\n");
+    assert!(rows.contains("not applied"), "{rows}");
+    assert!(rows.contains("│ Allow once"), "{rows}");
+}
+
+#[test]
+fn plain_answers_several_questions_in_one_line() {
+    let printed = Instant::now();
+    let read = printed + REQUEST_DWELL;
+    let mut state = ready();
+    state.turns = vec![turn()];
+    state.requests = vec![questions()];
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(state) {
+        print(&mut printer, frame, printed);
+    }
+    for wrong in [
+        "answer 1 1",
+        "answer 1 1,2 ; 1",
+        "answer 1 1 ; =x",
+        "text 1 x",
+    ] {
+        assert!(
+            matches!(printer.line(wrong, read), Line::Reply(_)),
+            "{wrong}"
+        );
+    }
+    let Line::Send(frame) = printer.line("answer 1 =dev ; 1,2", read) else {
+        panic!("not sent");
+    };
+    let Answer::Answers { answers } = &decision(&frame).answer else {
+        panic!("not answers");
+    };
+    assert_eq!(answers[0].values, ["dev"]);
+    assert_eq!(answers[1].values, ["main", "release"]);
+}
+
+#[test]
+fn plain_streaming_text_appends_without_repeating() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 40);
+    let whole = "one two three four five six seven eight nine ten eleven twelve\n\
+                 \u{1b}[31mred\u{1b}[0m and the end";
+    let mut state = ready();
+    let mut all = Vec::new();
+    for frame in join(state.clone()) {
+        all.extend(print(&mut printer, frame, now).0);
+    }
+    let mut sequence = 20;
+    for (end, _) in whole.char_indices().skip(1) {
+        sequence += 1;
+        state.items = vec![said("m", 1, &whole[..end])];
+        state.items[0].outcome = None;
+        all.extend(print(&mut printer, snapshot(sequence, state.clone()), now).0);
+    }
+    state.items = vec![said("m", 1, whole)];
+    all.extend(print(&mut printer, snapshot(sequence + 1, state), now).0);
+    assert!(!all.iter().any(|r| r.contains("changed")), "{all:#?}");
+    let joined: String = all.iter().filter_map(|r| r.strip_prefix("│ ")).collect();
+    assert_eq!(
+        joined,
+        "one two three four five six seven eight nine ten eleven twelvered and the end"
+    );
+}
+
+/// Painted into a terminal of exactly its own size, nothing is lost: not the
+/// last row, and not the last column.
+#[test]
+fn rig_ren_001_the_terminal_shows_every_row_of_a_screen() {
+    for (width, height) in [(64, 24), (24, 40), (80, 12), (20, 3)] {
+        let mut app = app(waiting(), (width, height));
+        let screen = app.frame();
+        let mut bytes = Vec::new();
+        paint(&mut bytes, &screen, false).unwrap();
+
+        let size = |n| NonZeroU16::new(n).unwrap();
+        let mut terminal = vt100::Parser::new(size(height), size(width), 0);
+        // Wrapping off, as in the app, over whatever was there before.
+        terminal.process(b"\x1b[?7l");
+        for y in 1..=height {
+            terminal.process(format!("\x1b[{y};1Hstale").as_bytes());
+        }
+        terminal.process(&bytes);
+
+        let painted: Vec<String> = terminal
+            .screen()
+            .rows(0, width)
+            .map(|r| r.trim_end().to_string())
+            .collect();
+        let mut wanted: Vec<String> = screen_text(&screen).lines().map(String::from).collect();
+        wanted.resize(height.into(), String::new());
+        assert_eq!(painted, wanted, "{width}x{height}");
+    }
+}
+
+#[test]
+fn a_frame_that_can_never_be_sent_is_dropped_and_said_so() {
+    let too_large = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let offline = || std::io::Error::from(std::io::ErrorKind::NotConnected);
+
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    app.send_failed(&out[0], &offline());
+    assert_eq!(app.client().awaiting().len(), 1);
+    assert!(shown(&mut app, person.now).contains("retried on reconnect"));
+
+    app.send_failed(&out[0], &too_large());
+    assert!(app.client().awaiting().is_empty());
+    assert_eq!(app.draft(), "h");
+    let screen = shown(&mut app, person.now);
+    assert!(
+        screen.contains("Too large to send; nothing happened."),
+        "{screen}"
+    );
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(frame) = printer.line("say hello", now) else {
+        panic!("not sent");
+    };
+    let rows = printer.send_failed(&frame, &too_large()).join("\n");
+    assert!(rows.contains("nothing happened"), "{rows}");
+    assert!(printer.client().awaiting().is_empty());
+}
+
+/// A host that closes for a passing reason sends no disconnect. The next
+/// welcome must be enough to go on, and to repeat what is unanswered.
+#[test]
+fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
+    for reason in [
+        CloseReason::TooSlow,
+        CloseReason::HostStopping,
+        CloseReason::ProtocolError,
+    ] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        app.receive(HostFrame::Closed(Closed { reason }));
+        assert!(app.client().offered().is_empty());
+
+        assert!(matches!(
+            app.receive(welcome()).send.as_slice(),
+            [ClientFrame::Attach(_)]
+        ));
+        assert_eq!(app.receive(on(2, attached(20, Next::Events))).send, out);
+        assert_eq!(*app.client().sync(), Sync::Live);
+    }
+}
+
+/// A command that will never be settled must not look as if it were under way.
+#[test]
+fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &APPROVE);
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(21, Next::Diverged)));
+    assert_eq!(app.client().unanswered(), 1);
+    app.receive(HostFrame::Closed(Closed {
+        reason: CloseReason::Unauthorized,
+    }));
+    assert_eq!(app.client().unanswered(), 0);
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("outcome is unknown"), "{screen}");
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    assert!(printer.leaving().is_empty());
+    assert!(matches!(printer.line("say hello", now), Line::Send(_)));
+    let rows = printer.leaving().join("\n");
+    assert!(rows.contains("outcome is unknown"), "{rows}");
+}
+
+/// Writing is not reading: the wait starts when the screen is out.
+#[test]
+fn rig_ren_001_a_screen_cannot_be_answered_before_it_is_painted() {
+    let mut app = waiting_app();
+    let start = Instant::now();
+    draw(&mut app, start);
+    app.key(Key::Tab, start);
+    app.key(Key::Char('1'), start);
+    // Laid out, and then a slow terminal takes two seconds to take it.
+    app.frame();
+    let painted = start + Duration::from_secs(2);
+    assert!(app.key(Key::Enter, painted).send.is_empty());
+    app.painted(painted);
+    // Typed while it was being written, and just after.
+    for early in [
+        start + REQUEST_DWELL * 2,
+        painted,
+        painted + REQUEST_DWELL / 2,
+    ] {
+        assert!(app.key(Key::Enter, early).send.is_empty());
+    }
+    assert_eq!(app.key(Key::Enter, painted + REQUEST_DWELL).send.len(), 1);
+}
+
+/// A host that says everything at once and keeps what it is sent.
+struct Scripted {
+    sent: Arc<Mutex<Vec<ClientFrame>>>,
+}
+
+impl Session for Scripted {
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
+        for frame in join(waiting()) {
+            deliver.frame(frame);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()> {
+        self.sent.lock().unwrap().push(frame.clone());
+        Ok(())
+    }
+}
+
+/// An output that holds the request back for longer than anyone need wait.
+#[derive(Default)]
+struct Slow {
+    rows: Vec<u8>,
+    stalled: bool,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.rows.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.stalled && String::from_utf8_lossy(&self.rows).contains("== request 1") {
+            self.stalled = true;
+            std::thread::sleep(REQUEST_DWELL * 2);
+        }
+        Ok(())
+    }
+}
+
+/// Lines that arrive one by one, each after a pause.
+struct Typed(VecDeque<(Duration, &'static str)>);
+
+impl Read for Typed {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Some((pause, line)) = self.0.pop_front() else {
+            return Ok(0);
+        };
+        std::thread::sleep(pause);
+        buffer[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+#[test]
+fn rig_cmd_002_input_waiting_behind_a_slow_output_decides_nothing() {
+    let sent_to_host = Arc::new(Mutex::new(Vec::new()));
+    let mut session = Scripted {
+        sent: sent_to_host.clone(),
+    };
+    // The first line is already waiting; the second follows a real wait.
+    let typed = Typed(VecDeque::from([
+        (Duration::ZERO, "answer 1 1\n"),
+        (REQUEST_DWELL * 2, "answer 1 2\n"),
+    ]));
+    let mut out = Slow::default();
+    plain(
+        &mut session,
+        crate::common::session(),
+        BufReader::new(typed),
+        &mut out,
+        80,
+        Some(Duration::from_millis(100)),
+        ids(),
+    )
+    .unwrap();
+    let rows = String::from_utf8(out.rows).unwrap();
+    assert!(rows.contains("before the request could be read"), "{rows}");
+    let decisions: Vec<Answer> = sent_to_host
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|frame| match frame {
+            ClientFrame::Command(c) => match &c.body {
+                CommandBody::Decide(d) => Some(d.answer.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, [Answer::Option { option: id("no") }], "{rows}");
+}
+
+#[test]
+fn rig_auth_003_a_long_name_is_shown_to_its_end() {
+    let name = format!("{}-DELETES-EVERYTHING", "read_only_listing_".repeat(8));
+    let change = format!("{}-AND-REMOVE", "update_".repeat(8));
+    let operations = [
+        Operation::Tool {
+            name: name.clone(),
+            input: "{}".into(),
+        },
+        Operation::FileChange {
+            changes: vec![FileChange {
+                path: "notes.txt".into(),
+                change: change.clone(),
+                diff: "+a".into(),
+                moved_to: None,
+            }],
+        },
+    ];
+    for (operation, whole) in operations.into_iter().zip([name, change]) {
+        let mut state = waiting();
+        state.requests[0].ask = approval_of(operation);
+        // Rows behind the gutter, joined back into what was wrapped.
+        let joined = |rows: Vec<&str>| {
+            rows.iter()
+                .filter_map(|r| r.strip_prefix("│ "))
+                .collect::<String>()
+        };
+
+        let mut app = app(state.clone(), (40, 60));
+        let screen = shown(&mut app, Instant::now());
+        assert!(
+            joined(screen.lines().collect()).contains(&whole),
+            "{screen}"
+        );
+
+        let mut printer = Plain::new(client(), 40);
+        let mut rows = Vec::new();
+        for frame in join(state) {
+            rows.extend(print(&mut printer, frame, Instant::now()).0);
+        }
+        let text = joined(rows.iter().map(String::as_str).collect());
+        assert!(text.contains(&whole), "{rows:#?}");
+    }
+}
+
+/// Sequence zero names no position, so the replica stops on it.
+#[test]
+fn rig_cmd_001_an_invalid_result_settles_nothing() {
+    for accepted_after_all in [false, true] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        let mut frame = result(&out[0], Outcome::Accepted);
+        let HostFrame::Result(invalid) = &mut frame else {
+            unreachable!()
+        };
+        invalid.sequence = Some(0);
+        app.receive(frame);
+        assert_eq!(app.client().unanswered(), 1);
+
+        let attach = app.recover().send;
+        assert!(matches!(attach.as_slice(), [ClientFrame::Attach(_)]));
+        assert!(
+            app.receive(on(2, attached(21, Next::Snapshot)))
+                .send
+                .is_empty()
+        );
+        let mut state = waiting();
+        if accepted_after_all {
+            state = decided(state, "once", "me", DispatchStatus::Sent);
+            state.requests[0].decision.as_mut().unwrap().command = sent(&out[0]).id.clone();
+        }
+        assert!(app.receive(on(2, snapshot(21, state))).send.is_empty());
+        assert_eq!(app.client().unanswered(), 0);
+        let screen = shown(&mut app, person.now);
+        assert_eq!(
+            screen.contains("outcome is unknown"),
+            !accepted_after_all,
+            "{screen}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_message_is_kept_beside_a_second_draft() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Enter]);
+    person.press(&mut app, &[Key::Char('i')]);
+    app.receive(result(
+        &out[0],
+        Outcome::Refused {
+            reason: Reason::Overloaded,
+        },
+    ));
+    assert_eq!(app.draft(), "i");
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("Unsent messages kept: 1"), "{screen}");
+
+    // It comes back only to an empty line, and that key does not send it.
+    person.press(&mut app, &[Key::Backspace]);
+    assert_eq!(app.draft(), "");
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+    assert_eq!(app.draft(), "h");
+    let screen = shown(&mut app, person.now);
+    assert!(!screen.contains("Unsent messages kept"), "{screen}");
+}
+
+/// The last page of a long request, and an Enter pressed before it was out.
+#[test]
+fn rig_cmd_002_enter_from_before_the_last_page_was_painted_decides_nothing() {
+    let mut state = waiting();
+    state.requests[0].ask = approval_of(Operation::Command {
+        command: format!("{}END", "x".repeat(600)),
+        directory: None,
+    });
+    let start = Instant::now();
+    let second = Duration::from_secs(1);
+    // Tab, choose, see the first page, ask for the next one.
+    let paged = |app: &mut App| {
+        app.key(Key::Tab, start);
+        app.key(Key::Char('1'), start);
+        assert!(!screen_text(&draw(app, start)).contains("END"));
+        app.key(Key::PageDown, start + second);
+        assert!(screen_text(&app.frame()).contains("END"));
+    };
+    let queued = start + second + Duration::from_millis(100);
+    let painted = start + second * 3;
+
+    // Taken before the page is painted.
+    let mut view = app(state.clone(), (64, 20));
+    paged(&mut view);
+    assert!(view.key(Key::Enter, queued).send.is_empty());
+
+    // Pressed while it was being painted, and taken afterwards.
+    let mut view = app(state.clone(), (64, 20));
+    paged(&mut view);
+    view.painted(painted);
+    for early in [queued, painted, painted + REQUEST_DWELL / 2] {
+        assert!(view.key(Key::Enter, early).send.is_empty());
+    }
+
+    // Pressed once the page had been there to read.
+    assert_eq!(view.key(Key::Enter, painted + second).send.len(), 1);
+}
+
+#[test]
+fn rig_plat_001_after_a_resize_the_request_is_read_again() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.resize(64, 23);
+    let later = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, later).send.is_empty());
+    draw(&mut app, later);
+    assert_eq!(app.key(Key::Enter, later + REQUEST_DWELL).send.len(), 1);
+}
+
+/// A host does not read a blank message, so none may wait to be answered.
+#[test]
+fn rig_cmd_001_a_blank_message_is_never_queued() {
+    let mut client = client();
+    for frame in join(ready()) {
+        client.receive(frame);
+    }
+    for blank in ["", "   ", "\n\t", "\u{3000}"] {
+        assert!(client.submit(blank.into()).is_none(), "{blank:?}");
+    }
+    assert_eq!(client.unanswered(), 0);
+    assert!(client.submit("  hello ".into()).is_some());
+}

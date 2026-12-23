@@ -1,0 +1,37 @@
+zrig · live · turn running · cursor 12 · ‹ses_1›
+! It is not known who decides approvals in this run.
+! Interrupt requested, not acknowledged; the turn has not ended.
+approval request rev 1 ‹req_1›
+command:
+│ make install
+  withdrawn without an answer: the turn was interrupted
+approval request rev 1 ‹req_2›
+command:
+│ make install
+  withdrawn without an answer: the turn was interrupted
+approval request rev 1 ‹req_3›
+command:
+│ make install
+  waiting for an answer
+
+
+
+
+
+
+
+
+
+
+
+== approval needed 1/1 rev 1 ‹req_3› ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Tab to answer.
+> (sending is off: a turn is active)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"decide","request":"req_3","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"busy"}
+{"kind":"interrupt","turn":"trn_1","reason":"already_requested"}

@@ -1,0 +1,961 @@
+//! Turns core's [`State`] into rows. Pure: no terminal, no clock.
+//!
+//! Every string in the state may come from a provider, so none is put in a row
+//! except through [`crate::text`]. The rule that keeps such text from posing as
+//! a control: a row holding it either starts with [`GUTTER`] (after any
+//! indent), or is our own wording with the text quoted in ‹ › and clipped so it
+//! cannot wrap. We wrap it ourselves and never leave that to the terminal.
+
+use zrig_core::proto::*;
+use zrig_core::{ResyncReason, Sync, offered};
+
+use crate::client::Client;
+use crate::text::{self, Measure, clip, width, wrap};
+
+pub const GUTTER: &str = "│ ";
+pub const MIN_WIDTH: usize = 24;
+
+/// Cap on a quoted identifier or name inside our own line.
+const NAME_WIDTH: usize = 48;
+/// Kinds of unsupported event listed before the rest are only counted.
+const UNSUPPORTED_SHOWN: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Style {
+    /// Our own wording.
+    Chrome,
+    /// Our own wording for a state that needs attention.
+    Alert,
+    Selected,
+    /// Text from somewhere else.
+    Provider,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Row {
+    pub style: Style,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Page {
+    pub width: usize,
+    pub measure: Measure,
+}
+
+impl Page {
+    pub(crate) fn new(width: usize, measure: Measure) -> Self {
+        Self {
+            width: width.max(MIN_WIDTH),
+            measure,
+        }
+    }
+
+    /// Our own fixed wording, wrapped with a hanging indent.
+    pub(crate) fn say(&self, out: &mut Vec<Row>, style: Style, words: &str) {
+        for (i, part) in wrap(words, self.width - 2, self.measure, true)
+            .into_iter()
+            .enumerate()
+        {
+            let indent = if i == 0 { "" } else { "  " };
+            out.push(Row {
+                style,
+                text: format!("{indent}{part}"),
+            });
+        }
+    }
+
+    /// Our wording with quoted untrusted parts: one row, clipped.
+    pub(crate) fn line(&self, out: &mut Vec<Row>, style: Style, words: &str) {
+        // Cautious even on screen, so a clipped line never reaches the margin.
+        let mut words = clip(words, self.width);
+        while width(&words, self.measure) > self.width {
+            words.pop();
+        }
+        out.push(Row { style, text: words });
+    }
+
+    /// Already sanitised lines, each row behind the gutter.
+    pub(crate) fn quote(&self, out: &mut Vec<Row>, indent: &str, lines: &[String], words: bool) {
+        for line in lines {
+            let room = self.width - indent.len() - width(GUTTER, self.measure);
+            for part in wrap(line, room, self.measure, words) {
+                // Keeps a right-to-left line from moving the gutter.
+                let mark = if part.chars().any(is_rtl) {
+                    "\u{200E}"
+                } else {
+                    ""
+                };
+                out.push(Row {
+                    style: Style::Provider,
+                    text: format!("{indent}{GUTTER}{mark}{part}"),
+                });
+            }
+        }
+    }
+
+    /// Text to be approved: nothing dropped, and wrapped cautiously so that a
+    /// terminal drawing some characters wider cannot cut off the end.
+    fn exact(&self, out: &mut Vec<Row>, value: &str) {
+        let page = Page {
+            measure: Measure::Cautious,
+            ..*self
+        };
+        page.quote(out, "", &text::exact_lines(value), false);
+    }
+}
+
+fn is_rtl(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+        | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
+}
+
+pub(crate) fn reason_words(reason: &Reason) -> String {
+    let words = match reason {
+        Reason::NotAdmitted => "this device has no access",
+        Reason::NotPermitted => "this device may not do that",
+        Reason::IdReused => "the command ID was already used",
+        Reason::WrongIncarnation | Reason::Fenced => "the session history changed",
+        Reason::WrongSession => "wrong session",
+        Reason::Malformed => "the host could not read it",
+        Reason::Overloaded => "the host has too much queued",
+        Reason::UnsupportedEvent => "an event this version cannot read",
+        Reason::UnknownCommand => "the host does not know that command",
+        Reason::ExpandsAccess => "it would or might widen the provider's access",
+        Reason::NotReady => "the provider is not ready",
+        Reason::Busy => "a turn is active",
+        Reason::Unsupported => "not supported by this provider",
+        Reason::UnknownTurn => "no such turn",
+        Reason::Interrupted => "the turn was interrupted",
+        Reason::TurnEnded => "the turn has ended",
+        Reason::AlreadyRequested => "already requested",
+        Reason::UnknownRequest => "no such request",
+        Reason::AlreadyDecided => "already answered",
+        Reason::Withdrawn => "the request was withdrawn",
+        Reason::StaleRevision => "the request changed",
+        Reason::OperationChanged => "the operation changed",
+        Reason::NotAnswerable => "it cannot be answered here",
+        Reason::InvalidAnswer => "the answer is not valid",
+        Reason::CatchingUp => "catching up",
+        Reason::Gap => "events are missing",
+        Reason::Resync => "out of sync",
+        Reason::Closed => "not connected",
+        Reason::Other(other) => return text::quoted(other, NAME_WIDTH),
+    };
+    words.to_string()
+}
+
+/// Who did something, in our words or quoted.
+pub(crate) fn actor_name(state: &State, me: Option<&ActorId>, id: &ActorId) -> String {
+    if me == Some(id) {
+        return "you".to_string();
+    }
+    let label = state.actors.iter().find(|a| a.id == *id);
+    text::quoted(label.map_or(id.as_str(), |a| &a.label), 24)
+}
+
+/// Requests still waiting, oldest first.
+pub(crate) fn pending(state: &State) -> Vec<&Request> {
+    state
+        .requests
+        .iter()
+        .filter(|r| r.status == RequestStatus::Pending)
+        .collect()
+}
+
+pub(crate) fn status_line(
+    page: Page,
+    state: &State,
+    sync: Option<&Sync>,
+    cursor: Option<&Cursor>,
+    session: &SessionId,
+) -> Row {
+    let Some(sync) = sync else {
+        let words = format!("zrig · connecting · {}", text::quoted(session.as_str(), 48));
+        let mut out = Vec::new();
+        page.line(&mut out, Style::Chrome, &words);
+        return out.remove(0);
+    };
+    let link = match sync {
+        Sync::Live => "live",
+        Sync::CatchingUp { .. } => "catching up",
+        Sync::Gap { .. } => "gap",
+        Sync::Resync { .. } => "out of sync",
+        Sync::Closed {
+            reason: CloseReason::Revoked,
+        } => "revoked",
+        Sync::Closed { .. } => "disconnected",
+    };
+    let turn = if state.turns.iter().any(|t| t.outcome.is_none()) {
+        "turn running"
+    } else {
+        "idle"
+    };
+    let name = state.title.as_deref().unwrap_or(session.as_str());
+    let words = format!(
+        "zrig · {link} · {turn} · cursor {} · {}",
+        cursor.map_or(0, |c| c.sequence),
+        text::quoted(name, 32)
+    );
+    let mut out = Vec::new();
+    page.line(&mut out, Style::Chrome, &words);
+    out.remove(0)
+}
+
+fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
+    let words = match sync {
+        Sync::Live => return,
+        Sync::CatchingUp { .. } => "! CATCHING UP: newer state has not arrived. Actions are off.",
+        Sync::Gap { .. } => "! GAP: events are missing. Actions are off until they arrive.",
+        Sync::Resync {
+            reason: ResyncReason::Conflict,
+        } => "! OUT OF SYNC: two events disagree. Loading again; actions are off.",
+        Sync::Resync {
+            reason: ResyncReason::Incarnation,
+        } => "! OUT OF SYNC: the session history changed. Loading again.",
+        Sync::Resync {
+            reason: ResyncReason::Invalid,
+        } => "! OUT OF SYNC: the host sent something that does not fit. Loading again.",
+        Sync::Closed { reason } => match reason {
+            CloseReason::Disconnected => {
+                "! DISCONNECTED: this is the last state received. Nothing can be sent."
+            }
+            CloseReason::Revoked => {
+                "! REVOKED: this client's access was removed. Nothing can be sent."
+            }
+            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
+            CloseReason::UnsupportedSchema => {
+                "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
+            }
+            CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
+            CloseReason::HostStopping => "! CLOSED: the host is stopping.",
+            CloseReason::ProtocolError => "! CLOSED: protocol error.",
+            CloseReason::Other(_) => "! CLOSED by the host, and not reconnecting.",
+        },
+    };
+    page.say(out, Style::Alert, words);
+}
+
+/// The state of the provider run and of the latest turn, where it is not the
+/// normal course of things.
+fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
+    if let Some(run) = &state.run {
+        match run.status {
+            RunStatus::Ready => {}
+            RunStatus::Starting => page.say(out, Style::Alert, "! The provider is starting."),
+            RunStatus::Ended => {
+                let how = match (&run.reason, run.exit_code) {
+                    (Some(RunEnd::Exited), Some(code)) => format!("exited with code {code}"),
+                    (Some(RunEnd::Exited), None) => "exited".to_string(),
+                    (Some(RunEnd::Lost), _) => "was lost; it may still be running".to_string(),
+                    (Some(RunEnd::NotStarted), _) => "could not be started".to_string(),
+                    _ => "ended".to_string(),
+                };
+                page.say(out, Style::Alert, &format!("! The provider {how}."));
+                if let Some(detail) = &run.detail {
+                    page.quote(out, "  ", &text::lines(detail), true);
+                }
+            }
+        }
+        if run.status == RunStatus::Ready {
+            match &run.approver {
+                Some(Approver::User) => {}
+                Some(Approver::Provider) => page.say(
+                    out,
+                    Style::Alert,
+                    "! The provider may approve actions itself, without asking.",
+                ),
+                None | Some(Approver::Other(_)) => page.say(
+                    out,
+                    Style::Alert,
+                    "! It is not known who decides approvals in this run.",
+                ),
+            }
+        }
+        if run.status != RunStatus::Ended {
+            if let Some(words) = sandbox_words(run.sandbox.as_ref()) {
+                page.say(out, Style::Alert, words);
+            }
+            untested_rows(page, out, run.provider.as_ref());
+        }
+    }
+    let Some(turn) = state.turns.last() else {
+        return;
+    };
+    match turn.outcome {
+        Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
+        Some(TurnOutcome::Lost) => page.say(
+            out,
+            Style::Alert,
+            "! The turn was lost: what it did last is unknown.",
+        ),
+        _ => {}
+    }
+    if turn.outcome.is_some()
+        && let Some(detail) = &turn.detail
+    {
+        page.quote(out, "  ", &text::lines(detail), true);
+    }
+    let Some((interrupt, earlier)) = turn.interrupts.split_last() else {
+        return;
+    };
+    let after = match turn.outcome {
+        None => "the turn has not ended",
+        Some(TurnOutcome::Interrupted) => "the turn was interrupted; tools may still be running",
+        Some(TurnOutcome::Completed) => "the turn completed anyway",
+        Some(TurnOutcome::Failed) => "the turn failed",
+        Some(TurnOutcome::Lost) => "the turn was lost",
+    };
+    let words = match interrupt.dispatch.as_ref().map(|d| d.status) {
+        None | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => {
+            format!("! Interrupt requested, not acknowledged; {after}.")
+        }
+        Some(DispatchStatus::Acknowledged) => format!("! Interrupt acknowledged; {after}."),
+        Some(DispatchStatus::Refused) => {
+            format!("! Interrupt refused by the provider; {after}.")
+        }
+        Some(DispatchStatus::Unresolved) => {
+            format!("! Interrupt unresolved: it is not known whether the provider got it; {after}.")
+        }
+    };
+    page.say(out, Style::Alert, &words);
+    if !earlier.is_empty() {
+        let count = |status| {
+            let with = |i: &&InterruptState| i.dispatch.as_ref().map(|d| d.status) == Some(status);
+            earlier.iter().filter(with).count()
+        };
+        page.say(
+            out,
+            Style::Alert,
+            &format!(
+                "  Earlier attempts: {} refused, {} unresolved.",
+                count(DispatchStatus::Refused),
+                count(DispatchStatus::Unresolved)
+            ),
+        );
+    }
+}
+
+/// Said wherever something could be allowed while nothing confines it.
+fn sandbox_words(sandbox: Option<&Sandbox>) -> Option<&'static str> {
+    match sandbox {
+        None | Some(Sandbox::Active) => None,
+        Some(Sandbox::Inactive) => {
+            Some("! NO SANDBOX: whatever is allowed runs with your own access.")
+        }
+        Some(Sandbox::Other(_)) => Some("! The sandbox state is not one this version knows."),
+    }
+}
+
+fn untested_rows(page: Page, out: &mut Vec<Row>, provider: Option<&RunProvider>) {
+    let Some(provider) = provider else {
+        return;
+    };
+    let Some(version) = &provider.version else {
+        page.say(
+            out,
+            Style::Alert,
+            "! The provider has not said its version, so it is not known to be tested.",
+        );
+        return;
+    };
+    let tested = |t: &Tested| t.version == *version && t.host == provider.host;
+    if !provider.tested.iter().any(tested) {
+        page.line(
+            out,
+            Style::Alert,
+            &format!(
+                "! UNTESTED provider version {} on {}",
+                text::quoted(version, 24),
+                text::quoted(&provider.host, 24)
+            ),
+        );
+    }
+}
+
+/// Dispatches nobody knows the outcome of, wherever they are in the timeline.
+fn unresolved_banner(page: Page, out: &mut Vec<Row>, state: &State) {
+    let unresolved = |d: &Option<Dispatch>| {
+        d.as_ref()
+            .is_some_and(|d| d.status == DispatchStatus::Unresolved)
+    };
+    let messages = state.items.iter().filter(|i| unresolved(&i.dispatch));
+    let decisions = state
+        .requests
+        .iter()
+        .filter(|r| r.decision.as_ref().is_some_and(|d| unresolved(&d.dispatch)));
+    let count = messages.count() + decisions.count();
+    if count > 0 {
+        page.say(
+            out,
+            Style::Alert,
+            &format!("! Dispatches unresolved: {count}. They are not sent again."),
+        );
+    }
+}
+
+pub(crate) fn unsupported_rows(page: Page, out: &mut Vec<Row>, event: &Unsupported) {
+    let effect = if event.skippable {
+        ""
+    } else {
+        " · actions off"
+    };
+    // The count and the effect come first, so clipping cannot remove them.
+    page.line(
+        out,
+        Style::Alert,
+        &format!(
+            "! unsupported event ×{}{effect} {}",
+            event.count,
+            text::quoted(&event.kind, NAME_WIDTH)
+        ),
+    );
+}
+
+/// Banners for the states a person must not mistake for normal. Unsupported
+/// events are listed separately, by [`unsupported_rows`].
+pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
+    let mut out = Vec::new();
+    sync_banner(page, &mut out, sync);
+    run_banners(page, &mut out, state);
+    unresolved_banner(page, &mut out, state);
+    out
+}
+
+pub(crate) fn banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
+    let mut out = state_banners(page, state, sync);
+    // A kind that blocks actions is never the one left out.
+    let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
+    kinds.sort_by_key(|u| u.skippable);
+    for event in kinds.iter().take(UNSUPPORTED_SHOWN) {
+        unsupported_rows(page, &mut out, event);
+    }
+    if kinds.len() > UNSUPPORTED_SHOWN {
+        let more = kinds.len() - UNSUPPORTED_SHOWN;
+        page.say(
+            &mut out,
+            Style::Alert,
+            &format!("! {more} more kinds of unsupported event."),
+        );
+    }
+    out
+}
+
+/// What a tool does or asks to do. With `exact`, every byte is shown.
+pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operation, exact: bool) {
+    let show = |out: &mut Vec<Row>, value: &str| {
+        if exact {
+            page.exact(out, value);
+        } else {
+            page.quote(out, "  ", &text::lines(value), false);
+        }
+    };
+    match operation {
+        Operation::Command { command, directory } => {
+            page.say(out, Style::Chrome, "command:");
+            show(out, command);
+            if let Some(directory) = directory {
+                page.say(out, Style::Chrome, "in directory:");
+                show(out, directory);
+            }
+        }
+        Operation::FileChange { changes } => {
+            for change in changes {
+                if exact {
+                    page.say(out, Style::Chrome, "file change:");
+                    show(out, &change.change);
+                    page.say(out, Style::Chrome, "path:");
+                } else {
+                    let kind = text::quoted(&change.change, 16);
+                    page.line(out, Style::Chrome, &format!("file change {kind}:"));
+                }
+                show(out, &change.path);
+                if let Some(to) = &change.moved_to {
+                    page.say(out, Style::Chrome, "moved to:");
+                    show(out, to);
+                }
+                page.say(out, Style::Chrome, "diff:");
+                show(out, &change.diff);
+            }
+        }
+        Operation::Tool { name, input } => {
+            if exact {
+                page.say(out, Style::Chrome, "tool:");
+                show(out, name);
+                page.say(out, Style::Chrome, "input:");
+            } else {
+                let name = text::quoted(name, NAME_WIDTH);
+                page.line(out, Style::Chrome, &format!("tool {name}:"));
+            }
+            show(out, input);
+        }
+    }
+}
+
+/// The parts of a request a person needs to read before answering it. `refused`
+/// is why core would take no answer to it.
+pub(crate) fn request_rows(
+    page: Page,
+    request: &Request,
+    run: Option<&Run>,
+    refused: Option<&Reason>,
+) -> Vec<Row> {
+    let mut out = Vec::new();
+    let kind = match request.ask {
+        Ask::Approval { .. } => "approval",
+        Ask::Question { .. } => "question",
+    };
+    page.line(
+        &mut out,
+        Style::Chrome,
+        &format!(
+            "{kind} request rev {} ‹{}›",
+            request.revision,
+            clip(request.id.as_str(), NAME_WIDTH)
+        ),
+    );
+    match &request.ask {
+        Ask::Approval {
+            operation,
+            reason,
+            access,
+            options,
+        } => {
+            if let Some(reason) = reason {
+                page.say(&mut out, Style::Chrome, "the provider's reason:");
+                page.quote(&mut out, "", &text::lines(reason), true);
+            }
+            operation_rows(page, &mut out, operation, true);
+            if request.status == RequestStatus::Pending {
+                let outside = (*access == Some(Access::NeverSandboxed))
+                    .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
+                if let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref())).or(outside)
+                {
+                    page.say(&mut out, Style::Alert, words);
+                }
+            }
+            // The basis given may be one that the run's sandbox no longer bears out.
+            let stale = refused == Some(&Reason::ExpandsAccess);
+            grant_rows(page, &mut out, &request.ask, access, stale, options.len());
+        }
+        Ask::Question { questions } => {
+            for (i, question) in questions.iter().enumerate() {
+                let many = if question.multiple {
+                    ", choose any"
+                } else {
+                    ""
+                };
+                page.say(
+                    &mut out,
+                    Style::Chrome,
+                    &format!("question {} of {}{many}:", i + 1, questions.len()),
+                );
+                page.quote(&mut out, "", &text::lines(&question.prompt), true);
+                if question.secret {
+                    page.say(
+                        &mut out,
+                        Style::Alert,
+                        "! It asks for a secret, which cannot be given here.",
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Why a grant the provider asked for is not on offer. What is on offer is
+/// core's decision; this only says why.
+fn grant_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    ask: &Ask,
+    access: &Option<Access>,
+    stale: bool,
+    asked: usize,
+) {
+    let offered = offered(ask);
+    match access {
+        Some(Access::Expands) => page.say(
+            out,
+            Style::Alert,
+            "! It would give the provider MORE ACCESS than it has now, so it cannot be \
+             allowed. The host declines it.",
+        ),
+        None => page.say(
+            out,
+            Style::Alert,
+            "! The provider does not say whether this widens its access, so it cannot be \
+             allowed. The host declines it.",
+        ),
+        Some(Access::Other(_)) => page.say(
+            out,
+            Style::Alert,
+            "! The reason it gives for adding no access is not one this version knows, so it \
+             cannot be allowed. The host declines it.",
+        ),
+        Some(_) if stale => page.say(
+            out,
+            Style::Alert,
+            "! What showed that it adds no access does not hold for this run's sandbox, so it \
+             cannot be allowed.",
+        ),
+        Some(_) => {
+            if offered.len() < asked {
+                page.say(
+                    out,
+                    Style::Chrome,
+                    "Not every choice the provider gave is offered: a grant may not outlast \
+                     the session.",
+                );
+            }
+            if !offered.iter().any(|o| o.effect == Effect::Allow) {
+                page.say(out, Style::Alert, "! It cannot be allowed here.");
+            }
+        }
+    }
+}
+
+/// What an option does, in our words, so that its label cannot mislead.
+pub(crate) fn effect_words(option: &ApprovalOption) -> String {
+    let effect = match (option.effect, option.scope) {
+        (Effect::Allow, Scope::Once) => "allow once",
+        (Effect::Allow, Scope::Session) => "allow for the SESSION",
+        (Effect::Allow, Scope::Persistent) => "allow and REMEMBER",
+        (Effect::Deny, Scope::Once) => "deny",
+        (Effect::Deny, Scope::Session) => "deny for the session",
+        (Effect::Deny, Scope::Persistent) => "deny and remember",
+    };
+    let end = if option.ends_turn {
+        ", ends the turn"
+    } else {
+        ""
+    };
+    format!("({effect}{end})")
+}
+
+/// A numbered choice. A label too long for one row continues behind the gutter.
+pub(crate) fn option_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    number: usize,
+    ours: &str,
+    label: &str,
+    selected: bool,
+) {
+    let style = if selected {
+        Style::Selected
+    } else {
+        Style::Chrome
+    };
+    let mark = if selected { ">" } else { " " };
+    let gap = if ours.is_empty() { "" } else { " " };
+    let head = format!("{mark} [{number}]{gap}{ours}");
+    let label = text::inline(label);
+    let one = format!("{head} ‹{label}›");
+    if width(&one, page.measure) <= page.width {
+        out.push(Row { style, text: one });
+    } else {
+        page.say(out, style, &head);
+        page.quote(out, "    ", &[label], true);
+    }
+}
+
+fn dispatch_words(dispatch: Option<&Dispatch>) -> &'static str {
+    match dispatch.map(|d| d.status) {
+        None => "not yet handed to the provider",
+        Some(DispatchStatus::Pending) => "the provider has not confirmed it",
+        Some(DispatchStatus::Sent) => "sent; the provider does not confirm receipt",
+        Some(DispatchStatus::Closed) => {
+            "the provider closed the request; that does not show it used the answer"
+        }
+        Some(DispatchStatus::Acknowledged) => "the provider has it",
+        Some(DispatchStatus::Refused) => "THE PROVIDER REFUSED IT",
+        Some(DispatchStatus::Unresolved) => {
+            "unresolved whether the provider has it; it is not sent again"
+        }
+    }
+}
+
+pub(crate) fn receipt_words(request: &Request) -> &'static str {
+    dispatch_words(request.decision.as_ref().and_then(|d| d.dispatch.as_ref()))
+}
+
+/// The committed answer to a request, behind the gutter.
+pub(crate) fn answer_rows(page: Page, out: &mut Vec<Row>, request: &Request, answer: &Answer) {
+    match answer {
+        Answer::Option { option } => {
+            let offered = match &request.ask {
+                Ask::Approval { options, .. } => options.iter().find(|o| o.id == *option),
+                Ask::Question { .. } => None,
+            };
+            if let Some(chosen) = offered {
+                page.say(out, Style::Chrome, &format!("  {}", effect_words(chosen)));
+                page.quote(out, "  ", &text::lines(&chosen.label), true);
+            } else {
+                page.quote(out, "  ", &[text::inline(option.as_str())], true);
+            }
+        }
+        Answer::Answers { answers } => {
+            for value in answers.iter().flat_map(|one| &one.values) {
+                page.quote(out, "  ", &text::lines(value), true);
+            }
+        }
+    }
+}
+
+/// What became of a request.
+pub(crate) fn resolution_rows(
+    page: Page,
+    state: &State,
+    me: Option<&ActorId>,
+    request: &Request,
+) -> Vec<Row> {
+    let mut out = Vec::new();
+    match request.status {
+        RequestStatus::Pending => page.say(&mut out, Style::Chrome, "  waiting for an answer"),
+        RequestStatus::Decided => {
+            if let Some(decision) = &request.decision {
+                page.line(
+                    &mut out,
+                    Style::Chrome,
+                    &format!("  answered by {}:", actor_name(state, me, &decision.by)),
+                );
+                answer_rows(page, &mut out, request, &decision.answer);
+                page.say(
+                    &mut out,
+                    Style::Chrome,
+                    &format!("  {}", receipt_words(request)),
+                );
+            }
+        }
+        RequestStatus::Withdrawn => {
+            let refused = matches!(
+                request.reason,
+                Some(WithdrawReason::ExpandsAccess | WithdrawReason::NotAnswerable)
+            );
+            let what = if refused {
+                "refused by the host"
+            } else {
+                "withdrawn without an answer"
+            };
+            let why = match &request.reason {
+                Some(WithdrawReason::Interrupted) => "the turn was interrupted".to_string(),
+                Some(WithdrawReason::TurnEnded) => "the turn ended".to_string(),
+                Some(WithdrawReason::Provider) => "the provider closed it".to_string(),
+                Some(WithdrawReason::RunEnded) => "the provider run ended".to_string(),
+                Some(WithdrawReason::ExpandsAccess) => "it might widen access".to_string(),
+                Some(WithdrawReason::NotAnswerable) => "no answer can be given".to_string(),
+                Some(WithdrawReason::Other(other)) => text::quoted(other, NAME_WIDTH),
+                None => "no reason given".to_string(),
+            };
+            let words = format!("  {what}: {why}");
+            // Someone else's words are clipped to one row, never wrapped.
+            if matches!(request.reason, Some(WithdrawReason::Other(_))) {
+                page.line(&mut out, Style::Chrome, &words);
+            } else {
+                page.say(&mut out, Style::Chrome, &words);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a tool is running, in our words.
+pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
+    match item.outcome {
+        None => {
+            let turn_over = item.turn.as_ref().is_some_and(|id| {
+                state
+                    .turns
+                    .iter()
+                    .any(|t| t.id == *id && t.outcome.is_some())
+            });
+            if turn_over {
+                "still running, turn ended"
+            } else {
+                "running"
+            }
+        }
+        Some(ItemOutcome::Completed) => "completed",
+        Some(ItemOutcome::Failed) => "failed",
+        Some(ItemOutcome::Declined) => "declined",
+        Some(ItemOutcome::Unresolved) => "outcome unresolved",
+    }
+}
+
+/// The name shown on a tool's line: its own, quoted, or what sort it is.
+pub(crate) fn tool_name(item: &Item) -> String {
+    match &item.operation {
+        Some(Operation::Tool { name, .. }) => text::quoted(name, NAME_WIDTH),
+        Some(Operation::Command { .. }) => "command".to_string(),
+        Some(Operation::FileChange { .. }) => "file change".to_string(),
+        None => "without details".to_string(),
+    }
+}
+
+/// The heading of a message-like item, without any streaming mark.
+pub(crate) fn item_heading(state: &State, me: Option<&ActorId>, item: &Item) -> String {
+    match &item.kind {
+        ItemKind::UserMessage => item
+            .by
+            .as_ref()
+            .map_or_else(|| "user".to_string(), |by| actor_name(state, me, by)),
+        ItemKind::AgentMessage => "assistant".to_string(),
+        ItemKind::Reasoning => "reasoning".to_string(),
+        ItemKind::Notice => "notice".to_string(),
+        ItemKind::Tool => format!("tool {}", tool_name(item)),
+        ItemKind::Other(kind) => format!("item {}", text::quoted(kind, 24)),
+    }
+}
+
+/// What happened to a message on its way to the provider, where that matters.
+pub(crate) fn message_dispatch(item: &Item) -> Option<&'static str> {
+    match item.dispatch.as_ref()?.status {
+        DispatchStatus::Acknowledged => None,
+        DispatchStatus::Pending => Some("the provider has not confirmed this message"),
+        DispatchStatus::Sent => Some("sent; the provider does not confirm receipt"),
+        DispatchStatus::Closed => Some("closed by the provider; receipt is not confirmed"),
+        DispatchStatus::Refused => Some("THE PROVIDER REFUSED THIS MESSAGE"),
+        DispatchStatus::Unresolved => Some("unresolved whether the provider got this message"),
+    }
+}
+
+fn item_rows(
+    page: Page,
+    state: &State,
+    me: Option<&ActorId>,
+    item: &Item,
+    details: bool,
+) -> Vec<Row> {
+    let mut out = Vec::new();
+    let empty = |l: &[String]| l.iter().all(String::is_empty);
+    if item.kind == ItemKind::Tool {
+        // The status is ours and comes first, so a name cannot displace it.
+        let exit = item
+            .exit_code
+            .map_or_else(String::new, |c| format!(" · exit {c}"));
+        page.line(
+            &mut out,
+            Style::Chrome,
+            &format!(
+                "tool [{}{exit}] {}",
+                tool_status(state, item),
+                tool_name(item)
+            ),
+        );
+        let output = text::lines(&item.text);
+        if details {
+            if let Some(operation) = &item.operation {
+                operation_rows(page, &mut out, operation, false);
+            }
+            if !empty(&output) {
+                page.say(&mut out, Style::Chrome, "output:");
+                page.quote(&mut out, "  ", &output, false);
+            }
+        } else {
+            let first = match &item.operation {
+                Some(Operation::Command { command, .. }) => command,
+                Some(Operation::Tool { input, .. }) => input,
+                Some(Operation::FileChange { changes }) => changes.first().map_or("", |c| &c.path),
+                None => "",
+            };
+            let first = clip(&text::lines(first)[0], page.width.saturating_sub(8));
+            page.quote(&mut out, "  ", &[first], false);
+            if let Some(Operation::FileChange { changes }) = &item.operation {
+                if let Some(to) = changes.first().and_then(|c| c.moved_to.as_ref()) {
+                    let to = clip(&text::lines(to)[0], page.width.saturating_sub(8));
+                    page.say(&mut out, Style::Chrome, "moved to:");
+                    page.quote(&mut out, "  ", &[to], false);
+                }
+                if changes.len() > 1 {
+                    let words = format!("  (files changed: {})", changes.len());
+                    page.say(&mut out, Style::Chrome, &words);
+                }
+            }
+            let count = if empty(&output) { 0 } else { output.len() };
+            page.say(
+                &mut out,
+                Style::Chrome,
+                &format!("  (output lines: {count}; Ctrl-O shows details)"),
+            );
+        }
+        return out;
+    }
+
+    let more = match item.outcome {
+        None => " (streaming)",
+        Some(ItemOutcome::Completed) => "",
+        Some(ItemOutcome::Failed) => " (failed)",
+        Some(ItemOutcome::Declined) => " (declined)",
+        Some(ItemOutcome::Unresolved) => " (cut off)",
+    };
+    page.line(
+        &mut out,
+        Style::Chrome,
+        &format!("{}{more}:", item_heading(state, me, item)),
+    );
+    let lines = if item.outcome.is_none() {
+        text::streaming_lines(&item.text).0
+    } else {
+        text::lines(&item.text)
+    };
+    if item.kind == ItemKind::Reasoning && !details {
+        page.say(
+            &mut out,
+            Style::Chrome,
+            &format!("  ({} lines; Ctrl-O shows them)", lines.len()),
+        );
+    } else {
+        page.quote(&mut out, "", &lines, true);
+    }
+    if let Some(words) = message_dispatch(item) {
+        page.say(&mut out, Style::Chrome, &format!("  ({words})"));
+    }
+    out
+}
+
+/// One entry of the conversation: items and requests merged by sequence.
+pub(crate) enum Entry<'a> {
+    Item(&'a Item),
+    Request(&'a Request),
+}
+
+pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
+    let items = state.items.iter().map(|i| (i.sequence, Entry::Item(i)));
+    let requests = state
+        .requests
+        .iter()
+        .map(|r| (r.sequence, Entry::Request(r)));
+    let mut entries: Vec<(u64, Entry)> = items.chain(requests).collect();
+    entries.sort_by_key(|(sequence, _)| *sequence);
+    entries.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The whole conversation, and where `focus` sits inside it.
+pub(crate) fn transcript(
+    page: Page,
+    client: &Client,
+    details: bool,
+    focus: Option<&RequestId>,
+) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
+    let mut rows = Vec::new();
+    let mut at = None;
+    let (state, me) = (client.state(), client.actor());
+    for entry in timeline(state) {
+        match entry {
+            Entry::Item(item) => rows.extend(item_rows(page, state, me, item, details)),
+            Entry::Request(request) => {
+                let start = rows.len();
+                let refused = client.unanswerable(request);
+                let run = state.run.as_ref();
+                rows.extend(request_rows(page, request, run, refused.as_ref()));
+                if focus == Some(&request.id) {
+                    at = Some(start..rows.len());
+                }
+                rows.extend(resolution_rows(page, state, me, request));
+            }
+        }
+    }
+    (rows, at)
+}

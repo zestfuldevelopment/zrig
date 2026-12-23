@@ -1,0 +1,40 @@
+zrig · live · turn running · cursor 16 · ‹ses_1›
+! It is not known who decides approvals in this run.
+│ update
+path:
+│ src/main.rs
+diff:
+│ -a
+│ +b
+  waiting for an answer
+approval request rev 1 ‹req_3›
+tool:
+│ deploy
+input:
+│ {"to":"test"}
+  waiting for an answer
+question request rev 1 ‹req_4›
+question 1 of 1:
+│ Go on?
+  waiting for an answer
+approval request rev 1 ‹req_5›
+command:
+│ make install
+  answered by you:
+  (allow once)
+  │ Allow once
+  sent; the provider does not confirm receipt
+== approval needed 1/4 rev 1 ‹req_1› ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Tab to answer.
+> (sending is off: a turn is active)
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_1"}
+{"kind":"decide","request":"req_1","revision":1}
+{"kind":"decide","request":"req_2","revision":1}
+{"kind":"decide","request":"req_3","revision":1}
+{"kind":"decide","request":"req_4","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

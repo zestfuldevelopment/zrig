@@ -1,0 +1,846 @@
+//! Interactive state: scroll, focus, drafts and what has been chosen but not
+//! sent. Session state is core's, held by the [`Client`].
+
+use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::io;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use zrig_core::proto::*;
+use zrig_core::{Sync, offered};
+
+use crate::client::{Client, Note, Reaction};
+use crate::layout::{
+    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, option_rows,
+    pending, reason_words, status_line, transcript,
+};
+use crate::text::{self, Measure, clip, width};
+
+/// A request must have been on screen this long before an answer is taken, so
+/// keys typed or pasted before the person could read it decide nothing.
+pub const REQUEST_DWELL: Duration = Duration::from_millis(500);
+/// The same, for the highlighted choice.
+pub const SELECTION_DWELL: Duration = Duration::from_millis(100);
+
+const MIN_TRANSCRIPT: usize = 3;
+
+pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
+pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Tab,
+    Esc,
+    Backspace,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Interrupt,
+    Detach,
+    Details,
+}
+
+#[derive(Debug, Default)]
+pub struct Effect {
+    pub send: Vec<ClientFrame>,
+    pub detach: bool,
+}
+
+#[derive(Clone, Debug)]
+enum Notice {
+    Say(&'static str),
+    From(Note),
+}
+
+/// What has been picked so far for the focused request.
+#[derive(Default)]
+struct Picking {
+    /// Which of a request's questions is being answered.
+    step: usize,
+    selected: BTreeSet<usize>,
+    /// Where the arrows are.
+    at: Option<usize>,
+    typed: String,
+    answers: Vec<QuestionAnswer>,
+}
+
+struct Presented {
+    request: RequestId,
+    revision: u64,
+    digest: String,
+    step: usize,
+    sandbox: Option<Sandbox>,
+    /// The choice drawn as marked, and when that was first painted.
+    selected: Option<(BTreeSet<usize>, Option<Instant>)>,
+    /// Rows that have been painted.
+    seen: HashSet<usize>,
+    /// Rows of the latest layout, which count only once it is painted.
+    laid_out: Range<usize>,
+    /// When the last of the rows not yet seen was painted; `None` until then.
+    read_at: Option<Instant>,
+    rows: usize,
+}
+
+#[derive(Default)]
+struct Scroll {
+    /// First transcript row shown; `None` follows the newest.
+    top: Option<usize>,
+    shown: usize,
+    last: usize,
+    page: usize,
+}
+
+/// Rows for one screen.
+#[derive(Debug)]
+pub struct Screen {
+    pub rows: Vec<Row>,
+    /// Rows the terminal has; `rows` may be fewer.
+    pub height: usize,
+    /// Nothing can be answered on a screen this small.
+    pub too_small: bool,
+}
+
+pub struct App {
+    client: Client,
+    size: (usize, usize),
+    focus: Option<RequestId>,
+    picking: Picking,
+    draft: String,
+    /// Messages that were not sent while another draft was being written.
+    kept: VecDeque<String>,
+    details: bool,
+    scroll: Scroll,
+    notice: Option<Notice>,
+    presented: Option<Presented>,
+}
+
+/// The question at `step`, if the request asks questions.
+fn question(request: &Request, step: usize) -> Option<&Question> {
+    match &request.ask {
+        Ask::Question { questions } => questions.get(step),
+        Ask::Approval { .. } => None,
+    }
+}
+
+/// How many numbers can be chosen at this step.
+fn choices(request: &Request, step: usize) -> usize {
+    match &request.ask {
+        Ask::Approval { .. } => offered(&request.ask).len(),
+        Ask::Question { .. } => {
+            question(request, step).map_or(0, |q| q.options.len() + usize::from(q.free_text))
+        }
+    }
+}
+
+impl App {
+    pub fn new(client: Client, size: (u16, u16)) -> Self {
+        Self {
+            client,
+            size: (size.0.into(), size.1.into()),
+            focus: None,
+            picking: Picking::default(),
+            draft: String::new(),
+            kept: VecDeque::new(),
+            details: false,
+            scroll: Scroll::default(),
+            notice: None,
+            presented: None,
+        }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The request being answered.
+    pub fn focus(&self) -> Option<&RequestId> {
+        self.focus.as_ref()
+    }
+
+    pub fn draft(&self) -> &str {
+        &self.draft
+    }
+
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.size = (width.into(), height.into());
+        self.scroll.top = None;
+        // What was painted at the old size may never have been visible.
+        self.presented = None;
+    }
+
+    pub fn receive(&mut self, frame: HostFrame) -> Effect {
+        let shown = self.focused().map(|r| r.revision);
+        let reaction = self.client.receive(frame);
+        let effect = self.react(reaction);
+        self.check_focus(shown);
+        effect
+    }
+
+    /// Asks again for what was lost, and says so: the new attach ends the gap
+    /// before the screen is drawn. Call it after [`App::receive`].
+    pub fn recover(&mut self) -> Effect {
+        let words = match self.client.sync() {
+            Sync::Gap { .. } => "Events were lost on the way, so they were asked for again.",
+            Sync::Resync { .. } => "The state could not be continued, so it was asked for again.",
+            _ => return Effect::default(),
+        };
+        self.notice = Some(Notice::Say(words));
+        Self::sending(self.client.recover())
+    }
+
+    /// The connection dropped.
+    pub fn disconnected(&mut self) {
+        self.client.disconnected();
+    }
+
+    /// The host sent a frame that could not be read.
+    pub fn unreadable(&mut self) {
+        self.client.unreadable();
+    }
+
+    /// A frame could not be handed over.
+    pub fn send_failed(&mut self, frame: &ClientFrame, error: &io::Error) {
+        let words = match self.client.unsent(frame, error) {
+            None => RETRY,
+            Some(returned) => {
+                if let Some(text) = returned {
+                    self.give_back(text);
+                }
+                NEVER
+            }
+        };
+        self.notice = Some(Notice::Say(words));
+    }
+
+    fn react(&mut self, reaction: Reaction) -> Effect {
+        if let Some(text) = reaction.returned {
+            self.give_back(text);
+        }
+        if let Some(note) = reaction.notes.into_iter().next_back() {
+            self.notice = Some(Notice::From(note));
+        }
+        Effect {
+            send: reaction.send,
+            detach: false,
+        }
+    }
+
+    /// A message that was not sent goes back to its author, without touching
+    /// what they are writing now.
+    fn give_back(&mut self, text: String) {
+        if self.draft.is_empty() {
+            self.draft = text;
+        } else {
+            self.kept.push_back(text);
+        }
+    }
+
+    fn focused(&self) -> Option<&Request> {
+        let id = self.focus.as_ref()?;
+        self.client.state().requests.iter().find(|r| r.id == *id)
+    }
+
+    fn check_focus(&mut self, shown: Option<u64>) {
+        if self.focus.is_none() {
+            return;
+        }
+        match self.focused() {
+            Some(r) if r.status == RequestStatus::Pending => {
+                if Some(r.revision) != shown {
+                    self.picking = Picking::default();
+                    self.presented = None;
+                    self.notice = Some(Notice::Say("The request changed. Read it again."));
+                }
+            }
+            _ => {
+                self.leave_request();
+                // A note about our own command says more than this would.
+                if !matches!(self.notice, Some(Notice::From(_))) {
+                    self.notice = Some(Notice::Say(
+                        "The request you were answering is no longer waiting.",
+                    ));
+                }
+            }
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        // Pasted text is only ever text: it cannot select or confirm.
+        match &self.focus {
+            None => self.draft.push_str(text),
+            Some(_) if self.typing() => self.picking.typed.push_str(text),
+            Some(_) => self.notice = Some(Notice::Say("Paste ignored while choosing.")),
+        }
+    }
+
+    /// Whether keys go into a typed answer.
+    fn typing(&self) -> bool {
+        self.focused()
+            .and_then(|r| question(r, self.picking.step))
+            .is_some_and(|q| q.free_text && self.picking.selected.contains(&q.options.len()))
+    }
+
+    fn leave_request(&mut self) {
+        self.focus = None;
+        self.picking = Picking::default();
+        self.presented = None;
+        self.scroll.top = None;
+    }
+
+    fn next_request(&mut self) {
+        let waiting: Vec<RequestId> = pending(self.client.state())
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        let next = match &self.focus {
+            None => waiting.first(),
+            Some(id) => waiting
+                .iter()
+                .position(|p| p == id)
+                .and_then(|i| waiting.get(i + 1)),
+        }
+        .cloned();
+        self.leave_request();
+        self.focus = next;
+        self.notice = None;
+    }
+
+    fn sending(frame: Option<ClientFrame>) -> Effect {
+        Effect {
+            send: frame.into_iter().collect(),
+            detach: false,
+        }
+    }
+
+    pub fn key(&mut self, key: Key, now: Instant) -> Effect {
+        match key {
+            Key::Detach => {
+                return Effect {
+                    detach: true,
+                    ..Effect::default()
+                };
+            }
+            Key::Interrupt => {
+                return match self.client.interrupt() {
+                    Some(frame) => Self::sending(Some(frame)),
+                    // Nothing to interrupt: leave, and the session goes on.
+                    None => Effect {
+                        detach: true,
+                        ..Effect::default()
+                    },
+                };
+            }
+            Key::Tab => self.next_request(),
+            Key::Details => self.details = !self.details,
+            Key::PageUp => {
+                self.scroll.top = Some(self.scroll.shown.saturating_sub(self.scroll.page.max(1)))
+            }
+            Key::PageDown => {
+                let top = self.scroll.shown + self.scroll.page.max(1);
+                self.scroll.top = if top >= self.scroll.last && self.focus.is_none() {
+                    None
+                } else {
+                    Some(top.min(self.scroll.last))
+                };
+            }
+            Key::Esc => {
+                self.leave_request();
+                self.notice = None;
+            }
+            _ if self.focus.is_some() => return self.request_key(key, now),
+            Key::Char(c) => self.draft.push(c),
+            Key::Backspace => {
+                self.draft.pop();
+            }
+            Key::Enter => {
+                if self.draft.trim().is_empty() {
+                    // Brought back only when asked, and not sent by this key.
+                    if let Some(text) = self.kept.pop_front() {
+                        self.draft = text;
+                    }
+                } else if self.client.offered().contains(&Action::Submit) {
+                    let text = std::mem::take(&mut self.draft);
+                    self.notice = None;
+                    return Self::sending(self.client.submit(text));
+                } else {
+                    self.notice = Some(Notice::Say("Sending is off. Your text is kept."));
+                }
+            }
+            Key::Up | Key::Down => {}
+        }
+        Effect::default()
+    }
+
+    /// Marks or unmarks a number. One answer unless the question takes several.
+    fn choose(&mut self, n: usize, multiple: bool) {
+        if !multiple {
+            self.picking.selected.clear();
+            self.picking.selected.insert(n);
+        } else if !self.picking.selected.remove(&n) {
+            self.picking.selected.insert(n);
+        }
+        self.picking.at = Some(n);
+        self.notice = None;
+    }
+
+    fn request_key(&mut self, key: Key, now: Instant) -> Effect {
+        let Some(request) = self.focused().cloned() else {
+            self.leave_request();
+            return Effect::default();
+        };
+        let step = self.picking.step;
+        let count = choices(&request, step);
+        let multiple = question(&request, step).is_some_and(|q| q.multiple);
+        let typing = self.typing();
+        match key {
+            Key::Char(c) if typing => self.picking.typed.push(c),
+            Key::Backspace if typing => {
+                self.picking.typed.pop();
+            }
+            Key::Char(' ') if multiple => {
+                if let Some(at) = self.picking.at {
+                    self.choose(at, true);
+                }
+            }
+            Key::Char(c) => {
+                if let Some(n) = c.to_digit(10).map(|n| n as usize)
+                    && (1..=count).contains(&n)
+                {
+                    self.choose(n - 1, multiple);
+                }
+            }
+            Key::Up | Key::Down if count > 0 => {
+                let next = match (self.picking.at, key) {
+                    (None, Key::Up) => count - 1,
+                    (None, _) => 0,
+                    (Some(at), Key::Up) => at.saturating_sub(1),
+                    (Some(at), _) => (at + 1).min(count - 1),
+                };
+                if multiple {
+                    self.picking.at = Some(next);
+                } else {
+                    self.choose(next, false);
+                }
+            }
+            Key::Enter => return self.confirm(&request, now),
+            _ => {}
+        }
+        Effect::default()
+    }
+
+    fn refuse(&mut self, words: &'static str) -> Effect {
+        self.notice = Some(Notice::Say(words));
+        Effect::default()
+    }
+
+    fn confirm(&mut self, request: &Request, now: Instant) -> Effect {
+        if self.picking.selected.is_empty() {
+            return self.refuse("Choose a number first.");
+        }
+        let waited = |since: Option<Instant>, min| {
+            since
+                .and_then(|since| now.checked_duration_since(since))
+                .is_some_and(|waited| waited >= min)
+        };
+        // Frames may have arrived since the last paint.
+        let sandbox = self
+            .client
+            .state()
+            .run
+            .as_ref()
+            .and_then(|r| r.sandbox.clone());
+        let shown = self.presented.as_ref().filter(|p| {
+            p.request == request.id
+                && p.revision == request.revision
+                && p.digest == request.digest
+                && p.sandbox == sandbox
+                && p.step == self.picking.step
+                && p.selected.as_ref().is_some_and(|(s, at)| {
+                    *s == self.picking.selected && waited(*at, SELECTION_DWELL)
+                })
+        });
+        let Some(shown) = shown else {
+            return self.refuse("Not sent. Check the choice, then press Enter.");
+        };
+        if shown.seen.len() < shown.rows {
+            return self.refuse("Not sent. Read the whole request first (PageUp/PageDown).");
+        }
+        // Counted from the last row to appear, so a key queued while that page
+        // was still being written does not pass.
+        if !waited(shown.read_at, REQUEST_DWELL) {
+            return self.refuse("Not sent. Check the choice, then press Enter.");
+        }
+        let (revision, digest) = (shown.revision, shown.digest.clone());
+
+        let answer = match &request.ask {
+            Ask::Approval { .. } => {
+                let options = offered(&request.ask);
+                let chosen = self.picking.selected.iter().next();
+                let Some(option) = chosen.and_then(|&n| options.get(n)) else {
+                    return self.refuse("Choose a number first.");
+                };
+                Answer::Option {
+                    option: option.id.clone(),
+                }
+            }
+            Ask::Question { questions } => {
+                let Some(asked) = questions.get(self.picking.step) else {
+                    return Effect::default();
+                };
+                let mut values = Vec::new();
+                for &n in &self.picking.selected {
+                    match asked.options.get(n) {
+                        Some(option) => values.push(option.clone()),
+                        None if self.picking.typed.trim().is_empty() => {
+                            return self.refuse("Type the answer first.");
+                        }
+                        None => values.push(self.picking.typed.clone()),
+                    }
+                }
+                let answered = QuestionAnswer {
+                    question: asked.id.clone(),
+                    values,
+                };
+                if self.picking.step + 1 < questions.len() {
+                    // The next question has to be shown before it is answered.
+                    self.picking.answers.push(answered);
+                    self.picking.step += 1;
+                    self.picking.selected.clear();
+                    self.picking.at = None;
+                    self.picking.typed.clear();
+                    self.presented = None;
+                    self.notice = None;
+                    return Effect::default();
+                }
+                let mut answers = self.picking.answers.clone();
+                answers.push(answered);
+                Answer::Answers { answers }
+            }
+        };
+        let frame = self
+            .client
+            .decide(request.id.clone(), revision, digest, answer);
+        if frame.is_none() {
+            return self.refuse("Not sent. Answering is off.");
+        }
+        self.leave_request();
+        self.notice = None;
+        Self::sending(frame)
+    }
+
+    fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
+        match &self.notice {
+            None => {}
+            Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
+            Some(Notice::From(note)) => note_rows(page, &self.client, note, out),
+        }
+    }
+
+    /// The pending-request panel, the composer and the key hints.
+    fn controls(&self, page: Page) -> Vec<Row> {
+        let mut out = Vec::new();
+        let state = self.client.state();
+        let waiting = pending(state);
+        let shown = self
+            .focus
+            .as_ref()
+            .and_then(|id| waiting.iter().position(|r| r.id == *id))
+            .unwrap_or(0);
+        let actions = self.client.offered();
+        let blocked = self.client.controls().blocked;
+        if let Some(request) = waiting.get(shown) {
+            let focused = self.focus.as_ref() == Some(&request.id);
+            let kind = match request.ask {
+                Ask::Approval { .. } => "approval needed",
+                Ask::Question { .. } => "question",
+            };
+            page.line(
+                &mut out,
+                Style::Alert,
+                &format!(
+                    "== {kind} {}/{} rev {} ‹{}› ==",
+                    shown + 1,
+                    waiting.len(),
+                    request.revision,
+                    clip(request.id.as_str(), 32)
+                ),
+            );
+            let unanswerable = self.client.unanswerable(request);
+            if unanswerable.is_none() {
+                self.choice_rows(page, request, focused, &mut out);
+            }
+
+            let decidable = actions
+                .iter()
+                .any(|a| matches!(a, Action::Decide { request: r, .. } if *r == request.id));
+            let why = blocked.iter().find_map(|b| match &b.action {
+                Action::Decide { request: r, .. } if *r == request.id => Some(&b.reason),
+                _ => None,
+            });
+            let hint = if self.client.awaiting_decision(&request.id) {
+                "Answer sent; waiting for the host.".to_string()
+            } else if !decidable {
+                match unanswerable.as_ref().or(why) {
+                    Some(reason) => format!("Answering is off: {}.", reason_words(reason)),
+                    None => "Answering is off.".to_string(),
+                }
+            } else if !focused {
+                "Tab to answer.".to_string()
+            } else if self.picking.selected.is_empty() {
+                "Press a number to choose. Esc goes back.".to_string()
+            } else {
+                "Enter confirms the marked choice. Esc goes back.".to_string()
+            };
+            page.say(&mut out, Style::Chrome, &format!("  {hint}"));
+        }
+        self.notice_rows(page, &mut out);
+        if !self.kept.is_empty() {
+            let count = self.kept.len();
+            let words =
+                format!("* Unsent messages kept: {count}. Enter on an empty line returns one.");
+            page.say(&mut out, Style::Alert, &words);
+        }
+
+        let why_not_send = blocked
+            .iter()
+            .find(|b| b.action == Action::Submit)
+            .map_or_else(String::new, |b| format!(": {}", reason_words(&b.reason)));
+        let composer = if self.focus.is_some() {
+            "> (answering a request)".to_string()
+        } else if actions.contains(&Action::Submit) {
+            format!("> {}_", tail(&self.draft, page.width - 4))
+        } else if self.draft.is_empty() {
+            format!("> (sending is off{why_not_send})")
+        } else {
+            format!("> (sending is off) {}", tail(&self.draft, page.width - 22))
+        };
+        page.line(&mut out, Style::Chrome, &composer);
+        let leave = if actions
+            .iter()
+            .any(|a| matches!(a, Action::Interrupt { .. }))
+        {
+            "Ctrl-C interrupt · Ctrl-Q detach"
+        } else {
+            "Ctrl-C/Ctrl-Q detach"
+        };
+        page.line(
+            &mut out,
+            Style::Chrome,
+            &format!("{leave} · Tab answer · Ctrl-O details"),
+        );
+        out
+    }
+
+    /// The numbered choices of the request in the panel.
+    fn choice_rows(&self, page: Page, request: &Request, focused: bool, out: &mut Vec<Row>) {
+        let step = if focused { self.picking.step } else { 0 };
+        let marked = |n| focused && self.picking.selected.contains(&n);
+        match &request.ask {
+            Ask::Approval { .. } => {
+                for (i, option) in offered(&request.ask).into_iter().enumerate() {
+                    let ours = effect_words(option);
+                    option_rows(page, out, i + 1, &ours, &option.label, marked(i));
+                }
+            }
+            Ask::Question { questions } => {
+                let Some(asked) = questions.get(step) else {
+                    return;
+                };
+                if questions.len() > 1 {
+                    page.say(
+                        out,
+                        Style::Chrome,
+                        &format!("  for question {} of {}:", step + 1, questions.len()),
+                    );
+                }
+                for (i, option) in asked.options.iter().enumerate() {
+                    option_rows(page, out, i + 1, "", option, marked(i));
+                }
+                let typed_at = asked.options.len();
+                if asked.free_text {
+                    let style = if marked(typed_at) {
+                        Style::Selected
+                    } else {
+                        Style::Chrome
+                    };
+                    page.say(out, style, &format!("  [{}] type an answer", typed_at + 1));
+                    if marked(typed_at) {
+                        page.line(
+                            out,
+                            Style::Chrome,
+                            &format!("  answer> {}_", tail(&self.picking.typed, page.width - 12)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lays out the screen and records what it holds. Say when it has been
+    /// painted with [`App::painted`]; until then it counts as unread.
+    pub fn frame(&mut self) -> Screen {
+        let (cols, height) = self.size;
+        let page = Page::new(cols, Measure::Normal);
+        let state = self.client.state();
+        // Before anything arrives there is no state to warn about.
+        let sync = (!self.client.connecting()).then(|| self.client.sync());
+        let mut head = vec![status_line(
+            page,
+            state,
+            sync,
+            self.client.cursor(),
+            self.client.session(),
+        )];
+        if let Some(sync) = sync {
+            head.extend(banners(page, state, sync));
+        }
+        let controls = self.controls(page);
+
+        if cols < MIN_WIDTH || height < head.len() + controls.len() + MIN_TRANSCRIPT {
+            self.presented = None;
+            let small = Page::new(MIN_WIDTH, Measure::Normal);
+            let mut rows = Vec::new();
+            small.say(&mut rows, Style::Alert, "Terminal too small.");
+            small.say(&mut rows, Style::Chrome, "Enlarge it to go on.");
+            rows.truncate(height);
+            return Screen {
+                rows,
+                height,
+                too_small: true,
+            };
+        }
+
+        let room = height - head.len() - controls.len();
+        let (body, focused) = transcript(page, &self.client, self.details, self.focus.as_ref());
+        let last = body.len().saturating_sub(room);
+        let top = match (self.scroll.top, &focused) {
+            (Some(top), _) => top.min(last),
+            // Start at the request's first row if it would otherwise be cut.
+            (None, Some(block)) => last.min(block.start),
+            (None, None) => last,
+        };
+        self.scroll.shown = top;
+        self.scroll.last = last;
+        self.scroll.page = room.saturating_sub(1);
+
+        let request = self
+            .focus
+            .as_ref()
+            .and_then(|id| state.requests.iter().find(|r| r.id == *id));
+        match (request, &focused) {
+            (Some(request), Some(block)) => {
+                let step = self.picking.step;
+                let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
+                let same = self.presented.as_ref().is_some_and(|p| {
+                    p.request == request.id
+                        && p.revision == request.revision
+                        && p.digest == request.digest
+                        && p.step == step
+                        && p.sandbox == sandbox
+                        && p.rows == block.len()
+                });
+                if !same {
+                    self.presented = Some(Presented {
+                        request: request.id.clone(),
+                        revision: request.revision,
+                        digest: request.digest.clone(),
+                        step,
+                        sandbox,
+                        selected: None,
+                        seen: HashSet::new(),
+                        laid_out: 0..0,
+                        read_at: None,
+                        rows: block.len(),
+                    });
+                }
+                if let Some(p) = &mut self.presented {
+                    if p.selected.as_ref().map(|(s, _)| s) != Some(&self.picking.selected) {
+                        p.selected = Some((self.picking.selected.clone(), None));
+                    }
+                    let visible = block.start.max(top)..block.end.min(top + room);
+                    p.laid_out = visible.start.saturating_sub(block.start)
+                        ..visible.end.saturating_sub(block.start);
+                }
+            }
+            _ => self.presented = None,
+        }
+
+        let mut rows = head;
+        let end = body.len().min(top + room);
+        rows.extend_from_slice(&body[top..end]);
+        rows.extend((end - top..room).map(|_| Row {
+            style: Style::Chrome,
+            text: String::new(),
+        }));
+        rows.extend(controls);
+        Screen {
+            rows,
+            height,
+            too_small: false,
+        }
+    }
+
+    /// The last frame was written out at `at`. Time spent writing it is not
+    /// time the person had to read it.
+    pub fn painted(&mut self, at: Instant) {
+        if let Some(p) = &mut self.presented {
+            p.seen.extend(p.laid_out.clone());
+            if p.seen.len() >= p.rows {
+                p.read_at.get_or_insert(at);
+            }
+            if let Some((_, since)) = &mut p.selected {
+                since.get_or_insert(at);
+            }
+        }
+    }
+}
+
+/// Says what happened to a command.
+pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<Row>) {
+    match note {
+        Note::Lost(id) => {
+            page.say(
+                out,
+                Style::Alert,
+                "* Your answer was not applied: another came first.",
+            );
+            let state = client.state();
+            if let Some(request) = state.requests.iter().find(|r| r.id == *id)
+                && let Some(decision) = &request.decision
+            {
+                let by = actor_name(state, client.actor(), &decision.by);
+                page.line(out, Style::Alert, &format!("  {by} answered:"));
+                answer_rows(page, out, request, &decision.answer);
+            }
+        }
+        Note::Rejected(reason) => {
+            let words = format!("* Rejected: {}.", reason_words(reason));
+            page.line(out, Style::Alert, &words);
+        }
+        Note::Refused(reason) => {
+            let words = format!("* Refused, nothing happened: {}.", reason_words(reason));
+            page.line(out, Style::Alert, &words);
+        }
+        Note::Unknown(count) => page.say(
+            out,
+            Style::Alert,
+            &format!("* Commands whose outcome is unknown: {count}. They are not sent again."),
+        ),
+    }
+}
+
+/// The end of a draft on one row, with nothing in it left invisible.
+fn tail(draft: &str, max: usize) -> String {
+    let shown = text::inline(&draft.replace('\n', "⏎"));
+    let mut from = shown.len();
+    for (i, _) in shown.char_indices().rev() {
+        if width(&shown[i..], Measure::Cautious) > max {
+            break;
+        }
+        from = i;
+    }
+    shown[from..].to_string()
+}

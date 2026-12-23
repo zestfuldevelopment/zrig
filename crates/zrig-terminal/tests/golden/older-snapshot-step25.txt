@@ -1,0 +1,36 @@
+zrig · live · turn running · cursor 9 · ‹ses_1›
+! It is not known who decides approvals in this run.
+approval request rev 1 ‹req_1›
+command:
+│ make install
+  answered by you:
+  (deny)
+  │ Deny
+  the provider has not confirmed it
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+* Events were lost on the way, so they were asked for again.
+> (sending is off: a turn is active)
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_1"}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

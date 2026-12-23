@@ -1,0 +1,27 @@
+zrig · live · idle · cursor 20 · ‹ses-1›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

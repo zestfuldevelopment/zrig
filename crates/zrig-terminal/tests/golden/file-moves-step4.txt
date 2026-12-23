@@ -1,0 +1,37 @@
+zrig · live · idle · cursor 6 · ‹ses_1›
+! It is not known who decides approvals in this run.
+approval request rev 1 ‹req_1›
+file change:
+│ update
+path:
+│ /work/a
+moved to:
+│ /work/b
+diff:
+│
+  waiting for an answer
+approval request rev 1 ‹req_2›
+file change:
+│ update
+path:
+│ /work/a
+moved to:
+│ /work/c
+diff:
+│
+  waiting for an answer
+
+
+
+
+== approval needed 1/2 rev 1 ‹req_1› ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Tab to answer.
+> (sending is off: this device may not do that)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"decide","request":"req_1","revision":1}
+{"kind":"decide","request":"req_2","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"not_permitted"}

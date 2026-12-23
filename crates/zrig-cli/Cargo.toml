@@ -1,0 +1,21 @@
+[package]
+name = "zrig-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zrig"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.29"
+uuid = { version = "1", features = ["v4"] }
+zrig-core = { path = "../zrig-core" }
+zrig-terminal = { path = "../zrig-terminal" }
+
+[lints]
+workspace = true

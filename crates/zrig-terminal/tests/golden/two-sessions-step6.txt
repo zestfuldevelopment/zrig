@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 3 · ‹One›
+notice:
+│ In one
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: the provider is not ready)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_ready"}

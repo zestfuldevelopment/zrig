@@ -1,0 +1,131 @@
+=== 01-empty
+> you can now: say
+=== 02-streaming
+you:
+│ Clean the build directory.
+> you can now: interrupt
+=== 03-approval
+assistant:
+│ I will remove it.
+== request 1 ==
+approval request rev 1 ‹req-1›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  to answer: answer 1 <choice>
+> you can now: interrupt · answer 1
+=== 04-gap
+! GAP: events are missing. Actions are off until they arrive.
+> you can now: nothing
+=== 05-catching-up
+! CATCHING UP: newer state has not arrived. Actions are off.
+=== 06-disconnected
+! DISCONNECTED: this is the last state received. Nothing can
+  be sent.
+=== 07-decided
+! CATCHING UP: newer state has not arrived. Actions are off.
+* State is current again.
+request 1:
+  answered by ‹Phone›:
+  (allow once)
+  │ Allow once
+  the provider has not confirmed it
+tool command
+command:
+  │ cargo test --workspace
+in directory:
+  │ /work/demo
+output:
+  │ running 3 tests
+> you can now: interrupt
+=== 08-interrupt-requested
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+> you can now: nothing
+=== 09-interrupt-acknowledged
+! Interrupt acknowledged; the turn has not ended.
+=== 10-unresolved
+! Interrupt unresolved: it is not known whether the provider
+  got it; the turn has not ended.
+! Dispatches unresolved: 1. They are not sent again.
+request 1: unresolved whether the provider has it; it is not
+  sent again
+> you can now: interrupt
+=== 11-provider-lost
+! The provider was lost; it may still be running.
+! The turn was lost: what it did last is unknown.
+! Interrupt unresolved: it is not known whether the provider
+  got it; the turn was lost.
+request 1: the provider has not confirmed it
+tool command (continued)
+tool [outcome unresolved] command
+> you can now: nothing
+=== 12-unsupported
+* State is current again.
+! unsupported event ×3 · actions off ‹example.new-event›
+=== 13-questions
+== request 2 ==
+question request rev 1 ‹req-2›
+question 1 of 2:
+│ Which branch?
+question 2 of 2, choose any:
+│ Which targets?
+  for question 1:
+  [1] ‹main›
+  [2] ‹release›
+  for question 2:
+  [1] ‹main›
+  [2] ‹release›
+  to answer: answer 2 <choice>|=<words> ; <choice,choice>
+> you can now: interrupt · answer 2
+=== 14-grant-withheld
+== request 3 ==
+approval request rev 1 ‹req-3›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+! The provider does not say whether this widens its access, so
+   it cannot be allowed. The host declines it.
+> you can now: interrupt
+=== 15-no-sandbox
+! NO SANDBOX: whatever is allowed runs with your own access.
+! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
+== request 4 ==
+approval request rev 1 ‹req-4›
+the provider's reason:
+│ The command deletes files
+file change:
+│ update
+path:
+│ notes/old.txt
+moved to:
+│ notes/new.txt
+diff:
+│ -a
+│ +b
+! NO SANDBOX: whatever is allowed runs with your own access.
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  to answer: answer 4 <choice>
+> you can now: interrupt · answer 4
+=== 16-closed-and-tried-again
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+  Earlier attempts: 1 refused, 0 unresolved.
+request 1: the provider closed the request; that does not show
+   it used the answer
+> you can now: nothing
+=== 17-revoked
+! REVOKED: this client's access was removed. Nothing can be
+  sent.
+! Interrupt requested, not acknowledged; the turn has not
+  ended.
+  Earlier attempts: 1 refused, 0 unresolved.

@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 4 · ‹Two›
+notice:
+│ In two
+notice:
+│ Also in two
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: this device may not do that)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_permitted"}

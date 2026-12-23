@@ -1,0 +1,29 @@
+zrig · live · turn running · cursor 22 · ‹ses-1›
+you:
+│ Clean the build directory.
+assistant:
+│ I will remove it.
+approval request rev 1 ‹req-1›
+the provider's reason:
+│ The command deletes files
+command:
+│ rm -r build
+in directory:
+│ /work/demo
+  waiting for an answer
+
+
+
+
+
+== approval needed 1/1 rev 1 ‹req-1› ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Tab to answer.
+> (sending is off: a turn is active)
+Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"turn-1"}
+{"kind":"decide","request":"req-1","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

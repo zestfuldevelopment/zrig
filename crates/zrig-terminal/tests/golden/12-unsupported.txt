@@ -1,0 +1,27 @@
+zrig · live · idle · cursor 38 · ‹ses-1›
+! unsupported event ×3 · actions off ‹example.new-event›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+* Events were lost on the way, so they were asked for again.
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

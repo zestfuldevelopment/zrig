@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 7 · ‹ses_6›
+! It is not known who decides approvals in this run.
+! unsupported event ×1 · actions off ‹command.recorded›
+‹Phone›:
+│ Go
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: an event this version cannot read)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

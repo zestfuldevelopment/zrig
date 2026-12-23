@@ -28,7 +28,7 @@ cargo test --workspace --locked
 
 `rustup toolchain install` installs the version named in `rust-toolchain.toml`. Everything that needs the network is in the first four commands.
 
-It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries and a simulator. It installs no `zrig` program.
+It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries, a simulator and a `zrig` command that so far runs only a simulated demo: `cargo run --locked -p zrig-cli -- demo`. It installs nothing.
 
 ## Review the design
 

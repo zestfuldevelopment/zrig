@@ -1,0 +1,35 @@
+zrig · live · idle · cursor 8 · ‹ses_2›
+! It is not known who decides approvals in this run.
+! The turn failed.
+  │ The connection was lost
+! Interrupt requested, not acknowledged; the turn failed.
+approval request rev 1 ‹req_1›
+command:
+│ make install
+  withdrawn without an answer: the turn ended
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (sending is off: this device may not do that)
+Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_permitted"}
