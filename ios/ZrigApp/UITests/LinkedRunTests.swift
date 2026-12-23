@@ -41,7 +41,10 @@ final class LinkedRunTests: XCTestCase {
         type(app, "8080")
         mark("A4-ready")
         wait(for: "go-A4-now")
+        // The phone first this time, and the terminal right after: A3 has the
+        // terminal first.
         tapIfThere(app.buttons["Answer"])
+        mark("A4-tapped")
         decisions(app, 2)
         seen(app, "A4")
 
@@ -74,7 +77,8 @@ final class LinkedRunTests: XCTestCase {
         expect(card(app, "Running"), "exists == true")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        Thread.sleep(forTimeInterval: 20)
+        // Past the approval, so that the card comes by replay.
+        Thread.sleep(forTimeInterval: 30)
         app.activate()
         expect(connection, "label == 'Live'")
         let allow = option(app, "allow")

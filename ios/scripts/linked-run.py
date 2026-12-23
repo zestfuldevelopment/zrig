@@ -197,6 +197,7 @@ def pass_a():
     terminal.key(b"9090", 0.5)
     reached("A4-ready")
     go("go-A4-now")
+    reached("A4-tapped")
     terminal.key(b"\r", 1)
     reached("A4")
     picture("A4")
