@@ -4,7 +4,7 @@ import Testing
 import ZrigKit
 
 // The inline case is copied from the host owner's vectors (synthetic key). The
-// whole file is also checked once it is in the checkout.
+// whole file is checked too.
 
 private let vectors = sharedPath(
     "ZRIG_HANDSHAKE_VECTORS", "crates/zrig-client/fixtures/handshake-v0.json")
@@ -45,7 +45,7 @@ func inlineVector() throws {
         port: 49152)
 }
 
-@Test("RIG-PRIV-001: every shared handshake vector with a port matches", .enabled(if: vectors != nil))
+@Test("RIG-PRIV-001: every shared handshake vector with a port matches")
 func sharedVectors() throws {
     struct File: Decodable { var cases: [Case] }
     let file = try JSONDecoder().decode(File.self, from: Data(contentsOf: try #require(vectors)))

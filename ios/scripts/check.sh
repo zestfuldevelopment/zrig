@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 build=${ZRIG_BUILD:-$PWD/.build}
 mkdir -p "$build"
 
-# Point these at copies of shared files that are not in this checkout yet.
+# Shared files may be taken from somewhere other than this checkout.
 for variable in ZRIG_FIXTURES ZRIG_HANDSHAKE_VECTORS; do
   if [ -n "${!variable:-}" ]; then
     path=${!variable}

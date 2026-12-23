@@ -13,7 +13,7 @@ originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
 | Wire types, projection, replica | A port of `crates/zrig-core` and `zrig-proto` as of `2575953`. It passes the shared fixtures |
 | Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
 | Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
-| Connection to a host | Loopback only. A simulator UI test passes against the host draft's stand-in program (real log, sockets and authentication; scripted session) |
+| Connection to a host | Loopback only. A simulator UI test passes against the host's stand-in program (real log, sockets and authentication; scripted session) |
 
 ## Replay and reconnect
 
@@ -114,7 +114,7 @@ CI's single entry point is `ios/ci.sh`, which runs both.
 `ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a
 new directory and prints the port, device ID, key and session; today that is the
-host draft's `stand_in` example. Without it that test is skipped, as in CI.
+`stand_in` example of `zrig-host`. Without it that test is skipped, as in CI.
 The number slows the host's script, and the test then requires that events were
 missed while the app was away and were replayed once. Without it the test only
 shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet connection
@@ -123,9 +123,9 @@ outlives the host's 45 seconds, by answering its pings.
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement.
 
-The fixture tests read `fixtures/protocol/v0`. The handshake vector test is
-skipped until the host's vectors are in the checkout. `ZRIG_FIXTURES` and
-`ZRIG_HANDSHAKE_VECTORS` point either at a copy.
+The fixture tests read `fixtures/protocol/v0`, and the handshake vector test reads
+the host's vectors in `crates/zrig-client/fixtures`. `ZRIG_FIXTURES` and
+`ZRIG_HANDSHAKE_VECTORS` point either elsewhere.
 
 ## Gaps for M3 pairing
 
