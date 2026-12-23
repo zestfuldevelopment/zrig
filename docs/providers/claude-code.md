@@ -68,6 +68,8 @@ Behaviour an adapter has to expect:
 | Windows, macOS, Linux x86-64 | Unknown | | Not probed |
 | Signed in with an API key or cloud provider | Unknown | | Not probed: no key was used |
 
+**What stays on the computer.** The adapter lets Claude Code save a session as it normally does, under the user's Claude directory; resume needs it. The probes pass `--no-session-persistence`, and with it 2.1.356 still left a subagent's metadata file behind, `projects/<project>/<session>/subagents/agent-<id>.meta.json`, whose fields include the agent's type and a description of its task (observed once, probe `subagent`, 2026-12-23, Linux aarch64). So that flag does not mean no trace, and zrig cannot promise that a session leaves none.
+
 ## Probes
 
 Each needs a signed-in `claude` and no API key:
@@ -78,7 +80,7 @@ cargo run -p zrig-provider-claude --example probe -- <name>    # or: all
 
 Each runs in an empty temporary directory on the `haiku` model with no settings files loaded, except where the probe is about settings. The probe plays the host.
 
-**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. The check does not cover other files under the user's Claude directory: two early plan-mode runs each left a plan file in `~/.claude/plans`; those probes now keep plans in the scratch directory. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume`, `hook-defer` and `note-files`; the other adapter and CLI probes pass `--no-session-persistence`. Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
+**The user's configuration.** Before and after each adapter or CLI probe, the runner compares the user's settings files and MCP servers, and the trust, permission rules and MCP servers that cover the probe's directory, and stops on a change. Every probe run with this check on 2026-12-22 reported no such change. The check does not cover other files under the user's Claude directory: two early plan-mode runs each left a plan file in `~/.claude/plans`; those probes now keep plans in the scratch directory. A read of the same files found no project entry for any probe directory, including those of hand runs and earlier runs. Sessions are saved only by `exit-pending`, `resume`, `hook-defer` and `note-files`; the other adapter and CLI probes pass `--no-session-persistence`, which still [leaves a subagent's metadata](#capability-record). Runs before 2026-12-22 21:40 UTC did not, and their transcripts remain under the user's Claude directory. Results are from claude 2.1.356, Linux aarch64, 2026-12-22.
 
 | Probe | Observed |
 | --- | --- |
