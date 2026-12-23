@@ -34,5 +34,6 @@ workspace = true
 [dev-dependencies]
 portable-pty = "0.9"
 vt100 = "0.18"
-# The tests run the script faster than a person wants to see it.
-zrig-cli = { path = ".", features = ["fast-script"] }
+# The tests run the script faster than a person wants to see it, and have the
+# views write what they hold.
+zrig-cli = { path = ".", features = ["dump", "fast-script"] }
