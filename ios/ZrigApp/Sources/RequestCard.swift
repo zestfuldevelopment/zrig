@@ -186,14 +186,12 @@ struct QuestionForm: View {
                     .accessibilityIdentifier("choice-\(requestID)-\(option)")
                 }
                 if question.freeText {
-                    TextField(
-                        "Other answer",
+                    AnswerField(
+                        placeholder: "Other answer",
                         text: Binding(
                             get: { typed[question.id] ?? "" },
                             set: { typed[question.id] = $0 })
                     )
-                    .textAsTyped()
-                    .textFieldStyle(.roundedBorder)
                     .disabled(!enabled)
                 }
             }
