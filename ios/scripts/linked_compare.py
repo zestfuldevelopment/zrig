@@ -18,40 +18,47 @@ def end_by_exception():
 
 
 @contextlib.contextmanager
-def key_kept_out(key, log_path, results, stop):
+def key_kept_out(key, log_path, out, stop):
     """However what is inside ends, by an error or a signal too: stop() is
-    called, the key is taken out of the log, and it is said whether the test's
-    result folder holds the key."""
+    called, the key is taken out of the log, the folders that stop() names are
+    removed, and it is said whether the output folder still holds the key."""
     try:
         yield
     finally:
         # A second Ctrl-C must not leave the key in the log.
         before = [(number, signal.signal(number, signal.SIG_IGN)) for number in ENDINGS]
+        doomed = []
         try:
             try:
-                stop()
+                doomed = stop()
             finally:
                 with open(log_path, errors="replace") as f:
                     text = f.read().replace(key, "<device key>")
                 with open(log_path, "w") as f:
                     f.write(text)
-                print(about_results(results, key, shutil.which("zstd")))
+                for folder in doomed:
+                    shutil.rmtree(folder, ignore_errors=True)
+                print(about_folder(out, key, shutil.which("zstd")))
         finally:
             for number, handler in before:
                 signal.signal(number, handler)
 
 
-def about_results(folder, key, zstd):
+def about_folder(folder, key, zstd):
     """Whether the files under folder hold the key, in words. Compressed ones are
     read with the zstd program, where there is one."""
-    if not os.path.isdir(folder):
-        return "no test result folder was written"
     holding = unread = 0
     for where, _, names in os.walk(folder):
         for name in names:
             path = os.path.join(where, name)
-            with open(path, "rb") as f:
-                data = f.read()
+            if not os.path.isfile(path):
+                continue  # a link to nothing, or no file at all
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                unread += 1
+                continue
             if data.startswith(b"\x28\xb5\x2f\xfd"):
                 if zstd:
                     read = subprocess.run([zstd, "-dqc", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -61,12 +68,11 @@ def about_results(folder, key, zstd):
                     unread += 1
             holding += key.encode() in data
     if holding:
-        found = "THE DEVICE KEY IS IN %s (%d file(s))" % (folder, holding)
-    elif unread:
-        found = "the device key was not seen in %s, but %d compressed file(s) could not be read" % (folder, unread)
-    else:
-        found = "the device key was not found in %s" % folder
-    return found + ": that folder stays on this Mac"
+        return "THE DEVICE KEY IS IN %s (%d file(s)): that folder stays on this Mac" % (folder, holding)
+    if unread:
+        return ("the device key was not seen in %s, but %d file(s) could not be read: that folder stays on this Mac"
+                % (folder, unread))
+    return "the device key was not found in %s" % folder
 
 
 def compare(which, record, seen, screens):

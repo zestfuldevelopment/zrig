@@ -283,20 +283,29 @@ class KeyTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.log = os.path.join(folder.name, "phone.log")
-        self.results = os.path.join(folder.name, "pass.xcresult")
+        self.out = folder.name
+        self.log = os.path.join(self.out, "phone.log")
         self.stopped = []
         for number in linked_compare.ENDINGS:
             self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def write(self, name, data):
+        path = os.path.join(self.out, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def stop(self):
+        self.stopped.append(True)
+        return []
 
     def run_and_end(self, end, stop=None):
         """A run that writes the key into its log and then ends as end does."""
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            with linked_compare.key_kept_out(self.KEY, self.log, self.results,
-                                             stop or (lambda: self.stopped.append(True))):
-                with open(self.log, "w") as f:
-                    f.write("env KEY=%s\nmore\n" % self.KEY)
+            with linked_compare.key_kept_out(self.KEY, self.log, self.out, stop or self.stop):
+                self.write("phone.log", ("env KEY=%s\nmore\n" % self.KEY).encode())
                 end()
         return said.getvalue()
 
@@ -335,37 +344,41 @@ class KeyTests(unittest.TestCase):
         self.assert_taken_out()
 
     def test_a_second_ctrl_c_while_stopping_is_held_off(self):
+        def stop():
+            os.kill(os.getpid(), signal.SIGINT)
+            return []
         before = signal.getsignal(signal.SIGINT)
-        self.run_and_end(lambda: None, lambda: os.kill(os.getpid(), signal.SIGINT))
+        self.run_and_end(lambda: None, stop)
         self.assert_taken_out()
         self.assertEqual(signal.getsignal(signal.SIGINT), before)
 
-    def test_it_says_whether_the_results_hold_the_key(self):
-        self.assertIn("no test result folder", self.run_and_end(lambda: None))
-        os.makedirs(os.path.join(self.results, "Data"))
-        with open(os.path.join(self.results, "Info.plist"), "w") as f:
-            f.write("nothing")
-        self.assertIn("was not found", self.run_and_end(lambda: None))
-        with open(os.path.join(self.results, "Data", "data.1"), "wb") as f:
-            f.write(b"\x28\xb5\x2f\xfd packed")
-        self.assertIn("1 compressed file(s) could not be read",
-                      linked_compare.about_results(self.results, self.KEY, None))
-        with open(os.path.join(self.results, "Data", "data.0"), "w") as f:
-            f.write("TEST_RUNNER_ZRIG_DEVICE_KEY=" + self.KEY)
-        said = linked_compare.about_results(self.results, self.KEY, None)
+    def test_the_folders_that_keep_the_key_are_removed(self):
+        kept = [os.path.join(self.out, "pass.xcresult"), os.path.join(self.out, "derived", "Logs")]
+        for folder in kept:
+            self.write(os.path.join(folder, "Data", "data.0"), b"KEY=" + self.KEY.encode())
+        said = self.run_and_end(lambda: None, lambda: kept)
+        self.assertEqual([os.path.exists(folder) for folder in kept], [False, False])
+        self.assertIn("was not found", said)
+
+    def test_a_folder_left_with_the_key_is_said(self):
+        self.write("pass.xcresult/data.0", b"KEY=" + self.KEY.encode())
+        said = self.run_and_end(lambda: None)
         self.assertIn("THE DEVICE KEY IS IN", said)
         self.assertIn("stays on this Mac", said)
         self.assertNotIn(self.KEY, said)
 
+    def test_what_cannot_be_read_is_said(self):
+        self.write("derived/data.1", b"\x28\xb5\x2f\xfd packed")
+        os.symlink(os.path.join(self.out, "gone"), os.path.join(self.out, "link"))
+        self.assertIn("1 file(s) could not be read", linked_compare.about_folder(self.out, self.KEY, None))
+
     @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
-    def test_a_compressed_result_file_is_read(self):
-        os.makedirs(self.results)
+    def test_a_compressed_file_is_read(self):
         packed = subprocess.run([shutil.which("zstd"), "-qc"], input=self.KEY.encode(), stdout=subprocess.PIPE,
                                 check=True).stdout
-        with open(os.path.join(self.results, "data.0"), "wb") as f:
-            f.write(packed)
+        self.write("pass.xcresult/data.0", packed)
         self.assertIn("THE DEVICE KEY IS IN",
-                      linked_compare.about_results(self.results, self.KEY, shutil.which("zstd")))
+                      linked_compare.about_folder(self.out, self.KEY, shutil.which("zstd")))
 
 
 if __name__ == "__main__":
