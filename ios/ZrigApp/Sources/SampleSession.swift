@@ -10,7 +10,8 @@ actor SampleSession: SessionSource {
     private var sequence = 0
     private let viewer = ActorID("act_phone")!
     private let revoked: Bool
-    /// The connection is gone, with a tool still running as far as this phone heard.
+    /// The connection is gone, with a tool still running and a message unanswered
+    /// as far as this phone heard. With `idle`, only the provider's run had come.
     private let disconnected: Bool
     private var started = false
     /// No turn is running, so a message can be typed. The one that reads "keep"
@@ -87,6 +88,7 @@ actor SampleSession: SessionSource {
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
         event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
         if unsettled { leaveUnsettled() }
+        if idle && disconnected { replica.disconnected() }
         if idle || unsettled { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
         if streaming {
@@ -111,6 +113,7 @@ actor SampleSession: SessionSource {
             receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
         }
         if disconnected {
+            sending = true
             replica.disconnected()
         }
     }

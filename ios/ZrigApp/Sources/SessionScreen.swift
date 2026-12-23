@@ -147,7 +147,13 @@ struct SessionScreen: View {
                     .accessibilityIdentifier("more-notices")
             }
             if model.update.sending {
-                Text("Waiting for the host to answer your message").font(.caption2)
+                Text(
+                    view.isCurrent
+                        ? "Waiting for the host to answer your message"
+                        : "The host had not answered your message."
+                )
+                .font(.caption2)
+                .accessibilityIdentifier("sending")
             }
             if let problem = model.update.problem {
                 Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
