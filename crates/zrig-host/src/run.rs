@@ -115,7 +115,8 @@ pub struct Run<B> {
     /// have to be done before it is true.
     unsent: VecDeque<(u64, Signal)>,
     broken: bool,
-    /// Whether the bridge has said that the run is ready.
+    /// Whether the adapter hands messages over at once. A run can be ready before that, if
+    /// the provider is at work already.
     open: bool,
     /// When to say that opening takes long. Only while the provider may still open.
     delayed_at: Option<u64>,
@@ -176,6 +177,7 @@ impl<B: Bridge> Run<B> {
             if run.connection.opening() {
                 run.delayed_at = Some(now.saturating_add(limits.open));
             } else {
+                run.opened();
                 let signals = run.bridge.started();
                 run.report(signals);
             }
@@ -370,8 +372,12 @@ impl<B: Bridge> Run<B> {
     }
 
     fn event(&mut self, mut event: Event) {
+        // The bridge drops what another run says, so it opens nothing here.
         if event.run == self.connection.run() {
             self.judge(&mut event.body);
+            if matches!(event.body, Body::SessionReady { .. }) {
+                self.opened();
+            }
         }
         let signals = self.bridge.event(event, self.connection.capabilities());
         self.report(signals);
@@ -417,7 +423,7 @@ impl<B: Bridge> Run<B> {
     fn report(&mut self, signals: Vec<Signal>) {
         for signal in signals {
             if matches!(signal, Signal::Ready { .. }) {
-                self.opened();
+                self.delayed_at = None;
             }
             let sent = matches!(
                 signal,

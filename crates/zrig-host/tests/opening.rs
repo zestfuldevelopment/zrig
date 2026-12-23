@@ -361,7 +361,12 @@ impl Connection for Holding {
     }
     fn receive(&mut self, input: zrig_provider::Input, out: &mut Vec<Output>) {
         self.inner.receive(input, out);
-        let opens = |output: &Output| matches!(output, Output::Event(event) if matches!(event.body, Body::SessionReady { .. }));
+        let opens = |output: &Output| {
+            let Output::Event(event) = output else {
+                return false;
+            };
+            event.run == self.run() && matches!(event.body, Body::SessionReady { .. })
+        };
         if !self.open && out.iter().any(opens) {
             self.open = true;
             for (op, operation) in std::mem::take(&mut self.held) {
@@ -405,6 +410,47 @@ fn a_message_that_is_sent_again_while_the_provider_opens_arrives_once() {
     // Both were refused, so the person knows to send it now.
     scene.say("m3");
     assert_eq!(scene.written.len(), 1, "{:?}", scene.written);
+}
+
+/// RIG-CMD-001, RIG-CMD-004: a turn makes the run ready, although the adapter still
+/// holds messages. So the time for an answer must not start with that.
+#[test]
+fn a_message_after_an_early_turn_waits_for_the_session_and_arrives_once() {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let bridge = Bridge::new(RunId(1), &connection.record);
+    let run = Run::start(Holding::new(connection), bridge, Limits::default(), 0);
+    let mut scene = Scene::with(never_opens(), run);
+    let turn = || "t1".into();
+    let end = zrig_provider::TurnEnd::Completed;
+    for body in [
+        Body::TurnStarted { turn: turn() },
+        Body::TurnEnded { turn: turn(), end },
+    ] {
+        script.borrow_mut().push(event(body));
+        scene.run.seen(scene.now, some_input());
+        scene.settle();
+        assert_eq!(scene.status(), RunStatus::Ready);
+        assert_eq!(scene.run.wake(), None, "it is not starting any more");
+    }
+    scene.say("m1");
+    // An adapter with a bug, that speaks for another run, opens nothing.
+    let mut other = session_ready();
+    if let Output::Event(event) = &mut other {
+        event.run = RunId(2);
+    }
+    script.borrow_mut().push(other);
+    scene.run.seen(scene.now, some_input());
+    assert_eq!(scene.run.wake(), None);
+    scene.wait_until(HOUR);
+    assert_eq!(scene.dispatch().unwrap().status, DispatchStatus::Pending);
+    // The first one still waits, so another one is refused.
+    scene.say("m2");
+    script.borrow_mut().push(session_ready());
+    scene.run.seen(scene.now, some_input());
+    scene.settle();
+    assert_eq!(scene.written.len(), 1, "{:?}", scene.written);
+    assert_eq!(scene.dispatch().unwrap().status, DispatchStatus::Sent);
 }
 
 /// RIG-SES-001: the bridge makes a `Ready` of anything that changes what it knows.

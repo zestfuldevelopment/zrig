@@ -17,6 +17,8 @@ pub struct Silent {
     pub record: CapabilityRecord,
     /// Shows all output as notices.
     pub loud: bool,
+    /// Says that the provider owes an answer, which never comes.
+    pub waits: bool,
     /// Never comes back when it is asked to shut down.
     pub sticks: bool,
     /// Says nothing when the provider has exited, as an adapter with a bug might.
@@ -39,6 +41,7 @@ impl Default for Silent {
         Self {
             record,
             loud: false,
+            waits: false,
             sticks: false,
             forgets_the_exit: false,
             next: Rc::default(),
@@ -55,7 +58,7 @@ impl Connection for Silent {
     }
     fn start(&mut self, _: &mut Vec<Output>) {}
     fn opening(&self) -> bool {
-        false
+        self.waits
     }
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         if operation == Operation::Shutdown {
