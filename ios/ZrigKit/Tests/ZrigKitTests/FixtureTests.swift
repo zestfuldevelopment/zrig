@@ -161,6 +161,10 @@ func everyCheckpointMatches() throws {
                 }
                 #expect(value["options"] == .array(ids.map(JSONValue.string)), "\(at)")
                 checks += 1
+            // The client keeps its own list of open commands and does not take
+            // this from the replica yet.
+            case "settled", "sends_again":
+                break
             default:
                 throw FixtureError("\(at): unknown step \(kind)")
             }

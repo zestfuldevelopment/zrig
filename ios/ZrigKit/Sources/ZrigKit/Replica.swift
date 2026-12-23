@@ -205,7 +205,7 @@ public struct Replica: Sendable {
             case .event(let event) where event.session == session:
                 delivery = try receive(event)
             case .result(let result) where result.session == session:
-                if let sequence = result.sequence { try committed(sequence) }
+                try receive(result)
             case .closed(let closed):
                 delivery = receive(closed.reason)
             default:
@@ -388,10 +388,18 @@ public struct Replica: Sendable {
         return .attached(confirmed: confirmed)
     }
 
-    /// A result says that a commit ends at `sequence`. It comes after the events
-    /// up to there, so any that are not here were lost.
-    private mutating func committed(_ sequence: UInt64) throws(ResyncReason) {
+    /// The answer to a command. One that was recorded says that a commit ends
+    /// there. It comes after the events up to there, so any that are not here
+    /// were lost. Nothing is recorded about a refused command.
+    private mutating func receive(_ result: CommandResult) throws(ResyncReason) {
         if incarnation == nil { return }
+        var refused = false
+        if case .refused = result.outcome { refused = true }
+        guard let sequence = result.sequence else {
+            if refused { return }
+            throw .invalid
+        }
+        if refused { throw .invalid }
         try end(at: sequence, with: nil)
         try expect(sequence)
     }

@@ -215,7 +215,7 @@ func resendsAfterReconnect() async throws {
     #expect(resent == command)
     guard case .string(let id) = command["id"] else { throw CancellationError() }
     try second.write(
-        #"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"rejected","reason":"already_decided"}}"#)
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"rejected","reason":"already_decided","sequence":5}}"#)
     let answered = try await harness.until { $0.problem != nil }
     #expect(answered.problem == .rejected(.alreadyDecided))
     second.drop()
@@ -584,7 +584,7 @@ func unknownOutlivesLaterRequests() async throws {
     #expect(asked.outcomeUnknown)
     let second = try await sent(&peer)
     try peer.write(
-        #"{"kind":"result","body":{"session":"ses_1","command":"\#(second.id)","status":"rejected","reason":"busy"}}"#)
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(second.id)","status":"rejected","reason":"busy","sequence":5}}"#)
     let rejected = try await harness.until { $0.problem == .rejected(.busy) }
     #expect(rejected.outcomeUnknown && !rejected.sending)
 
