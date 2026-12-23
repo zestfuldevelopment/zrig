@@ -35,6 +35,14 @@ macro_rules! plants {
 plants! {
     /// Send and dispatch before the log is synced.
     PublishBeforeSync,
+    /// Dispatch before the log is synced, but publish after.
+    DispatchBeforeSync,
+    /// After a crash, say nothing about commands the provider did not confirm.
+    ForgetIntents,
+    /// After a crash, call them delivered.
+    AssumeDelivered,
+    /// Leave requests open when the provider exits.
+    ExitKeepsRequests,
     /// Trust what was read back after a restart.
     SkipRecoverySync,
     /// Sync after a restart, but do not rewrite the bytes first.
@@ -327,6 +335,16 @@ impl Standin {
         if self.has(Plant::PublishBeforeSync) {
             self.synced = self.log.len();
             self.release(ports);
+        }
+        let starts = |effect: &Effect| matches!(effect, Effect::StartRun(_));
+        if self.has(Plant::DispatchBeforeSync) && !self.staged.iter().any(starts) {
+            self.staged.retain(|effect| match effect {
+                Effect::Dispatch(run, call) => {
+                    ports.dispatch(*run, call.clone());
+                    false
+                }
+                _ => true,
+            });
         }
         if self.synced < self.log.len() || self.has(Plant::PublishBeforeSync) {
             let result = ports.log_sync();
@@ -671,6 +689,9 @@ impl Standin {
             .map(|cmd| Fact::Unresolved { cmd: *cmd })
             .collect();
         facts.extend(self.end_turn());
+        if self.has(Plant::ExitKeepsRequests) {
+            facts.retain(|f| !matches!(f, Fact::Withdrawn { .. }));
+        }
         facts.push(Fact::RunExited { run });
         facts
     }
@@ -733,6 +754,16 @@ impl Host for Standin {
                 Some(run) => host.end_run(run),
                 None => vec![],
             };
+            if host.has(Plant::ForgetIntents) {
+                facts.retain(|f| !matches!(f, Fact::Unresolved { .. }));
+            }
+            if host.has(Plant::AssumeDelivered) {
+                for fact in &mut facts {
+                    if let Fact::Unresolved { cmd } = *fact {
+                        *fact = Fact::Delivered { cmd };
+                    }
+                }
+            }
             facts.push(Fact::Restarted {});
             if host.has(Plant::Redispatch) {
                 let run = host.state.last_run + 1;

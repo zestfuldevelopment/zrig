@@ -114,6 +114,11 @@ fn many(args: &Args) -> ExitCode {
         println!("  {:24} {n}", format!("{fault:?}"));
     }
     println!("faults never hit: {:?}", report.never_hit());
+    println!("cases that a requirement names:");
+    for (case, n) in &report.cases {
+        println!("  {:24} {n}", format!("{case:?}"));
+    }
+    println!("cases that never came up: {:?}", report.never_came_up());
     println!("faults not modelled: see docs/design/fault-model.md");
     report.failures.iter().for_each(show);
     println!("failures: {}", report.failures.len());

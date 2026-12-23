@@ -123,7 +123,6 @@ struct Adapter {
     session: Option<ProviderSessionId>,
     /// Set once the session is ready.
     sandbox: Option<Sandbox>,
-    /// Access is unknown from then on.
     /// A message from before the process was ready.
     held: Option<(OpId, String)>,
     /// A message was written and its turn has not started.
