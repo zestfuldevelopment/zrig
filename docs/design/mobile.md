@@ -43,9 +43,13 @@ sent and the app says so.
 A command with no answer is sent again unchanged (RIG-CMD-001), once on each
 connection, and only when the host confirms the position the attach named
 (RIG-EVT-005). In every other case, and after a `fenced` or `wrong_incarnation`
-refusal, it is never sent again and the app says its outcome is unknown. The
-message goes away if the state shows a message, decision or interrupt by this
-device with the command's ID.
+refusal, it is never sent again and the app says its outcome is unknown. That
+warning stands apart from other errors. It stays, whatever is asked next, until
+the state shows a message, decision or interrupt by this device with the
+command's ID. A result that stops the replica retires no command.
+
+The composer keeps its text unless a command was queued. While a message waits
+for its answer, "Send" is off.
 
 ## Connection
 

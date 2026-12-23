@@ -109,6 +109,14 @@ struct SessionScreen: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
+            if model.update.outcomeUnknown {
+                Text("Outcome unknown: the host may or may not have done something you asked")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("outcome-unknown")
+            }
+            if model.update.sending {
+                Text("Waiting for the host to answer your message").font(.caption2)
+            }
             if let problem = model.update.problem {
                 Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
             }
@@ -123,10 +131,14 @@ struct SessionScreen: View {
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("composer")
                 Button("Send") {
-                    model.send(.submit(text: draft))
-                    draft = ""
+                    let text = draft
+                    Task {
+                        // Keep the text unless it was queued, and keep what was
+                        // typed since.
+                        if await model.submit(text), draft == text { draft = "" }
+                    }
                 }
-                .disabled(!view.allows(.submit) || draft.isEmpty)
+                .disabled(!view.allows(.submit) || draft.isEmpty || model.update.sending)
                 .accessibilityIdentifier("send")
                 Button("Stop", role: .destructive) {
                     if let turn = interruptible { model.send(.interrupt(turn)) }

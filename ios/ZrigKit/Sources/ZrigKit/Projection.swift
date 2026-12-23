@@ -213,12 +213,20 @@ extension SessionState {
 
     /// Who gave the command that led to a message, a decision or an interrupt.
     /// Nil when it led to nothing.
-    func cause(of command: CommandID) -> ActorID? {
+    private func cause(of command: CommandID) -> ActorID? {
         if let item = items.last(where: { $0.command == command }), let by = item.by { return by }
         if let decision = requests.reversed().lazy.compactMap(\.decision).first(where: { $0.command == command }) {
             return decision.by
         }
         return turns.reversed().lazy.flatMap { $0.interrupts.reversed() }.first { $0.command == command }?.by
+    }
+
+    /// Whether a message, a decision or an interrupt by `actor` has the ID of
+    /// `command`, which shows that the command was accepted.
+    func shows(_ command: CommandID, by actor: ActorID) -> Bool {
+        items.contains { $0.command == command && $0.by == actor }
+            || requests.contains { $0.decision?.command == command && $0.decision?.by == actor }
+            || turns.contains { turn in turn.interrupts.contains { $0.command == command && $0.by == actor } }
     }
 
     /// Records the dispatch of what `command` did to `target`, once.

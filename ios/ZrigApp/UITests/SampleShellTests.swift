@@ -36,6 +36,33 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["decision-r2"].waitForExistence(timeout: 5))
     }
 
+    /// Sample data: the message "keep" is not queued, and any other is queued and
+    /// never answered.
+    @MainActor
+    func testTextThatWasNotQueuedStaysInTheComposer() {
+        let app = launch("--sample-idle")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        let send = app.buttons["send"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        composer.tap()
+        composer.typeText("keep")
+        send.tap()
+        XCTAssertEqual(composer.value as? String, "keep")
+
+        composer.typeText(" this")
+        send.tap()
+        // Queued, so the composer is empty again. An empty field has no value of
+        // its own, or reports its placeholder.
+        let empty = NSPredicate(format: "value == nil OR value == '' OR value == 'Message'")
+        expectation(for: empty, evaluatedWith: composer)
+        waitForExpectations(timeout: 5)
+
+        composer.typeText("next")
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertEqual(composer.value as? String, "next")
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")

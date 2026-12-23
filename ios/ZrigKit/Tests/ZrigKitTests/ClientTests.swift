@@ -244,8 +244,8 @@ func divergedIsUnknown() async throws {
     var second = try await harness.connection()
     _ = try await second.welcome()
     try second.attached(head: 5, next: "diverged")
-    let update = try await harness.until { $0.problem != nil }
-    #expect(update.problem == .outcomeUnknown)
+    let update = try await harness.until { $0.outcomeUnknown }
+    #expect(update.problem == nil)
     second.drop()
     #expect(try await second.read() == nil)
 }
@@ -285,7 +285,7 @@ func newIncarnation() async throws {
     try peer.event(1, "session.created", "{}", incarnation: "inc_2")
     let update = try await harness.until { $0.view.sync == .live && $0.view.cursor?.incarnation.text == "inc_2" }
     #expect(update.view.state.requests.isEmpty)
-    #expect(update.problem == .outcomeUnknown)
+    #expect(update.outcomeUnknown)
     peer.drop()
     #expect(try await peer.read() == nil)
 }
@@ -483,14 +483,14 @@ func fencedIsUnknown() async throws {
     guard case .string(let id) = command["id"] else { throw CancellationError() }
     try peer.write(
         #"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"refused","reason":"fenced"}}"#)
-    _ = try await harness.until { $0.problem == .outcomeUnknown }
+    _ = try await harness.until { $0.outcomeUnknown }
 
     // An earlier copy did run.
     try peer.event(
         6, "request.decided",
         #"{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"\#(id)"}"#)
     let settled = try await harness.until { $0.view.cursor?.sequence == 6 && $0.view.sync == .live }
-    #expect(settled.problem == nil)
+    #expect(!settled.outcomeUnknown)
 }
 
 @Test("RIG-EVT-005: what was seen before a new fence is not sent under it", .timeLimit(.minutes(1)))
@@ -529,4 +529,97 @@ func finalReasonWaitsForAPerson() async throws {
     _ = try await second.expect("pong")
     try second.attached(head: 5)
     _ = try await harness.until { $0.view.sync == .live }
+}
+
+/// The frame a client sends for `intent`, as its ID and body.
+private func sent(_ peer: inout Peer) async throws -> (id: String, body: JSONValue) {
+    let command = try await peer.expect("command")
+    guard case .string(let id) = command["id"] else { throw CancellationError() }
+    return (id, command)
+}
+
+@Test("RIG-EVT-005, RIG-CMD-001: a result that stops the replica retires no command", .timeLimit(.minutes(1)))
+func impossibleResult() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
+    let command = try await sent(&peer)
+    // No commit ends before the first event.
+    try peer.write(
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(command.id)","status":"accepted","sequence":0}}"#)
+
+    let again = try await peer.nextAttach()
+    #expect(again["after"] == nil)
+    try peer.history()
+    let reloaded = try await harness.until { $0.attaches == 2 && $0.view.sync == .live && $0.view.allows(decide) }
+    #expect(reloaded.outcomeUnknown)
+    // The fresh state shows that it did run after all.
+    try peer.event(
+        6, "request.decided",
+        #"{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"\#(command.id)"}"#)
+    let settled = try await harness.until { $0.view.sync == .live && $0.view.cursor?.sequence == 6 }
+    #expect(!settled.outcomeUnknown)
+    peer.drop()
+    #expect(try await peer.read() == nil)
+}
+
+@Test("RIG-EVT-005: an unknown outcome stays shown whatever is asked next", .timeLimit(.minutes(1)))
+func unknownOutlivesLaterRequests() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
+    let first = try await sent(&peer)
+    try peer.write(
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(first.id)","status":"refused","reason":"fenced"}}"#)
+    let unknown = try await harness.until { $0.outcomeUnknown }
+
+    #expect(await harness.client.send(.submit(text: "go"), on: unknown.view))
+    let asked = try await harness.until { $0.sending }
+    #expect(asked.outcomeUnknown)
+    let second = try await sent(&peer)
+    try peer.write(
+        #"{"kind":"result","body":{"session":"ses_1","command":"\#(second.id)","status":"rejected","reason":"busy"}}"#)
+    let rejected = try await harness.until { $0.problem == .rejected(.busy) }
+    #expect(rejected.outcomeUnknown && !rejected.sending)
+
+    // Only the command itself settles it, and only as this device's.
+    try peer.event(
+        6, "item.added",
+        #"{"item":"i","kind":"user_message","text":"go","by":"act_other","command":"\#(first.id)"}"#)
+    let other = try await harness.until { $0.view.cursor?.sequence == 6 }
+    #expect(other.outcomeUnknown)
+    try peer.event(
+        7, "request.decided",
+        #"{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"\#(first.id)"}"#)
+    let settled = try await harness.until { $0.view.cursor?.sequence == 7 && $0.view.sync == .live }
+    #expect(!settled.outcomeUnknown)
+}
+
+@Test("RIG-CMD-001, RIG-REN-001: only a queued message is acknowledged", .timeLimit(.minutes(1)))
+func onlyQueuedIsAcknowledged() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+
+    let long = String(repeating: "a", count: FrameLimit.toHost)
+    #expect(await !harness.client.send(.submit(text: long), on: live.view))
+    _ = try await harness.until { $0.problem == .tooLarge }
+
+    #expect(await harness.client.send(.submit(text: "first"), on: live.view))
+    let command = try await sent(&peer)
+    // The host is slow, and the view still offers to send.
+    let waiting = try await harness.until { $0.sending }
+    #expect(waiting.view.allows(.submit))
+    #expect(await !harness.client.send(.submit(text: "second"), on: waiting.view))
+    peer.drop()
+    #expect(try await peer.read() == nil)
+    #expect(command.body["body"]?["text"] == .string("first"))
 }

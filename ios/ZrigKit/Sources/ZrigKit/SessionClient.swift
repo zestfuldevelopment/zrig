@@ -78,21 +78,22 @@ public actor SessionClient: SessionSource {
     private func publish() {
         // A message, a decision or an interrupt of ours with the command's ID
         // shows that it was accepted after all.
-        if replica.sync == .live, !doubtful.isEmpty {
-            doubtful.removeAll { actor != nil && replica.state.cause(of: $0.id) == actor }
-            if doubtful.isEmpty && problem == .outcomeUnknown { problem = nil }
+        if replica.sync == .live, let actor {
+            doubtful.removeAll { replica.state.shows($0.id, by: actor) }
         }
         let view =
             actor.map { replica.checkpoint(for: $0) }
             ?? Checkpoint(cursor: replica.cursor, sync: replica.sync, state: replica.state)
-        continuation?.yield(SessionUpdate(view: view, problem: problem, attaches: attaches, behind: behind))
+        let sending = outbox.pending.contains { $0.body.target == CommandBody.submitTarget }
+        continuation?.yield(
+            SessionUpdate(
+                view: view, problem: problem, outcomeUnknown: !doubtful.isEmpty, sending: sending,
+                attaches: attaches, behind: behind))
     }
 
     /// These are never sent again, and nobody knows whether they ran.
     private func doubt(_ commands: [Command]) {
-        guard !commands.isEmpty else { return }
         doubtful += commands
-        problem = .outcomeUnknown
     }
 
     /// Closed for a reason that only a person may try past.
@@ -287,7 +288,9 @@ public actor SessionClient: SessionSource {
                 doubt(pending.unknown)
                 if !resent { resend = pending.resend }
                 resent = true
-            case .result(let result):
+            // A result that stops the replica cannot be believed. Its command
+            // stays in the outbox and is given up below, outcome unknown.
+            case .result(let result) where delivery != .stopped:
                 if let command = outbox.resolve(result) {
                     switch result.outcome {
                     case .accepted: break
@@ -334,8 +337,9 @@ public actor SessionClient: SessionSource {
         try await transport.send(encodeFrame(JSONEncoder().encode(frame), limit: FrameLimit.toHost))
     }
 
-    public func send(_ intent: SessionIntent, on seen: Checkpoint) async {
-        guard let actor, let transport else { return }
+    @discardableResult
+    public func send(_ intent: SessionIntent, on seen: Checkpoint) async -> Bool {
+        guard let actor, let transport else { return false }
         let view = replica.checkpoint(for: actor)
         func stamp(_ view: Checkpoint) -> [String?] {
             [view.cursor?.incarnation.text, view.state.actors.first { $0.id == actor }?.fence.text]
@@ -345,18 +349,18 @@ public actor SessionClient: SessionSource {
         guard stamp(seen) == stamp(view) else {
             problem = .outOfDate
             publish()
-            return
+            return false
         }
         let body: CommandBody
         switch intent {
         case .submit(let text):
-            guard view.allows(.submit) else { return }
+            guard view.allows(.submit) else { return false }
             body = .submit(Submit(text: WireString(text)))
         case .interrupt(let turn):
-            guard view.allows(.interrupt(turn)) else { return }
+            guard view.allows(.interrupt(turn)) else { return false }
             body = .interrupt(Interrupt(turn: turn))
         case .decide(let request, let revision, let digest, let answer):
-            guard view.allows(.decide(request, revision: revision)) else { return }
+            guard view.allows(.decide(request, revision: revision)) else { return false }
             body = .decide(Decide(request: request, revision: revision, digest: digest, answer: answer))
         }
         // The view still offers an action until its event arrives. Asking twice
@@ -364,23 +368,27 @@ public actor SessionClient: SessionSource {
         guard !outbox.pending.contains(where: { $0.body.target == body.target }),
             let command = replica.command(
                 for: actor, id: CommandID("cmd_\(UUID().uuidString.lowercased())")!, body: body)
-        else { return }
+        else { return false }
         problem = nil
         if let encoded = try? JSONEncoder().encode(ClientFrame.command(command)), encoded.count > FrameLimit.toHost {
             problem = .tooLarge
-        } else {
-            outbox.add(command)
-            // If this fails, the command is pending and goes again after attaching.
-            try? await write(ClientFrame.command(command), to: transport)
+            publish()
+            return false
         }
+        outbox.add(command)
         publish()
+        // If this fails, the command is pending and goes again after attaching.
+        try? await write(ClientFrame.command(command), to: transport)
+        return true
     }
 }
 
 extension CommandBody {
+    fileprivate static let submitTarget = "submit"
+
     fileprivate var target: String {
         switch self {
-        case .submit: "submit"
+        case .submit: Self.submitTarget
         case .interrupt(let interrupt): "interrupt \(interrupt.turn)"
         case .decide(let decide): "decide \(decide.request)"
         }

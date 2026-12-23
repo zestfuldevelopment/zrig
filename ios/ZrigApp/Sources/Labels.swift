@@ -80,7 +80,6 @@ extension CommandProblem {
         case .rejected(.alreadyDecided): "Someone else had already answered"
         case .rejected(let reason): "The host turned that down (\(reason.rawValue))"
         case .refused(let reason): "The host did not act on that (\(reason.rawValue))"
-        case .outcomeUnknown: "Outcome unknown: the host may or may not have done what you last asked"
         case .outOfDate: "The session changed as you did that. Nothing was sent."
         case .tooLarge: "That message is too large to send"
         }

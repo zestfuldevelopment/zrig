@@ -11,9 +11,14 @@ actor SampleSession: SessionSource {
     private let viewer = ActorID("act_phone")!
     private let revoked: Bool
     private var started = false
+    /// No turn is running, so a message can be typed. The one that reads "keep"
+    /// is not queued, and any other is queued and never answered.
+    private let idle: Bool
+    private var sending = false
 
-    init(revoked: Bool = false) {
+    init(revoked: Bool = false, idle: Bool = false) {
         self.revoked = revoked
+        self.idle = idle
     }
 
     nonisolated func updates() -> AsyncStream<SessionUpdate> {
@@ -29,7 +34,7 @@ actor SampleSession: SessionSource {
     }
 
     private func publish() {
-        continuation?.yield(SessionUpdate(view: replica.checkpoint(for: viewer)))
+        continuation?.yield(SessionUpdate(view: replica.checkpoint(for: viewer), sending: sending))
     }
 
     private func start() {
@@ -42,6 +47,7 @@ actor SampleSession: SessionSource {
         event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
         event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
+        if idle { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
         event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Run the tests."}"#)
         event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"**Allow this command?** [y/N]"}"#)
@@ -68,22 +74,25 @@ actor SampleSession: SessionSource {
             #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"ends_commit":true,"body":\#(body)}}"#)
     }
 
-    func send(_ intent: SessionIntent, on view: Checkpoint) {
+    func send(_ intent: SessionIntent, on view: Checkpoint) -> Bool {
         switch intent {
-        case .submit:
-            break  // A turn is active, so the sample never offers it.
+        case .submit(let text):
+            // Otherwise a turn is active, so the sample never offers it.
+            guard idle, !sending, text != "keep" else { return false }
+            sending = true
         case .interrupt(let turn):
-            guard replica.checkpoint(for: viewer).allows(.interrupt(turn)) else { return }
+            guard replica.checkpoint(for: viewer).allows(.interrupt(turn)) else { return false }
             event("interrupt.requested", #"{"turn":"\#(turn)","by":"act_phone","command":"c\#(sequence)"}"#)
         case .decide(let request, let revision, _, let answer):
             guard replica.checkpoint(for: viewer).allows(.decide(request, revision: revision)),
                 let encoded = try? JSONEncoder().encode(answer)
-            else { return }
+            else { return false }
             event(
                 "request.decided",
                 #"{"request":"\#(request)","revision":\#(revision),"answer":\#(String(decoding: encoded, as: UTF8.self)),"by":"act_phone","command":"c\#(sequence)"}"#)
         }
         publish()
+        return true
     }
 }
 #endif

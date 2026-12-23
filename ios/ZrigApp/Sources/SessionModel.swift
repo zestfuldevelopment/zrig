@@ -30,10 +30,15 @@ final class SessionModel {
     }
 
     func send(_ intent: SessionIntent) {
-        guard let source else { return }
         // What was on screen when the person acted.
         let seen = view
-        Task { await source.send(intent, on: seen) }
+        Task { await source?.send(intent, on: seen) }
+    }
+
+    /// True if the message was queued, so the composer may let go of it.
+    func submit(_ text: String) async -> Bool {
+        let seen = view
+        return await source?.send(.submit(text: text), on: seen) ?? false
     }
 
     func retry() {
