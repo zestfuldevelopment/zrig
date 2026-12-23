@@ -899,6 +899,28 @@ fn rig_evt_001_two_sessions_written_in_turn_have_their_own_cursors() {
     );
 }
 
+/// What is staged is not waiting for anybody yet, and does not change what is.
+/// RIG-EVT-006.
+#[test]
+fn what_waits_for_a_client_does_not_depend_on_what_is_staged() {
+    let mut world = open(&MemDisk::default(), 1, Limits::default());
+    asking(&mut world).unwrap();
+    let conn = world.clients["phone"].conn;
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    signal(&mut world, 1, output("one")).unwrap();
+    signal(&mut world, 1, output("two")).unwrap();
+    world.pump().unwrap();
+    let before = world.host.waiting(conn);
+    assert_eq!(before.events, 2);
+    // More than all that came before.
+    for _ in 0..50 {
+        signal(&mut world, 1, output("staged")).unwrap();
+        assert_eq!(world.host.waiting(conn), before);
+    }
+    world.pump().unwrap();
+    assert_eq!(world.host.waiting(conn).events, 52);
+}
+
 /// The limit is a number of events or a number of bytes, whichever is reached first.
 #[test]
 fn rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later() {

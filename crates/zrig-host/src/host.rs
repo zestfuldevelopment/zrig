@@ -642,16 +642,17 @@ impl<L: Logic, D: Disk> Host<L, D> {
             return Waiting::default();
         };
         let kept = &self.history.events;
-        let oldest = self.ledger.head + 1 - kept.len() as u64;
+        // Not counted from the head, which includes what is staged.
+        let oldest = kept.front().map(|kept| kept.event.cursor.sequence);
         let next = conn
             .sent
             .filter(|_| !conn.snapshot_due)
             .map(|sent| sent + 1);
-        let skip = next.and_then(|next| next.checked_sub(oldest));
-        let skip = skip.map_or(kept.len(), |skip| {
-            usize::try_from(skip).unwrap_or(usize::MAX)
-        });
-        let unread = kept.iter().skip(skip);
+        // Without its next event, a client gets a snapshot.
+        let next = next.filter(|next| oldest.is_some_and(|oldest| oldest <= *next));
+        let unread = kept
+            .iter()
+            .filter(|kept| next.is_some_and(|next| next <= kept.event.cursor.sequence));
         Waiting {
             events: unread.clone().count(),
             bytes: unread.map(|kept| kept.bytes).sum(),
