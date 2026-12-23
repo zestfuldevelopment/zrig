@@ -55,6 +55,12 @@ runs_on = "every test run: the other tests in the file start it as the provider"
 blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]
+file = "crates/zrig-host/tests/privacy.rs"
+reason = "a_whole_run and the_provider are helper processes, not tests of their own"
+runs_on = "every test run: the other tests in the file start them as the host and as the provider"
+blocked_in_ci = "not blocked: CI runs them through those tests"
+
+[[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox.rs"
 reason = "the 13 tests marked ignore run the installed codex against a local stand-in for the model"
 runs_on = "codex.yml, started by hand, with codex-cli 0.179.0. Last passed 2026-12-23: in run 51397151301 all 13 on Linux ARM64 and Linux x86-64 and 11 on Windows x86-64, at 60526aa, a trial commit that only leaves out the macOS job; in run 51390588427 12 on macOS ARM64, at e8ec225. The others are not built there"

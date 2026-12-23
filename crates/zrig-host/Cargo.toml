@@ -37,5 +37,9 @@ tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 zrig-host = { path = ".", features = ["demo"] }
 zrig-provider-fake = { path = "../zrig-provider-fake" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# To watch every connection that a whole run makes.
+nix = { version = "0.31", features = ["ptrace"] }
+
 [lints]
 workspace = true

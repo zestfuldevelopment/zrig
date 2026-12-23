@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use support::running::{KEY, Remote, Seen, random_ids};
-use support::{actor, within};
+use support::{actor, decide, is_ready, within};
 use tokio::time::{sleep, timeout};
 use zrig_bridge::Bridge;
 use zrig_client::connect::Target;
@@ -128,30 +128,9 @@ fn counted(root: &Path, what: &str) -> usize {
     record.lines().filter(|line| line.starts_with(what)).count()
 }
 
-fn is_ready(state: &State, run: u64) -> bool {
-    let is = state.run.as_ref();
-    is.is_some_and(|is| is.id == run && is.status == RunStatus::Ready)
-}
-
 fn item<'a>(state: &'a State, command: &str) -> Option<&'a Item> {
     state.items.iter().find(|item| {
         matches!(&item.operation, Some(Operation::Command { command: is, .. }) if is == command)
-    })
-}
-
-fn decide(state: &State, wanted: Effect) -> CommandBody {
-    let request = &state.requests[0];
-    let Ask::Approval { options, .. } = &request.ask else {
-        panic!("{request:?}");
-    };
-    let option = options.iter().find(|option| option.effect == wanted);
-    CommandBody::Decide(Decide {
-        request: request.id.clone(),
-        revision: request.revision,
-        digest: request.digest.clone(),
-        answer: Answer::Option {
-            option: option.unwrap().id.clone(),
-        },
     })
 }
 
