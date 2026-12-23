@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fail unless standalone.toml lists every test file that its build leaves out.
 
-Those are the Rust files with a test marked `ignore` and the Swift test files.
+Those are the Rust files with a test marked `ignore`, the Swift test files, and
+the Python test files (`*_test.py`, `test_*.py`) outside `.github`.
 Tests compiled for only some systems are not counted.
 """
 
 import pathlib
 import re
+import subprocess
 import sys
 import tomllib
 
@@ -22,6 +24,12 @@ needed = {
     if ignore.search(source.read_text(encoding="utf-8"))
 }
 needed |= {p.relative_to(root).as_posix() for p in (root / "ios").glob("*/*Tests/**/*Tests.swift")}
+# Tracked files only, so that nothing a build downloaded or wrote is asked for.
+python = subprocess.run(
+    ["git", "-C", str(root), "ls-files", "-z", "--", "*_test.py", "test_*.py", "*/test_*.py"],
+    check=True, capture_output=True,
+).stdout.decode()
+needed |= {name for name in python.split("\0") if name and not name.startswith(".github/")}
 
 declared = tomllib.loads((root / "standalone.toml").read_text(encoding="utf-8"))
 listed = {entry["file"] for entry in declared.get("omitted_tests", [])}

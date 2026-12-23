@@ -15,7 +15,7 @@ The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It ru
 
 The four host jobs fail unless the runner's CPU architecture and the Rust host triple are the expected ones.
 
-`linux-x86_64` also fails if a workspace member has no row in [CONTRIBUTING.md](../CONTRIBUTING.md), or if [`standalone.toml`](../standalone.toml) does not list exactly the test files that its build leaves out: Rust files with a test marked `ignore`, and Swift test files.
+`linux-x86_64` also fails if a workspace member has no row in [CONTRIBUTING.md](../CONTRIBUTING.md), or if [`standalone.toml`](../standalone.toml) does not list exactly the test files that its build leaves out: Rust files with a test marked `ignore`, Swift test files, and Python test files (`*_test.py`, `test_*.py`) outside `.github`.
 
 It also fails if `zrig-proto`, `zrig-core`, `zrig-bridge`, the protocol fixtures or the two protocol design documents name a provider, or if one of those crates depends on a crate of ours that it may not. This finds names and dependencies, not behaviour; [the script](../.github/scripts/require-no-provider-names.py) has the lists.
 
