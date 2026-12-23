@@ -49,7 +49,7 @@ SEEN_A = [
 ]
 SCREENS_A = {
     "A3": "zrig \u00b7 connected \u00b7 idle \u00b7 cursor 20 \u00b7 s1\napproval request:\n  answered by you:\n  (allow once)\n  \u2502 allow\n  the provider has not confirmed it\ntool [running] command\n  \u2502 make install",
-    "A4": "  answered by \u2039Phone\u203a:\n  \u2502 8080\n  the provider got it\n",
+    "A4": "zrig \u00b7 connected \u00b7 idle \u00b7 cursor 35 \u00b7 s1\n  answered by \u2039Phone\u203a:\n  \u2502 8080\n  the provider got it\n",
     "A5": "! Interrupt acknowledged; the turn was interrupted.",
     "A6-end": "  answered by you:\n  \u2502 yes\n",
 }
@@ -79,6 +79,13 @@ def changed(text, old, new):
     return text.replace(old, new)
 
 
+def changed_line(lines, start, old, new):
+    """The lines, with old replaced in those that begin with start."""
+    changes = [changed(line, old, new) if line.startswith(start) else line for line in lines]
+    assert changes != lines, start
+    return changes
+
+
 class CompareTests(unittest.TestCase):
     def check(self, wrong, word):
         """Nothing is wrong, or one of the things said to be wrong holds word."""
@@ -105,7 +112,7 @@ class CompareTests(unittest.TestCase):
 
     def test_phone_shows_no_answer(self):
         self.check(run("B", RECORD_B, SEEN_B[1:], {}),
-                   "the phone showed None")
+                   "the phone at B3 showed nothing")
 
     def test_terminal_names_the_other_device(self):
         self.check(run("A", RECORD_A, SEEN_A, dict(SCREENS_A, A3=SCREENS_A["A3"].replace("by you", "by \u2039Phone\u203a"))),
@@ -193,7 +200,7 @@ class CompareTests(unittest.TestCase):
         record = changed(RECORD_A, 'answered "8080" by the phone', 'answered "9090" by the terminal')
         record = changed(record, "event 30: a command of the terminal", "event 30: a command of the phone")
         seen = [line.replace("8080, chosen by Phone", "9090, chosen by This computer") for line in SEEN_A]
-        screens = dict(SCREENS_A, A4="  answered by you:\n  \u2502 9090\n  the provider got it\n")
+        screens = dict(SCREENS_A, A4="zrig \u00b7 cursor 35 \u00b7\n  answered by you:\n  \u2502 9090\n  the provider got it\n")
         self.check(run("A", record, seen, screens), None)
 
     def test_only_one_answer_reached_the_host(self):
@@ -214,7 +221,27 @@ class CompareTests(unittest.TestCase):
 
     def test_no_cursor_on_the_screen_at_A3(self):
         screens = dict(SCREENS_A, A3=changed(SCREENS_A["A3"], "cursor 20", "cursor"))
-        self.check(run("A", RECORD_A, SEEN_A, screens), "not on the screen")
+        self.check(run("A", RECORD_A, SEEN_A, screens), "at A3: None")
+
+    def test_a_refusal_after_A4_does_not_count(self):
+        record = changed(RECORD_A, "event 30:", "event 36:")
+        self.check(run("A", record, SEEN_A, SCREENS_A), "reached the host too")
+
+    def test_the_phone_showed_nothing_at_A4(self):
+        seen = [line for line in SEEN_A if not line.startswith("ZRIG-SEEN A4:")]
+        self.check(run("A", RECORD_A, seen, SCREENS_A), "question req-2")
+
+    def test_the_phone_showed_another_answer_at_an_earlier_step(self):
+        seen = ["ZRIG-SEEN A3: decision-req-2: 9090, chosen by This computer"] + SEEN_A
+        self.check(run("A", RECORD_A, seen, SCREENS_A), "question req-2")
+
+    def test_the_phone_showed_another_answer_and_then_the_winner(self):
+        seen = changed_line(SEEN_A, "ZRIG-SEEN A4: decision-req-2", "8080,", "9090,")
+        self.check(run("A", RECORD_A, seen, SCREENS_A), "question req-2")
+
+    def test_the_interrupt_is_shown_at_its_own_step(self):
+        seen = [line.replace("A5: interrupt-status", "A6: interrupt-status") for line in SEEN_A]
+        self.check(run("A", RECORD_A, seen, SCREENS_A), "showed the interrupt acknowledged")
 
     def test_both_sides_are_printed(self):
         wrong = run("A", RECORD_A, [line.replace("8080,", "9090,") for line in SEEN_A], SCREENS_A)

@@ -256,45 +256,48 @@ def pass_b():
     reached("B6")
 
 status = 1
+path = os.path.join(out, "phone-%s.log" % which)
 try:
-    pass_a() if which == "A" else pass_b()
-    status = test.wait(timeout=300)
-    print("phone's test ended with", status)
-except RuntimeError as why:
-    print(why)
+    try:
+        pass_a() if which == "A" else pass_b()
+        status = test.wait(timeout=300)
+        print("phone's test ended with", status)
+    except RuntimeError as why:
+        print(why)
+    finally:
+        # Revokes, or stops, whichever is still to come, and then the input ends.
+        try:
+            enter()
+            time.sleep(1)
+            host.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            print("host ended with", host.wait(timeout=20))
+        except subprocess.TimeoutExpired:
+            host.kill()
+            print("host did not stop and was killed")
+        listener.join(timeout=5)
+        # A linked run ends with the session's log summed up, and judges nothing: 2.
+        if host.returncode != 2 or "From the session's log:" not in "".join(said):
+            print("the host did not end with the session's log summed up")
+            status = 1
+        if terminal:
+            try:
+                os.kill(terminal.pid, 15)
+            except ProcessLookupError:
+                pass
 finally:
-    # Revokes, or stops, whichever is still to come, and then the input ends.
-    try:
-        enter()
-        time.sleep(1)
-        host.stdin.close()
-    except BrokenPipeError:
-        pass
-    try:
-        print("host ended with", host.wait(timeout=20))
-    except subprocess.TimeoutExpired:
-        host.kill()
-        print("host did not stop and was killed")
-    listener.join(timeout=5)
-    # A linked run ends with the session's log summed up, and judges nothing: 2.
-    if host.returncode != 2 or "From the session's log:" not in "".join(said):
-        print("the host did not end with the session's log summed up")
-        status = 1
+    # However the run ended, by an error or by Ctrl-C too: the test is stopped,
+    # and the key is taken out of its log, which others may read.
     if test.poll() is None:
         test.kill()
-    if terminal:
-        try:
-            os.kill(terminal.pid, 15)
-        except ProcessLookupError:
-            pass
-
-# A failed test's log may be read by others, so the key is taken out of it.
-log.close()
-path = os.path.join(out, "phone-%s.log" % which)
-with open(path, errors="replace") as f:
-    text = f.read().replace(str(phone["key"]), "<device key>")
-with open(path, "w") as f:
-    f.write(text)
+        test.wait()
+    log.close()
+    with open(path, errors="replace") as f:
+        text = f.read().replace(str(phone["key"]), "<device key>")
+    with open(path, "w") as f:
+        f.write(text)
 seen = []
 with open(path) as f:
     for line in f:

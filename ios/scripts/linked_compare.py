@@ -25,15 +25,20 @@ def compare(which, record, seen, screens):
     def said(pattern):
         return "the record: %s" % ([line.strip() for line in re.findall(pattern, record, re.M)] or "nothing")
 
-    def had(lines, word):
-        return "the phone: %s" % ([line[len("ZRIG-SEEN "):] for line in lines if word in line] or "nothing")
+    def at(point):
+        start = "ZRIG-SEEN %s: " % point
+        return [line[len(start):] for line in seen if line.startswith(start)]
+
+    def cursor(point):
+        found = re.search(r" cursor (\d+) ", screens.get(point, ""))
+        return int(found.group(1)) if found else None
 
     # The third request of pass A is asked after the phone is revoked.
     requests = re.findall(r"^  (approval|question) (\S+): (.*)$", record, re.M)
     expected = 3 if which == "A" else 2
     check(len(requests) == expected, "the record has %d requests, of %d expected" % (len(requests), expected),
           said(r"^  (?:approval|question) .*$"))
-    shown = dict(m.groups() for m in (re.match(r"ZRIG-SEEN \S+: decision-(.+?): (.*)", line) for line in seen) if m)
+    sightings = [m.groups() for m in (re.match(r"ZRIG-SEEN \S+: decision-(.+?): (.*)", line) for line in seen) if m]
     for number, (kind, ident, came) in enumerate(requests):
         answered = re.match(r'answered "(.*)" by the (phone|terminal)$', came)
         if not answered:
@@ -41,25 +46,30 @@ def compare(which, record, seen, screens):
             continue
         answer, device = answered.groups()
         what = "%s %s, \"%s\" by the %s" % (kind, ident, answer, device)
-        phone = shown.get(ident)
+        ever = [words for seen_ident, words in sightings if seen_ident == ident]
         if which == "A" and number == 2:
-            check(device == "terminal" and phone is None,
+            check(device == "terminal" and not ever,
                   what + ", after the revocation: not answered by or shown to the phone",
-                  "the phone showed %r" % phone)
+                  "the phone showed %s" % (ever or "nothing"))
         else:
-            by = {"phone": "Phone", "terminal": "This computer"}[device]
-            check(phone == answer + ", chosen by " + by,
-                  what + ", as the phone shows it", "the phone showed %r" % phone)
+            # The phone has to show it at the step that asked, and nothing else
+            # for it at any step.
+            point = "%s%d" % (which, 3 + min(number, 1))
+            words = answer + ", chosen by " + {"phone": "Phone", "terminal": "This computer"}[device]
+            here = [line for line in at(point) if line.startswith("decision-%s: " % ident)]
+            check(here == ["decision-%s: %s" % (ident, words)] and set(ever) == {words},
+                  what + ", as the phone shows it",
+                  "the phone at %s showed %s, at all steps %s" % (point, here or "nothing", sorted(set(ever)) or "nothing"))
         if which == "A" and number == 1:
             # The host was paused while both answered. A late answer can come
             # at A3 too, so only what followed the screen at A3 counts.
-            at_a3 = re.search(r" cursor (\d+) ", screens.get("A3", ""))
+            at_a3, at_a4 = cursor("A3"), cursor("A4")
             late = [who for event, who in re.findall(
                 r"^  event (\d+): a command of the (phone|terminal) turned down, already_decided$", record, re.M)
-                if at_a3 and int(event) > int(at_a3.group(1))]
+                if at_a3 is not None and at_a4 is not None and at_a3 < int(event) <= at_a4]
             check(late == [{"phone": "terminal", "terminal": "phone"}[device]],
                   what + ": the other view's answer reached the host too, and was turned down",
-                  said(r"^  event .*$"), "the cursor at A3: %s" % (at_a3.group(1) if at_a3 else "not on the screen"))
+                  said(r"^  event .*$"), "the cursor at A3: %s, at A4: %s" % (at_a3, at_a4))
         if which == "A":
             screen = screens.get(("A3", "A4", "A6-end")[min(number, 2)], "")
             blocks = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", screen, re.M)
@@ -76,8 +86,10 @@ def compare(which, record, seen, screens):
 
     check(re.search(r"^  turn 3: .*interrupted by the phone \(Some\(Acknowledged\)\)", record, re.M),
           "turn 3 interrupted by the phone, acknowledged, in the record", said(r"^  turn .*$"))
-    check(any("interrupt-status: Interrupt acknowledged" in line for line in seen),
-          "the phone showed the interrupt acknowledged", had(seen, "interrupt-status"))
+    after = at(which + "5")
+    check(any(line.startswith("interrupt-status: Interrupt acknowledged") for line in after),
+          "the phone showed the interrupt acknowledged",
+          "the phone at %s5: %s" % (which, [line for line in after if "interrupt" in line] or "nothing"))
     if which == "A":
         check("Interrupt acknowledged" in screens.get("A5", ""), "the terminal showed the interrupt acknowledged",
               "the terminal: %s" % [line for line in screens.get("A5", "").split("\n") if "nterrupt" in line])
@@ -87,9 +99,6 @@ def compare(which, record, seen, screens):
     later = [int(n) for n in re.findall(r"^  event (\d+): a command of the phone", record, re.M)
              if revoked and int(n) > int(revoked.group(1))]
     check(not later, "no command of the phone is in the record after its revocation", said(r"^  event .*$"))
-    def at(point):
-        start = "ZRIG-SEEN %s: " % point
-        return [line[len(start):] for line in seen if line.startswith(start)]
 
     def cards(point):
         return [line for line in at(point) if line.startswith(("decision-", "tool-"))]
