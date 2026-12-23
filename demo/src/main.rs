@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 use zrig_demo::redeliver::{Log, Shown};
-use zrig_demo::stage::{PLAIN_PROVIDER, PROVIDER, Stage, play_the_provider};
+use zrig_demo::stage::{Stage, is_provider, play_the_provider};
 use zrig_demo::steps::{FIRST, How, LINKED, Outcome, RUN, Step, exit_code};
 
 const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
@@ -44,18 +44,11 @@ fn main() -> ExitCode {
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
         // The host starts this program again as its provider.
-        [word @ (PROVIDER | PLAIN_PROVIDER), record, pace, late] => {
+        [word, record, pace, late] if is_provider(word) => provider(word, record, pace, late),
+        // What the adapter adds when it resumes a session.
+        [word, record, pace, late, "--resume", _] if is_provider(word) => {
             provider(word, record, pace, late)
         }
-        // What the adapter adds when it resumes a session.
-        [
-            word @ (PROVIDER | PLAIN_PROVIDER),
-            record,
-            pace,
-            late,
-            "--resume",
-            _,
-        ] => provider(word, record, pace, late),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)

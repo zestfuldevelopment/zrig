@@ -4,6 +4,7 @@
 
 mod conflict;
 mod hand;
+mod interrupt;
 mod revoke;
 
 use crate::redeliver::Log;
@@ -26,6 +27,7 @@ use zrig_host::host::{Host, Ids, Input, Limits};
 use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
 use zrig_provider::{ApprovalPosture, OpenSession};
+use zrig_provider_fake::OnInterrupt;
 use zrig_store::FsDisk;
 
 /// The argument that makes this program the scripted provider.
@@ -33,6 +35,18 @@ pub const PROVIDER: &str = "play-the-provider";
 /// The same for a session that a person uses, which plays the demo host's turn
 /// for every message, as `zrig` does.
 pub const PLAIN_PROVIDER: &str = "play-the-plain-provider";
+/// One that plays the demo host's turn and never acknowledges an interrupt, or
+/// does so after the milliseconds that follow.
+const DEAF_PROVIDER: &str = "play-a-deaf-provider";
+const SLOW_PROVIDER: &str = "play-a-provider-that-stops-after-";
+
+/// Whether an argument of this program makes it a scripted provider.
+pub fn is_provider(word: &str) -> bool {
+    word == PROVIDER
+        || word == PLAIN_PROVIDER
+        || word == DEAF_PROVIDER
+        || word.starts_with(SLOW_PROVIDER)
+}
 /// The device that stands for the phone.
 const PHONE: &str = "phone";
 /// How long the provider's record may take to say what it should.
@@ -43,15 +57,27 @@ const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 /// Plays the script on standard input and output, and returns the exit code.
 pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i32, String> {
     let pace = Duration::from_millis(pace_ms);
-    let plan = if word == PLAIN_PROVIDER {
-        zrig_host::demo::plan(pace)
-    } else {
+    let plan = if word == PROVIDER {
         script::plan(pace)
+    } else {
+        let mut plan = zrig_host::demo::plan(pace);
+        if word == DEAF_PROVIDER {
+            plan.on_interrupt = OnInterrupt::Ignore;
+        } else if let Some(after) = word.strip_prefix(SLOW_PROVIDER) {
+            let after: u64 = after.parse().map_err(|_| "not a number of milliseconds")?;
+            plan.on_interrupt = OnInterrupt::Ack {
+                after: after * 1000,
+                late: 0,
+            };
+        }
+        plan
     };
     play(plan, Some(record)).map_err(|error| error.to_string())
 }
 
 pub struct Stage {
+    /// This program, which the host starts again as its provider.
+    program: PathBuf,
     runtime: tokio::runtime::Runtime,
     hosted: Option<Hosted>,
     terminal: View,
@@ -71,6 +97,7 @@ pub struct Stage {
 struct Sent {
     messages: usize,
     answers: usize,
+    interrupts: usize,
     /// Answers that allowed `make install`.
     runs: usize,
 }
@@ -84,12 +111,32 @@ impl Stage {
 
     /// The same, with a provider that takes `late` before it does anything.
     pub fn open_late(program: &Path, pace: Duration, late: Duration) -> Result<Self, String> {
-        Self::open_with(program, PROVIDER, pace, late)
+        Self::open_with(program, PROVIDER, pace, late, run::Limits::default())
     }
 
     /// The stage of a session that a person uses.
     pub fn open_by_hand(program: &Path, pace: Duration) -> Result<Self, String> {
-        Self::open_with(program, PLAIN_PROVIDER, pace, Duration::ZERO)
+        let limits = run::Limits::default();
+        Self::open_with(program, PLAIN_PROVIDER, pace, Duration::ZERO, limits)
+    }
+
+    /// The stage of a session whose provider acknowledges an interrupt late or
+    /// never, on a host that waits `news` to hear of what it sent.
+    fn open_interrupted(
+        program: &Path,
+        pace: Duration,
+        acknowledges: Option<Duration>,
+        news: Duration,
+    ) -> Result<Self, String> {
+        let provider = match acknowledges {
+            Some(after) => format!("{SLOW_PROVIDER}{}", after.as_millis()),
+            None => DEAF_PROVIDER.into(),
+        };
+        let limits = run::Limits {
+            news: u64::try_from(news.as_millis()).map_err(|error| error.to_string())?,
+            ..run::Limits::default()
+        };
+        Self::open_with(program, &provider, pace, Duration::ZERO, limits)
     }
 
     fn open_with(
@@ -97,6 +144,7 @@ impl Stage {
         provider: &str,
         pace: Duration,
         late: Duration,
+        limits: run::Limits,
     ) -> Result<Self, String> {
         let said = |error: &dyn std::fmt::Display| error.to_string();
         let root = tempfile::tempdir().map_err(|e| said(&e))?;
@@ -149,7 +197,7 @@ impl Stage {
                 trusted_workspace: false,
             },
             label: "Scripted provider".into(),
-            limits: run::Limits::default(),
+            limits,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -169,6 +217,7 @@ impl Stage {
         let terminal = View::attach(local.clone(), actor(TERMINAL)?, session.clone())?;
         let phone = View::attach(phone_target.clone(), phone, session.clone())?;
         Ok(Self {
+            program: program.to_owned(),
             runtime,
             hosted: Some(hosted),
             terminal,
@@ -434,7 +483,7 @@ impl Stage {
     }
 
     fn count(&self, within: Duration) -> Result<(), String> {
-        let received = self.sent.messages + self.sent.answers;
+        let received = self.sent.messages + self.sent.answers + self.sent.interrupts;
         for (what, count) in [
             ("started", 1),
             ("received ", received),
