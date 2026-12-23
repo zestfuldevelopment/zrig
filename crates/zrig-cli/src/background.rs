@@ -10,6 +10,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use tokio::sync::oneshot;
 use zrig_host::demo;
 
 /// The argument that makes `zrig` the host itself.
@@ -131,7 +132,8 @@ fn apart(command: &mut Command) {
 /// The host itself, in the process that [`start`] made.
 pub fn serve(directory: &Path) -> ExitCode {
     let stop = stop_file(directory);
-    let served = demo::serve(directory, PACE, |phone| {
+    let (ask, asked) = oneshot::channel::<()>();
+    let served = demo::serve_until(directory, PACE, asked, |phone| {
         let line = serde_json::to_vec(phone).expect("it has only plain values");
         if let Err(error) = tell_the_phone(directory, &line) {
             eprintln!("a phone cannot be told where the session is: {error}");
@@ -143,7 +145,7 @@ pub fn serve(directory: &Path) -> ExitCode {
                 sleep(LOOK);
             }
             let _ = fs::remove_file(&stop);
-            stop_myself();
+            let _ = ask.send(());
         });
     });
     match served {
@@ -158,19 +160,6 @@ pub fn serve(directory: &Path) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// The signal that the host ends cleanly on.
-#[cfg(unix)]
-fn stop_myself() {
-    use rustix::process::{Signal, getpid, kill_process};
-    let _ = kill_process(getpid(), Signal::TERM);
-}
-
-/// Windows has no such signal. The next start takes over what is left.
-#[cfg(windows)]
-fn stop_myself() {
-    std::process::exit(0);
 }
 
 /// Asks the host of `directory` to stop, and waits until it has.
@@ -191,12 +180,9 @@ pub fn stop(directory: &Path) -> io::Result<bool> {
         }
         sleep(LOOK);
     }
-    // Windows leaves this behind; on Unix the host removes it as it goes.
-    while cfg!(unix) && endpoint.exists() && Instant::now() < until {
+    // The host removes this as it goes.
+    while endpoint.exists() && Instant::now() < until {
         sleep(LOOK);
-    }
-    if cfg!(windows) {
-        let _ = fs::remove_file(&endpoint);
     }
     let _ = fs::remove_file(phone_file(directory));
     Ok(true)

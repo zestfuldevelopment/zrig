@@ -898,8 +898,8 @@ version = "0.0.0"
 dependencies = [
  "crossterm",
  "portable-pty",
- "rustix",
  "serde_json",
+ "tokio",
  "uuid",
  "vt100",
  "zrig-client",

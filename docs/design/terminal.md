@@ -120,7 +120,6 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 - After a final close the view offers no way to try again; the command has to be started again.
 - A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
 - In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
-- On Windows, `zrig stop` ends the host without the clean shutdown it does elsewhere, so attached views see a lost connection.
 - On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
