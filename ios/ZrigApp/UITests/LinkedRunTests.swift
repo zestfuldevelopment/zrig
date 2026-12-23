@@ -214,7 +214,7 @@ final class LinkedRunTests: XCTestCase {
         }
         for prefix in ["tool-", "decision-"] {
             for element in elements(app, prefix).allElementsBoundByIndex {
-                print("ZRIG-SEEN \(point): \(prefix.dropLast()): \(element.label)")
+                print("ZRIG-SEEN \(point): \(element.identifier): \(element.label)")
             }
         }
         for name in ["send", "interrupt"] where app.buttons[name].exists {

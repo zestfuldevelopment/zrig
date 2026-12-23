@@ -7,12 +7,16 @@ A has a terminal and the iPhone app on one session, B the app alone. It builds
 what it needs from this checkout, drives the steps that LinkedRunTests.swift
 waits for, and leaves in the output folder, which should be outside the
 checkout: window 1's output, the terminal's screen at each point, the phone's
-log and its pictures. It exits non-zero when a step could not be taken: the
-phone's test fails, either side never shows what the next step needs, or the
-host does not end with the session's log summed up. It judges no more than that.
-Who answered what, what each screen says and whether window 1's counts are those
-of the steps are for a person to compare. The device key is passed in the
-environment and written nowhere.
+log and its pictures. At the end of a pass it compares the host's record, as
+window 1 sums it up, with the text each view showed: for every request which
+answer won and from which device, the interrupt, that nothing the phone sent
+after it was revoked is there, and the provider's counts. It lists what it could
+not compare as "to be looked at".
+
+It exits non-zero when a step could not be taken (the phone's test fails, either
+side never shows what the next step needs, or the host does not end with the
+session's log summed up) and when the comparison finds a difference. The device
+key is passed in the environment and written nowhere.
 """
 import codecs, fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, threading, time
 
@@ -161,9 +165,12 @@ def reached(name, seconds=180):
 def go(name):
     open(os.path.join(marks, name), "w").close()
 
+screens = {}
+
 def picture(point):
+    screens[point] = terminal.screen.text()
     with open(os.path.join(out, "terminal-%s.txt" % point), "w") as f:
-        f.write(terminal.screen.text() + "\n")
+        f.write(screens[point] + "\n")
 
 env = dict(os.environ, TEST_RUNNER_ZRIG_LINKED=marks)
 for name, field in [("PORT", "port"), ("SESSION", "session"), ("DEVICE_ID", "device_id"), ("DEVICE_KEY", "key")]:
@@ -173,6 +180,72 @@ test = subprocess.Popen(
     ["xcodebuild", "test-without-building"] + build + ["-resultBundlePath", out + "/pass-%s.xcresult" % which,
      "-only-testing:ZrigAppUITests/LinkedRunTests/testPass" + which],
     env=env, stdout=log, stderr=subprocess.STDOUT)
+
+def compare(record, seen):
+    """What differs between the host's record and what the two views showed.
+
+    record is window 1's text and seen the phone's ZRIG-SEEN lines. Each thing
+    that agrees is printed; each that does not is returned.
+    """
+    wrong = []
+
+    def check(holds, words):
+        if holds:
+            print("compared: " + words)
+        else:
+            wrong.append(words)
+
+    # The third request of pass A is asked after the phone is revoked.
+    requests = re.findall(r"^  (approval|question) (\S+): (.*)$", record, re.M)
+    expected = 3 if which == "A" else 2
+    check(len(requests) == expected, "the record has %d requests, of %d expected" % (len(requests), expected))
+    shown = dict(m.groups() for m in (re.match(r"ZRIG-SEEN \S+: decision-(.+?): (.*)", line) for line in seen) if m)
+    for number, (kind, ident, came) in enumerate(requests):
+        answered = re.match(r'answered "(.*)" by the (phone|terminal)$', came)
+        if not answered:
+            check(False, "%s %s was answered by one of the two: the record says %s" % (kind, ident, came))
+            continue
+        answer, device = answered.groups()
+        what = "%s %s, \"%s\" by the %s" % (kind, ident, answer, device)
+        phone = shown.get(ident)
+        if which == "A" and number == 2:
+            check(device == "terminal" and phone is None,
+                  what + ", after the revocation: not answered by or shown to the phone")
+        else:
+            check(phone is not None and phone.startswith(answer + ", chosen by ")
+                  and phone.endswith("chosen by Phone") == (device == "phone"),
+                  what + ": the phone showed %r" % phone)
+        if which == "A":
+            screen = screens.get(("A3", "A4", "A6-end")[min(number, 2)], "")
+            blocks = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", screen, re.M)
+            name, rows = blocks[-1] if blocks else ("nothing", "")
+            check((name == "you") == (device == "terminal") and bool(blocks)
+                  and "\u2502 " + answer in [row.strip() for row in rows.split("\n")],
+                  what + ": the terminal showed it answered by " + name)
+
+    check(re.search(r"^  turn 3: .*interrupted by the phone \(Some\(Acknowledged\)\)", record, re.M),
+          "turn 3 interrupted by the phone, acknowledged, in the record")
+    check(any("interrupt-status: Interrupt acknowledged" in line for line in seen),
+          "the phone showed the interrupt acknowledged")
+    if which == "A":
+        check("Interrupt acknowledged" in screens.get("A5", ""), "the terminal showed the interrupt acknowledged")
+
+    revoked = re.search(r"^  event (\d+): the phone revoked", record, re.M)
+    check(revoked, "the record has the phone revoked")
+    later = [int(n) for n in re.findall(r"^  event (\d+): a command of the phone", record, re.M)
+             if revoked and int(n) > int(revoked.group(1))]
+    check(not later, "no command of the phone is in the record after its revocation %s" % (later or ""))
+    point = "A6" if which == "A" else "B6"
+    after = [line for line in seen if line.startswith("ZRIG-SEEN " + point)]
+    check(any("connection: Access revoked" in line for line in after)
+          and not any(line.endswith("enabled: true") for line in after),
+          "the phone showed Access revoked, with Send and Stop off")
+    counts = re.search(r"counts (\d+) start\(s\) and (\d+) message", record)
+    wanted = ("1", "8" if which == "A" else "6")
+    check(counts and counts.groups() == wanted,
+          "the provider counts %s start(s) and %s message(s), answer(s) or interrupt(s), of %s and %s expected"
+          % ((counts.groups() if counts else ("?", "?")) + wanted))
+    return wrong
 
 def pass_a():
     reached("A1", 600)
@@ -191,6 +264,7 @@ def pass_a():
     go("go-A3")
     terminal.key(b"\r", 1)
     reached("A3")
+    pump(2)  # The phone may have seen the answer before the terminal drew it.
     picture("A3")
     go("go-A4")
     shows("Press Tab to answer")
@@ -202,6 +276,7 @@ def pass_a():
     reached("A4-tapped")
     terminal.key(b"\r", 1)
     reached("A4")
+    pump(2)  # The phone may have seen the answer before the terminal drew it.
     picture("A4")
     go("go-A5")
     reached("A5")
@@ -272,10 +347,24 @@ with open(path, errors="replace") as f:
     text = f.read().replace(str(phone["key"]), "<device key>")
 with open(path, "w") as f:
     f.write(text)
+seen = []
 with open(path) as f:
     for line in f:
+        if line.startswith("ZRIG-SEEN"):
+            seen.append(line.rstrip())
         if line.startswith("ZRIG-SEEN") or "error: -[" in line:
             print(line.rstrip()[:300])
 subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", out + "/pass-%s.xcresult" % which,
                 "--output-path", out + "/phone-%s" % which], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open(os.path.join(out, "window1-%s.txt" % which)) as f:
+    for words in compare(f.read(), seen):
+        print("DIFFERS: " + words)
+        status = 1
+print("to be looked at: the phone's pictures in %s/phone-%s" % (out, which))
+if which == "A":
+    print("to be looked at: the terminal's screens, %s/terminal-*.txt" % out)
+    print("to be looked at: A2, the phone caught up to the same messages, tool results and card as the terminal")
+    print("to be looked at: A6, the phone keeps what it had and gains nothing while the terminal works on")
+else:
+    print("to be looked at: B2, the phone caught up and shows the approval card")
 sys.exit(1 if status else 0)

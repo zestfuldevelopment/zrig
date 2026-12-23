@@ -174,7 +174,8 @@ request is open.
 
 On a Mac, `python3 -I ios/scripts/linked-run.py A|B <simulator ID> <output folder>`
 drives M0's linked run: `zrig-demo linked`, a terminal (A only) and the app, step
-by step, leaving what each showed. It judges nothing.
+by step. It compares the host's record with what each view showed and lists what
+is left for a person to look at.
 
 ## Watching it
 
