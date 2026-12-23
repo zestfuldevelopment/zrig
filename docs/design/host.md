@@ -134,7 +134,7 @@ On Unix, the process leads a group of its own, so its children are killed with i
 
 **If the program is replaced during a run (RIG-AUTH-003),** for example by an update, zrig no longer knows what its sandbox limits. A provider can start its own program again for the sandbox of a command, and that is then another program than the one that described itself.
 
-- The host notes the file before it starts it (`src/program.rs`) and compares it before it hands over a message or an answer. Links are followed once, at the start, so the file that was really started counts.
+- The host notes the file before it starts it (`src/program.rs`) and compares it before it hands over a message or an answer. A message can also wait for the provider to open the session. Then the host compares again before the message goes out. Links are followed once, at the start, so the file that was really started counts.
 - It compares the size, the time of the last write and which file it is: the file number on Linux and macOS, the time at which the file was made on Windows. Reading or starting a program changes none of them. A file that is missing or can't be read counts as changed.
 - After a change, the sandbox is unknown and so is the access of every request, whatever the adapter says. The session then refuses each approval, also one that still waits for an answer. Questions can still be answered. One notice tells the person.
 - The host restarts nothing by itself. The next run looks for the program again, follows its link again and notes the file that it finds. Everything then counts again.
