@@ -3,6 +3,8 @@
 //! transports are the real ones; only the provider follows a script.
 
 mod conflict;
+mod hand;
+mod revoke;
 
 use crate::redeliver::Log;
 use crate::script;
@@ -16,7 +18,7 @@ use zrig_client::auth::Key;
 use zrig_client::connect::Target;
 use zrig_core::proto::{
     ActorId, CommandBody, CommandKind, Decide, Item, ItemOutcome, Operation, Request,
-    RequestStatus, RunStatus, State, Submit, TurnOutcome,
+    RequestStatus, RunStatus, SessionId, State, Submit, TurnOutcome,
 };
 use zrig_core::{Session, Sync};
 use zrig_host::demo::{Scripted, play};
@@ -28,6 +30,9 @@ use zrig_store::FsDisk;
 
 /// The argument that makes this program the scripted provider.
 pub const PROVIDER: &str = "play-the-provider";
+/// The same for a session that a person uses, which plays the demo host's turn
+/// for every message, as `zrig` does.
+pub const PLAIN_PROVIDER: &str = "play-the-plain-provider";
 /// The device that stands for the phone.
 const PHONE: &str = "phone";
 /// How long the provider's record may take to say what it should.
@@ -36,8 +41,13 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 
 /// Plays the script on standard input and output, and returns the exit code.
-pub fn play_the_provider(record: PathBuf, pace_ms: u64) -> Result<i32, String> {
-    let plan = script::plan(Duration::from_millis(pace_ms));
+pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i32, String> {
+    let pace = Duration::from_millis(pace_ms);
+    let plan = if word == PLAIN_PROVIDER {
+        zrig_host::demo::plan(pace)
+    } else {
+        script::plan(pace)
+    };
     play(plan, Some(record)).map_err(|error| error.to_string())
 }
 
@@ -49,10 +59,11 @@ pub struct Stage {
     phone: Option<View>,
     phone_target: Target,
     sent: Sent,
+    session: SessionId,
     /// The provider's own count of what reached it.
     record: PathBuf,
     /// The session and the provider's record go when the stage does.
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 /// What the provider has to have counted so far.
@@ -73,6 +84,20 @@ impl Stage {
 
     /// The same, with a provider that takes `late` before it does anything.
     pub fn open_late(program: &Path, pace: Duration, late: Duration) -> Result<Self, String> {
+        Self::open_with(program, PROVIDER, pace, late)
+    }
+
+    /// The stage of a session that a person uses.
+    pub fn open_by_hand(program: &Path, pace: Duration) -> Result<Self, String> {
+        Self::open_with(program, PLAIN_PROVIDER, pace, Duration::ZERO)
+    }
+
+    fn open_with(
+        program: &Path,
+        provider: &str,
+        pace: Duration,
+        late: Duration,
+    ) -> Result<Self, String> {
         let said = |error: &dyn std::fmt::Display| error.to_string();
         let root = tempfile::tempdir().map_err(|e| said(&e))?;
         let directory = root.path().join("s");
@@ -92,7 +117,11 @@ impl Stage {
         let admit = Input::Admit {
             actor: phone.clone(),
             label: "Phone".into(),
-            can: vec![CommandKind::Submit, CommandKind::Decide],
+            can: vec![
+                CommandKind::Submit,
+                CommandKind::Decide,
+                CommandKind::Interrupt,
+            ],
             key: Some(key),
         };
         host.input(now, admit)
@@ -104,7 +133,7 @@ impl Stage {
             provider: Scripted {
                 program: program.to_owned(),
                 args: vec![
-                    PROVIDER.into(),
+                    provider.into(),
                     record.clone().into(),
                     pace.as_millis().to_string().into(),
                     late.as_millis().to_string().into(),
@@ -138,7 +167,7 @@ impl Stage {
         };
         let local = Target::local(&directory).map_err(|e| said(&e))?;
         let terminal = View::attach(local.clone(), actor(TERMINAL)?, session.clone())?;
-        let phone = View::attach(phone_target.clone(), phone, session)?;
+        let phone = View::attach(phone_target.clone(), phone, session.clone())?;
         Ok(Self {
             runtime,
             hosted: Some(hosted),
@@ -146,9 +175,10 @@ impl Stage {
             terminal_target: local,
             phone: Some(phone),
             phone_target,
+            session,
             sent: Sent::default(),
             record,
-            _root: root,
+            root,
         })
     }
 
@@ -378,13 +408,21 @@ impl Stage {
     /// Stops the provider and the host, and counts the provider's record once
     /// more, when nothing can be added to it.
     pub fn close(&mut self) -> Result<(), String> {
+        if self.stop()? {
+            self.count(Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
+    /// Stops the host, and says whether there was one to stop.
+    fn stop(&mut self) -> Result<bool, String> {
         self.phone = None;
         let Some(hosted) = self.hosted.take() else {
-            return Ok(());
+            return Ok(false);
         };
         let stop = async { tokio::time::timeout(Duration::from_secs(20), hosted.stop()).await };
         match self.runtime.block_on(stop) {
-            Ok(Ok(())) => self.count(Duration::ZERO),
+            Ok(Ok(())) => Ok(true),
             Ok(Err(error)) => Err(format!("the host failed: {error:?}")),
             Err(_) => Err("the host did not stop".into()),
         }

@@ -83,7 +83,7 @@ This shows that the checks work, not that the product meets the requirements. Fo
 
 One guess is not caught. A host hears that a command was delivered, its write fails, and it stops. If the next host records the command as delivered, the checker accepts it, because a host was told so, although this one cannot know. The statement is true, and this comes after the two windows that RIG-CMD-004 names. Seed 1162 shows it: compare `--seed 1162 --log` with and without `--plant AssumeDelivered`. The crash tests of the real session logic cover this order.
 
-The stand-in cannot cover RIG-EVT-005 and RIG-EVT-006. It never loses committed history, and its queues have no limit. The host simulation covers RIG-EVT-005, as described below. RIG-EVT-006 is open.
+The stand-in cannot cover RIG-EVT-005 and RIG-EVT-006. It never loses committed history, and its queues have no limit. The host simulation covers both, as described below.
 
 ## Faults covered
 
@@ -113,9 +113,13 @@ Three real replicas are the clients. Some send unanswered commands again only wh
 | `Faithful`, `CommittedOnly`, `SilentAfterFailure` | Exactly what the logic decides is stored, and only then handed over | RIG-EVT-001, RIG-EVT-004 |
 | `InOrder`, `Converges`, `Delivers` | Snapshot, replay and live events join without loss. A client is never continued from inside a commit, and never sent a commit of more than 256 events one by one. | RIG-EVT-002 |
 | `TrueResults`, `Once`, `OneDigest` | A command has one result, one digest and one dispatch. The provider's own count is kept across restores. | RIG-CMD-001, RIG-CMD-002 |
-| `OnlyAdmitted`, `TrueCloses`, `BoundedAnswers` | Nothing but a true reason is sent to a device without access. A client that leaves its answers unread is not read from. | RIG-AUTH-002 |
+| `OnlyAdmitted`, `TrueCloses`, `BoundedAnswers` | Nothing but a true reason is sent to a device without access. A client that leaves its answers unread is not read from. | RIG-AUTH-002, RIG-EVT-006 |
+| `Bounded` | Events wait for a client one by one only up to the limit in number and size, or up to the latest commit. Past that it gets a snapshot. What the host reports as waiting is what the files hold and the client was not sent. | RIG-EVT-006 |
+| `Independent` | Once all is committed, a client that takes frames is given all that it is owed, also while others do not read | RIG-EVT-006 |
 
 **Faults:** kills before, during and after every disk call, failed writes and syncs, power loss, and stored files that are changed, cut or deleted. An older copy of the whole directory is put back while the host is stopped. Clients forge positions, name positions inside a commit, cause more fences than allowed, reuse another device's command ID, send commands for another session and break the framing.
+
+**Queue limits.** Each seed has its own small limits: 1 to 39 events, up to 20,000 bytes and 1 to 4 answers. Clients stop reading at random, for example in the middle of a snapshot or before a crash. The fixed seeds must include a client that is up to date while another is past its limit, and a snapshot for one that is. A host that gives a snapshot sooner than it has to is not noticed. That is allowed, and the tests of the host cover it. How much the operating system holds for a socket is not part of this.
 
 **The known limit is tested too.** A client that saw an event which the older copy does not have cannot run its command twice. A client that saw nothing newer can, and nothing shows it. Two scripted tests in `host.rs` show both, for clients that wait for the confirmation and for clients that do not. [Session host](host.md) describes the limit.
 
@@ -150,7 +154,7 @@ The test fails if its seeds miss one of the situations that it lists.
 
 **How the checks are tested:** unit tests in `host/real.rs` take a run that keeps the contract, change one thing in it and require that this is noticed. No bug is planted in a product crate. Bugs are put into a copy of the code by hand, and CI does not run that. One of them gets through: a check of who sent a command that is sent again. The host gives another device's command another digest, so the session never needs that check here.
 
-Not covered here: questions, file changes, the translation in a real adapter, and queue limits.
+Not covered here: questions, file changes, and the translation in a real adapter.
 
 ## The real client replica
 

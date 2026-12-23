@@ -120,12 +120,24 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 On Unix, the process leads a group of its own, so its children are killed with it. It gets only the environment variables that its adapter names.
 
-The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, and `tests/demo.rs` with the scripted provider.
+**Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
+
+- It searches the folders of its own `PATH` in their order and starts the first match by its whole path. Two kinds of folder are left out:
+  - Entries that are empty or relative, because they depend on the working directory, which is the project.
+  - Folders in the project, such as `node_modules/.bin`. The project is the outermost repository around the working directory, or the working directory itself if there is none. An empty `.git` does not make a repository. Links are followed, for a folder and for the program in it. A folder that has the user's home folder in it never counts as the project, because the user's own programs are there.
+- An absolute path is taken as it is, also in the project, because somebody has chosen that very file. A relative one, such as `./codex`, is refused.
+- On Windows, a name matches with the endings `.com`, `.exe`, `.bat` and `.cmd`, in the order of `PATHEXT`.
+- If the provider gets `PATH`, it gets the absolute folders only. It is often a script that looks for its interpreter there. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.
+- If nothing is found, the run ends as `not_started`. The reason names the folders that were searched and those that were left out.
+
+The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
 
 **Not covered:**
 
 - A provider that calls back, such as Claude Code, is refused.
 - On Windows, processes that the provider started go on after it was killed.
+- The provider's `PATH` keeps the folders in the project, because its tools can be there. If the provider is a script, its interpreter, such as `node`, can come from such a folder too.
+- A user cannot set the path of a provider's program yet.
 - What the provider writes to its standard error is discarded.
 - The provider's own session ID is not stored, so a new run does not resume it.
 

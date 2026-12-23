@@ -18,6 +18,7 @@ use zrig_proto::RunEnd;
 use zrig_provider::{CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
 use zrig_store::Disk;
 
+use crate::find::Folders;
 use crate::host::{self, Host, HostError};
 use crate::logic;
 use crate::run::{Act, Bridge, Limits, Run, Seen};
@@ -321,14 +322,26 @@ fn launch(provider: &impl Provider, open: &OpenSession) -> Result<Child, String>
     let Some(spec) = provider.launch(open, None) else {
         return Err("This host can only run a provider that has a process.".into());
     };
-    let started = spawn(&spec);
-    started.map_err(|error| format!("Cannot start {}: {error}", spec.program.display()))
+    let folders = Folders::from_env(&spec.cwd);
+    let found = folders.find(&spec.program);
+    let program = found.map_err(|error| format!("Cannot start the provider. {error}"))?;
+    let started = spawn(&program, &spec, &folders);
+    started.map_err(|error| format!("Cannot start {}: {error}", program.display()))
 }
 
-fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
-    let mut command = Command::new(&spec.program);
-    let passed = spec.pass_env.iter();
-    let passed = passed.filter_map(|name| Some((name, std::env::var_os(name)?)));
+/// The provider's `PATH` has absolute folders only. It may be a script whose interpreter
+/// is looked up there.
+fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Child> {
+    let mut command = Command::new(program);
+    let passed = spec.pass_env.iter().filter_map(|name| {
+        let is_path = name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH");
+        let value = if is_path {
+            folders.path()
+        } else {
+            std::env::var_os(name)
+        };
+        Some((name, value?))
+    });
     command
         .args(&spec.args)
         .current_dir(&spec.cwd)
@@ -343,6 +356,9 @@ fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
     // Ctrl-C in the host's terminal does not reach it.
     #[cfg(unix)]
     command.process_group(0);
+    // Without it, a command script looks in the working directory before `PATH`.
+    #[cfg(windows)]
+    command.env("NoDefaultCurrentDirectoryInExePath", "1");
     command.spawn()
 }
 

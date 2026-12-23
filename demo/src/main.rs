@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 use zrig_demo::redeliver::{Log, Shown};
-use zrig_demo::stage::{PROVIDER, Stage, play_the_provider};
+use zrig_demo::stage::{PLAIN_PROVIDER, PROVIDER, Stage, play_the_provider};
 use zrig_demo::steps::{FIRST, How, LINKED, Outcome, RUN, Step, exit_code};
 
 const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
        zrig-demo run [--json] [--slow]
        zrig-demo linked [--json] [--slow]
+       zrig-demo revoke [--json]
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
 /// Said first by every command that runs a step, so that its output is never
@@ -21,6 +22,8 @@ const PAUSE: Duration = Duration::from_secs(3);
 const PACE: Duration = Duration::from_millis(150);
 /// The same, for somebody watching.
 const SLOW_PACE: Duration = Duration::from_millis(1500);
+/// The same, for somebody at a terminal and a phone, as `zrig` has it.
+const HAND_PACE: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,12 +39,23 @@ fn main() -> ExitCode {
             };
             run(steps, flags.contains(&"--json"), flags.contains(&"--slow"))
         }
+        ["revoke"] => by_hand(false),
+        ["revoke", "--json"] => by_hand(true),
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
         // The host starts this program again as its provider.
-        [PROVIDER, record, pace, late] => provider(record, pace, late),
+        [word @ (PROVIDER | PLAIN_PROVIDER), record, pace, late] => {
+            provider(word, record, pace, late)
+        }
         // What the adapter adds when it resumes a session.
-        [PROVIDER, record, pace, late, "--resume", _] => provider(record, pace, late),
+        [
+            word @ (PROVIDER | PLAIN_PROVIDER),
+            record,
+            pace,
+            late,
+            "--resume",
+            _,
+        ] => provider(word, record, pace, late),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -49,14 +63,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn provider(record: &str, pace: &str, late: &str) -> ExitCode {
+fn provider(word: &str, record: &str, pace: &str, late: &str) -> ExitCode {
     let millis = |text: &str| {
         text.parse::<u64>()
             .map_err(|_| "not a number of milliseconds".to_owned())
     };
     let played = millis(late).and_then(|late| {
         std::thread::sleep(Duration::from_millis(late));
-        play_the_provider(PathBuf::from(record), millis(pace)?)
+        play_the_provider(word, PathBuf::from(record), millis(pace)?)
     });
     match played {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
@@ -134,6 +148,24 @@ fn report(number: usize, step: &Step, outcome: &Outcome, as_json: bool) {
         println!("{record}");
     } else {
         println!("    {}: {}", outcome.word(), outcome.observed());
+    }
+}
+
+/// A session to try revocation on by hand.
+fn by_hand(as_json: bool) -> ExitCode {
+    let done = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|program| Stage::open_by_hand(&program, HAND_PACE))
+        .and_then(|mut stage| {
+            let input = &mut std::io::stdin().lock();
+            stage.hand_over(as_json, input, &mut std::io::stdout())
+        });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
     }
 }
 

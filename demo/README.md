@@ -4,13 +4,28 @@
 cargo run -p zrig-demo -- first        # the first demonstration; add --slow to read along
 cargo run -p zrig-demo -- run          # the M0 run without a screen
 cargo run -p zrig-demo -- linked       # with a terminal and the iPhone app, on a Mac
+cargo run -p zrig-demo -- revoke       # by hand: join, then revoke the phone
 ```
 
 The host, the session logic, the bridge and the two transports are the real ones. The provider follows a script and runs nothing. The terminal and the phone are simulated clients. A command that runs a step says so before the first one. A command exits 0 only when every step of it ran and was met, 1 when one was not met, and 2 when one is blocked.
 
 - `first`: two clients attach, the phone leaves during a tool call, returns and gets each missed event once, and approves; both end with the same state. **It is not M0.**
-- `run`: **it cannot show M0 yet.** Six of its steps are not written and are reported as blocked, so it exits 2.
+- `run`: **it cannot show M0 yet.** Five of its steps are not written and are reported as blocked, so it exits 2.
 - `linked`: blocked until a terminal and the iOS app can take part. This command does not run yet. To try the two together by hand, follow [See it on a Mac, with the iPhone simulator](../README.md#see-it-on-a-mac-with-the-iphone-simulator).
+
+## Revoke the phone by hand
+
+On a Mac, set up as in [See it on a Mac, with the iPhone simulator](../README.md#see-it-on-a-mac-with-the-iphone-simulator), in three windows of the `zrig` folder:
+
+1. `cargo run --locked -p zrig-demo -- revoke` hosts a session and prints the two commands for the other windows, with their paths.
+2. The first of them joins with a terminal.
+3. The second joins with the iPhone app.
+
+Another program can start the host with `revoke --json`: its first line is `{"session_folder": …, "phone_line": …}`. It writes a line to the program's input to revoke and another to stop; closing the input stops the host and removes the folder.
+
+Type a message in the terminal. When the phone shows it, press Enter in the first window. The phone should say **Access revoked**, offer no controls and not reconnect. The terminal carries on: it can approve the request that follows. Press Enter in the first window again to stop the host. End it that way. Ctrl-C, or closing its window, kills it and leaves its folder, with the phone's key, in the temporary folder.
+
+Revocation does not survive everything: if an older copy of the whole session folder is restored, the phone can have its access back without the host noticing.
 
 Duplicate and out-of-order delivery also runs on a log given by hand:
 
