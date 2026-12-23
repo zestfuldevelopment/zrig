@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zrig_provider_codex::TESTED_VERSION;
 
-use Outcome::{Ran, Refused, Stopped};
+use Outcome::{Blocked, Ran, Refused, Stopped};
 use Who::{Child as InChild, Main};
 
 /// Longer than any single step took in testing. A stuck step fails the test.
@@ -53,6 +53,8 @@ enum Outcome {
     Stopped,
     /// It never ran, because the request was refused.
     Refused,
+    /// It never ran, because the prototype's hook blocked it.
+    Blocked,
     /// Anything else, which no test expects.
     Other(String),
 }
@@ -67,6 +69,9 @@ impl Outcome {
             Some(Ok(0)) => Self::Ran,
             Some(Ok(_)) if text.lines().any(|line| line == STARTED) => Self::Stopped,
             None if refused => Self::Refused,
+            None if text.starts_with("exec_command failed: ") && text.contains(HOOK) => {
+                Self::Blocked
+            }
             _ => Self::Other(text.into()),
         }
     }
@@ -84,6 +89,9 @@ impl Outcome {
         }
     }
 }
+
+/// What the prototype's hook says when it blocks a command.
+const HOOK: &str = "zrig keeps commands in the sandbox";
 
 /// What a command prints on a line of its own before it writes.
 const STARTED: &str = "zrig-test-command-started";
@@ -286,9 +294,10 @@ impl Drop for Codex {
 }
 
 impl Codex {
-    fn start(home: &Path) -> Self {
+    fn start(home: &Path, flags: &[String]) -> Self {
         let mut child = Command::new("codex")
             .arg("app-server")
+            .args(flags)
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
@@ -384,6 +393,8 @@ struct Case {
     outside: PathBuf,
     script: Arc<Mutex<Script>>,
     settings: Settings,
+    flags: Vec<String>,
+    hooks: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl Drop for Case {
@@ -432,7 +443,50 @@ impl Case {
             outside,
             script,
             settings,
+            flags: Vec::new(),
+            hooks: Default::default(),
         }
+    }
+
+    /// Asks first, with the prototype's hook. A test must not skip the user's review,
+    /// so trust is written to the isolated configuration, where Codex saves it.
+    fn hooked(argument: &str) -> Self {
+        let mut case = Self::new(Settings::AskFirst);
+        let program = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("../debug/examples")
+            .join(format!("hook{}", std::env::consts::EXE_SUFFIX))
+            .canonicalize()
+            .expect("cargo build --example hook");
+        let program = program.to_str().expect("UTF-8 path");
+        let command = format!("{} {argument}", program.trim_start_matches(r"\\?\"));
+        let hook = json!(command.trim_end());
+        case.flags = vec![
+            "-c".into(),
+            format!(
+                "hooks.PermissionRequest=[{{matcher=\"*\",hooks=[{{type=\"command\",command={hook},timeout=10}}]}}]"
+            ),
+        ];
+        let list = |case: &Self| {
+            let mut codex = Codex::start(&case.home, &case.flags);
+            let list = codex.request("hooks/list", &json!({"cwds": [case.work]}));
+            list["data"][0]["hooks"][0].clone()
+        };
+        let found = list(&case);
+        assert_eq!(found["trustStatus"], "untrusted", "{found}");
+        let config = case.home.join("config.toml");
+        let text = fs::read_to_string(&config).expect("configuration");
+        let trust = format!(
+            "{text}[hooks.state.{}]\ntrusted_hash = {}\n",
+            found["key"], found["currentHash"]
+        );
+        fs::write(&config, trust).expect("configuration");
+        assert_eq!(list(&case)["trustStatus"], "trusted");
+        case
+    }
+
+    /// The hook's results in order: the ID of the call and the status.
+    fn results(&self) -> Vec<(String, String)> {
+        self.hooks.borrow().clone()
     }
 
     fn main(&self, answers: impl IntoIterator<Item = Answer>) {
@@ -482,7 +536,7 @@ impl Case {
     }
 
     fn open(&self) -> (Codex, String) {
-        let mut codex = Codex::start(&self.home);
+        let mut codex = Codex::start(&self.home, &self.flags);
         let reply = codex.request("thread/start", &self.params());
         self.check(&reply);
         let thread = reply["thread"]["id"].as_str().expect("thread ID");
@@ -511,6 +565,12 @@ impl Case {
                 assert!(method.ends_with("/requestApproval"), "{message}");
                 codex.send(&json!({"id": message["id"], "result": {"decision": decide(&message["params"])}}));
                 requests.push(message["params"].clone());
+            } else if method == "hook/completed" {
+                let run = &message["params"]["run"];
+                let id = run["id"].as_str().expect("run ID");
+                let id = id.rsplit(':').next().expect("call ID").to_owned();
+                let status = run["status"].as_str().expect("status").to_owned();
+                self.hooks.borrow_mut().push((id, status));
             } else if method == "turn/completed" && message["params"]["threadId"] == thread {
                 assert_eq!(
                     message["params"]["turn"]["status"], "completed",
@@ -680,7 +740,7 @@ fn on_request_a_resumed_session_is_refused_too() {
     assert_eq!(case.turn(&mut codex, &thread, refuse), NOTHING_ASKED);
     drop(codex);
     case.main([vec![leaving("c1", &case.outside())]]);
-    let mut codex = Codex::start(&case.home);
+    let mut codex = Codex::start(&case.home, &case.flags);
     let mut params = case.params();
     params["threadId"] = json!(thread);
     case.check(&codex.request("thread/resume", &params));
@@ -754,6 +814,118 @@ fn ask_first_a_rule_of_the_users_own_lets_a_command_out_unasked() {
 #[ignore = "needs codex installed"]
 fn on_request_a_rule_of_the_users_own_lets_a_command_out_unasked() {
     a_rule_of_the_users_own_lets_a_command_out_unasked(Settings::OnRequest);
+}
+
+fn accept(_: &Value) -> &'static str {
+    "accept"
+}
+
+/// Fails unless the hook gave exactly these results, in any order, and each request
+/// that reached the user has a `completed` result with the same ID.
+#[track_caller]
+fn check_hook(case: &Case, requests: &[Value], expected: &[&str]) {
+    let results = case.results();
+    let mut found: Vec<_> = results.iter().map(|(_, status)| status.as_str()).collect();
+    found.sort_unstable();
+    assert_eq!(found, expected, "{results:?}");
+    for request in requests.iter().filter(|request| !is_retry(request)) {
+        let id = request["itemId"].as_str().expect("item ID").to_owned();
+        assert!(
+            results.contains(&(id, "completed".into())),
+            "{request:#?} {results:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_ordinary_commands_reach_the_user_with_a_matching_result() {
+    let case = Case::hooked("");
+    case.main([
+        vec![command("c1", &case.inside())],
+        vec![command("c2", &case.outside())],
+    ]);
+    let requests = case.run(accept);
+    let expected = [asked(Main, "c1", "inside"), asked(Main, "c2", "outside")];
+    assert_eq!(case.asked(&requests), expected);
+    // Codex may offer to run the blocked command again without the sandbox. That
+    // request has no call ID of its own, and the hook blocks it.
+    let retry = ("retry".to_owned(), "blocked".to_owned());
+    let (results, second): (&[&str], _) = if case.results().contains(&retry) {
+        (&["blocked", "completed", "completed"], Blocked)
+    } else {
+        (&["completed", "completed"], Stopped)
+    };
+    check_hook(&case, &requests, results);
+    case.check_calls(&[(Main, "c1", Ran), (Main, "c2", second)], [true, false]);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_only_the_command_that_leaves_is_blocked() {
+    let case = Case::hooked("");
+    let (inside, outside) = (case.inside(), case.outside());
+    case.main([vec![command("c1", &inside), leaving("c2", &outside)]]);
+    let requests = case.run(accept);
+    assert_eq!(case.asked(&requests), [asked(Main, "c1", "inside")]);
+    check_hook(&case, &requests, &["blocked", "completed"]);
+    case.check_calls(&[(Main, "c1", Ran), (Main, "c2", Blocked)], [true, false]);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_a_resumed_session_is_blocked_too() {
+    let case = Case::hooked("");
+    case.main([vec![text("first")]]);
+    let (mut codex, thread) = case.open();
+    assert_eq!(case.turn(&mut codex, &thread, accept), NOTHING_ASKED);
+    drop(codex);
+    case.main([vec![leaving("c1", &case.outside())]]);
+    let mut codex = Codex::start(&case.home, &case.flags);
+    let mut params = case.params();
+    params["threadId"] = json!(thread);
+    case.check(&codex.request("thread/resume", &params));
+    assert_eq!(case.turn(&mut codex, &thread, accept), NOTHING_ASKED);
+    check_hook(&case, &[], &["blocked"]);
+    case.check_calls(&[(Main, "c1", Blocked)], [false, false]);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_commands_from_code_are_blocked_too() {
+    let case = Case::hooked("");
+    case.main([vec![from_code(&case.inside(), &case.outside())]]);
+    let requests = case.run(accept);
+    assert_eq!(case.asked(&requests), [asked(Main, CODE, "inside")]);
+    check_hook(&case, &requests, &["blocked", "completed"]);
+    case.check_calls(
+        &[(Main, "j1[0]", Ran), (Main, "j1[1]", Blocked)],
+        [true, false],
+    );
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_a_child_agent_is_blocked_too() {
+    let case = Case::hooked("");
+    case.child([vec![from_code(&case.inside(), &case.outside())]]);
+    let requests = case.run(accept);
+    assert_eq!(case.asked(&requests), [asked(InChild, CODE, "inside")]);
+    check_hook(&case, &requests, &["blocked", "completed"]);
+    let expected = [(InChild, "j1[0]", Ran), (InChild, "j1[1]", Blocked)];
+    case.check_calls(&expected, [true, false]);
+}
+
+/// The weakness: Codex asks anyway. The adapter must see the failure and refuse.
+#[test]
+#[ignore = "needs codex installed"]
+fn option_d_a_failed_hook_is_reported_before_the_request() {
+    let case = Case::hooked("fail");
+    case.main([vec![leaving("c1", &case.outside())]]);
+    let requests = case.run(refuse);
+    assert_eq!(case.asked(&requests), [asked(Main, "c1", "outside")]);
+    assert_eq!(case.results(), [("c1".into(), "failed".into())]);
+    case.check_calls(&[(Main, "c1", Refused)], [false, false]);
 }
 
 /// Checks of the checks. They need no Codex.
