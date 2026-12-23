@@ -58,6 +58,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample-vanishing") {
             return vanishing
         }
+        if arguments.contains("--sample-streaming") {
+            return SampleSession(streaming: true)
+        }
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)
         }
