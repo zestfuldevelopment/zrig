@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 40 · ‹Long session›
+zrig · connected · waiting for an answer · ‹Long session›
 ! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! unsupported event ×2 ‹future.note›
@@ -9,27 +9,27 @@ notice:
 tool [running] command
   │ make install
   (output lines: 1; Ctrl-O shows details)
-approval request rev 1 ‹req_1›
+approval request:
 command:
 │ make install
   answered by ‹Terminal›:
   (allow once)
   │ Allow once
   sent; the provider does not confirm receipt
-approval request rev 2 ‹req_2›
+approval needed (changed):
 command:
 │ make install
-  waiting for an answer
 
 
 
 
-== approval needed 1/1 rev 2 ‹req_2› ==
+
+== your answer to the approval ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
-  Tab to answer.
-> (sending is off: a turn is active)
-Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+  Press Tab to answer.
+> (press Tab to answer the request first)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"trn_2"}
 {"kind":"decide","request":"req_2","revision":2}

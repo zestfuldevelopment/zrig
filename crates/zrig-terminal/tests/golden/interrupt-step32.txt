@@ -1,10 +1,9 @@
-zrig · live · turn running · cursor 7 · ‹ses_2›
+zrig · connected · waiting for an answer
 ! It is not known who decides approvals in this run.
 ! Interrupt requested, not acknowledged; the turn has not ended.
-approval request rev 1 ‹req_1›
+approval needed:
 command:
 │ make install
-  waiting for an answer
 
 
 
@@ -26,10 +25,11 @@ command:
 
 
 
-== approval needed 1/1 rev 1 ‹req_1› ==
+
+== your answer to the approval ==
   Answering is off: the turn was interrupted.
-> (sending is off: this device may not do that)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (this device may not do that)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_permitted"}

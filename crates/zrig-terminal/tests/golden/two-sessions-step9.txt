@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 4 · ‹Two›
+zrig · connected · idle · ‹Two›
 notice:
 │ In two
 notice:
@@ -28,8 +28,8 @@ notice:
 
 
 
-> (sending is off: this device may not do that)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (this device may not do that)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_permitted"}

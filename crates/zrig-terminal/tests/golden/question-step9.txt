@@ -1,5 +1,9 @@
-zrig · live · turn running · cursor 17 · ‹ses_1›
+zrig · connected · waiting for an answer
 ! It is not known who decides approvals in this run.
+question 3 of 3, choose any:
+│ Which parts?
+  answered by you:
+  │ next
   │ Naïve café ☕
   │ core
   │ view
@@ -8,28 +12,24 @@ zrig · live · turn running · cursor 17 · ‹ses_1›
 tool [running] ‹ask›
   │ branch
   (output lines: 0; Ctrl-O shows details)
-question request rev 1 ‹req_2›
+question (1 of 4):
 question 1 of 1:
 │ Paste the token
 ! It asks for a secret, which cannot be given here.
-  waiting for an answer
-question request rev 1 ‹req_3›
+question (2 of 4):
 question 1 of 1:
 │ Choose
-  waiting for an answer
-question request rev 1 ‹req_4›
-  waiting for an answer
-question request rev 1 ‹req_5›
+question (3 of 4):
+question (4 of 4):
 question 1 of 2:
 │ Which branch?
 question 2 of 2:
 │ Paste the token
 ! It asks for a secret, which cannot be given here.
-  waiting for an answer
-== question 1/4 rev 1 ‹req_2› ==
+== your answer to the question (1 of 4) ==
   Answering is off: it cannot be answered here.
-> (sending is off: a turn is active)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

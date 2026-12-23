@@ -1,4 +1,4 @@
-zrig · live · turn running · cursor 19 · ‹Demo›
+zrig · connected · working · ‹Demo›
 ! It is not known who decides approvals in this run.
 you:
 │ Remove the build directory
@@ -7,7 +7,7 @@ assistant:
 tool [running] command
   │ rm -r build
   (output lines: 0; Ctrl-O shows details)
-approval request rev 1 ‹req_1›
+approval request:
 the provider's reason:
 │ The command deletes files
 command:
@@ -28,8 +28,8 @@ in directory:
 
 
 
-> (sending is off: a turn is active)
-Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"trn_1"}
 --- blocked ---

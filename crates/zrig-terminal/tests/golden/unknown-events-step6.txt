@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 10 · ‹ses_1›
+zrig · connected · idle
 ! It is not known who decides approvals in this run.
 ! unsupported event ×1 · actions off ‹future.rule›
 ! unsupported event ×2 ‹future.note›
@@ -28,8 +28,8 @@ notice:
 
 
 
-> (sending is off: an event this version cannot read)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (an event this version cannot read)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}

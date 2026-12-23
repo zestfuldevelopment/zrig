@@ -102,3 +102,18 @@ fn input_written_in_advance_applies_once_there_is_a_state() {
     // Starting up is not a failure to warn about.
     assert!(!seen.contains("DISCONNECTED"), "{seen}");
 }
+
+#[test]
+fn attaching_where_no_host_runs_says_so() {
+    let nowhere = std::env::temp_dir().join(format!("zrig-nowhere-{}", std::process::id()));
+    let run = Command::new(env!("CARGO_BIN_EXE_zrig"))
+        .arg("attach")
+        .arg(&nowhere)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&run.stderr);
+    assert!(said.contains("no session host is running there"), "{said}");
+    assert!(run.stdout.is_empty());
+}

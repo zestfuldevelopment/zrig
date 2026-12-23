@@ -1,5 +1,5 @@
-zrig · live · turn running · cursor 40 · ‹ses-1›
-approval request rev 1 ‹req-3›
+zrig · connected · waiting for an answer
+approval needed:
 the provider's reason:
 │ The command deletes files
 command:
@@ -8,7 +8,6 @@ in directory:
 │ /work/demo
 ! The provider does not say whether this widens its access, so
    it cannot be allowed. The host declines it.
-  waiting for an answer
 
 
 
@@ -16,12 +15,13 @@ in directory:
 
 
 
-== approval needed 1/1 rev 1 ‹req-3› ==
+
+== your answer to the approval ==
   Answering is off: it would or might widen the provider's
   access.
 * Events were lost on the way, so they were asked for again.
-> (sending is off: a turn is active)
-Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"turn-1"}
 --- blocked ---
