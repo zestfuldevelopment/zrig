@@ -48,22 +48,22 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("keep")
-        // Before Send too: any other text is queued, and then gone from the box.
-        assertHolds(composer, "keep", in: app)
         tapSend(send)
-        assertHolds(composer, "keep", in: app)
+        assertHolds(composer, "keep")
 
         composer.typeText(" this")
-        assertHolds(composer, "keep this", in: app)
         tapSend(send)
-        assertQueued(composer, in: app)
+        assertQueued(composer)
 
         // The keyboard went away with the queued message.
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
         focus(composer, in: app)
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
-        assertHolds(composer, "next", in: app)
+        assertHolds(composer, "next")
+        // The record a failure would print holds what was really sent.
+        let record = history(app)
+        XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
     }
 
     /// Updates keep arriving in a real session. None may take a letter from what
@@ -81,7 +81,7 @@ final class SampleShellTests: XCTestCase {
         let before = stream.label.count
         composer.typeText(message)
         XCTAssertGreaterThan(stream.label.count, before, "Nothing arrived while typing")
-        assertHolds(composer, message, in: app)
+        assertHolds(composer, message)
     }
 
     /// Tapping again must not hide a fault: a Send that arrives and does nothing
@@ -95,13 +95,12 @@ final class SampleShellTests: XCTestCase {
 
         focus(composer, in: app)
         composer.typeText("go")
-        assertHolds(composer, "go", in: app)
         tapSend(send)
         XCTExpectFailure("The planted Send does nothing, so the message stays") {
-            assertQueued(composer, in: app)
+            assertQueued(composer)
         }
         XCTAssertEqual(send.value as? String, "tapped 1")
-        assertHolds(composer, "go", in: app)
+        assertHolds(composer, "go")
     }
 
     /// A question can be withdrawn while its answer is being typed. What is typed
@@ -169,7 +168,7 @@ final class SampleShellTests: XCTestCase {
     /// again. This tells late letters from lost ones: late ones arrive, and are
     /// reported; lost ones leave a value that has stopped changing.
     @MainActor
-    private func assertHolds(_ field: XCUIElement, _ text: String, in app: XCUIApplication) {
+    private func assertHolds(_ field: XCUIElement, _ text: String) {
         let start = Date()
         let first = field.value as? String ?? ""
         var value = first
@@ -184,18 +183,17 @@ final class SampleShellTests: XCTestCase {
         }
         if value != text {
             let still = Int(Date().timeIntervalSince(changed))
-            XCTFail(
-                "The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s. \(drafts(app))")
+            XCTFail("The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s.")
         } else if first != text {
             let late = String(format: "%.1f", Date().timeIntervalSince(start))
             print("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
         }
     }
 
-    /// What the app's own draft held, in order, each value in brackets.
+    /// What the app says its draft, Send and focus did.
     @MainActor
-    private func drafts(_ app: XCUIApplication) -> String {
-        "The draft was: \(app.staticTexts["sample-notice"].value as? String ?? "not readable")"
+    private func history(_ app: XCUIApplication) -> String {
+        app.staticTexts["sample-notice"].value as? String ?? "not readable"
     }
 
     /// For a button whose taps the app counts on sample data.
@@ -216,11 +214,10 @@ final class SampleShellTests: XCTestCase {
     /// Queued, so the composer is empty again. An empty field has no value of its
     /// own, or reports its placeholder.
     @MainActor
-    private func assertQueued(_ composer: XCUIElement, in app: XCUIApplication) {
+    private func assertQueued(_ composer: XCUIElement) {
         let empty = NSPredicate(format: "value == nil OR value == '' OR value == 'Message'")
         let cleared = XCTNSPredicateExpectation(predicate: empty, object: composer)
-        XCTAssertEqual(
-            XCTWaiter().wait(for: [cleared], timeout: 10), .completed, "The message is still in the box. \(drafts(app))")
+        XCTAssertEqual(XCTWaiter().wait(for: [cleared], timeout: 10), .completed, "The message is still in the box")
     }
 
     @MainActor
@@ -229,6 +226,12 @@ final class SampleShellTests: XCTestCase {
         app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 10))
+        // After any failure, XCTest's own included, such as a field without focus.
+        addTeardownBlock { @MainActor in
+            if (self.testRun?.totalFailureCount ?? 0) > 0 {
+                print("ZRIG-HISTORY: \(self.name): \(self.history(app))")
+            }
+        }
         return app
     }
 
