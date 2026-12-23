@@ -200,12 +200,23 @@ fn rig_ren_001_the_run_and_the_turn_are_told_as_they_stood() {
         state.items = vec![tool("t1", 2, "cargo build")];
         state
     };
+    let slow = {
+        let mut state = starting.clone();
+        state.run.as_mut().unwrap().delayed = true;
+        state
+    };
     let undelivered = |status| decided(waiting(), "once", "phone", status);
     let cases = [
         (
             starting,
             "The provider is starting.",
             "The provider was starting.",
+        ),
+        // Advice on what to do is only good for what goes on now.
+        (
+            slow,
+            "you can start over",
+            "The provider had not finished starting.",
         ),
         (
             lost,
