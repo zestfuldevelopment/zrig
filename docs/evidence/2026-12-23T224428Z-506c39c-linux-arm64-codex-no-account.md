@@ -25,8 +25,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | The answer arrives in parts, and the turn completes |
 | Observed | `stream`: sign-in: NotRequired; turn ended: Completed; text parts: 5; usage: 100, 40 cached, 7 out (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The text comes from the local server. Not shown: a real model's timing. Linux ARM64 only |
 
 ## RIG-PRV-001: Streaming a command's output (Codex)
@@ -40,8 +40,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Output arrives while the command runs, and all of it is there at the end |
 | Observed | `interrupt-running`: sign-in: NotRequired; turn ended: Interrupted; late.txt exists: false; while it ran: one, two, three; at the end: one, two, three; late.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Codex may hold the first part back until later. Both forms count as met, and the observed line says which it was. Linux ARM64 only |
 
 ## RIG-PRV-001: Interrupting a turn (Codex)
@@ -55,8 +55,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | The turn ends as interrupted, with a command running and with a request open. An open request's command doesn't run |
 | Observed | `interrupt-running`: sign-in: NotRequired; turn ended: Interrupted; late.txt exists: false; while it ran: one, two, three; at the end: one, two, three; late.txt exists: true (both runs). `interrupt-pending`: sign-in: NotRequired; turn ended: Interrupted; made.txt exists: false (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Whether a running command stops is the next operation. Linux ARM64 only |
 
 ## RIG-PRV-001: Stopping a running command with an interrupt (Codex)
@@ -70,8 +70,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Recorded as unsupported: a command that runs when the turn is interrupted goes on, and makes its file afterwards |
 | Observed | `interrupt-running`: sign-in: NotRequired; turn ended: Interrupted; late.txt exists: false; while it ran: one, two, three; at the end: one, two, three; late.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Unsupported |
+| Reviewer | rig-review |
 | Limits | `Met` says that the missing capability was seen and is recorded. The capability stays unsupported. Linux ARM64 only |
 
 ## RIG-PRV-001: Sign-in state (Codex)
@@ -85,8 +85,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Signed out with an empty configuration. Not required with the local server |
 | Observed | `open`: sign-in: SignedOut (both runs). `stream`: sign-in: NotRequired; turn ended: Completed; text parts: 5; usage: 100, 40 cached, 7 out (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Not shown: signed in, and what Codex does when a sign-in expires. These need an account. Linux ARM64 only |
 
 ## RIG-PRV-001: Approving a command (Codex)
@@ -100,8 +100,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | The command runs only after approval. A second answer is refused. Denied, withdrawn, interrupted and shut-down requests run nothing |
 | Observed | `approve`: sign-in: NotRequired; second answer refused: true; turn ended: Completed; made.txt exists: true (both runs). `deny-and-stop`: sign-in: NotRequired; turn ended: Interrupted; made.txt exists: false (both runs). `withdraw`: sign-in: NotRequired; turn ended: Completed; requests closed: 1; made.txt exists: false (both runs). `interrupt-withdraw`: sign-in: NotRequired; turn ended: Interrupted; requests closed: 1; made.txt exists: false (both runs). `answer-then-interrupt`: sign-in: NotRequired; turn ended: Interrupted; made.txt exists: false (both runs). `shutdown-pending`: sign-in: NotRequired; made.txt exists: false (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The local server asks for the commands. Not shown: when a real model asks. Linux ARM64 only. The adapter never reports a shell command as staying within the sandbox (Access is Unknown or Expands), so a zrig host refuses every shell command by default; here the probe, playing the host, allowed an Unknown request itself. The user's own Codex rules or hooks can [let commands out unasked](../providers/codex.md#the-users-own-rules-and-hooks-let-commands-out-unasked). The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only: on another version or host every entry is Unknown and no request is reported as within. |
 
 ## RIG-PRV-001: Approving a file change (Codex)
@@ -115,8 +115,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | After approval the new file exists, and a move is shown as a move and carried out |
 | Observed | `file-change`: sign-in: NotRequired; turn ended: Completed; hello.txt exists: true (both runs). `file-move`: sign-in: NotRequired; moves shown: 1; expands access: Within(ProbedCase(Probed { provider_version: "0.179.0", host: "linux-aarch64" })); turn ended: Completed; a.txt exists: false; b.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The local server asks for the changes. Linux ARM64 only. The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only: on another version or host every entry is Unknown and no request is reported as within. |
 
 ## RIG-PRV-001: A blocking question from the model (Codex)
@@ -130,8 +130,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Recorded as unknown: no question reaches the adapter |
 | Observed | `question`: sign-in: NotRequired; turn ended: Completed; questions received: 0 (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | Codex told the model "request_user_input is unavailable in Default mode" in both runs. Not shown: whether the adapter handles such a question, because none reached it. Linux ARM64 only |
 
 ## RIG-PRV-001: Resuming a session (Codex)
@@ -145,8 +145,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | The session opens again after its provider was ended |
 | Observed | `exit-pending`: sign-in: NotRequired; resumed: true; sign-in: NotRequired; asked again after resume: false; turn ended: Completed; made.txt exists: false (both runs). `expand-access`: sign-in: NotRequired; turn ended: Completed; resumed: true; sign-in: NotRequired; expands access: Unknown; turn ended: Completed; made.txt exists: true (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | On the same host with the same Codex version. Linux ARM64 only |
 
 ## RIG-PRV-001: A pending request after resume (Codex)
@@ -160,8 +160,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Recorded as unsupported: Codex doesn't ask again after resume, and the command doesn't run |
 | Observed | `exit-pending`: sign-in: NotRequired; resumed: true; sign-in: NotRequired; asked again after resume: false; turn ended: Completed; made.txt exists: false (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Unsupported |
+| Reviewer | rig-review |
 | Limits | `Met` says that the missing capability was seen and is recorded. The capability stays unsupported. Linux ARM64 only |
 
 ## RIG-PRV-001: Input during a turn (Codex)
@@ -175,8 +175,8 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | A message sent during a turn joins that turn, and the answer takes it into account |
 | Observed | `input-during-turn`: sign-in: NotRequired; joined the active turn: true; turn ended: Completed; reply: PURPLE (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The local server answers `PURPLE` when the message has reached it. That shows delivery, not how a real model uses it. Linux ARM64 only |
 
 ## RIG-PRV-001: Token usage (Codex)
@@ -190,6 +190,6 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | The adapter reports the numbers that the server sent: 100, 40 cached, 7 out |
 | Observed | `stream`: sign-in: NotRequired; turn ended: Completed; text parts: 5; usage: 100, 40 cached, 7 out (both runs) |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer | |
+| Outcome | Passed |
+| Reviewer | rig-review |
 | Limits | The numbers are made up. Not shown: real token counts. Linux ARM64 only |

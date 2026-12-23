@@ -81,7 +81,7 @@ Home-directory paths, host names, account identifiers, device keys, provider tra
 
 ## ZH-M0 at `506c39c`
 
-The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. Every outcome is `Pending`.
+The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted all eight records on 2026-12-23 ([review](https://github.com/zestfuldevelopment/zrig/pull/95#issuecomment-8013068957)), and each row's outcome is in its record. A row stays `Pending` where its job did not exercise what the matrix row asks for. The [verification matrix](../verification-matrix.md#zh-m0) says which rows have passed.
 
 | Record | Covers |
 | --- | --- |
