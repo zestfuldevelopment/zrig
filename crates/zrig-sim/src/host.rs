@@ -2008,7 +2008,10 @@ impl<L: Driven> World<L> {
                 }
             }
             59..75 => self.commit(),
-            75..80 => self.effects(),
+            75..80 => {
+                self.cross();
+                self.effects();
+            }
             _ => {
                 let many = self.rng.range(1, 12);
                 self.pull(who, many);
@@ -2032,6 +2035,21 @@ impl<L: Driven> World<L> {
         self.unheard = true;
         self.note(format!("{told:?}"));
         self.input(Input::Provider(told));
+    }
+
+    /// The provider may change what it asks while an answer is on its way.
+    fn cross(&mut self) {
+        if !L::REAL || !self.owed.iter().any(|e| e.contains("Answer")) || self.rng.chance(50) {
+            return;
+        }
+        let fake = self.fake.as_mut().filter(|fake| !fake.ended);
+        if let Some((run, signal, version)) = fake.and_then(Fake::repeat) {
+            let told = Provider::Says(run, signal, version);
+            self.hit("request repeated while an answer was on its way");
+            self.unheard = true;
+            self.note(format!("{told:?}"));
+            self.input(Input::Provider(told));
+        }
     }
 
     /// The provider says what became of a dispatch.

@@ -67,6 +67,23 @@ impl Fake {
         Some((asked.name, request.version))
     }
 
+    /// Asks the same as before under a name for which it still waits, for another item.
+    /// An answer may be on its way.
+    pub fn repeat(&mut self) -> Option<(u64, Signal, Option<Version>)> {
+        let mut open = self.requests.iter_mut().rev().filter(|(_, r)| r.open);
+        let (name, request) = open.next()?;
+        request.version += 1;
+        // It may name an item before it starts it.
+        self.items += 1;
+        let signal = Signal::RequestOpened {
+            request: *name,
+            turn: request.turn,
+            item: Some(Name(self.items)),
+            ask: request.ask.clone(),
+        };
+        Some((self.run, signal, Some((*name, request.version))))
+    }
+
     /// What it does next. For a request also the version.
     pub fn act(&mut self, roll: u64) -> Option<(u64, Signal, Option<Version>)> {
         let (kind, more) = (roll % 24, roll / 24);
