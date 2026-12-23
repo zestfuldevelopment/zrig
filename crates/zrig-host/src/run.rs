@@ -7,16 +7,34 @@ use std::collections::{BTreeMap, VecDeque};
 
 use zrig_core::{Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
-use zrig_provider::{CallbackReply, Connection, Event, Exit, Input, OpId, Operation, Output};
+use zrig_provider::{
+    CallbackReply, CapabilityRecord, Connection, Event, Exit, Input, OpId, Operation, Output,
+};
 
 /// Translates between one connection and the session logic. It calls neither.
 pub trait Bridge {
     /// The connection has started, so it takes messages.
     fn started(&mut self) -> Vec<Signal>;
-    fn event(&mut self, event: Event) -> Vec<Signal>;
+    /// `record` is what the connection says about its capabilities now.
+    fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal>;
     /// Without an operation, the signals say what became of the task.
     fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>);
     fn shutdown(&mut self) -> (OpId, Operation);
+}
+
+impl Bridge for zrig_bridge::Bridge {
+    fn started(&mut self) -> Vec<Signal> {
+        zrig_bridge::Bridge::started(self)
+    }
+    fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal> {
+        zrig_bridge::Bridge::event(self, event, record)
+    }
+    fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
+        zrig_bridge::Bridge::task(self, task)
+    }
+    fn shutdown(&mut self) -> (OpId, Operation) {
+        zrig_bridge::Bridge::shutdown(self)
+    }
 }
 
 /// Times are in milliseconds.
@@ -258,7 +276,7 @@ impl<B: Bridge> Run<B> {
                     self.acts.push_back(Act::Reply { id, reply });
                 }
                 Output::Event(event) => {
-                    let signals = self.bridge.event(event);
+                    let signals = self.bridge.event(event, self.connection.capabilities());
                     self.report(signals);
                 }
             }

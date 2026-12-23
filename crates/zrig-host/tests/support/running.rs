@@ -39,6 +39,18 @@ pub struct Remote {
 
 impl Remote {
     pub fn attach(target: Target, session: SessionId) -> Self {
+        Self::resume(target, Replica::new(session))
+    }
+
+    /// Goes away, and returns what it has.
+    pub fn leave(self) -> Replica {
+        let mut replica = self.replica.expect("it has seen something");
+        replica.disconnected();
+        replica
+    }
+
+    /// Comes back with what it had.
+    pub fn resume(target: Target, mut replica: Replica) -> Self {
         let actor = match &target {
             Target::Directory { .. } => actor(LOCAL_DEVICE),
             Target::Loopback { device, .. } => device.clone(),
@@ -49,7 +61,6 @@ impl Remote {
         let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok());
         let connection = connection.unwrap();
         let end = tokio::spawn(async move {
-            let mut replica = Replica::new(session);
             let mut unanswered: Vec<Command> = Vec::new();
             let mut named = false;
             loop {

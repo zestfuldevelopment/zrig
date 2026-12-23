@@ -15,6 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+zrig-bridge = { path = "../zrig-bridge" }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
 zrig-proto = { path = "../zrig-proto" }
@@ -26,7 +27,8 @@ rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+tokio = { version = "1", features = ["macros", "rt", "signal", "test-util"] }
+zrig-provider-fake = { path = "../zrig-provider-fake" }
 
 [lints]
 workspace = true

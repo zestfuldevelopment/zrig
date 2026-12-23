@@ -137,7 +137,7 @@ impl Test {
                 program,
                 heard: root.path().join("heard"),
             },
-            bridge: |_| Words,
+            bridge: |_, _: &_| Words,
             open: OpenSession {
                 cwd: root.path().to_owned(),
                 resume: None,

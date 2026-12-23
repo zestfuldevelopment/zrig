@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until};
 use zrig_core::{Session, Signal, Task};
 use zrig_proto::RunEnd;
-use zrig_provider::{Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
+use zrig_provider::{CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
 use zrig_store::Disk;
 
 use crate::host::{self, Host, HostError};
@@ -29,7 +29,7 @@ const READ: usize = 16 * 1024;
 /// How to run a provider.
 pub struct Setup<P, F> {
     pub provider: P,
-    /// Makes the bridge of each run.
+    /// Makes the bridge of each run, from what the provider says about itself.
     pub bridge: F,
     pub open: OpenSession,
     /// What people see as the provider's name.
@@ -67,7 +67,7 @@ impl Hosted {
         D: Disk + Send + 'static,
         P: Provider + Send + 'static,
         B: Bridge,
-        F: FnMut(u64) -> B + Send + 'static,
+        F: FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
     {
         let (orders, received) = mpsc::unbounded_channel();
         let tasks = orders.clone();
@@ -138,7 +138,7 @@ async fn provide<P, B, F>(
 ) where
     P: Provider,
     B: Bridge,
-    F: FnMut(u64) -> B,
+    F: FnMut(RunId, &CapabilityRecord) -> B,
 {
     while let Some(Order::Task(task)) = orders.recv().await {
         // Any other task is for a run that has ended, which settled it.
@@ -160,7 +160,7 @@ async fn provide_run<P, B, F>(
 where
     P: Provider,
     B: Bridge,
-    F: FnMut(u64) -> B,
+    F: FnMut(RunId, &CapabilityRecord) -> B,
 {
     let report = |signal| {
         let run = number;
@@ -185,7 +185,7 @@ where
     let began = Instant::now();
     let now = || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let connection = setup.provider.connect(RunId(number), &setup.open);
-    let bridge = (setup.bridge)(number);
+    let bridge = (setup.bridge)(RunId(number), &setup.provider.capabilities());
     let mut run = Run::start(connection, bridge, setup.limits, now());
     let mut buffer = vec![0; READ];
     let mut reading = true;

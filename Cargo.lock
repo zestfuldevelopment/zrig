@@ -807,10 +807,12 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "zrig-bridge",
  "zrig-client",
  "zrig-core",
  "zrig-proto",
  "zrig-provider",
+ "zrig-provider-fake",
  "zrig-store",
 ]
 

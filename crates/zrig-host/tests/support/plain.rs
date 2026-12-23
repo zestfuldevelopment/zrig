@@ -95,7 +95,7 @@ impl Bridge for Words {
             notice("started"),
         ]
     }
-    fn event(&mut self, event: Event) -> Vec<Signal> {
+    fn event(&mut self, event: Event, _: &CapabilityRecord) -> Vec<Signal> {
         let dispatch = |op: OpId, status| {
             vec![Signal::Dispatch {
                 dispatch: DispatchId::new(op.0).unwrap(),
