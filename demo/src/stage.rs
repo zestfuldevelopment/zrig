@@ -3,6 +3,8 @@
 //! transports are the real ones; only the provider follows a script.
 
 mod conflict;
+mod hand;
+mod revoke;
 
 use crate::redeliver::Log;
 use crate::script;
@@ -16,7 +18,7 @@ use zrig_client::auth::Key;
 use zrig_client::connect::Target;
 use zrig_core::proto::{
     ActorId, CommandBody, CommandKind, Decide, Item, ItemOutcome, Operation, Request,
-    RequestStatus, RunStatus, State, Submit, TurnOutcome,
+    RequestStatus, RunStatus, SessionId, State, Submit, TurnOutcome,
 };
 use zrig_core::{Session, Sync};
 use zrig_host::demo::{Scripted, play};
@@ -49,10 +51,11 @@ pub struct Stage {
     phone: Option<View>,
     phone_target: Target,
     sent: Sent,
+    session: SessionId,
     /// The provider's own count of what reached it.
     record: PathBuf,
     /// The session and the provider's record go when the stage does.
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 
 /// What the provider has to have counted so far.
@@ -92,7 +95,11 @@ impl Stage {
         let admit = Input::Admit {
             actor: phone.clone(),
             label: "Phone".into(),
-            can: vec![CommandKind::Submit, CommandKind::Decide],
+            can: vec![
+                CommandKind::Submit,
+                CommandKind::Decide,
+                CommandKind::Interrupt,
+            ],
             key: Some(key),
         };
         host.input(now, admit)
@@ -138,7 +145,7 @@ impl Stage {
         };
         let local = Target::local(&directory).map_err(|e| said(&e))?;
         let terminal = View::attach(local.clone(), actor(TERMINAL)?, session.clone())?;
-        let phone = View::attach(phone_target.clone(), phone, session)?;
+        let phone = View::attach(phone_target.clone(), phone, session.clone())?;
         Ok(Self {
             runtime,
             hosted: Some(hosted),
@@ -146,9 +153,10 @@ impl Stage {
             terminal_target: local,
             phone: Some(phone),
             phone_target,
+            session,
             sent: Sent::default(),
             record,
-            _root: root,
+            root,
         })
     }
 
@@ -378,13 +386,21 @@ impl Stage {
     /// Stops the provider and the host, and counts the provider's record once
     /// more, when nothing can be added to it.
     pub fn close(&mut self) -> Result<(), String> {
+        if self.stop()? {
+            self.count(Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
+    /// Stops the host, and says whether there was one to stop.
+    fn stop(&mut self) -> Result<bool, String> {
         self.phone = None;
         let Some(hosted) = self.hosted.take() else {
-            return Ok(());
+            return Ok(false);
         };
         let stop = async { tokio::time::timeout(Duration::from_secs(20), hosted.stop()).await };
         match self.runtime.block_on(stop) {
-            Ok(Ok(())) => self.count(Duration::ZERO),
+            Ok(Ok(())) => Ok(true),
             Ok(Err(error)) => Err(format!("the host failed: {error:?}")),
             Err(_) => Err("the host did not stop".into()),
         }

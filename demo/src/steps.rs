@@ -131,7 +131,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "The phone is revoked and gets nothing more, while the desk carries on",
         rows: &["RIG-AUTH-002"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::revoke),
     },
 ];
 

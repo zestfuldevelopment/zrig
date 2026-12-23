@@ -33,9 +33,11 @@ pub fn plan(pace: Duration) -> Plan {
     let question = ask(About::Question, QUESTION, None, AskItem::None);
     let work = plan.turns.swap_remove(0);
     plan.turns = [
-        vec![work.clone(), work],
+        vec![work.clone(), work.clone()],
         vec![approval; CASES],
         vec![question; CASES],
+        // The one during which the phone is revoked.
+        vec![work],
     ]
     .concat();
     plan
