@@ -15,16 +15,6 @@ pub(super) struct Scripted {
     log: Vec<Event>,
 }
 
-/// What the provider says about a dispatch that it was given.
-pub(super) fn news_of(dispatch: &DispatchId) -> DispatchStatus {
-    match dispatch.as_str().bytes().map(u64::from).sum::<u64>() % 5 {
-        0 => DispatchStatus::Sent,
-        1 => DispatchStatus::Refused,
-        2 => DispatchStatus::Unresolved,
-        _ => DispatchStatus::Acknowledged,
-    }
-}
-
 impl Driven for Scripted {
     const REAL: bool = true;
 }
@@ -79,17 +69,27 @@ impl Scripted {
                 digest,
             },
             Cause::Tick => return Decision::default(),
-            Cause::Provider(Provider::Took(dispatch)) => self.took(dispatch),
+            Cause::Provider(Provider::Took(dispatch, status)) => self.took(dispatch, status),
             Cause::Provider(Provider::Acts(roll)) => match self.act(roll) {
                 Some(told) => told,
                 None => return Decision::default(),
             },
+        };
+        let live = self.state().run.as_ref();
+        let live = live.filter(|run| run.status != RunStatus::Ended);
+        let dead = match &told {
+            Told::Signal { run, .. } => live.is_none_or(|live| live.id != *run).then_some(*run),
+            _ => None,
         };
         let Step {
             events,
             tasks,
             reply,
         } = self.session.decide(told, &mut || ids.text());
+        if let (Some(run), false) = (dead, events.is_empty() && tasks.is_empty()) {
+            let what = format!("run {run} has ended, and what it says has an effect: {events:?}");
+            NOTES.with_borrow_mut(|notes| notes.dead.push(what));
+        }
         let effects = tasks.into_iter().map(|task| match task {
             Task::StartRun { run } => Effect::Start(run),
             Task::Dispatch {
@@ -110,13 +110,12 @@ impl Scripted {
     }
 
     /// The run that was given this dispatch says what became of it.
-    fn took(&self, dispatch: DispatchId) -> Told {
+    fn took(&self, dispatch: DispatchId, status: DispatchStatus) -> Told {
         let mut intents = self.log.iter().rev().filter_map(|e| match e.decode() {
             Ok(EventBody::DispatchIntended(e)) if e.dispatch == dispatch => Some(e),
             _ => None,
         });
         let intent = intents.next().expect("it was handed over");
-        let status = news_of(&dispatch);
         let starts =
             matches!(intent.target, Target::Item(_)) && status == DispatchStatus::Acknowledged;
         let turn = starts.then(|| Name(self.state().turns.len() as u64 + 1));
@@ -339,7 +338,7 @@ pub(super) struct Model {
 /// What the clients sent and the provider said.
 pub(super) struct Outside<'a> {
     pub made: &'a BTreeMap<CommandId, (ActorId, Command)>,
-    pub heard: &'a BTreeSet<DispatchId>,
+    pub heard: &'a BTreeMap<DispatchId, Vec<DispatchStatus>>,
 }
 
 fn check(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
@@ -398,7 +397,29 @@ impl Model {
             let found = bodies.iter().find(of_a_command);
             check(found.is_none(), || format!("{found:?} without its command"))?;
         }
-        for body in &bodies {
+        for (at, body) in bodies.iter().enumerate() {
+            if let EventBody::RequestWithdrawn(e) = body {
+                // The host gives a reason for one that it opens in the same step.
+                // Any other was closed by the provider.
+                let opened = bodies[..at]
+                    .iter()
+                    .any(|b| matches!(b, EventBody::RequestOpened(o) if o.request == e.request));
+                let request = self.requests.get(&e.request);
+                let expected = match request.and_then(|r| self.blocked(r)) {
+                    _ if !opened => WithdrawReason::Provider,
+                    Some(Reason::Interrupted) => WithdrawReason::Interrupted,
+                    Some(Reason::TurnEnded) => WithdrawReason::TurnEnded,
+                    Some(Reason::ExpandsAccess) => WithdrawReason::ExpandsAccess,
+                    Some(_) => WithdrawReason::NotAnswerable,
+                    None => return Err(format!("{} is withdrawn for nothing", e.request)),
+                };
+                check(e.reason == expected, || {
+                    format!(
+                        "{} is withdrawn as {:?}, not {expected:?}",
+                        e.request, e.reason
+                    )
+                })?;
+            }
             self.apply(body, by)?;
         }
         // Nobody could answer these, and the provider would wait.
@@ -725,7 +746,8 @@ impl Model {
                 };
                 check(may, || format!("{id} goes from {from:?} to {to:?}"))?;
                 // The provider closes a request, not a dispatch.
-                let said = to == Closed || (by.heard.contains(id) && to == news_of(id));
+                let heard = by.heard.get(id);
+                let said = to == Closed || heard.is_some_and(|said| said.contains(&to));
                 check(said, || format!("nobody said that {id} is {to:?}"))?;
                 given.status = to;
                 if e.turn.is_some() {

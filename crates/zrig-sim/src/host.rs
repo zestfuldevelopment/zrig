@@ -338,6 +338,8 @@ struct Notes {
     /// Together with the fences that the host has to write itself.
     events: Vec<EventBody>,
     effects: Vec<String>,
+    /// What followed from a run that had ended.
+    dead: Vec<String>,
     /// Each command, and the digest that the host gave it.
     digests: Vec<(String, String)>,
 }
@@ -416,8 +418,9 @@ struct StandIn {
 enum Provider {
     /// Something plausible happens, chosen by this number.
     Acts(u64),
-    /// The provider takes a dispatch it was given.
-    Took(DispatchId),
+    /// The provider says what became of a dispatch it was given. The stand-in
+    /// always takes this as a receipt.
+    Took(DispatchId, DispatchStatus),
 }
 
 #[derive(Debug)]
@@ -551,7 +554,7 @@ impl StandIn {
                     out.events.push(ActorRevoked { actor }.into());
                 }
             }
-            Cause::Provider(Provider::Took(dispatch)) => self.took(&dispatch, ids, &mut out),
+            Cause::Provider(Provider::Took(dispatch, _)) => self.took(&dispatch, ids, &mut out),
             Cause::Provider(Provider::Acts(roll)) => self.act(roll, ids, &mut out),
             Cause::Tick => {}
             Cause::Command {
@@ -1267,7 +1270,7 @@ struct World<L: Driven> {
     /// Dispatches the provider holds. They die with the host.
     given: Vec<DispatchId>,
     /// Those that it has said something about.
-    heard: BTreeSet<DispatchId>,
+    heard: BTreeMap<DispatchId, Vec<DispatchStatus>>,
     /// The next input is a command frame, already noted for its connection.
     sending: bool,
     /// The host's clock, in milliseconds.
@@ -1397,7 +1400,7 @@ impl<L: Driven> World<L> {
             left: vec![],
             owed: VecDeque::new(),
             given: vec![],
-            heard: BTreeSet::new(),
+            heard: BTreeMap::new(),
             sending: false,
             clock: 1_000_000,
             staged: BTreeMap::new(),
@@ -1807,8 +1810,8 @@ impl<L: Driven> World<L> {
         // For a frame, the caller knows what it may cause.
         let expected = match &input {
             Input::Provider(Provider::Acts(roll)) => vec![format!("{:?}", Provider::Acts(*roll))],
-            Input::Provider(Provider::Took(id)) => {
-                vec![format!("{:?}", Provider::Took(id.clone()))]
+            Input::Provider(Provider::Took(id, status)) => {
+                vec![format!("{:?}", Provider::Took(id.clone(), *status))]
             }
             Input::Tick => vec!["tick".into()],
             Input::Revoke { actor } => vec![format!("revoke {actor}")],
@@ -1835,12 +1838,16 @@ impl<L: Driven> World<L> {
         let optional = matches!(input, Input::Frame { .. });
         NOTES.with_borrow_mut(|notes| notes.causes.clear());
         let done = host.input(self.clock, input);
-        let (causes, digests) = NOTES.with_borrow_mut(|notes| {
+        let (causes, digests, dead) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
+                std::mem::take(&mut notes.dead),
             )
         });
+        if let Some(what) = dead.first() {
+            self.breach(Rule::Follows, what.clone());
+        }
         for (command, digest) in digests {
             let known = self.digests.get(&command);
             let others = known.is_none() && self.digests.values().any(|d| *d == digest);
@@ -1941,8 +1948,22 @@ impl<L: Driven> World<L> {
             }
             45..50 => {
                 if let Some(dispatch) = self.given.pop() {
-                    self.heard.insert(dispatch.clone());
-                    self.input(Input::Provider(Provider::Took(dispatch)));
+                    let mut status = DispatchStatus::Acknowledged;
+                    if L::REAL {
+                        status = [
+                            DispatchStatus::Sent,
+                            DispatchStatus::Refused,
+                            DispatchStatus::Unresolved,
+                            DispatchStatus::Acknowledged,
+                            DispatchStatus::Acknowledged,
+                        ][self.rng.range(0, 5) as usize];
+                        // It may say something else later.
+                        if self.rng.chance(40) {
+                            self.given.push(dispatch.clone());
+                        }
+                    }
+                    self.heard.entry(dispatch.clone()).or_default().push(status);
+                    self.input(Input::Provider(Provider::Took(dispatch, status)));
                 }
             }
             50..53 => self.admit(who),
@@ -2729,7 +2750,10 @@ mod tests {
         world.commit();
         world.effects();
         let given = world.given.pop().expect("a dispatch");
-        world.input(Input::Provider(Provider::Took(given)));
+        world.input(Input::Provider(Provider::Took(
+            given,
+            DispatchStatus::Acknowledged,
+        )));
         world.commit();
         world.see(1);
         let conn = world.clients[1].conn.expect("connected");
