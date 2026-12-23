@@ -46,3 +46,5 @@ The files in `wire` hold text, because a JSON parser would hide what they are ab
 ## Changing them
 
 Expected values are written by hand from [the contract](../../../docs/design/session-protocol.md). When a result differs, work out which side is wrong before you change either.
+
+`scripted-run.json` is a real run of the scripted provider with stable IDs and times. Its expected state was worked out from the events separately. When the run changes, `ZRIG_UPDATE_FIXTURE=1 cargo test -p zrig-cli --test recorded` writes the file again, and the expected state is checked again the same way.

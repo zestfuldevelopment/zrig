@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
 use pty::{CTRL_Q, Terminal};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zrig_core::Replica;
 use zrig_core::proto::{ActorId, Attached, Event, HostFrame, Next, SessionId};
 
@@ -218,7 +218,7 @@ fn both(events: &[Event], view: &Path, sequence: u64) -> (Value, Value) {
 /// kind and the order in which it first appears in the log. They are the
 /// session, the incarnation, the events (by sequence), commands, dispatches,
 /// turns, items and requests. Nothing is left out, and nothing else is changed.
-fn renamed(events: &[Event], mut held: Value) -> Value {
+fn names(events: &[Event]) -> HashMap<String, String> {
     let mut names = HashMap::new();
     let mut counts = HashMap::new();
     for event in events {
@@ -247,26 +247,85 @@ fn renamed(events: &[Event], mut held: Value) -> Value {
             }
         }
     }
-    fn replace(value: &mut Value, names: &HashMap<String, String>) {
-        match value {
-            Value::String(text) => {
-                if let Some(name) = names.get(text) {
-                    text.clone_from(name);
-                }
+    names
+}
+
+fn renamed(names: &HashMap<String, String>, value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some(name) = names.get(text) {
+                text.clone_from(name);
             }
-            Value::Array(all) => all.iter_mut().for_each(|v| replace(v, names)),
-            Value::Object(all) => all.values_mut().for_each(|v| replace(v, names)),
-            _ => {}
         }
+        Value::Array(all) => all.iter_mut().for_each(|v| renamed(names, v)),
+        Value::Object(all) => all.values_mut().for_each(|v| renamed(names, v)),
+        _ => {}
     }
-    replace(&mut held, &names);
-    held
+}
+
+const FIXTURE: &str = "../../fixtures/protocol/v0/scripted-run.json";
+
+const ABOUT: &str = "One run of the scripted provider as the real host records it: a message, \
+a tool call, an approval, a second message and an interrupt, after which the running command \
+ends by itself. IDs are renamed by kind in the order in which they first appear; times and \
+command digests are made up. crates/zrig-cli/tests/recorded.rs records such a run on each \
+host, renames its IDs in the same way and compares what its views hold with the expectation \
+here. It writes this file again when ZRIG_UPDATE_FIXTURE is set.";
+
+/// Writes the shared fixture from this run: its log, and what a view held at
+/// the end of it, with IDs renamed by the rule and times and command digests
+/// made up.
+fn write_fixture(events: &[Event], upto: u64, expect: &Value) {
+    let mut names = names(events);
+    let events: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.cursor.sequence <= upto)
+        .collect();
+    // A request's digest is a hash of what it asks, and stays.
+    let commands = events.iter().filter(|e| e.kind == "command.recorded");
+    let digests = commands.filter_map(|e| {
+        let event = serde_json::to_value(e).unwrap();
+        event["body"]["digest"].as_str().map(str::to_string)
+    });
+    for (n, digest) in digests.enumerate() {
+        names.insert(digest, format!("hmac-sha256:{:064}", n + 1));
+    }
+    let lines: Vec<String> = events
+        .iter()
+        .map(|event| {
+            let mut line = serde_json::to_string(event).unwrap().replace(
+                &format!("\"at\":{}", event.at),
+                &format!("\"at\":{}", 1000 * event.cursor.sequence),
+            );
+            for (id, name) in &names {
+                line = line.replace(&format!("\"{id}\""), &format!("\"{name}\""));
+            }
+            format!("    {line}")
+        })
+        .collect();
+    let ids: Vec<String> = (1..=upto).map(|n| format!("e{n}")).collect();
+    let steps = [
+        json!({"attach": {"session": "ses_1", "attach": 1}}),
+        json!({"frame": {"kind": "attached", "body": {
+            "session": "ses_1", "attach": 1, "incarnation": "inc_1", "head": upto, "next": "events"
+        }}}),
+        json!({"deliver": ids}),
+    ];
+    let steps: String = steps.iter().map(|s| format!("    {s},\n")).collect();
+    let expect = serde_json::to_string_pretty(&json!({"expect": expect})).unwrap();
+    let text = format!(
+        "{{\n  \"name\": \"scripted-run\",\n  \"requirements\": [\"RIG-PLAT-001\"],\n  \
+         \"about\": {},\n  \"events\": [\n{}\n  ],\n  \"steps\": [\n{steps}    {}\n  ]\n}}\n",
+        json!(ABOUT),
+        lines.join(",\n"),
+        expect.replace('\n', "\n    "),
+    );
+    fs::write(Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE), text).unwrap();
 }
 
 /// What the shared fixture of this script expects at its end.
 fn expected() -> Value {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/protocol/v0/scripted-run.json");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
     let fixture: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
     let steps = fixture["steps"].as_array().unwrap();
     steps.last().unwrap()["expect"].clone()
@@ -347,10 +406,25 @@ fn rig_plat_001_a_log_recorded_here_gives_one_state_in_both_views() {
     assert_eq!(events[0].cursor.sequence, 1);
 
     // What the script leads to is what the Swift app and the core expect of it.
+    let names = names(&events);
+    let held_at_the_end = |view: &Path| {
+        let mut held = held(view, interrupted).unwrap();
+        renamed(&names, &mut held);
+        held
+    };
+    if std::env::var_os("ZRIG_UPDATE_FIXTURE").is_some() {
+        write_fixture(&events, interrupted, &held_at_the_end(&views[0]));
+    }
     let expected = expected();
     for view in &views[..2] {
-        let held = held(view, interrupted).unwrap();
-        assert_eq!(renamed(&events, held), expected, "{view:?}");
+        assert_eq!(
+            held_at_the_end(view),
+            expected,
+            "{view:?} differs from fixtures/protocol/v0/scripted-run.json. If the script, or \
+             what the host records for it, has changed: write the file again with \
+             `ZRIG_UPDATE_FIXTURE=1 cargo test -p zrig-cli --test recorded`, and its screen with \
+             `ZRIG_UPDATE_GOLDEN=1 cargo test -p zrig-terminal --test golden`"
+        );
     }
 
     // The views that were there throughout hold what the host holds, each time.
@@ -367,6 +441,6 @@ fn rig_plat_001_a_log_recorded_here_gives_one_state_in_both_views() {
         for member in ["session", "cursor", "state"] {
             assert_eq!(held[member], hosts[member], "{view:?}: {member}");
         }
-        assert_eq!(held["actions"], serde_json::json!([]), "{view:?}");
+        assert_eq!(held["actions"], json!([]), "{view:?}");
     }
 }
