@@ -31,13 +31,22 @@ pub fn plan(pace: Duration) -> Plan {
     };
     let approval = ask(About::Command, "make install", Some(false), AskItem::Open);
     let question = ask(About::Question, QUESTION, None, AskItem::None);
+    // For the revocation: the request is asked while commands still run, so
+    // that more happens after it whether or not anyone answers.
+    let run = |command: &str, takes| {
+        step(Act::Run {
+            command: command.into(),
+            takes: takes * pace,
+        })
+    };
+    let mut busy = vec![run("make test", 8), run("make lint", 5)];
+    busy.extend(approval.clone());
     let work = plan.turns.swap_remove(0);
     plan.turns = [
         vec![work.clone(), work.clone()],
         vec![approval; CASES],
         vec![question; CASES],
-        // The one during which the phone is revoked.
-        vec![work],
+        vec![busy],
     ]
     .concat();
     plan

@@ -1,6 +1,6 @@
 //! The phone is revoked while events are streaming (RIG-AUTH-002).
 
-use super::{PHONE, Stage, TERMINAL, actor, conflict, decide, done, pending, running};
+use super::{PHONE, Stage, TERMINAL, actor, command, conflict, decide, done, pending, running};
 use crate::view::View;
 use serde_json::Value;
 use zrig_core::proto::{CloseReason, CommandBody, Interrupt};
@@ -16,12 +16,18 @@ impl Stage {
     pub fn revoke(&mut self) -> Result<String, String> {
         self.ask_for_work()?;
         let mut phone = self.phone.take().ok_or("no phone")?;
-        phone.until("a running command", |replica| {
-            *replica.sync() == Sync::Live && running(replica.state())
+        phone.until("a request while a command still runs", |replica| {
+            let state = replica.state();
+            *replica.sync() == Sync::Live && pending(state).is_some() && running(state)
         })?;
         let turn = phone.state().turns.last().ok_or("no turn")?.id.clone();
-        // What a device does that has not heard yet: it may do this when it
-        // makes the command, and no longer when the command arrives.
+        let test = command(phone.state(), "make test").ok_or("no command")?;
+        let test = test.id.clone();
+        let request = pending(phone.state()).ok_or("no request")?;
+        let allow = decide(request, conflict::allowed(request, true)?);
+        // What a device does that has not heard yet: it may do both when it
+        // makes the commands, and neither when they arrive.
+        let answer = phone.prepare(allow)?;
         let interrupt = phone.prepare(CommandBody::Interrupt(Interrupt { turn }))?;
         let snapshots = phone.had.snapshots;
         let hosted = self.hosted.as_ref().ok_or("no host")?;
@@ -31,12 +37,24 @@ impl Stage {
         if !hosted.server().inputs().send(revoke) {
             return Err("the host has stopped".into());
         }
-        let sent = phone.deliver(&interrupt).is_ok();
-        phone.until("to be told that it is revoked", revoked)?;
+        let sent = phone.deliver(&answer).is_ok() && phone.deliver(&interrupt).is_ok();
+        phone.until("word that it is revoked", revoked)?;
 
-        // The other one carries on, and more is written.
-        self.terminal
-            .until("a request", |replica| pending(replica.state()).is_some())?;
+        // The other one carries on. A command ends, which the phone must not
+        // hear of, and by then what it sent has long arrived.
+        self.terminal.until("the command to end", |replica| {
+            let mut items = replica.state().items.iter();
+            items.any(|item| item.id == test && item.outcome.is_some())
+        })?;
+        let committed = |events: &[Value]| {
+            events.iter().any(|event| {
+                let event = event.to_string();
+                event.contains(answer.id.as_str()) || event.contains(interrupt.id.as_str())
+            })
+        };
+        if committed(&self.terminal.had.events) {
+            return Err("what the revoked phone sent was committed".into());
+        }
         let request = pending(self.terminal.state()).ok_or("no request")?;
         let allow = decide(request, conflict::allowed(request, true)?);
         self.terminal.send(allow)?;
@@ -67,12 +85,9 @@ impl Stage {
         if after == 0 {
             return Err("nothing was written after the revocation".into());
         }
-        let recorded = events
-            .iter()
-            .any(|event| event.to_string().contains(interrupt.id.as_str()));
         let turn = self.terminal.state().turns.last().ok_or("no turn")?;
-        if recorded || !turn.interrupts.is_empty() {
-            return Err("the revoked phone's interrupt was committed".into());
+        if committed(events) || !turn.interrupts.is_empty() {
+            return Err("what the revoked phone sent was committed".into());
         }
 
         // A device that does not heed what it was told, and connects again.
@@ -81,23 +96,23 @@ impl Stage {
             actor(PHONE)?,
             self.session.clone(),
         )?;
-        again.until("to be refused", revoked)?;
+        again.until("the refusal", revoked)?;
         if !again.had.events.is_empty() || again.had.snapshots != 0 {
             return Err("a new connection of the revoked phone was sent the session".into());
         }
         self.counted()?;
 
-        let interrupt = if sent {
-            "the interrupt it sent on the old connection right after was not recorded and did \
-             not reach the provider"
+        let late = if sent {
+            "the allow and the interrupt that it sent on the old connection right after were not \
+             recorded and did not reach the provider"
         } else {
-            "its connection was already closed when it tried to interrupt"
+            "its connection was already closed when it tried to answer"
         };
         Ok(format!(
-            "revoked while `make test` ran: the phone was told `revoked` and got no event from \
-             the revocation on (event {revoked_at}), though {after} more followed; {interrupt}; \
-             a new connection with its key was told the same and got no event; the terminal \
-             approved and the turn completed. {LIMIT}"
+            "revoked with a request open and `make test` running: the phone was told `revoked` and \
+             got no event from the revocation on (event {revoked_at}), though {after} more \
+             followed; {late}; a new connection with its key was told the same and got no event; \
+             the terminal approved and the turn completed. {LIMIT}"
         ))
     }
 }
