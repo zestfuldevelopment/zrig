@@ -6,6 +6,12 @@
 //!
 //! Each run sends a few short prompts on the user's own account. The optional
 //! trace is reduced to synthetic values and replays in `tests/replay.rs`.
+//!
+//! This plays most scenarios without an account or a model, twice unless told otherwise:
+//!
+//! ```text
+//! cargo run -p zrig-provider-codex --example probe -- without-account <empty dir> [repeats]
+//! ```
 
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -24,12 +30,16 @@ use zrig_provider::{
 };
 use zrig_provider_codex::Codex;
 
+#[path = "../../tests/support/stand_in.rs"]
+mod stand_in;
+mod without_account;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change file-move expand-access exit-pending exit-running \
     shutdown-pending refuse-access unmarked-escalation signed-out saved-trust withdraw interrupt-withdraw \
-    open access-shell access-edit access-build access-git access-network access-outside";
+    open question access-shell access-edit access-build access-git access-network access-outside without-account";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,6 +51,10 @@ fn main() -> Result<()> {
     fs::create_dir_all(dir)?;
     if fs::read_dir(dir)?.next().is_some() {
         return Err(format!("{dir} is not empty").into());
+    }
+    if scenario == "without-account" {
+        let repeats = trace.first().map_or(Ok(2), |count| count.parse())?;
+        return without_account::run(&fs::canonicalize(dir)?, repeats);
     }
     let mut probe = Probe {
         dir: fs::canonicalize(dir)?,
@@ -226,10 +240,21 @@ impl Probe {
         let mut out = Vec::new();
         live.connection.start(&mut out);
         self.perform(&mut live, out)?;
-        self.wait(&mut live, 20, |body| {
+        let ready = self.wait(&mut live, 20, |body| {
             matches!(body, Body::SessionReady { .. })
         })?;
-        self.wait_quietly(&mut live, 2, |body| matches!(body, Body::SignIn { .. }))?;
+        if let Body::SessionReady { resumed: true, .. } = ready {
+            self.say("RESULT resumed: true");
+        }
+        let sign_in = |body: &Body| matches!(body, Body::SignIn { .. });
+        let told = live.events.iter().find(|body| sign_in(body)).cloned();
+        let told = match told {
+            None => self.wait_quietly(&mut live, 2, sign_in)?,
+            told => told,
+        };
+        if let Some(Body::SignIn { state }) = told {
+            self.say(&format!("RESULT sign-in: {state:?}"));
+        }
         Ok(live)
     }
 
@@ -393,7 +418,11 @@ impl Probe {
     }
 
     fn turn_end(&mut self, live: &mut Live) -> Result<Body> {
-        self.wait(live, 60, |body| matches!(body, Body::TurnEnded { .. }))
+        let ended = self.wait(live, 60, |body| matches!(body, Body::TurnEnded { .. }))?;
+        if let Body::TurnEnded { end, .. } = &ended {
+            self.say(&format!("RESULT turn ended: {end:?}"));
+        }
+        Ok(ended)
     }
 
     fn command_started(&mut self, live: &mut Live) -> Result<()> {
@@ -501,6 +530,7 @@ impl Probe {
         if name == "signed-out" {
             let home = self.dir.join("codex-home");
             fs::create_dir(&home)?;
+            fs::write(home.join("config.toml"), stand_in::NO_PLUGINS)?;
             let mut live = self.open(None, Some(&home), ApprovalPosture::AskFirst)?;
             let out = Body::SignIn {
                 state: SignIn::SignedOut,
@@ -514,10 +544,11 @@ impl Probe {
             return self.shut_down(&mut live);
         }
         if name == "open" {
-            // Needs no account and no model. `CODEX_HOME` is new and empty.
+            // Needs no account and no model. `CODEX_HOME` is new and only turns plugins off.
             let home = self.dir.join("codex-home");
             let work = self.dir.join("work");
             fs::create_dir(&home)?;
+            fs::write(home.join("config.toml"), stand_in::NO_PLUGINS)?;
             fs::create_dir(&work)?;
             self.dir = work;
             let mut live = self.open(None, Some(&home), ApprovalPosture::AskFirst)?;
@@ -529,6 +560,7 @@ impl Probe {
             let home = self.dir.join("codex-home");
             let work = self.dir.join("work");
             fs::create_dir(&home)?;
+            fs::write(home.join("config.toml"), stand_in::NO_PLUGINS)?;
             fs::create_dir(&work)?;
             Command::new("git")
                 .args(["init", "-q"])
@@ -556,12 +588,38 @@ impl Probe {
                     .iter()
                     .filter(|b| matches!(b, Body::ItemOutput { .. }));
                 self.say(&format!("RESULT text parts: {}", parts.count()));
+                for body in &live.events {
+                    if let Body::Usage {
+                        input_tokens: Some(input),
+                        cached_input_tokens: Some(cached),
+                        output_tokens: Some(output),
+                        ..
+                    } = body
+                    {
+                        self.say(&format!(
+                            "RESULT usage: {input}, {cached} cached, {output} out"
+                        ));
+                    }
+                }
+            }
+            "question" => {
+                let ask = "Use the request_user_input tool to ask me: red or blue?";
+                self.submit(&mut live, ask)?;
+                self.turn_end(&mut live)?;
+                let method =
+                    |line: &&Value| line["provider"]["method"] == "item/tool/requestUserInput";
+                let received = self.trace.iter().filter(method).count();
+                self.say(&format!("RESULT questions received: {received}"));
             }
             "approve" => {
                 self.submit(&mut live, &touch)?;
                 let request = self.request(&mut live)?;
                 self.answer(&mut live, &request, true)?;
-                self.answer(&mut live, &request, false)?;
+                let second = self.answer(&mut live, &request, false)?;
+                let refused =
+                    |body: &Body| matches!(body, Body::OpRejected { op, .. } if *op == second);
+                let refused = live.events.iter().any(refused);
+                self.say(&format!("RESULT second answer refused: {refused}"));
                 self.turn_end(&mut live)?;
                 self.file("made.txt");
             }
@@ -572,11 +630,11 @@ impl Probe {
                     self.operate(&mut live, Operation::Interrupt { turn })?;
                 }
                 self.operate(&mut live, Operation::Withdraw { request })?;
-                let end = self.turn_end(&mut live)?;
+                self.turn_end(&mut live)?;
                 self.wait_quietly(&mut live, 2, |_| false)?;
                 let closed = |b: &&Body| matches!(b, Body::RequestClosed { .. });
                 let closed = live.events.iter().filter(closed).count();
-                self.say(&format!("RESULT requests closed: {closed}; {end:?}"));
+                self.say(&format!("RESULT requests closed: {closed}"));
                 self.file("made.txt");
             }
             _ if name.starts_with("access-") => self.access(&mut live, name)?,
@@ -627,7 +685,7 @@ impl Probe {
                 self.operate(&mut live, Operation::Interrupt { turn })?;
                 self.turn_end(&mut live)?;
                 self.file("late.txt");
-                self.wait_quietly(&mut live, 12, |b| {
+                let ended = self.wait_quietly(&mut live, 12, |b| {
                     matches!(
                         b,
                         Body::ItemEnded {
@@ -636,6 +694,17 @@ impl Probe {
                         }
                     )
                 })?;
+                let parts = live.events.iter().filter_map(|body| match body {
+                    Body::ItemOutput { text, .. } => Some(text.trim()),
+                    _ => None,
+                });
+                let parts: Vec<_> = parts.collect();
+                self.say(&format!("RESULT while it ran: {}", parts.join(", ")));
+                if let Some(Body::ItemEnded { text, .. }) = ended {
+                    let text = text.unwrap_or_default();
+                    let lines: Vec<_> = text.lines().collect();
+                    self.say(&format!("RESULT at the end: {}", lines.join(", ")));
+                }
                 self.file("late.txt");
             }
             "input-during-turn" => {
@@ -656,6 +725,11 @@ impl Probe {
                     matches!(joined, Body::OpAcknowledged { turn: Some(t), .. } if t == turn);
                 self.say(&format!("RESULT joined the active turn: {same}"));
                 self.turn_end(&mut live)?;
+                let reply = live.events.iter().rev().find_map(|body| match body {
+                    Body::ItemEnded { text, .. } => text.as_deref(),
+                    _ => None,
+                });
+                self.say(&format!("RESULT reply: {}", reply.unwrap_or_default()));
             }
             "file-change" => {
                 self.submit(
