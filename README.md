@@ -50,7 +50,9 @@ A terminal and an iPhone app share one session: the phone leaves while a command
 - A Mac with Xcode. Open it once, so that its licence is accepted, and have an iOS simulator installed (iOS 17 or later). The app has been tried by hand with Xcode 27.3 and iOS 26.5; CI builds and tests it with Xcode 26.6.
 - [rustup](https://rustup.rs) and Git.
 
-The first run downloads the Rust version named in `rust-toolchain.toml` (with clippy and rustfmt) into rustup's directory, the crates in `Cargo.lock` into Cargo's, and [XcodeGen](https://github.com/yonaskolb/XcodeGen), at a pinned version and checksum, into `ios/.tools`. It also creates a simulator named `zrig-m0`, the only one these scripts use. The first builds compile everything and take a while.
+The first run downloads the Rust version named in `rust-toolchain.toml` (with clippy and rustfmt) into rustup's directory, the crates in `Cargo.lock` into Cargo's, and [XcodeGen](https://github.com/yonaskolb/XcodeGen), at a pinned version and checksum, into `ios/.tools`. It also creates a simulator named `zrig-m0`, the only one these scripts use. `rustup toolchain install` updates rustup itself too when there is a newer one (`--no-self-update` stops that).
+
+On an Apple silicon Mac that already had Xcode and a simulator installed, the clone, the toolchain and the first builds took about a minute altogether, and used about 1 GB of disk. A slower machine or connection takes longer.
 
 ### Start
 
@@ -73,13 +75,15 @@ A window with an iPhone opens (Device Hub from Xcode 27, Simulator before it), t
 
 ### Try it
 
+The script is quick: read steps 1 to 4 before you start.
+
 1. In the terminal, type any message and press Enter. Both show it, then `make test`.
 2. While `make test` runs, which takes about four seconds, go to the phone's home screen: drag up from the bottom edge of its screen. The app is now disconnected.
 3. Watch the terminal go on until it asks to approve `make install`.
 4. Open ZrigApp again on the phone. What happened while it was away is there, each message once, and the request is waiting.
 5. On the phone, tap **allow**. The terminal shows that the phone answered, and both show the rest of the turn.
 
-If you were too slow at step 2, send another message and try again. You can also answer in the terminal (Tab, 1, Enter), and send from the phone.
+If you were too slow at step 2, send another message and try again. You can also answer in the terminal (Tab, 1, Enter), and send from the phone. After the phone has answered, the terminal asks you to press Esc before you type again.
 
 ### Stop
 
