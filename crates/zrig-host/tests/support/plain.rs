@@ -54,6 +54,9 @@ impl Connection for Silent {
         &self.record
     }
     fn start(&mut self, _: &mut Vec<Output>) {}
+    fn opening(&self) -> bool {
+        false
+    }
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         if operation == Operation::Shutdown {
             if self.sticks {

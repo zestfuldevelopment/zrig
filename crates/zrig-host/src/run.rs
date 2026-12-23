@@ -3,7 +3,7 @@
 //! Whoever drives it starts the process, moves the bytes and says what time it is.
 //! The driver does what [`Run::next_act`] returns, in that order.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use zrig_core::{Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
@@ -14,7 +14,7 @@ use zrig_provider::{
 
 /// Translates between one connection and the session logic. It calls neither.
 pub trait Bridge {
-    /// The connection has started, so it takes messages.
+    /// The connection takes messages without having opened a session first.
     fn started(&mut self) -> Vec<Signal>;
     /// `record` is what the connection says about its capabilities now.
     fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal>;
@@ -44,8 +44,8 @@ const PROGRAM_CHANGED: &str = "The provider's program file has changed or can no
 /// Times are in milliseconds.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// How long a dispatch may go without news. It is then unresolved, and what
-    /// the provider says later still counts.
+    /// How long a dispatch may go without news once the session is open. It is then
+    /// unresolved, and what the provider says later still counts.
     pub news: u64,
     /// How long the provider may take to exit after it was asked to.
     pub exit: u64,
@@ -111,6 +111,11 @@ pub struct Run<B> {
     /// have to be done before it is true.
     unsent: VecDeque<(u64, Signal)>,
     broken: bool,
+    /// Whether the provider takes messages. Until then the run is not ready.
+    open: bool,
+    /// Dispatches from before then. The adapter holds them, so the provider can't
+    /// have had them.
+    held: BTreeSet<DispatchId>,
     /// When to give up waiting for news.
     waiting: BTreeMap<DispatchId, u64>,
     /// Its program was replaced. What the adapter says about the sandbox is about the
@@ -143,6 +148,8 @@ impl<B: Bridge> Run<B> {
             written: 0,
             unsent: VecDeque::new(),
             broken: false,
+            open: false,
+            held: BTreeSet::new(),
             waiting: BTreeMap::new(),
             doubted: false,
             approver: None,
@@ -157,8 +164,13 @@ impl<B: Bridge> Run<B> {
         let mut out = Vec::new();
         run.connection.start(&mut out);
         run.perform(out);
-        let signals = run.bridge.started();
-        run.report(signals);
+        // An adapter can also give up at once, and then it has closed the input.
+        let gave_up = run.kill_at.is_some();
+        if !run.open && !gave_up && !run.connection.opening() {
+            run.open = true;
+            let signals = run.bridge.started();
+            run.report(signals);
+        }
         run
     }
 
@@ -170,8 +182,11 @@ impl<B: Bridge> Run<B> {
             return;
         }
         if let Task::Dispatch { dispatch, .. } = &task {
-            let until = now.saturating_add(self.limits.news);
-            self.waiting.insert(dispatch.clone(), until);
+            if self.open {
+                self.expect_news(dispatch.clone());
+            } else {
+                self.held.insert(dispatch.clone());
+            }
         }
         let (operation, signals) = self.bridge.task(task);
         self.report(signals);
@@ -290,6 +305,11 @@ impl<B: Bridge> Run<B> {
         self.ended
     }
 
+    fn expect_news(&mut self, dispatch: DispatchId) {
+        let until = self.now.saturating_add(self.limits.news);
+        self.waiting.insert(dispatch, until);
+    }
+
     fn kill_soon(&mut self) {
         let at = self.now.saturating_add(self.limits.exit);
         self.kill_at = Some(self.kill_at.map_or(at, |before| before.min(at)));
@@ -330,6 +350,12 @@ impl<B: Bridge> Run<B> {
     fn event(&mut self, mut event: Event) {
         if event.run == self.connection.run() {
             self.judge(&mut event.body);
+            if matches!(event.body, Body::SessionReady { .. }) {
+                self.open = true;
+                for dispatch in std::mem::take(&mut self.held) {
+                    self.expect_news(dispatch);
+                }
+            }
         }
         let signals = self.bridge.event(event, self.connection.capabilities());
         self.report(signals);
@@ -374,6 +400,10 @@ impl<B: Bridge> Run<B> {
 
     fn report(&mut self, signals: Vec<Signal>) {
         for signal in signals {
+            if !self.open && matches!(signal, Signal::Ready { .. }) {
+                // The bridge says it again, with all it knows, once the session is open.
+                continue;
+            }
             let sent = matches!(
                 signal,
                 Signal::Dispatch {
@@ -468,10 +498,12 @@ impl<B: Bridge> Run<B> {
         match &signal {
             Signal::Dispatch { dispatch, .. } => {
                 self.waiting.remove(dispatch);
+                self.held.remove(dispatch);
             }
             Signal::Ended { .. } => {
                 self.ended = true;
                 self.waiting.clear();
+                self.held.clear();
                 self.unsent.clear();
                 self.kill_at = None;
             }

@@ -19,7 +19,7 @@ use zrig_proto::{Dispatch, DispatchId, DispatchStatus, Outcome, Reason, RunEnd, 
 use zrig_provider::{ApprovalPosture, Approver, OpenSession, Provider, RunId, Sandbox};
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{Plan, Process, Step};
+use zrig_provider_fake::process::{NEVER, Plan, Process, Step};
 
 const SECOND: u64 = 1_000;
 const HOUR: u64 = 3_600 * SECOND;
@@ -50,7 +50,10 @@ fn opens_after(time: u64) -> Plan {
 }
 
 fn never_opens() -> Plan {
-    opens_after(1_000 * HOUR)
+    Plan {
+        start_after: NEVER,
+        ..opens_after(0)
+    }
 }
 
 fn open_session() -> OpenSession {
@@ -276,27 +279,70 @@ fn a_message_that_was_never_handed_over_is_not_sent_when_the_provider_ends() {
     }
 }
 
-/// RIG-CMD-004: also when the session has handed a message to the run by then.
+/// RIG-CMD-004: the session logic gives no message to a run that is starting. The run
+/// itself must not get this wrong either. The time for an answer starts when the
+/// provider has opened, so someone who is told to look again never sends it twice.
 #[test]
-fn a_run_does_not_call_a_held_message_unresolved() {
-    let mut run = started();
+fn a_held_message_is_sent_once_and_its_time_starts_when_the_provider_opens() {
+    let mut scene = Scene::new(opens_after(HOUR));
     let dispatch = DispatchId::new("d1").unwrap();
     let call = Call::Submit {
         text: "hello".into(),
     };
-    run.task(
-        0,
-        Task::Dispatch {
-            run: 1,
-            dispatch,
-            call,
-        },
+    let task = Task::Dispatch {
+        run: 1,
+        dispatch,
+        call,
+    };
+    scene.run.task(0, task);
+    assert_eq!(scene.run.wake(), None);
+    scene.run.tick(HOUR);
+    assert_eq!(scene.run.next_act(), None);
+    // It opens, and is given the message. It has all the time that it always has.
+    scene.now = HOUR;
+    let bytes = zrig_provider::Input::Stdout(scene.process.read(HOUR * 1_000));
+    scene.run.seen(HOUR, Seen::Input(bytes));
+    let acts: Vec<Act> = std::iter::from_fn(|| scene.run.next_act()).collect();
+    assert!(
+        matches!(acts[..], [Act::Report(Signal::Ready { .. }), Act::Write(_)]),
+        "{acts:?}"
     );
-    run.tick(HOUR);
-    while let Some(act) = run.next_act() {
-        assert!(!matches!(act, Act::Write(_)), "the program is not open");
-        if let Act::Report(Signal::Dispatch { status, .. }) = act {
-            assert_ne!(status, DispatchStatus::Unresolved);
-        }
-    }
+    assert_eq!(scene.run.wake(), Some(HOUR + Limits::default().news));
+}
+
+/// RIG-SES-001: an adapter that cannot do what was asked closes the input itself.
+#[test]
+fn a_run_whose_adapter_gives_up_at_once_is_never_ready() {
+    let fake = Fake {
+        can_resume: false,
+        ..FAKE
+    };
+    let open = OpenSession {
+        resume: Some("other".into()),
+        ..open_session()
+    };
+    let bridge = Bridge::new(RunId(1), &fake.capabilities());
+    let connection = fake.connect(RunId(1), &open);
+    let mut run = Run::start(connection, bridge, Limits::default(), 0);
+    let acts: Vec<Act> = std::iter::from_fn(|| run.next_act()).collect();
+    assert!(
+        matches!(
+            acts[..],
+            [Act::Report(Signal::Notice { .. }), Act::CloseInput]
+        ),
+        "{acts:?}"
+    );
+}
+
+/// RIG-SES-001: the end keeps its reason, and the run was never ready.
+#[test]
+fn a_run_that_ends_while_it_opens_was_never_ready() {
+    let mut scene = Scene::new(never_opens());
+    scene.wait_until(SECOND);
+    scene.process.kill(SECOND * 1_000);
+    scene.wait_until(2 * SECOND);
+    assert_eq!(scene.status(), RunStatus::Ended);
+    let events = scene.world.clients["terminal"].events();
+    assert!(events.iter().any(|event| event.kind == "run.ended"));
+    assert!(events.iter().all(|event| event.kind != "run.ready"));
 }

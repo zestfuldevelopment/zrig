@@ -695,6 +695,10 @@ impl Connection for Adapter {
         }
     }
 
+    fn opening(&self) -> bool {
+        self.stage == Stage::Starting
+    }
+
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Out) {
         if matches!(self.stage, Stage::Closing | Stage::Ended) {
             return self.reject(out, op, Rejection::NotReady);
