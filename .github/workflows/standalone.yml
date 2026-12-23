@@ -293,7 +293,7 @@ jobs:
           workflow_sha256 = (hashlib.sha256((root / workflow_path).read_bytes().replace(b"\r\n", b"\n"))
                              .hexdigest() if (root / workflow_path).is_file() else None)
 
-          def call(stage, argv, cwd, offline=True, toolchain=True):
+          def call(stage, argv, cwd, offline=True, toolchain=True, expected_exit=0):
               argv = [a.replace("{prefix}", str(prefix)) for a in argv]
               path = os.environ["PATH"].split(os.pathsep)
               if not toolchain:  # an installed program gets only system directories
@@ -324,8 +324,8 @@ jobs:
               err = done.stderr.decode(errors="replace")
               # An end of each: cargo names failed tests on stdout, and stderr alone can fill one tail.
               entry.update(exit=done.returncode, output_tail=out[-3000:] + err[-3000:])
-              if done.returncode:  # the log keeps all of it
-                  text = f"--- {argv} exited {done.returncode}\n{scrub(out)}\n{scrub(err)}\n"
+              if done.returncode != expected_exit:  # the log keeps all of it
+                  text = f"--- {scrub(argv)} exited {done.returncode}\n{scrub(out)}\n{scrub(err)}\n"
                   sys.stdout.flush()  # bytes: a Windows console encoding cannot take every character
                   sys.stdout.buffer.write(text.encode("utf-8", "replace"))
                   sys.stdout.buffer.flush()
@@ -522,7 +522,8 @@ jobs:
           for stage, name, check, work in ready:
               before = digest(work)
               began = now()
-              done, program = call(stage, check["run"], work, toolchain=False)
+              done, program = call(stage, check["run"], work, toolchain=False,
+                                   expected_exit=check.get("exit", 0))
               record["commands"][-1]["name"] = name
               expected = {"exit": check.get("exit", 0),
                           **{k: check[k] for k in ("stdout_contains", "stderr_contains") if k in check}}
