@@ -2,6 +2,7 @@
 //! iPhone app join one session, and the phone is revoked when the person says.
 
 use super::{PHONE, Stage, actor};
+use serde_json::json;
 use std::fs::OpenOptions;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -12,9 +13,11 @@ use zrig_host::host::Input;
 
 impl Stage {
     /// Says how to join, revokes the phone at the first line of `input` and
-    /// stops the host at the second.
+    /// stops the host at the second. The end of the input stops it too. With
+    /// `as_json` the first line says for a program where to join.
     pub fn hand_over(
         &mut self,
+        as_json: bool,
         input: &mut dyn BufRead,
         out: &mut dyn Write,
     ) -> Result<(), String> {
@@ -37,9 +40,14 @@ impl Stage {
         write_private(&file, &serde_json::to_vec(&line).map_err(said)?).map_err(said)?;
         let directory = self.root.path().join("s");
 
+        if as_json {
+            let place = json!({"session_folder": directory, "phone_line": file});
+            writeln!(out, "{place}").map_err(said)?;
+        }
         writeln!(
             out,
-            "In a second window, in the zrig folder, join with a terminal:\n\n    \
+            "The provider is scripted and runs nothing: no AI takes part.\n\
+             In a second window, in the zrig folder, join with a terminal:\n\n    \
              cargo run --locked -p zrig-cli -- attach {}\n\n\
              In a third, join with the iPhone app (on a Mac):\n\n    \
              ZRIG_LINE={} ios/scripts/demo.sh\n\n\
@@ -49,7 +57,10 @@ impl Stage {
             quoted(&file),
         )
         .map_err(said)?;
-        entered(input)?;
+        if let Err(why) = entered(input) {
+            self.stop()?;
+            return Err(why);
+        }
 
         let hosted = self.hosted.as_ref().ok_or("no host")?;
         let revoke = Input::Revoke {
