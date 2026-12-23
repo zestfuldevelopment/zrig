@@ -2,11 +2,11 @@
 
 [Verification matrix](../verification-matrix.md) · [Requirements](../requirements.md) · [Milestones](../milestones.md)
 
-Records of checks that were run. A row of the matrix points here once it has one. **No results are recorded yet.**
+Records of checks that were run. A row of the matrix points here once it has one. The first records are ZH-M0's, at revision `506c39c`; every outcome stays `Pending` until reviewed.
 
 ## Files
 
-One file for each run on one target, named `<date>T<time>Z-<short revision>-<target>.md` with the UTC time the run started, for example `2027-01-05T143207Z-0a1b2c3-linux-arm64.md`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
+One file for each run on one target, named `<date>T<time>Z-<short revision>-<target>.md` with the UTC time the run started, for example `2027-01-05T143207Z-0a1b2c3-linux-arm64.md`. Where one target has several kinds of run, the target takes a suffix, such as `linux-arm64-demo`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
 
 ## What a run records once
 
