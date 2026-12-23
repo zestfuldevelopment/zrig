@@ -181,6 +181,9 @@ pub trait Connection {
     /// [`Body::SessionReady`], and false once the adapter gives up or the run ends.
     /// Always false for a provider that says nothing before its first message, since
     /// waiting for it would never end.
+    ///
+    /// Until then the adapter holds messages. Anything else it hands on or rejects at
+    /// once, because the host waits for news about that from the start.
     fn opening(&self) -> bool;
 
     /// `op` is chosen by the host and must be unique within the run.
