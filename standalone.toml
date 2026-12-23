@@ -49,6 +49,12 @@ runs_on = "every test run: the other tests in the file start it as the provider"
 blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]
+file = "crates/zrig-host/tests/launch.rs"
+reason = "a_host and a_planted_program are helper processes, not tests of their own"
+runs_on = "every test run: the test in the file starts a_host each time; a_planted_program is what must never start on Windows, and the test fails if it does"
+blocked_in_ci = "not blocked: CI runs that test"
+
+[[omitted_tests]]
 file = "crates/zrig-host/tests/demo.rs"
 reason = "the_provider is a helper process, not a test of its own"
 runs_on = "every test run: the other tests in the file start it as the provider"
