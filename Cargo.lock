@@ -920,10 +920,12 @@ dependencies = [
  "tokio",
  "uuid",
  "vt100",
+ "zrig-bridge",
  "zrig-cli",
  "zrig-client",
  "zrig-core",
  "zrig-host",
+ "zrig-provider",
  "zrig-store",
  "zrig-terminal",
 ]
