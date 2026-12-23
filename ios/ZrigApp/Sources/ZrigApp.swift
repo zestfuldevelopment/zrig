@@ -15,6 +15,10 @@ struct ZrigApp: App {
             SessionScreen(model: model)
                 .task { await model.follow() }
                 .onChange(of: phase) { _, phase in
+                    #if DEBUG
+                        // For a failed UI test: whether the app went inactive.
+                        model.record("scene \(phase)")
+                    #endif
                     // `inactive` is a passing state, such as a notification pulled down.
                     if phase != .inactive { model.setActive(phase == .active) }
                 }

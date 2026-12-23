@@ -67,6 +67,11 @@ struct SessionScreen: View {
             .defaultScrollAnchor(.bottom)
             footer
         }
+        #if DEBUG
+            // For a failed UI test: whether the screen or the box was built again.
+            .onAppear { model.record("screen appears") }
+            .onDisappear { model.record("screen goes") }
+        #endif
     }
 
     private var banner: some View {
@@ -143,6 +148,8 @@ struct SessionScreen: View {
                     .accessibilityIdentifier("composer")
                 #if DEBUG
                     .onChange(of: typing) { _, now in model.record("focus \(now)") }
+                    .onAppear { model.record("box appears") }
+                    .onDisappear { model.record("box goes") }
                 #endif
                 Button("Send") {
                     #if DEBUG

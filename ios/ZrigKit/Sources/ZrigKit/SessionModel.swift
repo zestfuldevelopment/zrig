@@ -15,8 +15,9 @@ public final class SessionModel {
         }
     }
     #if DEBUG
-        /// What the draft, Send and the focus of a sample did, in order, each with
-        /// the milliseconds since the model was made. A failed UI test prints it.
+        /// What a sample's draft, Send, focus, screen and app state did, in order,
+        /// each with the milliseconds since the model was made. A failed UI test
+        /// prints it.
         public private(set) var sampleHistory: [String] = []
         private let made = ContinuousClock.now
 
