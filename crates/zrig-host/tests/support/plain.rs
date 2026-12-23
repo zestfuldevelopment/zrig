@@ -9,6 +9,9 @@ use zrig_host::run::Bridge;
 use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome, RunEnd};
 use zrig_provider::*;
 
+/// A message at which the adapter panics.
+pub const BUG: &str = "planted bug";
+
 /// Writes what it is told and confirms nothing, like a provider without receipts.
 pub struct Silent {
     pub record: CapabilityRecord,
@@ -16,6 +19,8 @@ pub struct Silent {
     pub loud: bool,
     /// Never comes back when it is asked to shut down.
     pub sticks: bool,
+    /// Says nothing when the provider has exited, as an adapter with a bug might.
+    pub forgets_the_exit: bool,
     /// What it does with its next input.
     pub next: Rc<RefCell<Vec<Output>>>,
 }
@@ -35,6 +40,7 @@ impl Default for Silent {
             record,
             loud: false,
             sticks: false,
+            forgets_the_exit: false,
             next: Rc::default(),
         }
     }
@@ -61,12 +67,14 @@ impl Connection for Silent {
         let Operation::Submit { text } = operation else {
             panic!("{operation:?}");
         };
+        assert_ne!(text, BUG, "a planted bug");
         out.push(Output::Write(format!("{op} {text}\n").into_bytes()));
         out.push(event(Body::OpSent { op }));
     }
     fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
         out.append(&mut self.next.borrow_mut());
         match input {
+            Input::Exited(_) if self.forgets_the_exit => {}
             Input::Exited(exit) => out.push(event(Body::RunEnded {
                 exit,
                 resumable: None,

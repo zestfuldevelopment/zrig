@@ -46,6 +46,21 @@ fn a_provider() {
     };
     match does.as_str() {
         "hang" => endless(),
+        "environment" => {
+            // Cargo sets the first one for every test. The second one was named.
+            for name in ["CARGO_MANIFEST_DIR", "PATH"] {
+                let has = std::env::var_os(name).is_some();
+                note(&format!("{name} {has}"));
+            }
+        }
+        // More than a pipe holds, and then it is gone.
+        "burst" => {
+            let text = format!("{}the end\n", "x".repeat(BURST));
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(text.as_bytes()).unwrap();
+            stdout.flush().unwrap();
+            std::process::exit(0);
+        }
         "flood" => {
             std::thread::spawn(|| {
                 let line = "x".repeat(1_000);
@@ -93,8 +108,12 @@ fn a_provider() {
 
 /// Much longer than a stop may take.
 const HELD: Duration = Duration::from_secs(40);
+const BURST: usize = 200_000;
 
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
+
+/// Closes its input, says so, and goes on.
+const DEAF: &str = "exec 0<&-; echo start >> \"$ZRIG_TEST_HEARD\"; sleep 60";
 
 struct Plain {
     does: &'static str,
@@ -106,11 +125,19 @@ impl Provider for Plain {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
+    fn needs_callback(&self) -> bool {
+        self.does == "callback"
+    }
     fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
         let heard = self.heard.to_str().unwrap().to_owned();
+        let args = match self.does {
+            // For a shell, because Rust cannot close its input without unsafe code.
+            "deaf" => vec!["-c".into(), DEAF.into()],
+            _ => HELPER.map(Into::into).to_vec(),
+        };
         Some(LaunchSpec {
             program: self.program.clone().into(),
-            args: HELPER.map(Into::into).to_vec(),
+            args,
             cwd: open.cwd.clone(),
             pass_env: ["PATH", "SystemRoot"].map(Into::into).to_vec(),
             set_env: vec![
@@ -165,6 +192,10 @@ impl Test {
             limits: match does {
                 "hang" | "parent" | "holder" | "stuck" => run::Limits {
                     news: 300,
+                    exit: 300,
+                    ..Default::default()
+                },
+                "deaf" => run::Limits {
                     exit: 300,
                     ..Default::default()
                 },
@@ -398,11 +429,89 @@ async fn a_child_of_the_provider_does_not_keep_the_host_from_stopping() {
     assert!(has_ended(&state, 1));
 }
 
+/// Its adapter needs something that this host does not have.
+#[tokio::test]
+async fn a_provider_that_calls_back_is_refused() {
+    let test = Test::start("callback").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let (state, heard) = test.stop().await;
+    let run = state.run.unwrap();
+    assert_eq!(run.reason, Some(RunEnd::NotStarted));
+    assert!(run.detail.unwrap().contains("calls back"));
+    assert_eq!(heard, [""; 0]);
+}
+
+/// The host's environment can hold secrets that are not meant for a provider.
+#[tokio::test]
+async fn a_provider_gets_only_the_variables_that_its_adapter_names() {
+    let secret = std::env::var_os("CARGO_MANIFEST_DIR");
+    assert!(secret.is_some(), "run this with cargo");
+    let test = Test::start("environment").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let (_, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "CARGO_MANIFEST_DIR false", "PATH true"]);
+}
+
+/// The host can see the exit before it has read what came before it.
+#[tokio::test]
+async fn the_last_words_of_a_provider_are_kept() {
+    let test = Test::start("burst").await;
+    let mut view = test.view();
+    for run in 1..=5 {
+        view.until("its end", |replica, _| has_ended(replica.state(), run))
+            .await;
+        test.hosted.start_run();
+    }
+    let (state, _) = test.stop().await;
+    let text: String = state.items.iter().map(|item| item.text.as_str()).collect();
+    assert!(text.matches("the end").count() >= 5);
+    assert!(text.matches('x').count() >= 5 * BURST);
+}
+
+/// It never takes the message, and it goes on until it is stopped. RIG-CMD-004.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_that_cannot_be_written_never_counts_as_sent() {
+    let test = Test::start_as("deaf", "/bin/sh".into()).await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let deaf = timeout(SOON, async {
+        while test.heard().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    deaf.await.expect("it has closed its input");
+    view.submit("c1", "hello");
+    view.until("the end", |replica, _| {
+        let state = replica.state();
+        let status = sent(state).first().map(|sent| sent.1);
+        assert_ne!(status, Some(DispatchStatus::Sent));
+        has_ended(state, 1)
+    })
+    .await;
+    let (state, _) = test.stop().await;
+    let unresolved = DispatchStatus::Unresolved;
+    assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Killed {
+    Stopped,
+    Dropped,
+    AfterABug,
+}
+
 /// A killed provider takes its children with it.
 #[cfg(unix)]
 #[tokio::test]
 async fn nothing_of_a_killed_provider_goes_on() {
-    for dropped in [false, true] {
+    for how in [Killed::Stopped, Killed::Dropped, Killed::AfterABug] {
         let test = Test::start("parent").await;
         let beats = |heard: Vec<String>| heard.iter().filter(|line| *line == "beat").count();
         let started = timeout(SOON, async {
@@ -411,12 +520,29 @@ async fn nothing_of_a_killed_provider_goes_on() {
             }
         });
         started.await.expect("the child has started");
-        let Test { root, hosted, .. } = test;
-        if dropped {
-            drop(hosted);
-        } else {
-            timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+        if how == Killed::AfterABug {
+            let mut view = test.view();
+            view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                .await;
+            view.submit("c1", plain::BUG);
+            view.until("the end", |replica, _| has_ended(replica.state(), 1))
+                .await;
+            let state = view.replica.as_ref().unwrap().state();
+            assert_eq!(state.run.as_ref().unwrap().reason, Some(RunEnd::Lost));
         }
+        let Test { root, hosted, .. } = test;
+        let _running = match how {
+            Killed::Stopped => {
+                timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+                None
+            }
+            Killed::Dropped => {
+                drop(hosted);
+                None
+            }
+            // The host itself goes on.
+            Killed::AfterABug => Some(hosted),
+        };
         let count = || {
             let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
             heard.lines().filter(|line| *line == "beat").count()
@@ -430,6 +556,8 @@ async fn nothing_of_a_killed_provider_goes_on() {
                 }
             }
         });
-        quiet.await.expect("the child is gone");
+        quiet
+            .await
+            .unwrap_or_else(|_| panic!("the child goes on: {how:?}"));
     }
 }

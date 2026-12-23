@@ -55,12 +55,12 @@ fn exited(code: Option<i32>) -> Seen {
 type Script = Rc<RefCell<Vec<Output>>>;
 
 fn start_run() -> (Run<Words>, Script) {
-    let script = Script::default();
-    let connection = Silent {
-        next: script.clone(),
-        ..Silent::default()
-    };
-    let mut run = Run::start(Box::new(connection), Words, LIMITS, 0);
+    start_with(Silent::default(), LIMITS)
+}
+
+fn start_with(connection: Silent, limits: Limits) -> (Run<Words>, Script) {
+    let script = connection.next.clone();
+    let mut run = Run::start(Box::new(connection), Words, limits, 0);
     let started = acts(&mut run);
     assert!(matches!(started[0], Act::Report(Signal::Ready { .. })));
     assert_eq!(started[1..], [Act::Report(notice("started"))]);
@@ -111,6 +111,13 @@ fn a_failed_write_is_never_reported_as_sent() {
     run.task(10, say("c"));
     assert_eq!(acts(&mut run), []);
     // It takes no input any more, so it has to go.
+    assert_eq!(run.wake(), Some(60));
+    // Asking it to exit gives it no more time. Nor does a driver that is wrong about
+    // its writes make anything count as sent.
+    run.stop(40);
+    run.seen(41, Seen::Written);
+    run.seen(41, Seen::Written);
+    assert_eq!(acts(&mut run), [Act::CloseInput]);
     assert_eq!(run.wake(), Some(60));
     run.tick(59);
     assert_eq!(acts(&mut run), []);
@@ -327,4 +334,61 @@ fn a_run_that_says_too_much_is_stopped() {
         run.seen(3, exited(None));
         assert_eq!(acts(&mut run), [Act::Report(ended(None))]);
     }
+}
+
+/// Text is counted as it is stored. A control character takes six bytes there.
+#[test]
+fn the_limit_of_a_run_counts_text_as_it_is_stored() {
+    let limits = Limits {
+        item: 1_000,
+        run: 10_000,
+        ..LIMITS
+    };
+    let message = "\u{1}".repeat(1_000);
+    let item = || "i".into();
+    let says: [fn(String, ItemId) -> Body; 2] = [
+        |message, _| Body::Notice {
+            level: Level::Info,
+            message,
+        },
+        |text, item| Body::ItemOutput { item, text },
+    ];
+    for say in says {
+        let (mut run, script) = start_with(Silent::default(), limits);
+        let mut stored = 0;
+        loop {
+            let said = event(say(message.clone(), item()));
+            script.borrow_mut().push(said);
+            run.seen(1, read());
+            let acts = acts(&mut run);
+            if acts.contains(&Act::Kill) {
+                break;
+            }
+            stored += 6_000;
+            assert!(stored <= limits.run, "{stored}");
+            // The next one is about another item, so only the run has a limit.
+            let ended = event(Body::ItemEnded {
+                item: item(),
+                end: ItemEnd::Completed,
+                exit_code: None,
+                text: None,
+            });
+            script.borrow_mut().push(ended);
+            run.seen(1, read());
+            assert!(!self::acts(&mut run).contains(&Act::Kill));
+        }
+        assert!(stored > 0);
+    }
+}
+
+#[test]
+fn an_exit_that_the_adapter_does_not_report_ends_the_run_too() {
+    let adapter = Silent {
+        forgets_the_exit: true,
+        ..Silent::default()
+    };
+    let (mut run, _) = start_with(adapter, LIMITS);
+    run.seen(1, exited(Some(3)));
+    assert_eq!(acts(&mut run), [Act::Report(ended(Some(3)))]);
+    assert!(run.has_ended());
 }
