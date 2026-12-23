@@ -426,7 +426,8 @@ fn size(signal: &Signal) -> usize {
         Signal::Notice { text } => REST + json(text),
         Signal::TurnEnded { detail, .. } => json(detail),
         Signal::Ready { capabilities, .. } => REST + json(capabilities),
-        Signal::TurnStarted { .. }
+        Signal::Delayed
+        | Signal::TurnStarted { .. }
         | Signal::RequestClosed { .. }
         | Signal::Dispatch { .. }
         | Signal::Ended { .. } => REST,

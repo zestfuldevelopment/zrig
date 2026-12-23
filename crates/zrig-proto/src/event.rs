@@ -229,6 +229,7 @@ event_bodies! {
     ActorRevoked = "actor.revoked", skippable: false;
     ActorFenced = "actor.fenced", skippable: false;
     RunStarting = "run.starting", skippable: false;
+    RunDelayed = "run.delayed", skippable: true;
     RunReady = "run.ready", skippable: false;
     RunEnded = "run.ended", skippable: false;
     TurnStarted = "turn.started", skippable: false;
@@ -295,6 +296,13 @@ pub struct RunStarting {
     pub run: u64,
     /// The provider's name for a person to read.
     pub label: String,
+}
+
+/// The provider has not finished starting in the time that the host allows for it. It
+/// may still do so. Written only while the run is starting, and at most once in a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunDelayed {
+    pub run: u64,
 }
 
 /// The run accepts input. Sent again when any of this changes. Each one replaces
