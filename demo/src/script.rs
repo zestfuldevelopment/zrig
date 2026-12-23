@@ -104,3 +104,27 @@ pub fn talking(pace: Duration) -> Plan {
     ]];
     plan
 }
+
+/// The demo host's provider for M0's linked run, which people drive: its turns
+/// take turns at asking for an approval, after a command that takes a while,
+/// and at putting a question.
+pub fn linked(pace: Duration) -> Plan {
+    let mut plan = zrig_host::demo::plan(pace);
+    let pace = u64::try_from(pace.as_micros()).unwrap_or(u64::MAX);
+    let step = |act| Step { delay: pace, act };
+    plan.turns.truncate(1);
+    plan.turns.push(vec![
+        step(Act::Text("One thing needs your answer.".into())),
+        step(Act::Ask(Ask {
+            about: About::Question,
+            command: QUESTION.into(),
+            expands: None,
+            item: AskItem::None,
+            during: vec![],
+            outlives: None,
+            again: None,
+        })),
+        step(Act::Text("Noted.".into())),
+    ]);
+    plan
+}

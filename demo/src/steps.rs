@@ -133,16 +133,9 @@ pub const RUN: &[Step] = &[
     },
 ];
 
-/// Has its own command, so that the run without it never stands for it.
-pub const LINKED: &[Step] = &[Step {
-    shows: "A terminal and the iPhone app on one session, one of them leaving and returning",
-    rows: &["RIG-SES-001", "RIG-REN-001"],
-    how: How::Waits("needs a terminal on a real host (ZRIG-36) and the iPhone steps (ZRIG-37)"),
-}];
-
 #[cfg(test)]
 mod tests {
-    use super::{How, LINKED, Outcome, RUN, exit_code};
+    use super::{How, Outcome, RUN, exit_code};
 
     #[test]
     fn rig_plat_001_nothing_passes_by_being_skipped() {
@@ -154,8 +147,7 @@ mod tests {
         assert_eq!(exit_code(&[met.clone(), blocked.clone()]), 2);
         assert_eq!(exit_code(&[blocked, not.clone()]), 1);
         assert_eq!(exit_code(&[not, met]), 1);
-        // Every step of `run` is run. `linked` waits, so it cannot exit 0.
+        // Every step of `run` is run.
         assert!(RUN.iter().all(|step| matches!(step.how, How::Runs(_))));
-        assert!(LINKED.iter().any(|step| matches!(step.how, How::Waits(_))));
     }
 }

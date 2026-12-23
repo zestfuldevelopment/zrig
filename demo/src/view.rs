@@ -91,6 +91,18 @@ impl View {
         self.had.replica.state()
     }
 
+    pub fn had_replica(&self) -> &Replica {
+        &self.had.replica
+    }
+
+    /// Takes what the host sends until it has been quiet for `quiet`.
+    pub fn drain(&mut self, quiet: Duration) -> Result<(), String> {
+        while let Ok(incoming) = self.incoming.recv_timeout(quiet) {
+            self.take(incoming)?;
+        }
+        Ok(())
+    }
+
     /// The sequence of the last event applied.
     pub fn cursor(&self) -> u64 {
         self.had
