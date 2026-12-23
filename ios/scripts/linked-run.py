@@ -185,20 +185,28 @@ def compare(record, seen):
     """What differs between the host's record and what the two views showed.
 
     record is window 1's text and seen the phone's ZRIG-SEEN lines. Each thing
-    that agrees is printed; each that does not is returned.
+    that agrees is printed; each that does not is returned, with what both sides
+    said.
     """
     wrong = []
 
-    def check(holds, words):
+    def check(holds, words, *found):
         if holds:
             print("compared: " + words)
         else:
-            wrong.append(words)
+            wrong.append(" | ".join((words,) + found))
+
+    def said(pattern):
+        return "the record: %s" % ([line.strip() for line in re.findall(pattern, record, re.M)] or "nothing")
+
+    def had(lines, word):
+        return "the phone: %s" % ([line[len("ZRIG-SEEN "):] for line in lines if word in line] or "nothing")
 
     # The third request of pass A is asked after the phone is revoked.
     requests = re.findall(r"^  (approval|question) (\S+): (.*)$", record, re.M)
     expected = 3 if which == "A" else 2
-    check(len(requests) == expected, "the record has %d requests, of %d expected" % (len(requests), expected))
+    check(len(requests) == expected, "the record has %d requests, of %d expected" % (len(requests), expected),
+          said(r"^  (?:approval|question) .*$"))
     shown = dict(m.groups() for m in (re.match(r"ZRIG-SEEN \S+: decision-(.+?): (.*)", line) for line in seen) if m)
     for number, (kind, ident, came) in enumerate(requests):
         answered = re.match(r'answered "(.*)" by the (phone|terminal)$', came)
@@ -210,36 +218,40 @@ def compare(record, seen):
         phone = shown.get(ident)
         if which == "A" and number == 2:
             check(device == "terminal" and phone is None,
-                  what + ", after the revocation: not answered by or shown to the phone")
+                  what + ", after the revocation: not answered by or shown to the phone",
+                  "the phone showed %r" % phone)
         else:
             check(phone is not None and phone.startswith(answer + ", chosen by ")
                   and phone.endswith("chosen by Phone") == (device == "phone"),
-                  what + ": the phone showed %r" % phone)
+                  what + ", as the phone shows it", "the phone showed %r" % phone)
         if which == "A":
             screen = screens.get(("A3", "A4", "A6-end")[min(number, 2)], "")
             blocks = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", screen, re.M)
             name, rows = blocks[-1] if blocks else ("nothing", "")
             check((name == "you") == (device == "terminal") and bool(blocks)
                   and "\u2502 " + answer in [row.strip() for row in rows.split("\n")],
-                  what + ": the terminal showed it answered by " + name)
+                  what + ", as the terminal shows it",
+                  "the terminal showed: answered by %s, %s" % (name, [row.strip() for row in rows.split("\n") if row.strip()]))
 
     check(re.search(r"^  turn 3: .*interrupted by the phone \(Some\(Acknowledged\)\)", record, re.M),
-          "turn 3 interrupted by the phone, acknowledged, in the record")
+          "turn 3 interrupted by the phone, acknowledged, in the record", said(r"^  turn .*$"))
     check(any("interrupt-status: Interrupt acknowledged" in line for line in seen),
-          "the phone showed the interrupt acknowledged")
+          "the phone showed the interrupt acknowledged", had(seen, "interrupt-status"))
     if which == "A":
-        check("Interrupt acknowledged" in screens.get("A5", ""), "the terminal showed the interrupt acknowledged")
+        check("Interrupt acknowledged" in screens.get("A5", ""), "the terminal showed the interrupt acknowledged",
+              "the terminal: %s" % [line for line in screens.get("A5", "").split("\n") if "nterrupt" in line])
 
     revoked = re.search(r"^  event (\d+): the phone revoked", record, re.M)
-    check(revoked, "the record has the phone revoked")
+    check(revoked, "the record has the phone revoked", said(r"^  event .*$"))
     later = [int(n) for n in re.findall(r"^  event (\d+): a command of the phone", record, re.M)
              if revoked and int(n) > int(revoked.group(1))]
-    check(not later, "no command of the phone is in the record after its revocation %s" % (later or ""))
+    check(not later, "no command of the phone is in the record after its revocation", said(r"^  event .*$"))
     point = "A6" if which == "A" else "B6"
     after = [line for line in seen if line.startswith("ZRIG-SEEN " + point)]
     check(any("connection: Access revoked" in line for line in after)
           and not any(line.endswith("enabled: true") for line in after),
-          "the phone showed Access revoked, with Send and Stop off")
+          "the phone showed Access revoked, with Send and Stop off",
+          had(after, "connection"), had(after, "button"))
     counts = re.search(r"counts (\d+) start\(s\) and (\d+) message", record)
     wanted = ("1", "8" if which == "A" else "6")
     check(counts and counts.groups() == wanted,
