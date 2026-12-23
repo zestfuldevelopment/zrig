@@ -90,6 +90,7 @@ async fn serve(directory: PathBuf, pace: u64) -> Result<(), Box<dyn Error>> {
                 pace.to_string().into(),
             ],
             env: vec![],
+            confirms: true,
         },
         bridge: Bridge::new,
         open: OpenSession {

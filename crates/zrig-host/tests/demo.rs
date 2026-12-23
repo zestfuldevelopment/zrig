@@ -5,21 +5,24 @@
 mod scripted;
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use scripted::Scripted;
 use support::actor;
 use support::running::{KEY, Remote, Seen, random_ids};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
+use zrig_bridge::Bridge;
 use zrig_client::connect::Target;
-use zrig_core::{Session, Sync};
-use zrig_host::host::{Host, Input, Limits};
+use zrig_core::{Session, Signal, Sync, Task};
+use zrig_host::host::{Host, Input, Limits, stored_events};
 use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
 use zrig_proto::*;
-use zrig_provider::{ApprovalPosture, OpenSession};
-use zrig_store::FsDisk;
+use zrig_provider::{
+    ApprovalPosture, CapabilityRecord, Event, OpId, OpenSession, Operation as Does, RunId,
+};
+use zrig_store::{FsDisk, StoreError};
 
 const PACE: Duration = Duration::from_millis(60);
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"];
@@ -29,8 +32,68 @@ const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"
 #[ignore = "helper process"]
 fn the_provider() {
     let record = PathBuf::from(std::env::var_os("ZRIG_TEST_RECORD").unwrap());
-    let code = scripted::play(scripted::plan(PACE), Some(record)).unwrap();
+    let mut plan = scripted::plan(PACE);
+    plan.confirms = std::env::var_os("ZRIG_TEST_SILENT").is_none();
+    let code = scripted::play(plan, Some(record)).unwrap();
     std::process::exit(code);
+}
+
+/// Starts the host in a directory, which can have a session already.
+async fn start<B: run::Bridge>(
+    root: &Path,
+    confirms: bool,
+    bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
+) -> (Hosted, SessionId) {
+    let directory = root.join("s");
+    let disk = FsDisk::open(&directory).unwrap();
+    let mut host: Host<Session, _> =
+        Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+    if !host.knows(&actor("phone")) {
+        let admit = Input::Admit {
+            actor: actor("phone"),
+            label: "Phone".into(),
+            can: vec![CommandKind::Submit, CommandKind::Decide],
+            key: Some(KEY),
+        };
+        host.input(1000, admit).unwrap();
+        host.commit().unwrap();
+    }
+    let session = host.session().clone();
+    let record = root.join("record").to_str().unwrap().to_owned();
+    let mut env = vec![("ZRIG_TEST_RECORD".into(), record)];
+    if !confirms {
+        env.push(("ZRIG_TEST_SILENT".into(), "1".into()));
+    }
+    let setup = Setup {
+        provider: Scripted {
+            program: std::env::current_exe().unwrap(),
+            args: HELPER.map(Into::into).to_vec(),
+            env,
+            confirms,
+        },
+        bridge,
+        open: OpenSession {
+            cwd: root.to_owned(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        },
+        label: "Scripted provider".into(),
+        limits: run::Limits::default(),
+    };
+    let hosted = Hosted::start(host, &directory, true, setup).await.unwrap();
+    (hosted, session)
+}
+
+/// How often the provider has noted something that begins like this.
+fn counted(root: &Path, what: &str) -> usize {
+    let record = std::fs::read_to_string(root.join("record")).unwrap_or_default();
+    record.lines().filter(|line| line.starts_with(what)).count()
+}
+
+fn is_ready(state: &State, run: u64) -> bool {
+    let is = state.run.as_ref();
+    is.is_some_and(|is| is.id == run && is.status == RunStatus::Ready)
 }
 
 fn item<'a>(state: &'a State, command: &str) -> Option<&'a Item> {
@@ -63,49 +126,21 @@ async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
         (Effect::Deny, ItemOutcome::Declined),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("s");
-        let record = root.path().join("record");
-        let disk = FsDisk::open(&directory).unwrap();
-        let mut host: Host<Session, _> =
-            Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
-        let admit = Input::Admit {
-            actor: actor("phone"),
-            label: "Phone".into(),
-            can: vec![CommandKind::Submit, CommandKind::Decide],
-            key: Some(KEY),
-        };
-        host.input(1000, admit).unwrap();
-        host.commit().unwrap();
-        let session = host.session().clone();
-        let setup = Setup {
-            provider: Scripted {
-                program: std::env::current_exe().unwrap(),
-                args: HELPER.map(Into::into).to_vec(),
-                env: vec![("ZRIG_TEST_RECORD".into(), record.to_str().unwrap().into())],
-            },
-            bridge: zrig_bridge::Bridge::new,
-            open: OpenSession {
-                cwd: root.path().to_owned(),
-                resume: None,
-                approvals: ApprovalPosture::AskFirst,
-                trusted_workspace: false,
-            },
-            label: "Scripted provider".into(),
-            limits: run::Limits::default(),
-        };
-        let hosted = Hosted::start(host, &directory, true, setup).await.unwrap();
+        let (hosted, session) = start(root.path(), true, Bridge::new).await;
         let loopback = Target::Loopback {
             port: hosted.server().port().unwrap(),
             device: actor("phone"),
             key: KEY,
         };
 
-        let mut terminal = Remote::attach(Target::local(&directory).unwrap(), session.clone());
+        let mut terminal = Remote::attach(
+            Target::local(&root.path().join("s")).unwrap(),
+            session.clone(),
+        );
         let mut phone = Remote::attach(loopback.clone(), session.clone());
         for view in [&mut terminal, &mut phone] {
             view.until("a provider that is ready", |replica, _| {
-                let run = replica.state().run.as_ref();
-                run.is_some_and(|run| run.status == RunStatus::Ready)
+                is_ready(replica.state(), 1)
             })
             .await;
         }
@@ -177,11 +212,145 @@ async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
             .unwrap()
             .unwrap();
         // The provider counts one start, one message and one answer.
-        let record = std::fs::read_to_string(record).unwrap();
-        let count = |what: &str| record.lines().filter(|line| line.starts_with(what)).count();
-        assert_eq!((count("started"), count("received ")), (1, 2), "{record}");
-        assert_eq!(count("ran make test"), 1, "{record}");
+        let count = |what| counted(root.path(), what);
+        assert_eq!((count("started"), count("received ")), (1, 2));
+        assert_eq!(count("ran make test"), 1);
         let ran = usize::from(effect == Effect::Allow);
-        assert_eq!(count("ran make install"), ran, "{record}");
+        assert_eq!(count("ran make install"), ran);
+    }
+}
+
+/// Hands over the first dispatches of a run and loses all later ones, like a host that
+/// crashes between recording what it will do and doing it. If `then_deaf`, it hears only
+/// that the last one was sent, like a host that crashes right after that.
+struct Loses {
+    bridge: Bridge,
+    hands_over: usize,
+    then_deaf: bool,
+    deaf: bool,
+}
+
+impl run::Bridge for Loses {
+    fn started(&mut self) -> Vec<Signal> {
+        self.bridge.started()
+    }
+    fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal> {
+        let mut signals = self.bridge.event(event, record);
+        signals.retain(|signal| !self.deaf || matches!(signal, Signal::Dispatch { .. }));
+        signals
+    }
+    fn task(&mut self, task: Task) -> (Option<(OpId, Does)>, Vec<Signal>) {
+        if matches!(task, Task::Dispatch { .. }) {
+            if self.hands_over == 0 {
+                return (None, Vec::new());
+            }
+            self.hands_over -= 1;
+            self.deaf = self.then_deaf && self.hands_over == 0;
+        }
+        self.bridge.task(task)
+    }
+    fn shutdown(&mut self) -> (OpId, Does) {
+        self.bridge.shutdown()
+    }
+}
+
+/// What is on record. A host that was dropped still needs a moment to let go of it.
+async fn stored(root: &Path) -> State {
+    let mut state = State::default();
+    let released = async {
+        loop {
+            match FsDisk::open(root.join("s")) {
+                Err(StoreError::InUse(_)) => sleep(Duration::from_millis(5)).await,
+                disk => return disk.unwrap(),
+            }
+        }
+    };
+    let released = timeout(Duration::from_secs(10), released).await;
+    let mut disk = released.expect("the host has stopped");
+    for event in stored_events(&mut disk).unwrap() {
+        zrig_core::apply(&mut state, &event);
+    }
+    state
+}
+
+/// What became of the message, and of the answer if there was one.
+fn dispatches(state: &State) -> Vec<DispatchStatus> {
+    let messages = state.items.iter().filter_map(|item| item.dispatch.as_ref());
+    let decisions = state.requests.iter().filter_map(|it| it.decision.as_ref());
+    let answers = decisions.filter_map(|decision| decision.dispatch.as_ref());
+    messages.chain(answers).map(|is| is.status).collect()
+}
+
+/// The host crashes with a message or an answer on its way. Once before it has sent it,
+/// and once after that, without a word from the provider. Nobody can tell the two apart
+/// afterwards, so both are unresolved and neither is sent again.
+/// RIG-CMD-004.
+#[tokio::test]
+async fn rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_nothing_again() {
+    for (sent_before, is_sent) in [(0, false), (0, true), (1, false), (1, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let hands_over = sent_before + usize::from(is_sent);
+        let (hosted, session) = start(root, false, move |run, record| Loses {
+            bridge: Bridge::new(run, record),
+            hands_over,
+            then_deaf: is_sent,
+            deaf: false,
+        })
+        .await;
+        let mut view = Remote::attach(Target::local(&root.join("s")).unwrap(), session.clone());
+        view.until("a run", |replica, _| is_ready(replica.state(), 1))
+            .await;
+        view.submit("c1", "Please install it.");
+        if sent_before == 1 {
+            view.until("a request", |replica, _| {
+                !replica.state().requests.is_empty()
+            })
+            .await;
+            let answer = decide(view.replica.as_ref().unwrap().state(), Effect::Allow);
+            view.commands.send(view.command("c2", answer)).unwrap();
+        }
+        // On record, and with the provider if it was sent at all.
+        let on_its_way = if is_sent {
+            DispatchStatus::Sent
+        } else {
+            DispatchStatus::Pending
+        };
+        view.until("the dispatch", |replica, _| {
+            let dispatches = dispatches(replica.state());
+            dispatches.len() == sent_before + 1 && dispatches.last() == Some(&on_its_way)
+        })
+        .await;
+        let received = || counted(root, "received ");
+        timeout(Duration::from_secs(10), async {
+            while received() < hands_over {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the provider has it");
+        drop(view);
+        drop(hosted);
+        assert_eq!(dispatches(&stored(root).await).last(), Some(&on_its_way));
+
+        let (hosted, same) = start(root, false, Bridge::new).await;
+        assert_eq!(same, session);
+        let mut view = Remote::attach(Target::local(&root.join("s")).unwrap(), session);
+        view.until("the next run", |replica, _| is_ready(replica.state(), 2))
+            .await;
+        let state = view.replica.as_ref().unwrap().state();
+        assert_eq!(
+            dispatches(state),
+            vec![DispatchStatus::Unresolved; sent_before + 1]
+        );
+        // The next message is the only one that the new run gets.
+        view.submit("c3", "Go on.");
+        view.until("the next message", |replica, _| {
+            dispatches(replica.state()).contains(&DispatchStatus::Sent)
+        })
+        .await;
+        hosted.stop().await.unwrap();
+        assert_eq!(received(), hands_over + 1);
+        assert_eq!(counted(root, "started"), 2);
     }
 }

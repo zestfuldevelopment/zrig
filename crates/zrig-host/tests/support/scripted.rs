@@ -14,26 +14,32 @@ use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
 use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step};
 
-const FAKE: Fake = Fake {
-    confirms: true,
-    can_interrupt: true,
-    can_resume: true,
-};
-
 /// The adapter of the scripted provider, for a process that is `program`.
 pub struct Scripted {
     pub program: PathBuf,
     /// What makes `program` call [`play`].
     pub args: Vec<OsString>,
     pub env: Vec<(String, String)>,
+    /// Whether the process confirms what it gets. Its plan has to say the same.
+    pub confirms: bool,
+}
+
+impl Scripted {
+    fn adapter(&self) -> Fake {
+        Fake {
+            confirms: self.confirms,
+            can_interrupt: true,
+            can_resume: true,
+        }
+    }
 }
 
 impl Provider for Scripted {
     fn capabilities(&self) -> CapabilityRecord {
-        FAKE.capabilities()
+        self.adapter().capabilities()
     }
     fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec> {
-        let mut spec = FAKE.launch(open, callback)?;
+        let mut spec = self.adapter().launch(open, callback)?;
         spec.program = self.program.clone().into();
         spec.args.splice(0..0, self.args.iter().cloned());
         // Windows starts nothing without it.
@@ -42,7 +48,7 @@ impl Provider for Scripted {
         Some(spec)
     }
     fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection> {
-        FAKE.connect(run, open)
+        self.adapter().connect(run, open)
     }
 }
 
