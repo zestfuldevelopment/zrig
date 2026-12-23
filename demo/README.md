@@ -21,6 +21,8 @@ On a Mac, set up as in [See it on a Mac, with the iPhone simulator](../README.md
 2. The first of them joins with a terminal.
 3. The second joins with the iPhone app.
 
+Another program can start the host with `revoke --json`: its first line is `{"session_folder": …, "phone_line": …}`. It writes a line to the program's input to revoke and another to stop; closing the input stops the host and removes the folder.
+
 Type a message in the terminal. When the phone shows it, press Enter in the first window. The phone should say **Access revoked**, offer no controls and not reconnect. The terminal carries on: it can approve the request that follows. Press Enter in the first window again to stop the host. End it that way and not with Ctrl-C, which leaves its folder, with the phone's key, in the temporary folder.
 
 Revocation does not survive everything: if an older copy of the whole session folder is restored, the phone can have its access back without the host noticing.
