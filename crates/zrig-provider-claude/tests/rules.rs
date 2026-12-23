@@ -96,6 +96,10 @@ impl Run {
         };
         let mut out = Vec::new();
         run.connection.start(&mut out);
+        assert!(
+            out.is_empty() && !run.connection.opening(),
+            "it waits for nothing"
+        );
         run.take(out);
         run
     }
