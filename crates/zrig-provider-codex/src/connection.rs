@@ -410,9 +410,7 @@ impl CodexConnection {
                     if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
-                            message: "Codex did not agree to ask before running commands, so \
-                                      the session was closed."
-                                .into(),
+                            message: self.refusal().into(),
                         });
                         return self.close(sink);
                     }
@@ -438,6 +436,23 @@ impl CodexConnection {
                 turn: text(result, "/turn/id").map(TurnId::from),
             }),
             Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
+        }
+    }
+
+    /// Why a session that should ask first cannot open with what Codex reported.
+    fn refusal(&self) -> &'static str {
+        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
+        if !asks || self.sandbox.as_deref() != Some("readOnly") {
+            return "Codex did not agree to ask before running commands, so the session was closed.";
+        }
+        // Codex does this on Windows until a sandbox is chosen in its settings.
+        if self.host.starts_with("windows") {
+            "Codex offers only a read-only sandbox on this computer, so the session was closed. \
+             First choose a Windows sandbox in Codex's settings. OpenAI describes the choices: \
+             https://learn.chatgpt.com/docs/windows/windows-sandbox"
+        } else {
+            "Codex offered only a read-only sandbox, so the session was closed. zrig asked for one \
+             that can write in the workspace."
         }
     }
 

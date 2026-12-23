@@ -967,6 +967,54 @@ fn a_session_that_will_not_ask_first_does_not_open() {
 }
 
 #[test]
+fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
+    let asks = "did not agree to ask";
+    for (host, policy, sandbox, expected) in [
+        (
+            "windows-x86_64",
+            "untrusted",
+            "readOnly",
+            "choose a Windows sandbox",
+        ),
+        (
+            TESTED_HOST,
+            "untrusted",
+            "readOnly",
+            "offered only a read-only sandbox",
+        ),
+        ("windows-x86_64", "never", "readOnly", asks),
+        ("windows-x86_64", "untrusted", "dangerFullAccess", asks),
+        ("windows-x86_64", "never", "workspaceWrite", asks),
+    ] {
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let mut codex = codex();
+        codex.host = host.into();
+        let mut connection = codex.connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
+        feed(&mut *connection, &[agent]);
+        let mut out = Vec::new();
+        let reply = format!("{}\n", opened(policy, sandbox));
+        connection.receive(Input::Stdout(reply.into_bytes()), &mut out);
+        assert!(matches!(out.last(), Some(Output::CloseInput)), "stays open");
+        let (events, written) = split(out);
+        let [Body::Notice { message, .. }] = &events[..] else {
+            panic!("{events:?}")
+        };
+        assert!(
+            message.contains(expected),
+            "{host} {policy} {sandbox}: {message}"
+        );
+        assert!(written.is_empty(), "{written:?}");
+    }
+}
+
+#[test]
 fn rig_prv_001_every_capability_is_stated_and_evidence_is_per_version() {
     let record = codex().capabilities();
     assert_eq!(record.unstated(), []);
