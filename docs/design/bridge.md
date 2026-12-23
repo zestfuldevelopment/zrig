@@ -31,7 +31,7 @@ The session logic takes no message for a run before its first `Ready`. That one 
 
 What a provider says about its limits and capabilities doesn't make its run ready. The bridge keeps it, and the first `Ready` has all of it.
 
-**Ready doesn't always mean that the session is open.** After an early turn or request, the adapter may still hold a message until `SessionReady`. The host's time for news about that message starts only then.
+**Ready doesn't always mean that the session is open.** After an early turn or request, the adapter may still hold a message until `SessionReady`. The host's time for news about that message starts only then. An answer or an interrupt doesn't wait: the adapter hands it on or refuses it at once, and its time starts right away.
 
 ## What an adapter reports
 
