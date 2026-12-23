@@ -115,9 +115,23 @@ fn project(directory: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let home = home.and_then(|home| home.canonicalize().ok());
     let is_project = |it: &&Path| !home.as_ref().is_some_and(|home| has(it, home));
     let around = directory.ancestors().filter(is_project);
-    let repository = around.filter(|it| it.join(".git").symlink_metadata().is_ok());
+    let repository = around.filter(|it| is_repository(it));
     let project = repository.last().or(Some(&*directory).filter(is_project));
     project.map(Path::to_owned)
+}
+
+/// As Git sees it. A worktree or a submodule has a file that says where the rest is. An
+/// empty `.git` is none: a sandbox can leave one behind, even in the system's folder for
+/// temporary files.
+fn is_repository(folder: &Path) -> bool {
+    use std::io::Read;
+    let git = folder.join(".git");
+    if !git.is_file() {
+        return git.join("HEAD").symlink_metadata().is_ok();
+    }
+    let mut start = [0; 7];
+    let read = std::fs::File::open(git).and_then(|mut file| file.read_exact(&mut start));
+    read.is_ok() && start == *b"gitdir:"
 }
 
 fn leads_into(path: &Path, project: &Path) -> bool {
