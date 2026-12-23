@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_host::demo;
+use zrig_store::{FsDisk, StoreError};
 
 /// The argument that makes `zrig` the host itself.
 pub const SERVE: &str = "--serve-scripted";
@@ -50,20 +51,29 @@ fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
 }
 
-/// What a phone needs to reach the running host. It holds the phone's key.
+/// What a phone needs to reach the running host. It holds the phone's key, so
+/// it lies in the session directory, which only this user can open.
 fn phone_file(directory: &Path) -> PathBuf {
-    directory.with_added_extension("phone.json")
+    directory.join("phone.json")
+}
+
+/// Whether a host runs in `directory`. A killed one leaves its files behind,
+/// but not its hold on the session.
+fn running(directory: &Path) -> bool {
+    // Asked only of a directory that a host has written to: opening makes one.
+    directory.join("endpoint.json").exists()
+        && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
 }
 
 /// Where a phone finds the host of `directory`, if one has said so.
 pub fn phone(directory: &Path) -> Option<PathBuf> {
     let file = phone_file(directory);
-    (directory.join("endpoint.json").exists() && file.exists()).then_some(file)
+    (file.exists() && running(directory)).then_some(file)
 }
 
 /// Written whole, and for this user only.
 fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
-    let new = directory.with_added_extension("phone.new");
+    let new = directory.join("phone.new");
     let _ = fs::remove_file(&new);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -132,6 +142,8 @@ fn apart(command: &mut Command) {
 /// The host itself, in the process that [`start`] made.
 pub fn serve(directory: &Path) -> ExitCode {
     let stop = stop_file(directory);
+    // Where an earlier build put the key, with less to protect it.
+    let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     let (ask, asked) = oneshot::channel::<()>();
     let served = demo::serve_until(directory, PACE, asked, |phone| {
         let line = serde_json::to_vec(phone).expect("it has only plain values");
@@ -164,17 +176,17 @@ pub fn serve(directory: &Path) -> ExitCode {
 
 /// Asks the host of `directory` to stop, and waits until it has.
 pub fn stop(directory: &Path) -> io::Result<bool> {
-    let endpoint = directory.join("endpoint.json");
-    if !endpoint.exists() {
+    if !running(directory) {
         return Ok(false);
     }
+    let endpoint = directory.join("endpoint.json");
     let stop = stop_file(directory);
     File::create(&stop)?;
     let until = Instant::now() + PATIENCE;
     // The request is taken by removing it.
     while stop.exists() {
         if Instant::now() > until {
-            // Nobody is there: a killed host left its files behind.
+            // The host did not look, so do not leave the request lying.
             fs::remove_file(&stop)?;
             return Ok(false);
         }

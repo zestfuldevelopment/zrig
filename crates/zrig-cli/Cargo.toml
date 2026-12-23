@@ -19,6 +19,7 @@ uuid = { version = "1", features = ["v4"] }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
 zrig-host = { path = "../zrig-host", features = ["demo"] }
+zrig-store = { path = "../zrig-store" }
 zrig-terminal = { path = "../zrig-terminal" }
 
 [lints]

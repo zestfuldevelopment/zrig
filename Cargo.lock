@@ -905,6 +905,7 @@ dependencies = [
  "zrig-client",
  "zrig-core",
  "zrig-host",
+ "zrig-store",
  "zrig-terminal",
 ]
 
