@@ -291,28 +291,31 @@ fn rig_ren_001_an_answer_on_its_way_is_not_said_to_be_awaited() {
 fn rig_ren_001_a_close_before_anything_arrived_claims_nothing() {
     for reason in every_way_of_closing() {
         let mut app = App::new(client(), (80, 24));
-        app.receive(closed(reason.clone()));
+        let mut printer = Plain::new(client(), 80);
+        // A connection that drops is noticed here, not told by the host.
+        let rows = if reason == CloseReason::Disconnected {
+            app.disconnected();
+            printer.disconnected()
+        } else {
+            app.receive(closed(reason.clone()));
+            print(&mut printer, closed(reason.clone()), Instant::now()).0
+        };
         assert!(matches!(app.client().sync(), Sync::Closed { .. }));
+        let banner = match reason {
+            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
+            CloseReason::Disconnected => "! DISCONNECTED: nothing can be sent.",
+            _ => "! ",
+        };
         let screen = told(&mut app);
         assert!(screen.contains("zrig ·"), "{reason:?}: {screen}");
-        assert!(
-            !screen.to_lowercase().contains("last state received"),
-            "{reason:?}: {screen}"
-        );
-        assert!(!screen.contains("idle"), "{reason:?}: {screen}");
-
-        // A connection that drops is noticed here, not told by the host.
-        let mut printer = Plain::new(client(), 80);
-        let rows = match reason {
-            CloseReason::Disconnected => printer.disconnected(),
-            _ => print(&mut printer, closed(reason.clone()), Instant::now()).0,
-        };
-        let text = rows.join(" ");
-        assert!(!text.is_empty(), "{reason:?}");
-        assert!(
-            !text.to_lowercase().contains("last state received"),
-            "{reason:?}: {text}"
-        );
+        for text in [screen, rows.join(" ")] {
+            assert!(text.contains(banner), "{reason:?}: {text}");
+            assert!(
+                !text.to_lowercase().contains("last state received"),
+                "{reason:?}: {text}"
+            );
+            assert!(!text.contains("idle"), "{reason:?}: {text}");
+        }
     }
 }
 
