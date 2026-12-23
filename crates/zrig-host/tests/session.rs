@@ -1180,3 +1180,101 @@ fn rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_la
         assert!(matches!(last, Some(HostFrame::Event(_))), "{last:?}");
     }
 }
+
+/// With the limits that a normal host has. The phone stops reading until it has missed
+/// more than one of them.
+fn reach_a_default_limit(by_size: bool) {
+    let limits = Limits::default();
+    assert_eq!((limits.history, limits.history_bytes), (10_000, 32 << 20));
+    let chunk = "x".repeat(64 * 1024);
+    let mut world = open(&MemDisk::default(), 1, limits);
+    asking(&mut world).unwrap();
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    let conn = world.clients["phone"].conn;
+    let (mut events, mut bytes, mut streamed) = (0, 0, 0);
+    let mut behind = false;
+    let mut n = 0;
+    while !behind {
+        n += 1;
+        let before = world.host.head();
+        if by_size {
+            // The end replaces the text, so the events grow and the session doesn't.
+            let item = Name(1_000 + n);
+            let started = Signal::ItemStarted {
+                item,
+                turn: Some(TURN),
+                kind: ItemKind::Tool,
+                text: String::new(),
+                operation: None,
+            };
+            let text = chunk.clone();
+            let ended = Signal::ItemEnded {
+                item,
+                outcome: ItemOutcome::Completed,
+                text: Some("done".into()),
+                exit_code: None,
+            };
+            for next in [started, Signal::ItemOutput { item, text }, ended] {
+                signal(&mut world, 1, next).unwrap();
+            }
+        } else {
+            signal(&mut world, 1, output("x")).unwrap();
+        }
+        if n == 50 {
+            let allow = answer(&world, "terminal", "yes");
+            send(&mut world, "terminal", "a1", allow).unwrap();
+        }
+        world.pump().unwrap();
+        streamed += world.host.head() - before;
+        // Counting takes long, so far from the limits it is done now and then. A step
+        // adds at most 3 events and little more than one chunk.
+        let near = events + 400 > limits.history || bytes + (2 << 20) > limits.history_bytes;
+        if near || n % 10 == 0 {
+            let waiting = world.host.waiting(conn);
+            assert!(waiting.events <= limits.history, "{waiting:?}");
+            assert!(waiting.bytes <= limits.history_bytes, "{waiting:?}");
+            events = events.max(waiting.events);
+            bytes = bytes.max(waiting.bytes);
+            behind = waiting.events == 0;
+        }
+        // The other view has all of it while the phone is still stopped.
+        let shown = world.clients["terminal"].replica.cursor().unwrap();
+        assert_eq!(shown.sequence, world.host.head());
+    }
+    assert_eq!(
+        outcomes(&world, "terminal").last(),
+        Some(&Outcome::Accepted)
+    );
+    println!("{n} steps, {streamed} events; at most {events} waited, {bytes} bytes");
+    if by_size {
+        assert!(bytes + 2 * chunk.len() > limits.history_bytes, "{bytes}");
+        assert!(events < limits.history, "{events}");
+    } else {
+        assert_eq!(events, limits.history);
+        assert!(bytes < limits.history_bytes, "{bytes}");
+    }
+
+    let phone = world.clients.get_mut("phone").unwrap();
+    phone.stalled = false;
+    let before = phone.frames.len();
+    world.pump().unwrap();
+    world.assert_converged(&["terminal", "phone"]);
+    let received = &world.clients["phone"].frames[before..];
+    let [HostFrame::Snapshot(snapshot)] = received else {
+        panic!("{} frames", received.len());
+    };
+    // It would also fit into one frame of the real transport.
+    let size = serde_json::to_vec(snapshot).unwrap().len();
+    assert!(size < zrig_client::frame::MAX_TO_CLIENT, "{size}");
+}
+
+/// Two tests, because each of them handles a lot and they can run side by side.
+#[test]
+fn rig_evt_006_the_default_limit_of_10_000_events_is_reached_and_not_exceeded() {
+    reach_a_default_limit(false);
+}
+
+#[test]
+fn rig_evt_006_the_default_limit_of_32_mib_is_reached_and_not_exceeded() {
+    reach_a_default_limit(true);
+}
