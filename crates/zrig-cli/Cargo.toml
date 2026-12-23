@@ -11,6 +11,10 @@ publish.workspace = true
 name = "zrig"
 path = "src/main.rs"
 
+[features]
+# Test-only: lets `ZRIG_DUMP` write session content to disk.
+dump = ["zrig-terminal/dump"]
+
 [dependencies]
 crossterm = "0.29"
 serde_json = "1"

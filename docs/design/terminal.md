@@ -117,6 +117,10 @@ pub trait Session {
 
 The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. `zrig attach <session directory>` implements it with `zrig-client`, over the local transport to a host on the same computer.
 
+## Comparing views
+
+`cargo build -p zrig-cli --features dump` makes a test build that, with `ZRIG_DUMP=<directory>` set, writes `<incarnation>-<sequence>.json` there after each commit or snapshot: core's checkpoint in the form the protocol fixtures expect, with `session` and `viewer`. The files hold what the session says, so the normal program has no such switch. `crates/zrig-terminal/tests/native.rs` replays `fixtures/protocol/v0/fenced.json` on screen and redirected, and holds both to what the fixture expects.
+
 ## Limitations
 
 - After a final close the view offers no way to try again; the command has to be started again.

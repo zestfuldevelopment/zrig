@@ -1041,4 +1041,5 @@ dependencies = [
  "unicode-width",
  "vt100",
  "zrig-core",
+ "zrig-terminal",
 ]

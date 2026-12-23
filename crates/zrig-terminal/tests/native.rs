@@ -1,21 +1,28 @@
 //! RIG-REN-002 in a real terminal: the full-screen input loop in a
 //! pseudo-terminal, over a session that the test holds. The test runs itself as
 //! the program in that terminal.
+//!
+//! RIG-PLAT-001: `fixtures/protocol/v0/fenced.json`, a recorded log with an
+//! approval, a restored host and two reconnects, is replayed through the full
+//! screen in that terminal and through redirected streams. Both must hold the
+//! state, request and decision IDs that the fixture expects.
 
 mod common;
 #[path = "common/pty.rs"]
 mod pty;
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use portable_pty::CommandBuilder;
-use zrig_core::proto::ClientFrame;
-use zrig_core::proto::State;
-use zrig_terminal::{Deliver, Session};
+use serde_json::{Value, json};
+use zrig_core::proto::{ClientFrame, HostFrame, SCHEMA, State, Welcome};
+use zrig_terminal::{Deliver, Incoming, Session};
 
 use common::{ids, join, ready, said, waiting};
 use pty::Terminal;
@@ -56,11 +63,106 @@ impl Session for Canned {
     }
 }
 
+fn fenced() -> Value {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/protocol/v0/fenced.json");
+    serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+}
+
+/// A host that plays the fixture's delivery script: each time the client asks to
+/// attach, it gives the next part, under the number that was asked.
+struct Recorded {
+    /// The frames that answer one attach. `None` drops the connection.
+    parts: VecDeque<Vec<Option<Value>>>,
+    deliver: Option<Deliver>,
+}
+
+impl Recorded {
+    fn new(fixture: &Value) -> Self {
+        let events = fixture["events"].as_array().unwrap();
+        let mut parts = VecDeque::new();
+        let mut part = Vec::new();
+        for step in fixture["steps"].as_array().unwrap() {
+            let (kind, body) = step.as_object().unwrap().iter().next().unwrap();
+            match kind.as_str() {
+                "frame" => part.push(Some(body.clone())),
+                "deliver" => {
+                    for wanted in body.as_array().unwrap() {
+                        let event = events.iter().find(|e| e["id"] == *wanted).unwrap();
+                        part.push(Some(json!({"kind": "event", "body": event})));
+                    }
+                }
+                "disconnect" => part.push(None),
+                _ => {}
+            }
+            // The program asks again on seeing that events were lost, and after
+            // a new connection.
+            let lost = kind == "status" && body["sync"]["status"] == "gap";
+            if (lost || kind == "disconnect") && !part.is_empty() {
+                parts.push_back(std::mem::take(&mut part));
+            }
+        }
+        parts.push_back(part);
+        Self {
+            parts,
+            deliver: None,
+        }
+    }
+}
+
+fn welcome(deliver: &Deliver) {
+    deliver.frame(HostFrame::Welcome(Welcome {
+        schema: SCHEMA,
+        actor: common::id("act_phone"),
+    }));
+}
+
+impl Session for Recorded {
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
+        welcome(&deliver);
+        self.deliver = Some(deliver);
+        Ok(())
+    }
+
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()> {
+        let (ClientFrame::Attach(attach), Some(deliver)) = (frame, &self.deliver) else {
+            return Ok(());
+        };
+        for item in self.parts.pop_front().unwrap_or_default() {
+            match item {
+                Some(mut value) => {
+                    if let Some(number) = value["body"].get_mut("attach") {
+                        *number = attach.attach.into();
+                    }
+                    deliver.frame(serde_json::from_value(value).unwrap());
+                }
+                None => {
+                    deliver.send(Incoming::Disconnected);
+                    welcome(deliver);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn the_program_in_the_terminal() {
-    let (Ok(show), Some(sent)) = (std::env::var(SHOW), std::env::var_os(SENT)) else {
+    let Ok(show) = std::env::var(SHOW) else {
         return;
     };
+    if show.starts_with("fixture") {
+        let mut session = Recorded::new(&fenced());
+        let id = common::id("ses_1");
+        if show == "fixture" {
+            zrig_terminal::interactive(&mut session, id, ids()).unwrap();
+        } else {
+            let input = BufReader::new(io::stdin());
+            let output = &mut io::stdout();
+            zrig_terminal::plain(&mut session, id, input, output, 80, None, ids()).unwrap();
+        }
+        std::process::exit(0);
+    }
+    let sent = std::env::var_os(SENT).unwrap();
     let mut state = if show == "request" {
         waiting()
     } else {
@@ -180,4 +282,64 @@ fn rig_cmd_002_a_burst_or_a_paste_decides_nothing_in_a_real_terminal() {
     let sent = shown.sent_after_waiting();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].contains(r#""kind":"decide""#), "{sent:?}");
+}
+
+/// The dump that the program writes at this point of the log.
+fn dumped(directory: &Path, expected: &Value) -> Value {
+    let cursor = &expected["cursor"];
+    let incarnation = cursor["incarnation"].as_str().unwrap();
+    let file = directory.join(format!("{incarnation}-{}.json", cursor["sequence"]));
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        // Replaced whole, and maybe more than once at one sequence.
+        let read = fs::read(&file).ok();
+        let value: Option<Value> = read.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if value.as_ref() == Some(expected) || Instant::now() > until {
+            return value.unwrap_or_default();
+        }
+        sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn rig_plat_001_one_recorded_log_gives_one_state_on_screen_and_redirected() {
+    let fixture = fenced();
+    let steps = fixture["steps"].as_array().unwrap();
+    let expected: Vec<&Value> = steps.iter().filter_map(|s| s.get("expect")).collect();
+    // After the restore and the reconnect, and at the end of the log.
+    assert_eq!(expected.len(), 2);
+    assert_eq!(expected[1]["state"]["requests"][0]["status"], "decided");
+
+    let base = std::env::temp_dir().join(format!("zt-{}-dump", std::process::id()));
+    let screen = base.join("screen");
+    let redirected = base.join("redirected");
+
+    let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "the_program_in_the_terminal", "--nocapture"]);
+    command.env(SHOW, "fixture");
+    command.env("ZRIG_DUMP", &screen);
+    let terminal = Terminal::run(command, 100, 34);
+    for want in &expected {
+        assert_eq!(&dumped(&screen, want), *want);
+    }
+    for (columns, rows) in [(60, 24), (120, 40)] {
+        terminal.resize(columns, rows);
+        terminal.until("zrig · connected");
+    }
+    assert_eq!(&dumped(&screen, expected[1]), expected[1]);
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "the_program_in_the_terminal", "--nocapture"])
+        .env(SHOW, "fixture-redirected")
+        .env("ZRIG_DUMP", &redirected)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    for want in &expected {
+        assert_eq!(&dumped(&redirected, want), *want);
+    }
+    writeln!(child.stdin.take().unwrap(), "detach").unwrap();
+    assert!(child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(base);
 }
