@@ -19,10 +19,11 @@ use std::io::{self, BufReader, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use crossterm::terminal::is_raw_mode_enabled;
 use portable_pty::CommandBuilder;
 use serde_json::{Value, json};
 use zrig_core::proto::{ClientFrame, HostFrame, ItemKind, Operation, SCHEMA, State, Welcome};
@@ -173,7 +174,8 @@ fn large_request() -> State {
     state
 }
 
-/// A session that breaks while the full screen is up.
+/// A session that breaks when the person sends it something, so with the full
+/// screen up.
 struct Fails;
 
 impl Session for Fails {
@@ -184,12 +186,16 @@ impl Session for Fails {
         Ok(())
     }
 
-    fn send(&mut self, _: &ClientFrame) -> io::Result<()> {
-        panic!("{BROKEN}");
+    fn send(&mut self, frame: &ClientFrame) -> io::Result<()> {
+        if matches!(frame, ClientFrame::Command(_)) {
+            WAS_RAW.store(is_raw_mode_enabled()?, Ordering::Relaxed);
+            panic!("the session broke");
+        }
+        Ok(())
     }
 }
 
-const BROKEN: &str = "the session broke";
+static WAS_RAW: AtomicBool = AtomicBool::new(false);
 const AFTER: &str = "the program goes on";
 
 #[test]
@@ -210,11 +216,15 @@ fn the_program_in_the_terminal() {
         std::process::exit(0);
     }
     if show == "failure" {
-        let id = common::id("ses_1");
         let failed = panic::catch_unwind(AssertUnwindSafe(|| {
-            zrig_terminal::interactive(&mut Fails, id, ids())
+            zrig_terminal::interactive(&mut Fails, common::session(), ids())
         }));
         assert!(failed.is_err());
+        // On Windows these read the console's mode, which is where line
+        // editing and echo are. Elsewhere they are what crossterm remembers,
+        // and `stty` below shows the terminal's own settings.
+        assert!(WAS_RAW.load(Ordering::Relaxed));
+        assert!(!is_raw_mode_enabled().unwrap());
         println!("{AFTER}");
         #[cfg(unix)]
         assert!(Command::new("stty").arg("-a").status().unwrap().success());
@@ -472,6 +482,17 @@ fn rig_cmd_002_keys_typed_into_a_lagging_terminal_decide_nothing() {
 #[test]
 fn rig_plat_001_a_failure_puts_the_terminal_back() {
     let mut shown = Shown::new("failure");
+    shown.terminal.until("> _");
+    // It is changed now, so what is found afterwards was put back.
+    {
+        let screen = shown.terminal.screen.lock().unwrap();
+        assert!(screen.screen().alternate_screen());
+        assert!(screen.screen().hide_cursor());
+        #[cfg(unix)]
+        assert!(screen.screen().bracketed_paste());
+    }
+    shown.terminal.press(&["go"]);
+    shown.terminal.press(&["\r"]);
     shown.terminal.wait();
     let text = shown.terminal.until(AFTER);
     {
