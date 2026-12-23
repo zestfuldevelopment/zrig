@@ -149,7 +149,13 @@ final class SampleShellTests: XCTestCase {
         print(
             "ZRIG-TRIAL: \(number) \(kind) focus \(focused) tapped [\(tapped)] got [\(got)] "
                 + "after \(Int(Date().timeIntervalSince(start))) s")
-        if !bare && got.lowercased() != "teh" {
+        if got.lowercased() != "teh" {
+            let has = field.exists ? "\(field.value(forKey: "hasKeyboardFocus") ?? "unknown")" : "no field"
+            print("ZRIG-TRIAL-AFTER: \(number) keyboard \(app.keyboards.firstMatch.exists), focus \(has)")
+            attach(app, named: "trial-\(number)")
+        }
+        // The app's record, for every trial of ours: what a good one looks like too.
+        if !bare {
             print("ZRIG-TRIAL-HISTORY: \(number) \(history(app))")
         }
     }

@@ -45,5 +45,6 @@ done
 for kind in bare ours; do
   total=$(grep -c "^ZRIG-TRIAL: [0-9]* $kind focus" "$build/trials.txt")
   whole=$(grep "^ZRIG-TRIAL: [0-9]* $kind focus" "$build/trials.txt" | grep -ci "got \[teh\]")
-  echo "RESULT $kind: $total trials, $((total - whole)) did not hold 'teh'."
+  first=$(grep "^ZRIG-TRIAL: [0-9]* $kind focus" "$build/trials.txt" | grep -vci "got \[t")
+  echo "RESULT $kind: $total trials, $((total - whole)) did not hold 'teh', of which $first lost the first letter."
 done
