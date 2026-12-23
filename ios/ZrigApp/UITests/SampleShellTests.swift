@@ -61,6 +61,36 @@ final class SampleShellTests: XCTestCase {
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
         assertHolds(composer, "next")
+        // The record a failure would print holds what was really sent.
+        let record = history(app)
+        XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
+    }
+
+    /// What a person sends to an agent is what they typed. iOS turns this typo and
+    /// this command into "the last " when it may correct them. Quotes and dashes
+    /// are not here: iOS still changes them (docs/design/mobile.md).
+    private static let asTyped = "teh ls "
+
+    @MainActor
+    func testTheMessageBoxCorrectsNothingTyped() {
+        let app = launch("--sample-idle")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        focus(composer, in: app)
+        tapKeys(Self.asTyped, in: app)
+        assertHolds(composer, Self.asTyped)
+    }
+
+    @MainActor
+    func testAnAnswerFieldCorrectsNothingTyped() {
+        let app = launch("--sample-vanishing")
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+
+        focus(field, in: app)
+        tapKeys(Self.asTyped, in: app)
+        assertHolds(field, Self.asTyped)
     }
 
     /// Updates keep arriving in a real session. None may take a letter from what
@@ -161,6 +191,19 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     }
 
+    /// Types letters and spaces by tapping the keys on screen. Only then does the
+    /// keyboard correct what is typed: `typeText` passes that by.
+    @MainActor
+    private func tapKeys(_ text: String, in app: XCUIApplication) {
+        for character in text {
+            // The space bar's label is a space. Either case, should the keyboard
+            // show capitals.
+            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
+            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
+            key.tap()
+        }
+    }
+
     /// Waits up to 10 s for the field to hold exactly `text`, and types nothing
     /// again. This tells late letters from lost ones: late ones arrive, and are
     /// reported; lost ones leave a value that has stopped changing.
@@ -185,6 +228,12 @@ final class SampleShellTests: XCTestCase {
             let late = String(format: "%.1f", Date().timeIntervalSince(start))
             print("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
         }
+    }
+
+    /// What the app says its draft, Send and focus did.
+    @MainActor
+    private func history(_ app: XCUIApplication) -> String {
+        app.staticTexts["sample-notice"].value as? String ?? "not readable"
     }
 
     /// For a button whose taps the app counts on sample data.
@@ -217,6 +266,12 @@ final class SampleShellTests: XCTestCase {
         app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 10))
+        // After any failure, XCTest's own included, such as a field without focus.
+        addTeardownBlock { @MainActor in
+            if (self.testRun?.totalFailureCount ?? 0) > 0 {
+                print("ZRIG-HISTORY: \(self.name): \(self.history(app))")
+            }
+        }
         return app
     }
 

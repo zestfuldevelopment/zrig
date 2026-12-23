@@ -67,6 +67,11 @@ struct SessionScreen: View {
             .defaultScrollAnchor(.bottom)
             footer
         }
+        #if DEBUG
+            // For a failed UI test: whether the screen or the box was built again.
+            .onAppear { model.record("screen appears") }
+            .onDisappear { model.record("screen goes") }
+        #endif
     }
 
     private var banner: some View {
@@ -104,9 +109,7 @@ struct SessionScreen: View {
                 Text("This provider version is untested on this host").font(.caption2)
             }
             if model.isSample {
-                Text("Sample data, not connected to a host")
-                    .font(.caption2)
-                    .accessibilityIdentifier("sample-notice")
+                SampleNotice(model: model)
             }
         }
         .frame(maxWidth: .infinity)
@@ -140,9 +143,15 @@ struct SessionScreen: View {
             }
             HStack {
                 TextField("Message", text: $model.draft, axis: .vertical)
+                    .textAsTyped()
                     .textFieldStyle(.roundedBorder)
                     .focused($typing)
                     .accessibilityIdentifier("composer")
+                #if DEBUG
+                    .onChange(of: typing) { _, now in model.record("focus \(now)") }
+                    .onAppear { model.record("box appears") }
+                    .onDisappear { model.record("box goes") }
+                #endif
                 Button("Send") {
                     #if DEBUG
                         sendTaps += 1
@@ -153,7 +162,12 @@ struct SessionScreen: View {
                     Task {
                         await sending.value
                         // Queued, so make room to read what comes back.
-                        if model.draft.isEmpty { typing = false }
+                        if model.draft.isEmpty {
+                            #if DEBUG
+                                model.record("let go")
+                            #endif
+                            typing = false
+                        }
                     }
                 }
                 .disabled(!view.allows(.submit) || model.draftIsBlank || model.update.sending)
@@ -169,5 +183,21 @@ struct SessionScreen: View {
             }
         }
         .padding()
+    }
+}
+
+/// A view of its own, so that what it holds for the UI test follows the history
+/// without the rest of the screen being drawn again.
+private struct SampleNotice: View {
+    let model: SessionModel
+
+    var body: some View {
+        Text("Sample data, not connected to a host")
+            .font(.caption2)
+            .accessibilityIdentifier("sample-notice")
+        #if DEBUG
+            .accessibilityValue(
+                model.sampleHistory.isEmpty ? "none" : model.sampleHistory.map { "[\($0)]" }.joined())
+        #endif
     }
 }

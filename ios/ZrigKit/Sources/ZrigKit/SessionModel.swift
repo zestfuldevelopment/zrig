@@ -7,7 +7,27 @@ public final class SessionModel {
     public private(set) var update = SessionUpdate()
     public var view: Checkpoint { update.view }
     /// The message being typed.
-    public var draft = ""
+    public var draft = "" {
+        didSet {
+            #if DEBUG
+                record("draft[\(draft)]")
+            #endif
+        }
+    }
+    #if DEBUG
+        /// What a sample's draft, Send, focus, screen and app state did, in order,
+        /// each with the milliseconds since the model was made. A failed UI test
+        /// prints it.
+        public private(set) var sampleHistory: [String] = []
+        private let made = ContinuousClock.now
+
+        public func record(_ event: String) {
+            guard isSample else { return }
+            let age = (ContinuousClock.now - made).components
+            let ms = age.seconds * 1000 + age.attoseconds / 1_000_000_000_000_000
+            sampleHistory = Array((sampleHistory + ["\(ms) \(event)"]).suffix(200))
+        }
+    #endif
     /// Nothing but white space, which is not sent. The terminal has the same rule.
     public var draftIsBlank: Bool { draft.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     public let isSample: Bool
@@ -47,9 +67,15 @@ public final class SessionModel {
         // show something else.
         let text = draft
         let seen = view
+        #if DEBUG
+            record("send[\(text)]")
+        #endif
         if draftIsBlank { return Task {} }
         return Task {
             let queued = await source?.send(.submit(text: text), on: seen) ?? false
+            #if DEBUG
+                record("queued \(queued)")
+            #endif
             // Keep what was typed since.
             if queued, draft == text { draft = "" }
         }
