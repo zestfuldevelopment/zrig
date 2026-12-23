@@ -320,6 +320,12 @@ impl<B: Bridge> Run<B> {
         self.ended
     }
 
+    /// Whether a message waits for the provider to open the session. What the run sees next
+    /// can release it.
+    pub fn is_holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     fn opened(&mut self) {
         self.open = true;
         self.delayed_at = None;

@@ -11,7 +11,7 @@ mod plain;
 mod support;
 
 use common::MemDisk;
-use plain::{Silent, event};
+use plain::{Holding, Silent, event, session_ready};
 use support::{World, submit};
 use zrig_bridge::Bridge;
 use zrig_core::{Call, Session, Signal, Task};
@@ -20,8 +20,8 @@ use zrig_host::logic;
 use zrig_host::run::{Act, Limits, Run, Seen};
 use zrig_proto::{Dispatch, DispatchId, DispatchStatus, Outcome, Reason, RunEnd, RunStatus, State};
 use zrig_provider::{
-    ApprovalPosture, Approver, Body, Capability, CapabilityRecord, Connection, OpId, OpenSession,
-    Operation, Output, Provider, RunId, Sandbox, Support,
+    ApprovalPosture, Approver, Body, Capability, OpenSession, Output, Provider, RunId, Sandbox,
+    Support,
 };
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
@@ -326,66 +326,6 @@ fn a_held_message_is_sent_once_and_its_time_starts_when_the_provider_opens() {
     assert_eq!(scene.run.wake(), Some(HOUR + Limits::default().news));
 }
 
-/// An adapter that keeps every early message, and hands all of them over when the
-/// session opens. That is at the first `SessionReady` in its script.
-struct Holding {
-    inner: Silent,
-    open: bool,
-    held: Vec<(OpId, Operation)>,
-}
-
-impl Holding {
-    fn new(inner: Silent) -> Box<Self> {
-        let (open, held) = (false, vec![]);
-        Box::new(Self { inner, open, held })
-    }
-}
-
-impl Connection for Holding {
-    fn run(&self) -> RunId {
-        self.inner.run()
-    }
-    fn capabilities(&self) -> &CapabilityRecord {
-        self.inner.capabilities()
-    }
-    fn start(&mut self, _: &mut Vec<Output>) {}
-    fn opening(&self) -> bool {
-        !self.open
-    }
-    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
-        if !self.open && matches!(operation, Operation::Submit { .. }) {
-            self.held.push((op, operation));
-        } else {
-            self.inner.operate(op, operation, out);
-        }
-    }
-    fn receive(&mut self, input: zrig_provider::Input, out: &mut Vec<Output>) {
-        self.inner.receive(input, out);
-        let opens = |output: &Output| {
-            let Output::Event(event) = output else {
-                return false;
-            };
-            event.run == self.run() && matches!(event.body, Body::SessionReady { .. })
-        };
-        if !self.open && out.iter().any(opens) {
-            self.open = true;
-            for (op, operation) in std::mem::take(&mut self.held) {
-                self.inner.operate(op, operation, out);
-            }
-        }
-    }
-}
-
-fn session_ready() -> Output {
-    event(Body::SessionReady {
-        session: None,
-        resumed: false,
-        provider_version: None,
-        sandbox: Sandbox::Active,
-        approver: Approver::User,
-    })
-}
-
 fn some_input() -> Seen {
     Seen::Input(zrig_provider::Input::Stdout(b"x".to_vec()))
 }
@@ -444,6 +384,7 @@ fn a_message_after_an_early_turn_waits_for_the_session_and_arrives_once() {
     assert_eq!(scene.run.wake(), None);
     scene.wait_until(HOUR);
     assert_eq!(scene.dispatch().unwrap().status, DispatchStatus::Pending);
+    assert!(scene.run.is_holding());
     // The first one still waits, so another one is refused.
     scene.say("m2");
     script.borrow_mut().push(session_ready());
@@ -451,6 +392,7 @@ fn a_message_after_an_early_turn_waits_for_the_session_and_arrives_once() {
     scene.settle();
     assert_eq!(scene.written.len(), 1, "{:?}", scene.written);
     assert_eq!(scene.dispatch().unwrap().status, DispatchStatus::Sent);
+    assert!(!scene.run.is_holding());
 }
 
 /// RIG-SES-001: the bridge makes a `Ready` of anything that changes what it knows.

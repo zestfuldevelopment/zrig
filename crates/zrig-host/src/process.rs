@@ -290,6 +290,10 @@ where
                     give_up = Some(Instant::now() + Duration::from_millis(setup.limits.exit));
                 }
                 Ok(read) => {
+                    // This can open the session, and then the message goes out.
+                    if run.is_holding() && program.has_changed() {
+                        run.program_changed(now());
+                    }
                     let bytes = buffer[..read].to_vec();
                     run.seen(now(), Seen::Input(Input::Stdout(bytes)));
                 }
