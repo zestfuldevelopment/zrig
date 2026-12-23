@@ -176,8 +176,7 @@ fn a_folder_in_the_project_is_left_out() {
     let project = repository.canonicalize().unwrap();
     let expected = format!(
         "{NAME} was not found. PATH has no folder to search. Left out, because it leads into the \
-         project \"{}\": \"{}\". A program there is only started if its absolute path is \
-         configured.",
+         project \"{}\": \"{}\".",
         project.display(),
         bin.display()
     );
@@ -230,6 +229,11 @@ fn a_home_folder_is_not_a_project() {
         // The rest of the home folder is not part of a project in it.
         assert_eq!(find(&project), Ok(own.clone()), "{git}");
     }
+    // A repository in a home folder that is one too is still the project.
+    repository_in(&project);
+    let deep = project.join("packages/one");
+    std::fs::create_dir_all(&deep).unwrap();
+    assert_eq!(find(&deep), Ok(own));
 }
 
 /// Neither a link to a folder nor one to the program hides where it leads.

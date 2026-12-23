@@ -224,8 +224,7 @@ impl fmt::Display for NotFound {
             let project = project.display();
             write!(
                 f,
-                " Left out, because it leads into the project \"{project}\": {inside}. \
-                 A program there is only started if its absolute path is configured."
+                " Left out, because it leads into the project \"{project}\": {inside}."
             )?;
         }
         Ok(())
