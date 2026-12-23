@@ -146,6 +146,12 @@ func everyCheckpointMatches() throws {
                 guard case .closed(let reason) = sync else { throw FixtureError("\(at): still connected") }
                 #expect(value["allowed"] == .bool(!reason.isFinal), "\(at)")
                 checks += 1
+            case "tools_may_run":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                let state = try #require(replicas[session], "\(at)").state
+                let turns = state.turns.filter { state.toolsMayRun(in: $0.id) }.map(\.id.description)
+                #expect(value["turns"] == .array(turns.map(JSONValue.string)), "\(at)")
+                checks += 1
             case "status":
                 #expect(try checkpoint(value, ["cursor", "sync", "actions"], at) == value, "\(at)")
                 checks += 1

@@ -2,7 +2,7 @@ use crate::strict::{Members, optional, required};
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus,
     EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunProvider,
-    SCHEMA, Sandbox, SessionId, Support, TurnId, TurnOutcome, WithdrawReason, strict,
+    SCHEMA, Sandbox, SessionId, StoppedBy, Support, TurnId, TurnOutcome, WithdrawReason, strict,
 };
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
@@ -361,7 +361,8 @@ pub struct ItemAdded {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<Operation>,
-    /// Set when the item is already complete. No `item.ended` follows.
+    /// Set when the item is already complete. No `item.ended` follows, so this is only for
+    /// an item with nothing more to say about its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ItemOutcome>,
     /// The actor and command behind a user message.
@@ -382,6 +383,10 @@ pub struct ItemDelta {
 pub struct ItemEnded {
     pub item: ItemId,
     pub outcome: ItemOutcome,
+    /// With `Cancelled`, who or what stopped it. Left out, that is unknown. With
+    /// `NotRun` it was cancelled before it started. With another outcome it says nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
     /// When present, replaces all text received so far.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

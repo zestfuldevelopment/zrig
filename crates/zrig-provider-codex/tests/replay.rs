@@ -11,8 +11,8 @@ use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
     Access, Answer, ApprovalPosture, Approver, Basis, Body, Checker, ChoiceId, Connection, Event,
-    Exit, Input, Level, OpId, OpenSession, Operation, Output, Probed, Provider, ProviderSessionId,
-    Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
+    Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
+    ProviderSessionId, Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
@@ -1214,6 +1214,31 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
     );
     let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
     assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+}
+
+/// A command goes on after its turn. For a status that the adapter does not know, it has
+/// ended, and nobody knows how.
+#[test]
+fn rig_cmd_003_a_command_ends_as_its_status_says() {
+    let interrupted = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+        "turn": {"id": "turn-1", "status": "interrupted"}}});
+    for (status, expected) in [
+        ("completed", ItemEnd::Completed),
+        ("failed", ItemEnd::Failed),
+        ("declined", ItemEnd::NotRun),
+        ("paused", ItemEnd::Ended),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let ended = json!({"method": "item/completed", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+                "status": status}}});
+        let (events, _) = feed(&mut *connection, &[interrupted.clone(), ended]);
+        let ends = events.iter().filter_map(|event| match event {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [expected], "{status}");
+    }
 }
 
 #[test]

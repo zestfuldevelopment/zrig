@@ -863,7 +863,7 @@ impl ClaudeConnection {
             return;
         }
         let end = if declined {
-            ItemEnd::Declined
+            ItemEnd::NotRun
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
             ItemEnd::Unresolved

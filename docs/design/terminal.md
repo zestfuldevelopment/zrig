@@ -67,7 +67,7 @@ An approval is hard to take back, so it takes deliberate input.
 
 ## What became of things
 
-Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. For interrupts the latest attempt is shown, with a count of earlier refused and unresolved ones. A run on a provider version and system that nobody tested is marked as untested.
+Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. A tool says [how it ended](session-protocol.md#how-an-item-ends), and what stopped it only if the provider said so. An outcome that this version does not know is quoted. For interrupts the latest attempt is shown, with a count of earlier refused and unresolved ones, and with a warning as long as a tool of that turn may still be running. A run on a provider version and system that nobody tested is marked as untested.
 
 ## Commands in flight
 

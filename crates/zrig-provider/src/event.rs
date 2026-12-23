@@ -275,15 +275,37 @@ pub struct FileChange {
     pub diff: String,
 }
 
+/// How an item ended, as far as the provider says it. An adapter never concludes it from
+/// an interrupt: the turn is over then, and its command may still be running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemEnd {
     Completed,
+    /// It may have run, in part or in full.
     Failed,
-    /// Refused before it ran.
-    Declined,
-    /// The run ended first. Side effects are unknown.
+    /// Something stopped it from outside before it was done. What it did until then stays
+    /// done.
+    Cancelled(StoppedBy),
+    /// It never ran, for example because it was refused.
+    NotRun,
+    /// It never ran, because it was cancelled before it started.
+    CancelledBeforeStart(StoppedBy),
+    /// It has ended, and nobody knows how.
+    Ended,
+    /// Nobody knows whether it has ended. The run ended first, or the provider says
+    /// something that leaves it open.
     Unresolved,
+}
+
+/// Who or what stopped an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoppedBy {
+    /// Someone asked for it, here or elsewhere.
+    Person,
+    TimeLimit,
+    /// The provider does not say.
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

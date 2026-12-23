@@ -23,10 +23,10 @@ public enum ToolState: Equatable, Sendable {
 }
 
 extension SessionState {
-    /// Whether a tool of this turn may still be running: one has no outcome, or
-    /// one that nobody knows. A declined, completed or failed tool has ended.
+    /// Whether a tool of this turn may still be running: nothing has said that it
+    /// ended, or what was said leaves that open.
     public func toolsMayRun(in turn: TurnID) -> Bool {
-        items.contains { $0.turn == turn && $0.kind == .tool && ($0.outcome ?? .unresolved) == .unresolved }
+        items.contains { $0.turn == turn && $0.kind == .tool && ($0.outcome?.mayStillRun ?? true) }
     }
 
     /// The protocol gives an item no waiting state of its own: it is read from a
@@ -106,6 +106,7 @@ public struct Item: Equatable, Sendable, Codable, Identifiable {
     public var text: WireString
     public var operation: ToolOperation?
     public var outcome: ItemOutcome?
+    public var stoppedBy: StoppedBy?
     public var exitCode: Int64?
     public var by: ActorID?
     public var command: CommandID?
@@ -113,6 +114,7 @@ public struct Item: Equatable, Sendable, Codable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, sequence, turn, kind, text, operation, outcome, by, command, dispatch
+        case stoppedBy = "stopped_by"
         case exitCode = "exit_code"
     }
 }

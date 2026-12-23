@@ -862,10 +862,31 @@ fn turns_and_items_arrive_one_to_one() {
         ),
     ];
     let ends = [
-        (ItemEnd::Completed, ItemOutcome::Completed),
-        (ItemEnd::Failed, ItemOutcome::Failed),
-        (ItemEnd::Declined, ItemOutcome::Declined),
-        (ItemEnd::Unresolved, ItemOutcome::Unresolved),
+        (ItemEnd::Completed, ItemOutcome::Completed, None),
+        (ItemEnd::Failed, ItemOutcome::Failed, None),
+        (
+            ItemEnd::Cancelled(StoppedBy::Person),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::Person),
+        ),
+        (
+            ItemEnd::Cancelled(StoppedBy::TimeLimit),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::TimeLimit),
+        ),
+        (
+            ItemEnd::Cancelled(StoppedBy::Unknown),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::Unknown),
+        ),
+        (ItemEnd::NotRun, ItemOutcome::NotRun, None),
+        (
+            ItemEnd::CancelledBeforeStart(StoppedBy::Person),
+            ItemOutcome::NotRun,
+            Some(proto::StoppedBy::Person),
+        ),
+        (ItemEnd::Ended, ItemOutcome::Ended, None),
+        (ItemEnd::Unresolved, ItemOutcome::Unresolved, None),
     ];
     for (index, (from, (kind, operation))) in kinds.into_iter().enumerate() {
         let id = ItemId(format!("i{index}"));
@@ -894,7 +915,7 @@ fn turns_and_items_arrive_one_to_one() {
                 text: " two\n".into()
             }
         );
-        for (end, outcome) in ends {
+        for (end, outcome, stopped_by) in ends.clone() {
             let (exit_code, text) = (Some(i64::from(i32::MAX) + 1), Some("all".to_owned()));
             let ended = Body::ItemEnded {
                 item: id.clone(),
@@ -907,6 +928,7 @@ fn turns_and_items_arrive_one_to_one() {
                 Signal::ItemEnded {
                     item,
                     outcome,
+                    stopped_by,
                     text,
                     exit_code
                 }

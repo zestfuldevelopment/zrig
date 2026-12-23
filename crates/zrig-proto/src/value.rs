@@ -159,15 +159,47 @@ pub enum TurnOutcome {
     Lost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ItemOutcome {
-    Completed,
-    Failed,
-    /// Refused before it ran. That does not say that a person refused it.
-    Declined,
-    /// The provider run ended first. Side effects are unknown.
-    Unresolved,
+open_enum! {
+    /// How an item ended. A value that a view does not know is shown as unknown, and
+    /// never as done or not run.
+    ItemOutcome {
+        /// It ran to its end and worked.
+        Completed = "completed",
+        /// It failed. It may have run, in part or in full.
+        Failed = "failed",
+        /// Something stopped it from outside before it was done. What it did until then
+        /// stays done.
+        Cancelled = "cancelled",
+        /// It never ran. That does not say that a person refused it.
+        NotRun = "not_run",
+        /// It has ended, and nobody knows how.
+        Ended = "ended",
+        /// Nobody knows whether it has ended.
+        Unresolved = "unresolved",
+    }
+}
+
+impl ItemOutcome {
+    /// Whether the item may still be running. A value that this version does not know
+    /// does not rule it out.
+    pub fn may_still_run(&self) -> bool {
+        match self {
+            Self::Unresolved | Self::Other(_) => true,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::NotRun | Self::Ended => false,
+        }
+    }
+}
+
+open_enum! {
+    /// Who or what stopped an item from outside. For a value that it does not know, a
+    /// view says that the cause is unknown.
+    StoppedBy {
+        /// Someone asked for it. This does not say who, so a view never says "you".
+        Person = "person",
+        TimeLimit = "time_limit",
+        /// Something stopped it, and nobody knows what.
+        Unknown = "unknown",
+    }
 }
 
 open_enum! {

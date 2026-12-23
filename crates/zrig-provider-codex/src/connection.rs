@@ -1151,8 +1151,10 @@ fn item_ended(id: ItemId, item: &Value) -> Body {
             // Messages have no status.
             Some("completed") | None => ItemEnd::Completed,
             Some("failed") => ItemEnd::Failed,
-            Some("declined") => ItemEnd::Declined,
-            Some(_) => ItemEnd::Unresolved,
+            // The answer or an interrupt came before it ran. A command that failed in the
+            // sandbox and was not allowed a second try is `failed`.
+            Some("declined") => ItemEnd::NotRun,
+            Some(_) => ItemEnd::Ended,
         },
         exit_code: item["exitCode"].as_i64(),
         text: final_text.map(str::to_owned),

@@ -525,7 +525,7 @@ fn rig_cmd_003_an_unusable_interrupt_reply_proves_nothing() {
 
 #[test]
 fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
-    for (failed, expected) in [(true, ItemEnd::Declined), (false, ItemEnd::Completed)] {
+    for (failed, expected) in [(true, ItemEnd::NotRun), (false, ItemEnd::Completed)] {
         let mut run = Run::start(TESTED_VERSION);
         let (_, request) = run.request("t1", &touch());
         run.answer(&request.id, "deny");
@@ -838,7 +838,7 @@ fn rig_prv_003_a_refused_rewritten_path_is_explained() {
         "{said:?}"
     );
     run.says(&result_of("t", true));
-    assert_eq!(ended(&run), [ItemEnd::Declined]);
+    assert_eq!(ended(&run), [ItemEnd::NotRun]);
 }
 
 #[test]

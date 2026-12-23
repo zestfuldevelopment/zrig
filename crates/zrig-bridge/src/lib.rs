@@ -20,7 +20,7 @@ use zrig_provider::{
     Access, Answer, Approval, Approver, Ask, Basis, Body, Capability, CapabilityRecord, Choice,
     ChoiceId, Event, Exit, Field, FileChange, ItemEnd, ItemId, ItemKind, OpId, Operation, Probed,
     ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
-    Subject, Support, TurnEnd, TurnId,
+    StoppedBy, Subject, Support, TurnEnd, TurnId,
 };
 
 /// The translation for one provider run.
@@ -245,18 +245,14 @@ impl Bridge {
                 exit_code,
                 text,
             } => {
-                let outcome = match end {
-                    ItemEnd::Completed => proto::ItemOutcome::Completed,
-                    ItemEnd::Failed => proto::ItemOutcome::Failed,
-                    ItemEnd::Declined => proto::ItemOutcome::Declined,
-                    ItemEnd::Unresolved => proto::ItemOutcome::Unresolved,
-                };
                 if let Some((turn, so_far)) = self.user_messages.remove(&item) {
-                    return self.user_message(turn, item, text.unwrap_or(so_far), outcome);
+                    return self.user_message(turn, item, text.unwrap_or(so_far), end);
                 }
+                let (outcome, stopped_by) = outcome(end);
                 Signal::ItemEnded {
                     item: self.items.number(item),
                     outcome,
+                    stopped_by,
                     text,
                     exit_code,
                 }
@@ -460,7 +456,7 @@ impl Bridge {
         turn: TurnId,
         item: ItemId,
         text: String,
-        outcome: proto::ItemOutcome,
+        end: ItemEnd,
     ) -> Vec<Signal> {
         let mut submitted = self.submitted.iter();
         if let Some(index) = submitted.position(|(_, sent)| sent.trim() == text.trim()) {
@@ -479,9 +475,11 @@ impl Bridge {
             text,
             operation: None,
         };
+        let (outcome, stopped_by) = outcome(end);
         let ended = Signal::ItemEnded {
             item,
             outcome,
+            stopped_by,
             text: None,
             exit_code: None,
         };
@@ -736,6 +734,27 @@ fn access(access: &Access) -> Option<proto::Access> {
             Basis::NeverSandboxed(_) => proto::Access::NeverSandboxed,
             Basis::ProbedCase(_) => proto::Access::ProbedCase,
         }),
+    }
+}
+
+/// What the adapter says about the end of an item, and nothing more. What the session
+/// asked for before, such as an interrupt, does not count.
+fn outcome(end: ItemEnd) -> (proto::ItemOutcome, Option<proto::StoppedBy>) {
+    let by = |by| {
+        Some(match by {
+            StoppedBy::Person => proto::StoppedBy::Person,
+            StoppedBy::TimeLimit => proto::StoppedBy::TimeLimit,
+            StoppedBy::Unknown => proto::StoppedBy::Unknown,
+        })
+    };
+    match end {
+        ItemEnd::Completed => (proto::ItemOutcome::Completed, None),
+        ItemEnd::Failed => (proto::ItemOutcome::Failed, None),
+        ItemEnd::Cancelled(stopped) => (proto::ItemOutcome::Cancelled, by(stopped)),
+        ItemEnd::NotRun => (proto::ItemOutcome::NotRun, None),
+        ItemEnd::CancelledBeforeStart(stopped) => (proto::ItemOutcome::NotRun, by(stopped)),
+        ItemEnd::Ended => (proto::ItemOutcome::Ended, None),
+        ItemEnd::Unresolved => (proto::ItemOutcome::Unresolved, None),
     }
 }
 

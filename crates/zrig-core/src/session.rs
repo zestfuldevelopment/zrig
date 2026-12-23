@@ -99,10 +99,12 @@ pub enum Signal {
         item: Name,
         text: String,
     },
-    /// `text` is the whole text, when the provider sent it.
+    /// `outcome` is what the provider says, and never a guess from an interrupt. `text`
+    /// is the whole text, when the provider sent it.
     ItemEnded {
         item: Name,
         outcome: ItemOutcome,
+        stopped_by: Option<StoppedBy>,
         text: Option<String>,
         exit_code: Option<i64>,
     },
@@ -618,6 +620,7 @@ impl<'a> Work<'a> {
             Signal::ItemEnded {
                 item,
                 outcome,
+                stopped_by,
                 text,
                 exit_code,
             } => {
@@ -628,6 +631,7 @@ impl<'a> Work<'a> {
                     self.write(ItemEnded {
                         item,
                         outcome,
+                        stopped_by,
                         text,
                         exit_code: in_range(exit_code),
                     });

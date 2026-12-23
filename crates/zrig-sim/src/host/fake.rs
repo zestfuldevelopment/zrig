@@ -203,6 +203,7 @@ impl Fake {
             18 | 19 => say(Signal::ItemEnded {
                 item: Name(more % (self.items + 1) + 1),
                 outcome: ItemOutcome::Completed,
+                stopped_by: None,
                 text: more.is_multiple_of(2).then(|| "done".into()),
                 exit_code: None,
             }),

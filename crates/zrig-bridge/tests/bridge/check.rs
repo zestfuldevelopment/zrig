@@ -382,13 +382,16 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
         assert_eq!((&shown.kind, &shown.operation), (&kind, &operation));
         assert_eq!(shown.turn, Some(turn(item.turn)));
         assert_eq!(shown.text, item.text);
+        // Neither the scripted provider nor a recording says anything else.
         let outcome = item.end.map(|(end, _)| match end {
             ItemEnd::Completed => proto::ItemOutcome::Completed,
             ItemEnd::Failed => proto::ItemOutcome::Failed,
-            ItemEnd::Declined => proto::ItemOutcome::Declined,
+            ItemEnd::NotRun => proto::ItemOutcome::NotRun,
             ItemEnd::Unresolved => proto::ItemOutcome::Unresolved,
+            other => unreachable!("{other:?}"),
         });
         assert_eq!(shown.outcome, outcome);
+        assert_eq!(shown.stopped_by, None);
         assert_eq!(shown.exit_code, item.end.and_then(|(_, code)| code));
     }
 

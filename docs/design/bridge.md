@@ -43,7 +43,7 @@ What a provider says about its limits and capabilities doesn't make its run read
 | `OpAcknowledged`, `OpSent`, `OpRejected`, `OpUnresolved` | `Dispatch` as `acknowledged`, `sent`, `refused` or `unresolved`. For an operation of the host itself, see [below](#what-the-host-does-by-itself). |
 | `TurnStarted` | `TurnStarted` |
 | `TurnEnded` | `TurnEnded` with the same outcome. Nothing for `Lost`, because the end of the run says it. |
-| `ItemStarted`, `ItemOutput`, `ItemEnded` | The same, with the operation of a tool. A message of a person is [different](#messages-of-people). |
+| `ItemStarted`, `ItemOutput`, `ItemEnded` | The same, with the operation of a tool and [how it ended](session-protocol.md#how-an-item-ends). The bridge never works that out itself. A message of a person is [different](#messages-of-people). |
 | `RequestOpened` | `RequestOpened` with the next [version](#versions-of-a-request). The reason of a question comes first, as a notice. |
 | `RequestClosed` | `RequestClosed`, and whether an answer had been sent. Nothing for `RunEnded`, because the end of the run says it. |
 | `Usage` | Nothing. The protocol has no place for it yet. |

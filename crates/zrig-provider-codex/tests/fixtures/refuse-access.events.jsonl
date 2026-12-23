@@ -52,7 +52,7 @@
 {"run":2,"type":"request_opened","id":"2-2","turn":"turn-2","item":"item-6","reason":"synthetic reason","ask":{"approval":{"subject":{"command":{"command":"/bin/sh -lc 'touch made.txt'","cwd":"/work"}},"access":"unknown","choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}
 {"run":2,"type":"op_sent","op":"op-3"}
 {"run":2,"type":"request_closed","request":"2-2","close":"after_answer"}
-{"run":2,"type":"item_ended","item":"item-6","end":"declined","exit_code":null,"text":null}
+{"run":2,"type":"item_ended","item":"item-6","end":"not_run","exit_code":null,"text":null}
 {"run":2,"type":"usage","turn":"turn-2","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
 {"run":2,"type":"item_started","turn":"turn-2","item":"item-7","kind":"message"}
 {"run":2,"type":"item_output","item":"item-7","text":"synthetic "}

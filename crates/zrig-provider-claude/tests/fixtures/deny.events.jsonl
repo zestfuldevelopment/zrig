@@ -7,7 +7,7 @@
 {"run":1,"type":"request_closed","request":"1-1","close":"after_answer"}
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"op_rejected","op":"op-3","reason":"request_not_pending","message":"the request is not pending"}
-{"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"declined","exit_code":null,"text":"The user denied this request."}
+{"run":1,"type":"item_ended","item":"toolu_synthetic_03","end":"not_run","exit_code":null,"text":"The user denied this request."}
 {"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:0","kind":"reasoning"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_04:0","end":"completed","exit_code":null,"text":null}
 {"run":1,"type":"item_started","turn":"1-t1","item":"msg_synthetic_04:1","kind":"message"}

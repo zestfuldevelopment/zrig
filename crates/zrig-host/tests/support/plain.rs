@@ -198,7 +198,7 @@ pub fn session_ready() -> Output {
 pub struct Words;
 
 /// There is only one.
-const ITEM: Name = Name(1);
+pub const ITEM: Name = Name(1);
 
 impl Bridge for Words {
     fn started(&mut self) -> Vec<Signal> {
@@ -238,12 +238,23 @@ impl Bridge for Words {
                 }]
             }
             Body::ItemOutput { text, .. } => vec![Signal::ItemOutput { item: ITEM, text }],
-            Body::ItemEnded { text, .. } => vec![Signal::ItemEnded {
-                item: ITEM,
-                outcome: ItemOutcome::Completed,
-                text,
-                exit_code: None,
-            }],
+            Body::ItemEnded { end, text, .. } => {
+                let (outcome, stopped_by) = match end {
+                    ItemEnd::Completed => (ItemOutcome::Completed, None),
+                    ItemEnd::Cancelled(StoppedBy::Person) => {
+                        let person = zrig_proto::StoppedBy::Person;
+                        (ItemOutcome::Cancelled, Some(person))
+                    }
+                    end => panic!("{end:?}"),
+                };
+                vec![Signal::ItemEnded {
+                    item: ITEM,
+                    outcome,
+                    stopped_by,
+                    text,
+                    exit_code: None,
+                }]
+            }
             Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
             body => panic!("{body:?}"),
         }

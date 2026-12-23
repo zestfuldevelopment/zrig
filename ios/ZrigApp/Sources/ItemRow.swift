@@ -18,6 +18,9 @@ struct ItemRow: View {
                     .foregroundStyle(.secondary)
                 Text(verbatim: item.text.text)
                     .foregroundStyle(item.kind == .reasoning ? .secondary : .primary)
+                if let label = item.cutLabel {
+                    Text(verbatim: label).font(.caption2)
+                }
                 if let dispatch = item.dispatch, dispatch.status != .acknowledged {
                     Text(dispatch.deliveryLabel(current: current)).font(.caption2)
                 }
@@ -92,21 +95,36 @@ struct ToolCard: View {
                 }
             }
         } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    // All of it: a shortened command can hide what matters.
-                    if case .command(let command, _) = item.operation {
-                        Text(verbatim: command.text).font(.system(.footnote, design: .monospaced))
+            VStack(alignment: .leading, spacing: 2) {
+                // Beside the title, or under it if there is no room. Only these two
+                // count: a long command leaves room beside the title.
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        titleText
+                        Spacer()
+                        statusText
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        titleText
+                        statusText
                     }
                 }
-                Spacer()
-                Text(status).font(.caption).foregroundStyle(.secondary)
+                // All of it: a shortened command can hide what matters.
+                if case .command(let command, _) = item.operation {
+                    Text(verbatim: command.text).font(.system(.footnote, design: .monospaced))
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityIdentifier("tool-\(item.id)")
+    }
+
+    private var titleText: some View { Text(verbatim: title).font(.subheadline.weight(.semibold)) }
+
+    private var statusText: some View {
+        Text(verbatim: status).font(.caption).foregroundStyle(.secondary)
     }
 
     private var title: String {
@@ -126,11 +144,7 @@ struct ToolCard: View {
             case .waitingForAnswer: current ? "Waiting for an answer" : "Was waiting for an answer"
             case .stillRunningTurnEnded:
                 current ? "Still running, turn ended" : "Was still running, turn ended"
-            case .ended(.completed): "Done"
-            case .ended(.failed): "Failed"
-            // Refused before it ran. The request says by whom, if by anyone.
-            case .ended(.declined): "Not run"
-            case .ended(.unresolved): "Unresolved"
+            case .ended: item.endLabel ?? ""
             }
         return item.exitCode.map { "\(status), exit \($0)" } ?? status
     }

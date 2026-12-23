@@ -131,6 +131,7 @@ fn finish(
     let done = ItemEnded {
         item: tool_id(turn),
         outcome: ItemOutcome::Completed,
+        stopped_by: None,
         text: None,
         exit_code: Some(0),
     };

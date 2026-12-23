@@ -152,7 +152,7 @@ fn item<'a>(state: &'a State, command: &str) -> Option<&'a Item> {
 async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
     for (effect, outcome) in [
         (Effect::Allow, ItemOutcome::Completed),
-        (Effect::Deny, ItemOutcome::Declined),
+        (Effect::Deny, ItemOutcome::NotRun),
     ] {
         let root = tempfile::tempdir().unwrap();
         let (hosted, session) = start(root.path(), Script::Whole, Bridge::new).await;
