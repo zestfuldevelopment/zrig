@@ -148,8 +148,11 @@ async fn provide<P, B, F>(
         let Task::StartRun { run } = task else {
             continue;
         };
-        let can_go_on = {
-            let mut provided = pin!(provide_run(&mut setup, run, &mut orders, &inputs));
+        // Out here, so that it is still known after a panic.
+        let mut stopping = false;
+        let host_goes_on = {
+            let run = provide_run(&mut setup, run, &mut orders, &inputs, &mut stopping);
+            let mut provided = pin!(run);
             // A bug in an adapter must not leave a run that never ends.
             std::future::poll_fn(|cx| {
                 let polled = catch_unwind(AssertUnwindSafe(|| provided.as_mut().poll(cx)));
@@ -158,7 +161,7 @@ async fn provide<P, B, F>(
             .await
         };
         // The process has been stopped by now.
-        let can_go_on = can_go_on.unwrap_or_else(|| {
+        let host_goes_on = host_goes_on.unwrap_or_else(|| {
             let signal = Signal::Ended {
                 reason: RunEnd::Lost,
                 exit_code: None,
@@ -166,18 +169,19 @@ async fn provide<P, B, F>(
             };
             inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
         });
-        if !can_go_on {
+        if stopping || !host_goes_on {
             return;
         }
     }
 }
 
-/// Returns whether there can be another run.
+/// Returns whether the host is still there. `stopping` is set once it wants to stop.
 async fn provide_run<P, B, F>(
     setup: &mut Setup<P, F>,
     number: u64,
     orders: &mut mpsc::UnboundedReceiver<Order>,
     inputs: &Inputs<logic::Run>,
+    stopping: &mut bool,
 ) -> bool
 where
     P: Provider,
@@ -214,7 +218,6 @@ where
     let mut exit: Option<Exit> = None;
     // When to stop waiting for the other one of its exit and the end of its output.
     let mut give_up: Option<Instant> = None;
-    let mut stopping = false;
     loop {
         while let Some(act) = run.next_act() {
             match act {
@@ -233,7 +236,7 @@ where
             }
         }
         if run.has_ended() {
-            return !stopping;
+            return true;
         }
         if let Some(exit) = exit.filter(|_| !reading) {
             run.seen(now(), Seen::Input(Input::Exited(exit)));
@@ -248,7 +251,7 @@ where
                     }
                 }
                 Some(Order::Stop) => {
-                    stopping = true;
+                    *stopping = true;
                     run.stop(now());
                 }
                 None => {

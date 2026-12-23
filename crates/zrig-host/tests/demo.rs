@@ -456,22 +456,50 @@ fn a_second_host_in_a_directory_is_refused() {
     assert!(matches!(second, Err(demo::Error::InUse)), "{second:?}");
 }
 
-/// Has a bug that shows with the first message.
-struct Panics(Bridge, bool);
+/// When the bug in an adapter shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bug {
+    Never,
+    AtTheFirstMessage,
+    WhenAskedToStop,
+    /// With whatever the provider says after that, at the latest that it has exited.
+    WhileItStops,
+}
+
+struct Panics {
+    bridge: Bridge,
+    bug: Bug,
+    stopping: bool,
+}
+
+impl Panics {
+    fn new(bridge: Bridge, bug: Bug) -> Self {
+        let stopping = false;
+        Self {
+            bridge,
+            bug,
+            stopping,
+        }
+    }
+}
 
 impl run::Bridge for Panics {
     fn started(&mut self) -> Vec<Signal> {
-        self.0.started()
+        self.bridge.started()
     }
     fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal> {
-        self.0.event(event, record)
+        let shows = self.stopping && self.bug == Bug::WhileItStops;
+        assert!(!shows, "a planted bug");
+        self.bridge.event(event, record)
     }
     fn task(&mut self, task: Task) -> (Option<(OpId, Does)>, Vec<Signal>) {
-        assert!(!self.1, "a planted bug");
-        self.0.task(task)
+        assert_ne!(self.bug, Bug::AtTheFirstMessage, "a planted bug");
+        self.bridge.task(task)
     }
     fn shutdown(&mut self) -> (OpId, Does) {
-        self.0.shutdown()
+        assert_ne!(self.bug, Bug::WhenAskedToStop, "a planted bug");
+        self.stopping = true;
+        self.bridge.shutdown()
     }
 }
 
@@ -479,7 +507,13 @@ impl run::Bridge for Panics {
 async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
     let root = tempfile::tempdir().unwrap();
     let (hosted, session) = start(root.path(), Script::Whole, |run, record| {
-        Panics(Bridge::new(run, record), run.0 == 1)
+        let first = run.0 == 1;
+        let bug = if first {
+            Bug::AtTheFirstMessage
+        } else {
+            Bug::Never
+        };
+        Panics::new(Bridge::new(run, record), bug)
     })
     .await;
     let mut view = Remote::attach(Target::local(&root.path().join("s")).unwrap(), session);
@@ -509,6 +543,30 @@ async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
     hosted.stop().await.unwrap();
     let count = |what| counted(root.path(), what);
     assert_eq!((count("started"), count("received ")), (2, 1));
+}
+
+/// Found in review: the host forgot that it was stopping, and waited for ever.
+#[tokio::test]
+async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
+    for bug in [Bug::WhenAskedToStop, Bug::WhileItStops] {
+        let root = tempfile::tempdir().unwrap();
+        let (hosted, session) = start(root.path(), Script::Whole, move |run, record| {
+            Panics::new(Bridge::new(run, record), bug)
+        })
+        .await;
+        let target = Target::local(&root.path().join("s")).unwrap();
+        let mut view = Remote::attach(target, session);
+        view.until("a run", |replica, _| is_ready(replica.state(), 1))
+            .await;
+        let stopped = timeout(Duration::from_secs(20), hosted.stop()).await;
+        stopped
+            .unwrap_or_else(|_| panic!("it does not stop: {bug:?}"))
+            .unwrap();
+        let run = stored(root.path()).await.run.unwrap();
+        assert_eq!((run.id, run.status), (1, RunStatus::Ended), "{bug:?}");
+        assert_eq!(run.reason, Some(RunEnd::Lost), "{bug:?}");
+        assert_eq!(counted(root.path(), "started"), 1);
+    }
 }
 
 /// `demo::serve_until` starts this program as the provider with arguments that a test
