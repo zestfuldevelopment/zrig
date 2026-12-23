@@ -8,6 +8,7 @@ mod hand;
 mod interrupt;
 mod lost;
 mod revoke;
+mod talk;
 
 use crate::redeliver::Log;
 use crate::script;
@@ -45,6 +46,8 @@ const SLOW_PROVIDER: &str = "play-a-provider-that-stops-after-";
 const WAITING_PROVIDER: &str = "play-a-waiting-provider";
 const ENDING_PROVIDER: &str = "play-a-provider-that-ends-its-turn";
 const UNHEEDING_PROVIDER: &str = "play-an-unheeding-provider";
+/// One whose turn only talks, and runs a command meanwhile.
+const TALKING_PROVIDER: &str = "play-a-provider-that-only-talks";
 
 /// Whether an argument of this program makes it a scripted provider.
 pub fn is_provider(word: &str) -> bool {
@@ -54,6 +57,7 @@ pub fn is_provider(word: &str) -> bool {
         || word == WAITING_PROVIDER
         || word == ENDING_PROVIDER
         || word == UNHEEDING_PROVIDER
+        || word == TALKING_PROVIDER
         || word.starts_with(SLOW_PROVIDER)
 }
 /// The device that stands for the phone.
@@ -79,6 +83,8 @@ pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i3
     }
     let plan = if word == PROVIDER {
         script::plan(pace)
+    } else if word == TALKING_PROVIDER {
+        script::talking(pace)
     } else if asks {
         let mut plan = script::asking(pace, word == ENDING_PROVIDER);
         if word == UNHEEDING_PROVIDER {
@@ -189,6 +195,12 @@ impl Stage {
         };
         let limits = run::Limits::default();
         Self::open_with(program, provider, pace, Duration::ZERO, limits)
+    }
+
+    /// The stage of a session whose turn only talks.
+    fn open_talking(program: &Path, pace: Duration) -> Result<Self, String> {
+        let limits = run::Limits::default();
+        Self::open_with(program, TALKING_PROVIDER, pace, Duration::ZERO, limits)
     }
 
     fn open_with(

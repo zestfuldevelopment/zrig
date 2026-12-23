@@ -57,8 +57,6 @@ pub fn exit_code(outcomes: &[Outcome]) -> u8 {
     }
 }
 
-const NOT_WRITTEN: How = How::Waits("not written yet");
-
 const ATTACH: Step = Step {
     shows: "A terminal and a phone attach: one provider start, one session",
     rows: &["RIG-SES-001"],
@@ -89,7 +87,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "Text that looks like an approval gives neither view a control",
         rows: &["RIG-REN-002"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::lookalike),
     },
     SENDER_AWAY,
     ANSWER,
@@ -156,9 +154,8 @@ mod tests {
         assert_eq!(exit_code(&[met.clone(), blocked.clone()]), 2);
         assert_eq!(exit_code(&[blocked, not.clone()]), 1);
         assert_eq!(exit_code(&[not, met]), 1);
-        // While a step of a command waits, the command cannot exit 0.
-        for steps in [RUN, LINKED] {
-            assert!(steps.iter().any(|step| matches!(step.how, How::Waits(_))));
-        }
+        // Every step of `run` is run. `linked` waits, so it cannot exit 0.
+        assert!(RUN.iter().all(|step| matches!(step.how, How::Runs(_))));
+        assert!(LINKED.iter().any(|step| matches!(step.how, How::Waits(_))));
     }
 }
