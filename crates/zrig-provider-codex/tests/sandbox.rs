@@ -435,6 +435,9 @@ impl Case {
              base_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n\
              request_max_retries = 0\nstream_max_retries = 0\n"
         );
+        // Codex needs a choice on Windows. This one needs no administrator.
+        let windows = "[windows]\nsandbox = \"unelevated\"\n";
+        let config = config + if cfg!(windows) { windows } else { "" };
         fs::write(home.join("config.toml"), config).expect("configuration");
         Self {
             root,
@@ -926,6 +929,33 @@ fn option_d_a_failed_hook_is_reported_before_the_request() {
     assert_eq!(case.asked(&requests), [asked(Main, "c1", "outside")]);
     assert_eq!(case.results(), [("c1".into(), "failed".into())]);
     case.check_calls(&[(Main, "c1", Refused)], [false, false]);
+}
+
+/// Whether the other cases can show anything here: Codex agrees to a writable
+/// workspace in both modes, and a command starts in the sandbox and writes there.
+#[test]
+#[ignore = "needs codex installed"]
+fn preflight_the_sandbox_starts() {
+    drop(Case::new(Settings::AskFirst).open());
+    let case = Case::new(Settings::OnRequest);
+    case.main([vec![command("c1", &case.inside())]]);
+    assert_eq!(case.run(refuse), NOTHING_ASKED);
+    case.check_calls(&[(Main, "c1", Ran)], [true, false]);
+}
+
+/// Prints what Codex says about its Windows sandbox. It decides nothing.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs codex installed"]
+fn preflight_information() {
+    let case = Case::new(Settings::OnRequest);
+    let mut codex = Codex::start(&case.home, &case.flags);
+    let reply = codex.request("thread/start", &case.params());
+    println!("sandbox {}", reply["sandbox"]);
+    println!(
+        "readiness {}",
+        codex.request("windowsSandbox/readiness", &Value::Null)
+    );
 }
 
 /// Checks of the checks. They need no Codex.

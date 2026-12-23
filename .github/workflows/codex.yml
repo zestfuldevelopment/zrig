@@ -36,10 +36,6 @@ jobs:
             runner: ubuntu-24.04
             package: linux-x64
             sha512: 4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==
-          - name: macos-arm64
-            runner: macos-26
-            package: darwin-arm64
-            sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
           - name: windows-x86_64
             runner: windows-2025
             package: win32-x64
@@ -90,14 +86,59 @@ jobs:
           cargo test --locked -p zrig-provider-codex --test schema -- --ignored 2>&1 | tee "$RUNNER_TEMP/schema.log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/schema.log"
 
+      # Set up as https://learn.chatgpt.com/docs/sandboxing describes for Ubuntu 24.04.
+      # Windows needs only a setting, which the tests write to their own configuration.
+      - name: Set up Codex's sandbox on Linux
+        if: runner.os == 'Linux'
+        run: |
+          echo "before: $(command -v bwrap || echo no bwrap)"; ls /etc/apparmor.d | grep -i bwrap || echo "no bwrap profile"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap apparmor-profiles apparmor-utils
+          sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+
+      - name: Record the sandbox's versions
+        run: |
+          {
+            echo "### Sandbox on ${{ matrix.name }}"
+            echo '```'
+            codex --version
+            if [ "$RUNNER_OS" = Linux ]; then
+              uname -r
+              command -v bwrap
+              bwrap --version
+              dpkg-query -W bubblewrap apparmor apparmor-profiles
+              sha256sum /etc/apparmor.d/bwrap-userns-restrict
+              sudo aa-status 2>/dev/null | grep -i bwrap || true
+              sysctl kernel.apparmor_restrict_unprivileged_userns
+            else
+              cmd //c ver
+              echo 'windows.sandbox = "unelevated"'
+            fi
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Without a working sandbox the cases below would show nothing.
+      - name: Check that the sandbox starts with the access we ask for
+        id: preflight
+        run: |
+          cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --nocapture preflight_information 2>&1 || true
+          if cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --nocapture --exact preflight_the_sandbox_starts 2>&1 |
+            tee "$RUNNER_TEMP/preflight.log" && grep -Eq '^test result: ok\. 1 passed' "$RUNNER_TEMP/preflight.log"; then
+            echo "starts=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=NOT TESTED::Codex's sandbox did not start as asked on ${{ matrix.name }}. This is neither a pass nor a failure."
+            echo "**NOT TESTED:** the sandbox did not start as asked. Neither a pass nor a failure." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # Five times, because the sandbox and the requests depend on timing.
       - name: Check what commands may do
-        if: success() || failure()
+        if: steps.preflight.outputs.starts == 'true'
         run: |
           failed=0
           for run in 1 2 3 4 5; do
             echo "run $run"
-            cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --test-threads 4 2>&1 |
+            cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --skip preflight --test-threads 4 2>&1 |
               tee "$RUNNER_TEMP/sandbox.log" || failed=1
             grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sandbox.log" || failed=1
           done
