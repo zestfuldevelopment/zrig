@@ -2,6 +2,7 @@
 
 #[cfg(feature = "demo")]
 pub mod demo;
+pub mod find;
 pub mod host;
 pub mod listen;
 pub mod logic;

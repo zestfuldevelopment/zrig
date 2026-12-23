@@ -28,7 +28,7 @@ zrig-provider-fake = { path = "../zrig-provider-fake", optional = true }
 zrig-store = { path = "../zrig-store" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"
