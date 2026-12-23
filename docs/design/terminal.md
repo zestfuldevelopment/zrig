@@ -4,7 +4,17 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` does not attach to a session host yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` attaches to a [session host](host.md) on the same computer. The only provider it can start is scripted and runs nothing.
+
+## Starting and attaching
+
+| Command | What it does |
+| --- | --- |
+| `zrig` | Starts the host of your session if none runs, and attaches to it |
+| `zrig stop` | Ends that host. The session is kept |
+| `zrig attach <session directory>` | Attaches to a host that something else runs |
+
+`zrig` starts itself again in the background as the host (`zrig_host::demo::serve`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. It always starts one and lets a second one end on finding the directory in use, which also takes over after a host that was killed. The session is in `$XDG_STATE_HOME/zrig/scripted`, or `~/.local/state/zrig/scripted`, and on Windows in `%LOCALAPPDATA%\zrig\scripted`. Beside it are `scripted.log`, the errors of the last host, and `scripted.provider.txt`, the scripted provider's own count. `zrig stop` creates `scripted.stop`; the host removes it and ends itself. The line at the top of the screen names the provider of the run.
 
 ## State and actions
 
@@ -108,6 +118,7 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 - After a final close the view offers no way to try again; the command has to be started again.
 - A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
 - The full-screen input loop has no automated test; it is checked by hand.
+- On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
 - Terminals disagree about some character widths. With wrapping off, an over-wide row loses its end rather than spilling. Operations and scopes are wrapped using the wider measure to avoid this; messages and tool output are not.

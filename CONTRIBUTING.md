@@ -32,7 +32,7 @@ With [rustup](https://rustup.rs) installed, `rustup toolchain install` in the ch
 cargo build --workspace --locked
 ```
 
-The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). `zrig attach <session directory>` follows and answers a session host running on this computer; `cargo run --locked -p zrig-cli -- demo` runs a simulated session. No provider can be run yet. The simulator runs with `cargo run --release --locked -p zrig-sim`.
+The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). `cargo run --locked -p zrig-cli` starts a session with a scripted provider and attaches to it (Ctrl-Q leaves; add `-- stop` to end its host); `zrig attach <session directory>` follows another host on this computer. No real provider can be run yet. The simulator runs with `cargo run --release --locked -p zrig-sim`.
 
 The reasons for the main design choices are in [docs/decisions](docs/decisions/README.md).
 

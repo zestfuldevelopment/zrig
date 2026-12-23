@@ -1,4 +1,4 @@
-zrig · connected · idle
+zrig · connected · idle · ‹Fake provider›
 ! The provider was lost; it may still be running.
 ! The turn was lost: what it did last is unknown.
 ! Interrupt unresolved: it is not known whether the provider

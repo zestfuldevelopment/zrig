@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer
+zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 ! Interrupt requested, not acknowledged; the turn has not ended.
 approval request:

@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer
+zrig · connected · waiting for an answer · ‹Fake provider›
 approval needed:
 the provider's reason:
 │ The command deletes files

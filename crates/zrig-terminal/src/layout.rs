@@ -198,13 +198,17 @@ pub(crate) fn status_line(
         "idle"
     };
     let mut words = format!("zrig · {link} · {doing}");
-    if let Some(title) = &state.title {
-        words.push_str(&format!(" · {}", text::quoted(title, 32)));
-    }
+    // Ahead of the names, which may be long enough to cut off what follows.
     if details {
         let at = cursor.map_or(0, |c| c.sequence);
         let session = text::quoted(session.as_str(), 48);
         words.push_str(&format!(" · cursor {at} · {session}"));
+    }
+    if let Some(title) = &state.title {
+        words.push_str(&format!(" · {}", text::quoted(title, 32)));
+    }
+    if let Some(run) = &state.run {
+        words.push_str(&format!(" · {}", text::quoted(&run.label, 32)));
     }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);

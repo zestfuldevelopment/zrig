@@ -1,4 +1,4 @@
-zrig · connected · idle
+zrig · connected · idle · ‹Fake provider›
 ! The provider exited with code -1.
   │ The provider stopped.
 ! The turn was lost: what it did last is unknown.

@@ -1,4 +1,4 @@
-zrig · revoked · idle
+zrig · revoked · idle · ‹Fake provider›
 ! REVOKED: this client's access was removed. Nothing can be sent.
 ! It is not known who decides approvals in this run.
 

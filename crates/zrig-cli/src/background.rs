@@ -1,0 +1,167 @@
+//! The host that `zrig` starts by itself, so that a person needs no directory
+//! and no second terminal. It runs the scripted provider: nothing real is run.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use zrig_host::demo;
+
+/// The argument that makes `zrig` the host itself.
+pub const SERVE: &str = "--serve-scripted";
+
+const PACE: Duration = Duration::from_millis(1000);
+/// How long a host may take to appear or to go.
+const PATIENCE: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(50);
+
+/// Where the session of `zrig` is kept, for this user only.
+pub fn directory() -> io::Result<PathBuf> {
+    let set = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(windows)]
+    let state = set("LOCALAPPDATA");
+    #[cfg(not(windows))]
+    let state = set("XDG_STATE_HOME").or_else(|| set("HOME").map(|h| h.join(".local/state")));
+    let state = state.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no home directory to keep a session in",
+        )
+    })?;
+    Ok(state.join("zrig").join("scripted"))
+}
+
+/// The file whose presence asks the host of `directory` to stop.
+fn stop_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("stop")
+}
+
+fn log_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("log")
+}
+
+/// Starts a host in `directory` unless one runs there, and returns once clients
+/// can find it. It goes on after this process has ended.
+pub fn start(directory: &Path) -> io::Result<()> {
+    let parent = directory.parent().expect("it is below the state directory");
+    private_directory(parent)?;
+    let log = File::create(log_file(directory))?;
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args([OsString::from(SERVE), directory.into()])
+        .current_dir(parent)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    apart(&mut command);
+    // Always started: a second one finds the directory in use and ends.
+    let mut child: Child = command.spawn()?;
+    let until = Instant::now() + PATIENCE;
+    let endpoint = directory.join("endpoint.json");
+    loop {
+        let ended = child.try_wait()?;
+        if endpoint.exists() {
+            return Ok(());
+        }
+        if ended.is_some_and(|status| !status.success()) || Instant::now() > until {
+            let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
+            let why = said.lines().last().unwrap_or("it did not say why");
+            return Err(io::Error::other(format!("the host did not start: {why}")));
+        }
+        sleep(LOOK);
+    }
+}
+
+fn private_directory(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(directory)
+}
+
+/// Keeps Ctrl-C in the terminal, and closing it, away from the host.
+fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        std::os::windows::process::CommandExt::creation_flags(command, flags);
+    }
+}
+
+/// The host itself, in the process that [`start`] made.
+pub fn serve(directory: &Path) -> ExitCode {
+    let stop = stop_file(directory);
+    let served = demo::serve(directory, PACE, |_| {
+        // Left over from a time when no host was there to take it.
+        let _ = fs::remove_file(&stop);
+        std::thread::spawn(move || {
+            while !stop.exists() {
+                sleep(LOOK);
+            }
+            let _ = fs::remove_file(&stop);
+            stop_myself();
+        });
+    });
+    match served {
+        Ok(()) | Err(demo::Error::InUse) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The signal that the host ends cleanly on.
+#[cfg(unix)]
+fn stop_myself() {
+    use rustix::process::{Signal, getpid, kill_process};
+    let _ = kill_process(getpid(), Signal::TERM);
+}
+
+/// Windows has no such signal. The next start takes over what is left.
+#[cfg(windows)]
+fn stop_myself() {
+    std::process::exit(0);
+}
+
+/// Asks the host of `directory` to stop, and waits until it has.
+pub fn stop(directory: &Path) -> io::Result<bool> {
+    let endpoint = directory.join("endpoint.json");
+    if !endpoint.exists() {
+        return Ok(false);
+    }
+    let stop = stop_file(directory);
+    File::create(&stop)?;
+    let until = Instant::now() + PATIENCE;
+    // The request is taken by removing it.
+    while stop.exists() {
+        if Instant::now() > until {
+            // Nobody is there: a killed host left its files behind.
+            fs::remove_file(&stop)?;
+            return Ok(false);
+        }
+        sleep(LOOK);
+    }
+    // Windows leaves this behind; on Unix the host removes it as it goes.
+    while cfg!(unix) && endpoint.exists() && Instant::now() < until {
+        sleep(LOOK);
+    }
+    if cfg!(windows) {
+        let _ = fs::remove_file(&endpoint);
+    }
+    Ok(true)
+}

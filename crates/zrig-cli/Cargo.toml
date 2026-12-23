@@ -16,7 +16,11 @@ crossterm = "0.29"
 uuid = { version = "1", features = ["v4"] }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
+zrig-host = { path = "../zrig-host", features = ["demo"] }
 zrig-terminal = { path = "../zrig-terminal" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [lints]
 workspace = true

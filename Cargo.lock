@@ -767,9 +767,11 @@ name = "zrig-cli"
 version = "0.0.0"
 dependencies = [
  "crossterm",
+ "rustix",
  "uuid",
  "zrig-client",
  "zrig-core",
+ "zrig-host",
  "zrig-terminal",
 ]
 

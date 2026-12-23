@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer · ‹Demo›
+zrig · connected · waiting for an answer · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 ‹Terminal›:
 │ Remove the build directory

@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer · ‹Long session›
+zrig · connected · waiting for an answer · ‹Long session› · ‹Fake provi…
 ! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! unsupported event ×2 ‹future.note›

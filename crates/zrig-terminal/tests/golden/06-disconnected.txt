@@ -1,4 +1,4 @@
-zrig · disconnected · waiting for an answer
+zrig · disconnected · waiting for an answer · ‹Fake provider›
 ! DISCONNECTED: this is the last state received. Nothing can
   be sent. Trying to reconnect.
 you:
