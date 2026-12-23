@@ -31,7 +31,8 @@ struct SessionScreen: View {
     private static let noticesShown = 2
 
     @Bindable var model: SessionModel
-    @FocusState private var typing: Bool
+    /// Each change lets go of the keyboard.
+    @State private var released = 0
     #if DEBUG
         /// For the UI test on sample data: how often Send has run.
         @State private var sendTaps = 0
@@ -149,13 +150,12 @@ struct SessionScreen: View {
                 Text(label).font(.caption2).foregroundStyle(.secondary)
             }
             HStack {
-                TextField("Message", text: $model.draft, axis: .vertical)
-                    .textAsTyped()
-                    .textFieldStyle(.roundedBorder)
-                    .focused($typing)
-                    .accessibilityIdentifier("composer")
+                MessageBox(text: $model.draft, release: released) { focused in
+                    #if DEBUG
+                        model.record("focus \(focused)")
+                    #endif
+                }
                 #if DEBUG
-                    .onChange(of: typing) { _, now in model.record("focus \(now)") }
                     .onAppear { model.record("box appears") }
                     .onDisappear { model.record("box goes") }
                 #endif
@@ -173,7 +173,7 @@ struct SessionScreen: View {
                             #if DEBUG
                                 model.record("let go")
                             #endif
-                            typing = false
+                            released += 1
                         }
                     }
                 }
