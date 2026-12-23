@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use zrig_core::{Signal, Task};
+use zrig_core::{Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{CallbackReply, Connection, Event, Exit, Input, OpId, Operation, Output};
 
@@ -19,21 +19,29 @@ pub trait Bridge {
     fn shutdown(&mut self) -> (OpId, Operation);
 }
 
-/// In milliseconds.
+/// Times are in milliseconds.
 #[derive(Clone, Copy, Debug)]
-pub struct Patience {
+pub struct Limits {
     /// How long a dispatch may go without news. It is then unresolved, and what
     /// the provider says later still counts.
     pub news: u64,
     /// How long the provider may take to exit after it was asked to.
     pub exit: u64,
+    /// The most text that an item keeps, in bytes. The rest is left out, and the
+    /// item says so.
+    pub item: usize,
+    /// The most that a run may add to the session, in bytes of JSON. The provider is
+    /// then stopped. A session that is too large for one frame can't be attached to.
+    pub run: usize,
 }
 
-impl Default for Patience {
+impl Default for Limits {
     fn default() -> Self {
         Self {
             news: 30_000,
             exit: 5_000,
+            item: 256 * 1024,
+            run: 8 * 1024 * 1024,
         }
     }
 }
@@ -71,7 +79,7 @@ pub enum Act {
 pub struct Run<B> {
     connection: Box<dyn Connection>,
     bridge: B,
-    patience: Patience,
+    limits: Limits,
     now: u64,
     acts: VecDeque<Act>,
     /// Writes handed out so far, and those that are done.
@@ -85,16 +93,21 @@ pub struct Run<B> {
     waiting: BTreeMap<DispatchId, u64>,
     stopping: bool,
     kill_at: Option<u64>,
+    /// How much text each open item has.
+    items: BTreeMap<Name, usize>,
+    added: usize,
+    /// It has said too much. Only its end and news about dispatches still count.
+    cut_off: bool,
     ended: bool,
 }
 
 impl<B: Bridge> Run<B> {
     /// Call this once the process has started, or its stream is connected.
-    pub fn start(connection: Box<dyn Connection>, bridge: B, patience: Patience, now: u64) -> Self {
+    pub fn start(connection: Box<dyn Connection>, bridge: B, limits: Limits, now: u64) -> Self {
         let mut run = Self {
             connection,
             bridge,
-            patience,
+            limits,
             now,
             acts: VecDeque::new(),
             writes: 0,
@@ -104,6 +117,9 @@ impl<B: Bridge> Run<B> {
             waiting: BTreeMap::new(),
             stopping: false,
             kill_at: None,
+            items: BTreeMap::new(),
+            added: 0,
+            cut_off: false,
             ended: false,
         };
         let mut out = Vec::new();
@@ -122,7 +138,7 @@ impl<B: Bridge> Run<B> {
             return;
         }
         if let Task::Dispatch { dispatch, .. } = &task {
-            let until = now.saturating_add(self.patience.news);
+            let until = now.saturating_add(self.limits.news);
             self.waiting.insert(dispatch.clone(), until);
         }
         let (operation, signals) = self.bridge.task(task);
@@ -215,7 +231,7 @@ impl<B: Bridge> Run<B> {
     }
 
     fn kill_soon(&mut self) {
-        let at = self.now.saturating_add(self.patience.exit);
+        let at = self.now.saturating_add(self.limits.exit);
         self.kill_at = Some(self.kill_at.map_or(at, |before| before.min(at)));
     }
 
@@ -269,8 +285,77 @@ impl<B: Bridge> Run<B> {
         }
     }
 
+    /// Shortens what an item says beyond the limit. `None` if nothing is left.
+    fn shorten(&mut self, signal: Signal) -> Option<Signal> {
+        let limit = self.limits.item;
+        match signal {
+            Signal::ItemStarted {
+                item,
+                turn,
+                kind,
+                text,
+                operation,
+            } => {
+                let text = cut(text, limit);
+                self.items.insert(item, text.len());
+                Some(Signal::ItemStarted {
+                    item,
+                    turn,
+                    kind,
+                    text,
+                    operation,
+                })
+            }
+            Signal::ItemOutput { item, text } => {
+                let had = self.items.entry(item).or_default();
+                if *had > limit {
+                    return None;
+                }
+                let text = cut(text, limit - *had);
+                *had += text.len();
+                Some(Signal::ItemOutput { item, text })
+            }
+            Signal::ItemEnded {
+                item,
+                outcome,
+                text,
+                exit_code,
+            } => {
+                self.items.remove(&item);
+                Some(Signal::ItemEnded {
+                    item,
+                    outcome,
+                    text: text.map(|text| cut(text, limit)),
+                    exit_code,
+                })
+            }
+            Signal::Notice { text } => Some(Signal::Notice {
+                text: cut(text, limit),
+            }),
+            signal => Some(signal),
+        }
+    }
+
     fn publish(&mut self, signal: Signal) {
         if self.ended {
+            return;
+        }
+        if !matches!(signal, Signal::Dispatch { .. } | Signal::Ended { .. }) {
+            if self.cut_off {
+                return;
+            }
+            let Some(signal) = self.shorten(signal) else {
+                return;
+            };
+            self.added = self.added.saturating_add(size(&signal));
+            if self.added > self.limits.run {
+                self.cut_off = true;
+                let text = "The provider sent too much, so it was stopped.".into();
+                self.acts.push_back(Act::Report(Signal::Notice { text }));
+                self.acts.push_back(Act::Kill);
+            } else {
+                self.acts.push_back(Act::Report(signal));
+            }
             return;
         }
         match &signal {
@@ -293,5 +378,39 @@ fn exit_code(input: &Input) -> Option<i64> {
     match input {
         Input::Exited(Exit { code }) => code.map(i64::from),
         _ => None,
+    }
+}
+
+/// At most `limit` bytes of the text, and a remark if that is not all of it.
+fn cut(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        text.truncate(text.floor_char_boundary(limit));
+        text.push_str("\n[The rest was left out because it is too long.]");
+    }
+    text
+}
+
+/// About how much this adds to the session.
+fn size(signal: &Signal) -> usize {
+    /// Names, IDs and the like.
+    const REST: usize = 256;
+    fn json(value: &impl serde::Serialize) -> usize {
+        serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
+    }
+    match signal {
+        Signal::ItemStarted {
+            text, operation, ..
+        } => REST + json(text) + json(operation),
+        Signal::ItemOutput { text, .. } => json(text),
+        // It replaces what the item has, but the log keeps both.
+        Signal::ItemEnded { text, .. } => text.as_ref().map_or(0, json),
+        Signal::RequestOpened { ask, .. } => REST + json(ask),
+        Signal::Notice { text } => REST + json(text),
+        Signal::TurnEnded { detail, .. } => json(detail),
+        Signal::Ready { capabilities, .. } => REST + json(capabilities),
+        Signal::TurnStarted { .. }
+        | Signal::RequestClosed { .. }
+        | Signal::Dispatch { .. }
+        | Signal::Ended { .. } => REST,
     }
 }

@@ -4,9 +4,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use zrig_core::{Call, Signal, Task};
+use zrig_core::{Call, Name, Signal, Task};
 use zrig_host::run::Bridge;
-use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
+use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome, RunEnd};
 use zrig_provider::*;
 
 /// Writes what it is told and confirms nothing, like a provider without receipts.
@@ -80,6 +80,9 @@ pub fn event(body: Body) -> Output {
 /// Knows only what these tests need.
 pub struct Words;
 
+/// There is only one.
+const ITEM: Name = Name(1);
+
 impl Bridge for Words {
     fn started(&mut self) -> Vec<Signal> {
         vec![
@@ -105,6 +108,25 @@ impl Bridge for Words {
             Body::OpSent { op } => dispatch(op, DispatchStatus::Sent),
             Body::OpAcknowledged { op, .. } => dispatch(op, DispatchStatus::Acknowledged),
             Body::Notice { message, .. } => vec![notice(&message)],
+            Body::ItemStarted { kind, .. } => {
+                let ItemKind::OtherTool { name: text, .. } = kind else {
+                    panic!("{kind:?}");
+                };
+                vec![Signal::ItemStarted {
+                    item: ITEM,
+                    turn: None,
+                    kind: zrig_proto::ItemKind::Tool,
+                    text,
+                    operation: None,
+                }]
+            }
+            Body::ItemOutput { text, .. } => vec![Signal::ItemOutput { item: ITEM, text }],
+            Body::ItemEnded { text, .. } => vec![Signal::ItemEnded {
+                item: ITEM,
+                outcome: ItemOutcome::Completed,
+                text,
+                exit_code: None,
+            }],
             Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
             body => panic!("{body:?}"),
         }

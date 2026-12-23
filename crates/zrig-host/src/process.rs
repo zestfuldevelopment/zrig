@@ -17,7 +17,7 @@ use zrig_store::Disk;
 
 use crate::host::{self, Host, HostError};
 use crate::logic;
-use crate::run::{Act, Bridge, Patience, Run, Seen};
+use crate::run::{Act, Bridge, Limits, Run, Seen};
 use crate::serve::{Inputs, Server};
 
 /// How long to wait for the rest of the output once the process has exited. A
@@ -34,7 +34,7 @@ pub struct Setup<P, F> {
     pub open: OpenSession,
     /// What people see as the provider's name.
     pub label: String,
-    pub patience: Patience,
+    pub limits: Limits,
 }
 
 enum Order {
@@ -186,7 +186,7 @@ where
     let now = || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let connection = setup.provider.connect(RunId(number), &setup.open);
     let bridge = (setup.bridge)(number);
-    let mut run = Run::start(connection, bridge, setup.patience, now());
+    let mut run = Run::start(connection, bridge, setup.limits, now());
     let mut buffer = vec![0; READ];
     let mut reading = true;
     let mut exit: Option<Exit> = None;
@@ -241,7 +241,7 @@ where
             read = stdout.read(&mut buffer), if reading => match read {
                 Ok(0) | Err(_) => {
                     reading = false;
-                    give_up = Some(Instant::now() + Duration::from_millis(setup.patience.exit));
+                    give_up = Some(Instant::now() + Duration::from_millis(setup.limits.exit));
                 }
                 Ok(read) => {
                     let bytes = buffer[..read].to_vec();

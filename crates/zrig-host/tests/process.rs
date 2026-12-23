@@ -17,7 +17,7 @@ use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
 use zrig_host::host::{Host, Limits, stored_events};
 use zrig_host::process::{Hosted, Setup};
-use zrig_host::run::Patience;
+use zrig_host::run;
 use zrig_proto::*;
 use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
@@ -145,9 +145,10 @@ impl Test {
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
-            patience: Patience {
+            limits: run::Limits {
                 news: 300,
                 exit: 300,
+                ..Default::default()
             },
         };
         let hosted = Hosted::start(host, &directory, false, setup).await.unwrap();
@@ -317,20 +318,20 @@ async fn a_provider_that_hangs_holds_nobody_up() {
 }
 
 #[tokio::test]
-async fn a_provider_that_says_too_much_is_slowed_down_and_can_be_stopped() {
+async fn a_provider_that_says_too_much_is_stopped_and_the_session_stays_usable() {
     let test = Test::start("flood").await;
     let mut view = test.view();
-    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
         .await;
-    view.submit("c1", "stop it");
-    let answered = timeout(SOON, async {
-        while !test.heard().contains(&"stop it".to_owned()) {
-            sleep(Duration::from_millis(10)).await;
-        }
-    });
-    answered.await.expect("the message gets through");
+    // One that has nothing yet gets all of it in one frame.
+    let mut late = test.view();
+    late.until("the reason", |replica, _| {
+        *replica.sync() == Sync::Live && says(replica.state(), "sent too much")
+    })
+    .await;
     let (state, _) = test.stop().await;
-    assert!(has_ended(&state, 1));
+    let size = serde_json::to_vec(&state).unwrap().len();
+    assert!(size < 16 * 1024 * 1024, "{size}");
 }
 
 #[tokio::test]
