@@ -773,6 +773,37 @@ async fn after_an_update_nothing_can_be_allowed_until_the_provider_is_started_ag
     }
 }
 
+/// RIG-AUTH-003, RIG-CMD-003. An interrupt gives the provider nothing, and the session has
+/// ended the turn's request by itself. So the log shows that one request and no other.
+#[tokio::test]
+async fn an_interrupt_after_an_update_asks_for_nothing_again() {
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("provider.exe");
+    put_program(&program);
+    let mut session = Updated::start(root, program.clone(), 1).await;
+    let state = asked(&mut session.view, "c1").await;
+    put_copy(&program);
+    let turn = state.turns.last().unwrap().id.clone();
+    let interrupt = CommandBody::Interrupt(Interrupt { turn });
+    let interrupt = session.view.command("c2", interrupt);
+    session.view.commands.send(interrupt).unwrap();
+    let state = end_of_turn(&mut session.view).await;
+    let turn = state.turns.last().unwrap();
+    assert_eq!(turn.outcome, Some(TurnOutcome::Interrupted));
+    let reasons: Vec<_> = state.requests.iter().map(|it| it.reason.clone()).collect();
+    assert_eq!(reasons, [Some(WithdrawReason::Interrupted)]);
+
+    // The next message is the first thing that the new program could act on.
+    asked(&mut session.view, "c3").await;
+    let state = end_of_turn(&mut session.view).await;
+    assert_doubted(&state);
+    assert_eq!((state.requests.len(), session.ran()), (2, 0));
+    timeout(Duration::from_secs(20), session.hosted.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 /// RIG-AUTH-003, for installers that keep each version and only move a link. The program
 /// that runs is still the one that was started. The next run starts the new one, and from
 /// then on that one is watched.
