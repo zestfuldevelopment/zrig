@@ -1,5 +1,5 @@
-//! The steps of the run, as ZRIG-22 plans them. The linked run, with a real
-//! terminal view and the iOS app, is not here yet.
+//! The steps of the run, as ZRIG-22 plans them, and the linked run with a
+//! real terminal view and the iOS app, which is a command of its own.
 
 /// What a step came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +58,17 @@ fn needs_a_recorded_log() -> Outcome {
             .into(),
     )
 }
+
+/// Has its own command, so that the run without it never stands for it.
+pub const LINKED: Step = Step {
+    shows: "A terminal and the iPhone app on one session, one of them leaving and returning",
+    rows: &["RIG-SES-001", "RIG-REN-001"],
+    run: || {
+        Outcome::Blocked(
+            "needs a terminal on a real host (ZRIG-36) and the iPhone steps (ZRIG-37)".into(),
+        )
+    },
+};
 
 /// In order. None runs a host yet.
 pub const STEPS: &[Step] = &[
@@ -120,7 +131,7 @@ pub const STEPS: &[Step] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, STEPS, exit_code};
+    use super::{LINKED, Outcome, STEPS, exit_code};
 
     #[test]
     fn rig_plat_001_nothing_passes_by_being_skipped() {
@@ -134,5 +145,6 @@ mod tests {
         assert_eq!(exit_code(&[not, met]), 1);
         let outcomes: Vec<Outcome> = STEPS.iter().map(|step| (step.run)()).collect();
         assert_ne!(exit_code(&outcomes), 0);
+        assert_eq!(exit_code(&[(LINKED.run)()]), 2);
     }
 }

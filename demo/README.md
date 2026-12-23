@@ -2,6 +2,7 @@
 
 ```sh
 cargo run -p zrig-demo -- run          # add --slow to read along
+cargo run -p zrig-demo -- linked       # with a terminal and the iPhone app, on a Mac
 ```
 
 **It cannot show the demonstration yet.** Every step is reported as blocked, and the exit code is 2. It exits 0 only when every step ran and was met, and 1 when one was not met.

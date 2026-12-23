@@ -2,9 +2,10 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::time::Duration;
 use zrig_demo::redeliver::Log;
-use zrig_demo::steps::{Outcome, STEPS, exit_code};
+use zrig_demo::steps::{LINKED, Outcome, STEPS, Step, exit_code};
 
 const USAGE: &str = "usage: zrig-demo run [--json] [--slow]
+       zrig-demo linked [--json] [--slow]
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
 /// How long a person gets to read what the next step shows.
@@ -14,8 +15,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["run", flags @ ..] if flags.iter().all(|f| ["--json", "--slow"].contains(f)) => {
-            run(flags.contains(&"--json"), flags.contains(&"--slow"))
+        [which @ ("run" | "linked"), flags @ ..]
+            if flags.iter().all(|f| ["--json", "--slow"].contains(f)) =>
+        {
+            let linked = [LINKED];
+            let steps = if *which == "run" { STEPS } else { &linked };
+            run(steps, flags.contains(&"--json"), flags.contains(&"--slow"))
         }
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
@@ -26,9 +31,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(as_json: bool, slow: bool) -> ExitCode {
+fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
     let mut outcomes = Vec::new();
-    for (number, step) in STEPS.iter().enumerate() {
+    for (number, step) in steps.iter().enumerate() {
         let number = number + 1;
         if !as_json {
             println!("{number:2}. {}", step.shows);
