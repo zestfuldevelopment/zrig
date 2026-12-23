@@ -23,7 +23,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
 | Token usage | Supported | Documented | Observed. |
 
-Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, subagent threads, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. The tests cover several pending requests with synthetic messages.
+Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, subagent threads, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
 
 ## What the host must handle
 
@@ -181,6 +181,23 @@ OpenAI has retired `approval_policy = "untrusted"` and says to mark the project 
 **Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. Any other session reports who decides: the user for `user` on a probed version, the provider for `auto_review` or `guardian_subagent`, and otherwise unknown. `auto_review` was not probed.
 
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
+
+### Other systems
+
+The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-23 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51381681372](https://github.com/zestfuldevelopment/zrig/actions/runs/51381681372), commit 462ceb9).
+
+| System | Tests | Set-up that the result counts for |
+| --- | --- | --- |
+| Ubuntu 24.04, ARM64 and x86-64 | 11 | `bubblewrap` 0.9.0-1ubuntu0.3 and the AppArmor profile `bwrap-userns-restrict` from `apparmor-profiles` 4.0.1really4.0.1-0ubuntu0.24.04.9 |
+| macOS 26.7.3, ARM64 | 11 | None needed |
+| Windows Server 2025, x86-64 | 9 | `windows.sandbox = "unelevated"` |
+
+**Without that set-up** ([run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300)):
+
+- **Ubuntu 24.04:** Codex reported a writable workspace, but its sandbox could not start, and no sandboxed command ran.
+- **Windows:** Codex gave a read-only sandbox when asked for a writable workspace.
+
+**What this does not show:** the tests check where commands can write, not whether they can reach the network. The two tests with a rule of the user's own are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions and other Codex versions were not tried. The adapter still treats only Linux ARM64 as probed, so its capability record is unchanged.
 
 ## Privacy
 
