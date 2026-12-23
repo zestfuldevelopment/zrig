@@ -12,11 +12,14 @@ struct Asking {
     turn: Option<Name>,
     /// It waits for an answer to this version.
     open: bool,
-    answered: bool,
+    /// The dispatch that answered this version.
+    answered: Option<DispatchId>,
 }
 
 /// One run. It dies with the host.
 pub(super) struct Fake {
+    /// Every process has another one. A run number can come again after a restore.
+    pub start: u64,
     pub run: u64,
     ready: bool,
     pub ended: bool,
@@ -24,11 +27,14 @@ pub(super) struct Fake {
     active: Option<Name>,
     items: u64,
     requests: BTreeMap<Name, Asking>,
+    /// The dispatch whose request it has just closed.
+    pub closed: Option<DispatchId>,
 }
 
 impl Fake {
-    pub fn new(run: u64) -> Self {
+    pub fn new(start: u64, run: u64) -> Self {
         Self {
+            start,
             run,
             ready: false,
             ended: false,
@@ -36,6 +42,7 @@ impl Fake {
             active: None,
             items: 0,
             requests: BTreeMap::new(),
+            closed: None,
         }
     }
 
@@ -57,8 +64,8 @@ impl Fake {
     }
 
     /// Whether a task may be handed over: the request is open, and this is its latest
-    /// version.
-    pub fn takes(&mut self, asked: Asked, answered: bool) -> bool {
+    /// version. `answered` is the dispatch of a person's answer.
+    pub fn takes(&mut self, asked: Asked, answered: Option<DispatchId>) -> bool {
         let request = self.requests.get_mut(&asked.name);
         let Some(request) = request.filter(|r| r.open && r.version == asked.version) else {
             return false;
@@ -127,13 +134,19 @@ impl Fake {
                 // Sometimes only the turn or the item is another one.
                 let item = Name(more / 21 % (self.items + 2));
                 let item = (1..=self.items).contains(&item.0).then_some(item);
+                let item = if same.is_some() && (more / 5).is_multiple_of(2) {
+                    self.items += 1;
+                    Some(Name(self.items))
+                } else {
+                    item
+                };
                 let ask = same.unwrap_or_else(|| ask(more / 8));
                 let request = Asking {
                     version,
                     ask: ask.clone(),
                     turn,
                     open: true,
-                    answered: false,
+                    answered: None,
                 };
                 self.requests.insert(name, request);
                 let signal = Signal::RequestOpened {
@@ -145,11 +158,17 @@ impl Fake {
                 Some((run, signal))
             }
             10 | 11 => {
-                let (name, request) = self.requests.iter_mut().next_back()?;
+                // First one that was answered, as a provider does with its answers.
+                let answered = self.requests.iter().rev();
+                let answered = answered.filter(|(_, r)| r.answered.is_some());
+                let name = answered.map(|(name, _)| *name).next();
+                let name = name.or(self.requests.keys().next_back().copied())?;
+                let request = self.requests.get_mut(&name)?;
                 request.open = false;
+                self.closed = request.answered.take();
                 say(Signal::RequestClosed {
-                    request: *name,
-                    after_answer: request.answered,
+                    request: name,
+                    after_answer: self.closed.is_some(),
                 })
             }
             12..=14 => {
@@ -241,6 +260,10 @@ fn ask(roll: u64) -> Ask {
         option("allow", Allow, Scope::Once),
         option("always", Allow, Scope::Persistent),
     ];
+    if (roll / 256).is_multiple_of(2) {
+        // It holds for longer than this once, so the host may not choose it.
+        options.push(option("never", Deny, Scope::Session));
+    }
     if !(roll / 64).is_multiple_of(4) {
         options.push(option("deny", Deny, Scope::Once));
     }

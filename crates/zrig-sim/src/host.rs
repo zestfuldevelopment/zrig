@@ -14,7 +14,7 @@ use std::rc::Rc;
 use serde_json::value::RawValue;
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::proto::*;
-use zrig_core::{Asked, Delivery, Replica, Sync, apply, check_decide, check_submit};
+use zrig_core::{Asked, Delivery, Name, Replica, Signal, Sync, apply, check_decide, check_submit};
 use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
 use zrig_store::{Disk, StoreError};
 
@@ -108,7 +108,7 @@ macro_rules! make {
 mod fake;
 mod real;
 use fake::Fake;
-use real::{Model, Outside, Scripted, carries};
+use real::{Model, Offer, Outside, Scripted, carries, refuses};
 
 // ---- the disk ----
 
@@ -341,8 +341,10 @@ struct Notes {
     /// Together with the fences that the host has to write itself.
     events: Vec<EventBody>,
     effects: Vec<String>,
-    /// The version that the provider asked, for each revision that people see.
-    shown: Vec<((RequestId, u64), Asked)>,
+    /// Each revision of a request, turn and item that began.
+    shown: Vec<(RequestId, u64)>,
+    turns: Vec<TurnId>,
+    items: Vec<ItemId>,
     /// What followed from a run that had ended.
     dead: Vec<String>,
     /// Each command, and the digest that the host gave it.
@@ -428,7 +430,7 @@ enum Provider {
     /// For the real logic: somebody starts a run.
     StartRun,
     /// For the real logic: what this run says.
-    Says(u64, zrig_core::Signal),
+    Says(u64, Signal),
 }
 
 #[derive(Debug)]
@@ -826,8 +828,10 @@ struct Truth {
     /// With the end of the commit that recorded it.
     receipts: BTreeMap<CommandId, (ActorId, Outcome, u64)>,
     decided: BTreeSet<RequestId>,
-    /// The command behind each dispatch.
-    intents: BTreeMap<DispatchId, CommandId>,
+    /// The command behind each dispatch, and the run it is for.
+    intents: BTreeMap<DispatchId, (CommandId, u64)>,
+    /// Why a revision was withdrawn.
+    withdrawn: BTreeMap<(RequestId, u64), WithdrawReason>,
     /// Dispatch intents, and whether the provider was given them.
     dispatches: BTreeMap<DispatchId, bool>,
     dispatched: BTreeSet<CommandId>,
@@ -990,8 +994,18 @@ impl Truth {
                 }
                 EventBody::RunStarting(e) => once = self.runs.insert(e.run, false).is_none(),
                 EventBody::RequestDecided(e) => once = self.decided.insert(e.request),
+                EventBody::InterruptRequested(e) => {
+                    self.withdraw(&e.turn, &WithdrawReason::Interrupted);
+                }
+                EventBody::TurnEnded(e) => {
+                    self.withdraw(&e.turn, &WithdrawReason::TurnEnded);
+                }
+                EventBody::RequestWithdrawn(e) => {
+                    self.withdrawn.insert((e.request, e.revision), e.reason);
+                }
                 EventBody::DispatchIntended(e) => {
-                    self.intents.insert(e.dispatch.clone(), e.command.clone());
+                    let intent = (e.command.clone(), e.run);
+                    self.intents.insert(e.dispatch.clone(), intent);
                     once = self.dispatches.insert(e.dispatch, false).is_none()
                         && self.dispatched.insert(e.command);
                 }
@@ -1019,6 +1033,17 @@ impl Truth {
             self.events.push(event);
         }
         Ok(())
+    }
+
+    /// The end of a turn, or an interrupt, ends what the turn asks. There is no event
+    /// for each request.
+    fn withdraw(&mut self, turn: &TurnId, reason: &WithdrawReason) {
+        for request in &self.state.requests {
+            if request.status == RequestStatus::Pending && request.turn.as_ref() == Some(turn) {
+                let at = (request.id.clone(), request.revision);
+                self.withdrawn.insert(at, reason.clone());
+            }
+        }
     }
 }
 
@@ -1294,8 +1319,15 @@ struct World<L: Driven> {
     /// The run of each dispatch, whether it is a message, and whether the driver left
     /// it out because the provider asked for something else by then.
     calls: BTreeMap<DispatchId, (u64, bool, bool)>,
-    /// The version that people saw as each revision.
-    shown: BTreeMap<(RequestId, u64), Asked>,
+    /// How many providers were started.
+    starts: u64,
+    /// What the provider asked, for each revision that people saw.
+    shown: BTreeMap<(RequestId, u64), Offer>,
+    /// What the provider calls each turn and item, with its start.
+    turns: BTreeMap<TurnId, (u64, Name)>,
+    items: BTreeMap<ItemId, (u64, Name)>,
+    /// Versions that the host refused or cancelled by itself.
+    refused: BTreeSet<(u64, Name, u64)>,
     /// The provider has said something that is not committed.
     unheard: bool,
     /// The next input is a command frame, already noted for its connection.
@@ -1344,13 +1376,17 @@ pub fn run(seed: u64, plant: Plant) -> (Breaches, Counts) {
 
 /// The same with the real session logic of `zrig-core`.
 pub fn run_real(seed: u64) -> (Breaches, Counts) {
+    drive(real_world(seed))
+}
+
+fn real_world(seed: u64) -> World<Scripted> {
     let world = World::<Scripted>::new(seed, Plant::None);
     if seed.is_multiple_of(3) {
         // A healthy disk, so that a run lives long enough for people to race.
         let mut disk = world.disk.0.borrow_mut();
         (disk.kill, disk.write, disk.sync) = (0, 0, 0);
     }
-    drive(world)
+    world
 }
 
 fn drive<L: Driven>(mut world: World<L>) -> (Breaches, Counts) {
@@ -1436,7 +1472,11 @@ impl<L: Driven> World<L> {
             heard: BTreeMap::new(),
             fake: None,
             calls: BTreeMap::new(),
+            starts: 0,
             shown: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            items: BTreeMap::new(),
+            refused: BTreeSet::new(),
             unheard: false,
             sending: false,
             clock: 1_000_000,
@@ -1462,17 +1502,23 @@ impl<L: Driven> World<L> {
         world
     }
 
+    fn outside(&self) -> Outside<'_> {
+        Outside {
+            made: &self.made,
+            heard: &self.heard,
+            shown: &self.shown,
+            turns: &self.turns,
+            items: &self.items,
+        }
+    }
+
     /// Compares the whole history with the contract.
     fn judge(&mut self) {
         if !L::REAL {
             return;
         }
         let mut model = Model::default();
-        let by = Outside {
-            made: &self.made,
-            heard: &self.heard,
-        };
-        let judged = model.judge(&self.truth.events, &self.truth.state, &by);
+        let judged = model.judge(&self.truth.events, &self.truth.state, &self.outside());
         model.seen.into_iter().for_each(|what| self.hit(what));
         if let Err(detail) = judged {
             self.breach(Rule::Follows, detail);
@@ -1873,16 +1919,19 @@ impl<L: Driven> World<L> {
         };
         let optional = matches!(input, Input::Frame { .. });
         NOTES.with_borrow_mut(|notes| notes.causes.clear());
+        let said = match &input {
+            Input::Provider(Provider::Says(run, signal)) => Some((*run, signal.clone())),
+            _ => None,
+        };
         let done = host.input(self.clock, input);
-        let (causes, digests, dead, shown) = NOTES.with_borrow_mut(|notes| {
+        self.name(said);
+        let (causes, digests, dead) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
                 std::mem::take(&mut notes.dead),
-                std::mem::take(&mut notes.shown),
             )
         });
-        self.shown.extend(shown);
         if let Some(what) = dead.first() {
             self.breach(Rule::Follows, what.clone());
         }
@@ -2039,14 +2088,72 @@ impl<L: Driven> World<L> {
         }
     }
 
+    /// Notes what the provider asked behind each revision that this input opened, and
+    /// its names for the turns and items that began.
+    fn name(&mut self, said: Option<(u64, Signal)>) {
+        let (shown, turns, items) = NOTES.with_borrow_mut(|notes| {
+            (
+                std::mem::take(&mut notes.shown),
+                std::mem::take(&mut notes.turns),
+                std::mem::take(&mut notes.items),
+            )
+        });
+        let start = self.fake.as_ref().map_or(0, |fake| fake.start);
+        let (turn, item) = match said.as_ref().map(|(_, signal)| signal) {
+            Some(Signal::TurnStarted { turn } | Signal::TurnEnded { turn, .. }) => {
+                (Some(*turn), None)
+            }
+            Some(Signal::Dispatch { turn, .. }) => (*turn, None),
+            Some(Signal::RequestOpened { turn, item, .. }) => (*turn, *item),
+            Some(Signal::ItemStarted { item, turn, .. }) => (*turn, Some(*item)),
+            Some(Signal::ItemOutput { item, .. } | Signal::ItemEnded { item, .. }) => {
+                (None, Some(*item))
+            }
+            _ => (None, None),
+        };
+        for id in turns {
+            let known = turn.map(|turn| self.turns.insert(id.clone(), (start, turn)));
+            if known != Some(None) {
+                self.breach(Rule::Follows, format!("{id} begins after {said:?}"));
+            }
+        }
+        for id in items {
+            let known = item.map(|item| self.items.insert(id.clone(), (start, item)));
+            if known != Some(None) {
+                self.breach(Rule::Follows, format!("{id} begins after {said:?}"));
+            }
+        }
+        let offer = said
+            .as_ref()
+            .and_then(|(run, signal)| Offer::of(start, *run, signal));
+        let once = shown.len() < 2;
+        for (id, revision) in shown {
+            let known = offer
+                .clone()
+                .map(|offer| self.shown.insert((id.clone(), revision), offer));
+            if known != Some(None) || !once {
+                let detail = format!("revision {revision} of {id} opens after {said:?}");
+                self.breach(Rule::Follows, detail);
+            }
+        }
+    }
+
     /// The provider does something.
     fn provider(&mut self, roll: u64) {
         let told = if !L::REAL {
             Provider::Acts(roll)
         } else if let Some(fake) = self.fake.as_mut().filter(|fake| !fake.ended) {
+            // Mostly it waits for an answer, or nobody would come to give one.
+            if fake.waits().next().is_some() && self.rng.chance(60) {
+                return;
+            }
             let Some((run, signal)) = fake.act(roll) else {
                 return;
             };
+            if let Some(dispatch) = fake.closed.take() {
+                let heard = self.heard.entry(dispatch).or_default();
+                heard.push(DispatchStatus::Closed);
+            }
             Provider::Says(run, signal)
         } else {
             Provider::StartRun
@@ -2098,7 +2205,7 @@ impl<L: Driven> World<L> {
         let fake = fake.filter(|fake| starts && fake.run == run && !fake.ended);
         let turn = fake.map(Fake::turn);
         self.heard.entry(dispatch.clone()).or_default().push(status);
-        let signal = zrig_core::Signal::Dispatch {
+        let signal = Signal::Dispatch {
             dispatch,
             status,
             detail: None,
@@ -2111,23 +2218,58 @@ impl<L: Driven> World<L> {
 
     /// Hands an answer to the provider if it still asks this. It must then be the
     /// version that the person saw. Returns whether it was left out.
-    fn deliver(&mut self, run: u64, asked: Asked, sent: &CommandBody) -> bool {
+    fn deliver(&mut self, run: u64, id: &DispatchId, asked: Asked, sent: &CommandBody) -> bool {
         let fake = self.fake.as_mut();
         let Some(fake) = fake.filter(|fake| fake.run == run && !fake.ended) else {
             return true;
         };
-        if !fake.takes(asked, true) {
+        let start = fake.start;
+        if !fake.takes(asked, Some(id.clone())) {
             self.hit("answer left out, because the request changed");
             return true;
         }
         if let CommandBody::Decide(sent) = sent {
             let saw = self.shown.get(&(sent.request.clone(), sent.revision));
-            if saw != Some(&asked) {
+            if saw.is_none_or(|saw| (saw.start, saw.run, saw.asked) != (start, run, asked)) {
                 let detail = format!("an answer to {saw:?} reaches {asked:?}");
                 self.breach(Rule::Follows, detail);
             }
         }
         false
+    }
+
+    /// The host refuses or cancels a request by itself. It may do that once, for the
+    /// reason in the log, and in the way that the contract names for it.
+    fn told(&mut self, task: &zrig_core::Task) {
+        let (run, asked, option) = match task {
+            zrig_core::Task::Decline {
+                run,
+                request,
+                option,
+            } => (*run, *request, Some(option)),
+            zrig_core::Task::Withdraw { run, request } => (*run, *request, None),
+            _ => return self.breach(Rule::Follows, format!("{task:?} is not for telling")),
+        };
+        let Some(fake) = self.fake.as_mut().filter(|fake| fake.run == run) else {
+            return self.breach(Rule::Follows, format!("{task:?} is for another run"));
+        };
+        let start = fake.start;
+        fake.takes(asked, None);
+        let mut shown = self.shown.iter();
+        let found = shown.find(|(_, offer)| (offer.start, offer.asked) == (start, asked));
+        let reason = found.and_then(|(at, _)| self.truth.withdrawn.get(at));
+        let good = found
+            .zip(reason)
+            .is_some_and(|((_, offer), reason)| refuses(&offer.ask, reason, option));
+        let once = self.refused.insert((start, asked.name, asked.version));
+        if !good || !once {
+            let ask = found.map(|(_, offer)| &offer.ask);
+            let detail = format!("{task:?}, once: {once}, for {reason:?} of {ask:?}");
+            self.breach(Rule::Follows, detail);
+        }
+        if option.is_some() {
+            self.hit("request refused by the host with a denial");
+        }
     }
 
     /// People see exactly the requests that the provider waits for.
@@ -2139,12 +2281,15 @@ impl<L: Driven> World<L> {
         }) else {
             return;
         };
-        let key = |asked: Asked| (asked.name, asked.version);
-        let waits: BTreeSet<_> = fake.waits().map(key).collect();
+        let key = |start: u64, asked: Asked| Some((start, asked.name, asked.version));
+        let waits: Vec<_> = fake.waits().map(|asked| key(fake.start, asked)).collect();
         let requests = self.truth.state.requests.iter();
         let open = requests.filter(|r| r.status == RequestStatus::Pending);
-        let version = |r: &Request| self.shown.get(&(r.id.clone(), r.revision)).copied();
-        let open: BTreeSet<_> = open.filter_map(version).map(key).collect();
+        // One that nobody asked is `None`, and one that is shown twice stays twice.
+        let offer = |r: &Request| self.shown.get(&(r.id.clone(), r.revision));
+        let open = open.map(|r| offer(r).and_then(|offer| key(offer.start, offer.asked)));
+        let mut open: Vec<_> = open.collect();
+        open.sort_unstable();
         if waits != open {
             let detail = format!("the provider waits for {waits:?}, and people see {open:?}");
             self.breach(Rule::Follows, detail);
@@ -2517,28 +2662,34 @@ impl<L: Driven> World<L> {
                 Effect::Watch(_) => None,
                 Effect::Tell(task) => {
                     self.note(format!("the provider is told {task:?}"));
-                    if let zrig_core::Task::Decline { run, request, .. }
-                    | zrig_core::Task::Withdraw { run, request } = task
-                        && let Some(fake) = self.fake.as_mut().filter(|f| f.run == *run)
-                    {
-                        fake.takes(*request, false);
-                    }
+                    self.told(task);
                     continue;
                 }
                 Effect::Call(run, id, call) => {
                     self.note(format!("run {run} is asked for {call:?}"));
-                    let sent = self.truth.intents.get(id).and_then(|c| self.made.get(c));
+                    let intent = self.truth.intents.get(id);
+                    let sent = intent.filter(|(_, meant)| meant == run);
+                    let sent = sent.and_then(|(command, _)| self.made.get(command));
                     let sent = sent.map(|(_, sent)| sent.body.clone());
+                    let start = self.fake.as_ref().filter(|fake| fake.run == *run);
+                    let start = start.map(|fake| fake.start);
+                    // What the provider calls this turn.
+                    let turn = |turn: &TurnId| {
+                        let (by, name) = self.turns.get(turn)?;
+                        (Some(*by) == start).then_some(*name)
+                    };
                     let mut left_out = false;
                     match (&sent, call) {
-                        (Some(sent), zrig_core::Call::Answer { request, .. })
-                            if carries(call, sent) =>
-                        {
-                            left_out = self.deliver(*run, *request, sent);
-                        }
-                        (Some(sent), _) if carries(call, sent) => {}
-                        _ => {
+                        (Some(sent), _) if !carries(call, sent, turn) => {
                             let detail = format!("run {run} is asked for {call:?}, not {sent:?}");
+                            self.breach(Rule::Follows, detail);
+                        }
+                        (Some(sent), zrig_core::Call::Answer { request, .. }) => {
+                            left_out = self.deliver(*run, id, *request, sent);
+                        }
+                        (Some(_), _) => {}
+                        (None, _) => {
+                            let detail = format!("run {run} is asked for {call:?} by {intent:?}");
                             self.breach(Rule::Follows, detail);
                         }
                     }
@@ -2558,10 +2709,11 @@ impl<L: Driven> World<L> {
                 Some(given) => *given = true,
             }
             if let (Effect::Start(run), true) = (&effect, L::REAL) {
-                self.fake = Some(Fake::new(*run));
+                self.starts += 1;
+                self.fake = Some(Fake::new(self.starts, *run));
             }
             if let Effect::Dispatch(id) | Effect::Call(_, id, _) = effect {
-                if let Some(command) = self.truth.intents.get(&id).cloned() {
+                if let Some((command, _)) = self.truth.intents.get(&id).cloned() {
                     let now = self.restores;
                     match self.carried.insert(command.clone(), now) {
                         Some(before) if before == now => {
