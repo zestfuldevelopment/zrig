@@ -69,6 +69,16 @@ async fn start<B: run::Bridge>(
     script: Script,
     bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
 ) -> (Hosted, SessionId) {
+    start_from(root, script, bridge, std::env::current_exe().unwrap()).await
+}
+
+/// The program is this one, or a copy of it.
+async fn start_from<B: run::Bridge>(
+    root: &Path,
+    script: Script,
+    bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
+    program: PathBuf,
+) -> (Hosted, SessionId) {
     let directory = root.join("s");
     let disk = FsDisk::open(&directory).unwrap();
     let mut host: Host<Session, _> =
@@ -96,7 +106,7 @@ async fn start<B: run::Bridge>(
     ];
     let setup = Setup {
         provider: Scripted {
-            program: std::env::current_exe().unwrap(),
+            program,
             args: HELPER.map(Into::into).to_vec(),
             env,
             confirms: script != Script::Silent,
@@ -604,4 +614,125 @@ fn a_demo_host_stops_when_it_is_told_to_and_starts_again_as_the_same() {
         assert!(serve() == first, "another key, device or session");
         FsDisk::open(&directory).unwrap();
     });
+}
+
+/// Another file with the same program. An update writes a new file, with a new time.
+fn put_copy(at: &Path) {
+    let new = at.with_extension("new");
+    std::fs::copy(std::env::current_exe().unwrap(), &new).unwrap();
+    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    drop(file);
+    // Windows does not write over a program that runs, but it lets it be moved away.
+    if at.exists() {
+        std::fs::rename(at, at.with_extension("old")).unwrap();
+    }
+    std::fs::rename(new, at).unwrap();
+}
+
+fn notices(state: &State) -> usize {
+    let changed = |item: &&Item| {
+        item.kind == ItemKind::Notice && item.text.contains("program file has changed")
+    };
+    state.items.iter().filter(changed).count()
+}
+
+/// RIG-AUTH-003: the provider's program is replaced during a session, either between two
+/// turns or while a request waits for an answer.
+#[tokio::test]
+async fn after_an_update_nothing_can_be_allowed_until_the_provider_is_started_again() {
+    for asks_first in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("provider.exe");
+        // Not a copy, because Linux starts no file that is still open for writing, and
+        // a test at the same time can hold it open for a moment.
+        let this = std::env::current_exe().unwrap();
+        if std::fs::hard_link(&this, &program).is_err() {
+            put_copy(&program);
+        }
+        let ran = || counted(root.path(), "ran make install");
+        let start = || start_from(root.path(), Script::Whole, Bridge::new, program.clone());
+        let (hosted, session) = start().await;
+        let target = || Target::local(&root.path().join("s")).unwrap();
+        let mut view = Remote::attach(target(), session.clone());
+        let asked = |state: &State, count: usize| state.requests.len() == count;
+        let turns_ended = |state: &State, count: usize| {
+            let ended = state.turns.iter().filter(|turn| turn.outcome.is_some());
+            ended.count() == count
+        };
+
+        view.until("a run", |replica, _| is_ready(replica.state(), 1))
+            .await;
+
+        // With the program that was started, a person can allow the command.
+        view.submit("c1", "Please install it.");
+        view.until("a request", |replica, _| asked(replica.state(), 1))
+            .await;
+        let state = view.replica.as_ref().unwrap().state();
+        assert_eq!(state.requests[0].status, RequestStatus::Pending);
+        let sandbox = |state: &State| state.run.as_ref().unwrap().sandbox.clone();
+        assert_eq!(sandbox(state), Some(zrig_proto::Sandbox::Active));
+        assert_eq!(notices(state), 0);
+        let allow = view.command("c2", decide(state, Effect::Allow));
+        if asks_first {
+            put_copy(&program);
+        }
+        view.commands.send(allow).unwrap();
+        view.until("the end of the turn", |replica, _| {
+            turns_ended(replica.state(), 1)
+        })
+        .await;
+        assert_eq!(ran(), usize::from(!asks_first));
+
+        if !asks_first {
+            put_copy(&program);
+            view.submit("c3", "And once more.");
+            view.until("the end of the turn", |replica, _| {
+                turns_ended(replica.state(), 2)
+            })
+            .await;
+            // The first turn had run it.
+            assert_eq!(ran(), 1);
+        }
+        let state = view.replica.as_ref().unwrap().state();
+        let last = state.requests.last().unwrap();
+        assert_eq!(last.status, RequestStatus::Withdrawn);
+        assert_eq!(last.reason, Some(WithdrawReason::ExpandsAccess));
+        assert_eq!(sandbox(state), None);
+        assert_eq!(notices(state), 1);
+        let had = state.requests.len();
+        drop(view);
+        timeout(Duration::from_secs(20), hosted.stop())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The new program says itself what it does, so everything counts again.
+        let before = ran();
+        let (hosted, session) = start().await;
+        let mut view = Remote::attach(target(), session);
+        view.until("a run", |replica, _| is_ready(replica.state(), 2))
+            .await;
+        view.submit("c4", "Now, please.");
+        view.until("a request", |replica, _| asked(replica.state(), had + 1))
+            .await;
+        let mut state = view.replica.as_ref().unwrap().state().clone();
+        assert_eq!(sandbox(&state), Some(zrig_proto::Sandbox::Active));
+        // Only the new one.
+        state.requests.drain(..had);
+        assert_eq!(state.requests[0].status, RequestStatus::Pending);
+        let allow = view.command("c5", decide(&state, Effect::Allow));
+        view.commands.send(allow).unwrap();
+        let ended = 2 + usize::from(!asks_first);
+        view.until("the end of the turn", |replica, _| {
+            turns_ended(replica.state(), ended)
+        })
+        .await;
+        let state = view.replica.as_ref().unwrap().state();
+        assert_eq!((ran(), notices(state)), (before + 1, 1));
+        timeout(Duration::from_secs(20), hosted.stop())
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

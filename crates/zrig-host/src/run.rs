@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, VecDeque};
 use zrig_core::{Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
-    CallbackReply, CapabilityRecord, Connection, Event, Exit, Input, OpId, Operation, Output,
+    Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
+    OpId, Operation, Output, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -36,6 +37,9 @@ impl Bridge for zrig_bridge::Bridge {
         zrig_bridge::Bridge::shutdown(self)
     }
 }
+
+const PROGRAM_CHANGED: &str = "The provider's program file has changed or can no longer be \
+    read, so zrig can't tell what its sandbox still limits until the provider is started again.";
 
 /// Times are in milliseconds.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +113,13 @@ pub struct Run<B> {
     broken: bool,
     /// When to give up waiting for news.
     waiting: BTreeMap<DispatchId, u64>,
+    /// Its program was replaced. What the adapter says about the sandbox is about the
+    /// old one.
+    doubted: bool,
+    /// Who decides approvals, as the adapter said last.
+    approver: Option<Approver>,
+    /// Approvals that the provider waits for.
+    approvals: BTreeMap<RequestId, Request>,
     stopping: bool,
     kill_at: Option<u64>,
     /// How much text each open item has.
@@ -133,6 +144,9 @@ impl<B: Bridge> Run<B> {
             unsent: VecDeque::new(),
             broken: false,
             waiting: BTreeMap::new(),
+            doubted: false,
+            approver: None,
+            approvals: BTreeMap::new(),
             stopping: false,
             kill_at: None,
             items: BTreeMap::new(),
@@ -201,6 +215,30 @@ impl<B: Bridge> Run<B> {
                     }]);
                 }
             }
+        }
+    }
+
+    /// The file of the provider's program is not the one that was started. From now on the
+    /// sandbox is unknown, and so is the access that any request gives. A new run starts
+    /// afresh. RIG-AUTH-003.
+    pub fn program_changed(&mut self, now: u64) {
+        self.now = now;
+        if self.ended || std::mem::replace(&mut self.doubted, true) {
+            return;
+        }
+        // The host says this, so the limits for what a provider says don't count.
+        let text = PROGRAM_CHANGED.into();
+        self.acts.push_back(Act::Report(Signal::Notice { text }));
+        let sandbox = Sandbox::Unknown;
+        // Before the session is ready there is nothing to take back.
+        let limits = self
+            .approver
+            .map(|approver| Body::LimitsChanged { sandbox, approver });
+        // A new version of each request, so an answer to the old one fits nothing.
+        let approvals = std::mem::take(&mut self.approvals).into_values();
+        let run = self.connection.run();
+        for body in limits.into_iter().chain(approvals.map(Body::RequestOpened)) {
+            self.event(Event { run, body });
         }
     }
 
@@ -275,11 +313,46 @@ impl<B: Bridge> Run<B> {
                 Output::CallbackReply { id, reply } => {
                     self.acts.push_back(Act::Reply { id, reply });
                 }
-                Output::Event(event) => {
-                    let signals = self.bridge.event(event, self.connection.capabilities());
-                    self.report(signals);
+                Output::Event(event) => self.event(event),
+            }
+        }
+    }
+
+    fn event(&mut self, mut event: Event) {
+        if event.run == self.connection.run() {
+            self.judge(&mut event.body);
+        }
+        let signals = self.bridge.event(event, self.connection.capabilities());
+        self.report(signals);
+    }
+
+    /// Takes back what the adapter can't know once the program was replaced.
+    fn judge(&mut self, body: &mut Body) {
+        match body {
+            Body::SessionReady {
+                sandbox, approver, ..
+            }
+            | Body::LimitsChanged { sandbox, approver } => {
+                self.approver = Some(*approver);
+                if self.doubted {
+                    *sandbox = Sandbox::Unknown;
                 }
             }
+            Body::RequestOpened(request) => {
+                let Ask::Approval(approval) = &mut request.ask else {
+                    // An answer to a question gives no access.
+                    return;
+                };
+                if self.doubted {
+                    approval.access = Access::Unknown;
+                } else {
+                    self.approvals.insert(request.id.clone(), request.clone());
+                }
+            }
+            Body::RequestClosed { request, .. } => {
+                self.approvals.remove(request);
+            }
+            _ => {}
         }
     }
 

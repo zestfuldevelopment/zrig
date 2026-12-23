@@ -7,5 +7,6 @@ pub mod host;
 pub mod listen;
 pub mod logic;
 pub mod process;
+pub mod program;
 pub mod run;
 pub mod serve;
