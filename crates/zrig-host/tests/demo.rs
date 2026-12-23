@@ -26,8 +26,8 @@ use zrig_store::{FsDisk, StoreError};
 const PACE: Duration = Duration::from_millis(60);
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"];
 
-/// How long a provider takes to start. Its run is ready before that, and on a slow
-/// machine this shows. A test must not depend on the order.
+/// How long a provider takes to start, as on a slow machine. The host and its clients
+/// are there before that, while the run is still starting.
 const LATE: Duration = Duration::from_millis(300);
 
 /// Not a test of its own. The others start copies of this program as the provider.
@@ -65,7 +65,7 @@ enum Script {
 }
 
 /// Starts the host in a directory, which can have a session already. Waits for the
-/// provider's own note that it has started: the run is ready before that, and a test
+/// provider's own note that it has started: the host is there before that, and a test
 /// that ends the run at once would otherwise kill the provider before it can count.
 async fn start<B: run::Bridge>(
     root: &Path,
