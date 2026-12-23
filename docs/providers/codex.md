@@ -135,7 +135,7 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 ### How the adapter decides
 
-The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host. Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
+The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
 **A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
@@ -144,7 +144,7 @@ The adapter reports the sandbox as active when Codex names a read-only or writab
 The adapter reports `expands` when a known marker is present. It reports `within`, with the probed version and host as the basis, only when all of these hold. Otherwise it reports `unknown`, which the host treats like `expands`:
 
 - The Codex version and host are the ones probed.
-- Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened.
+- Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened, and the test command started in it.
 - The request is for a file change. A command is never known to stay inside.
 - The request has only the fields seen in plain requests, and no reason.
 - The file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
@@ -152,6 +152,37 @@ The adapter reports `expands` when a known marker is present. It reports `within
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
 An allowed file change through a link that leaves the workspace failed, and nothing was written outside (2 runs).
+
+### Does the sandbox start?
+
+Codex reports a sandbox even where it cannot start. Observed with codex-cli 0.179.0 on Linux ARM64, with a stand-in for the model and no account. An outer `bwrap --disable-userns` around the probe blocked the sandbox:
+
+| | Codex's own warning | A command in a session | `true` through `command/exec` |
+| --- | --- | --- | --- |
+| Sandbox works | None | Ran | Exit 0 |
+| `bwrap` installed, sandbox blocked | None | Failed | Exit 1 |
+| `bwrap` not usable, sandbox works | "could not find bubblewrap" | Ran | Exit 0 |
+| `bwrap` not usable, sandbox blocked | The same | Failed | Exit 1 |
+
+Sessions: 1 run per row, both when asking first and with `on-request`. `command/exec`: 1 run per row, with a writable and a read-only sandbox. Codex reported a writable workspace in every session.
+
+So Codex's warning does not say whether commands will run. On Linux the adapter asks instead. When a session opens, it sends one `command/exec` that runs `true` in exactly the sandbox that Codex reported for the session. That call starts no turn and uses no model. In these probes it took about 0.03 s.
+
+If the command fails, the adapter reports the sandbox as unknown, treats no request as staying inside it, and says what to do. The session stays open, because talking to Codex still works. An error, or no result within 3 seconds, also counts as unknown.
+
+**On Ubuntu 24.04** ([run 51390588427](https://github.com/zestfuldevelopment/zrig/actions/runs/51390588427), commit e8ec225, GitHub's ARM64 and x86-64 runners, through the adapter):
+
+| | What the adapter reported |
+| --- | --- |
+| Before [the set-up](#other-systems), 1 run each | Sandbox unknown, with the notice that Codex cannot run commands |
+| After it, 5 runs each | No such notice. Sandbox active on ARM64. Unknown on x86-64, which is not a probed host. The sandbox tests passed too |
+
+**Limits**
+
+- On Ubuntu 24.04 before the set-up, the failing check and a failing command in a session were seen in different runs, on the same kind of runner. The commands failed in [run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300).
+- A sandbox that stops working later in the session is not noticed.
+- If Codex never answers the check, the session does not open. The same holds for its other replies at the start.
+- macOS and Windows are not checked.
 
 ### What a user can still allow
 
@@ -287,8 +318,11 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `interrupt-withdraw` | Turn interrupted, request closed once, no file (1 run) |
 | `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
 | `signed-out` | Reported signed out. The turn failed with status 401 |
+| `open` | Opens and closes a session in its own `CODEX_HOME`. No prompt and no account. Recorded once with a sandbox that starts and once with one that cannot |
 
 The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. Other fields of an approval request keep their names, and the probe checks that the reduced trace is classified like the original. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.
+
+Recordings from before 2026-12-23 do not have the sandbox check. The replay adds it from `sandbox-starts`, so in those sessions the check and its reply come from another run. The files themselves are unchanged.
 
 [app-server]: https://learn.chatgpt.com/docs/app-server
 [approvals]: https://learn.chatgpt.com/docs/agent-approvals-security
