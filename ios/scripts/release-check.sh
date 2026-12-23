@@ -14,8 +14,8 @@ debug=$build/derived/Build/Products/Debug-iphonesimulator/ZrigApp.app
 release=$build/release/Build/Products/Release-iphonesimulator/ZrigApp.app
 test -d "$debug"
 test -d "$release"
-# The count of Send taps, the planted fault and the sample's withdrawal.
-for hook in sendTaps sample-dead-send sample-vanishing; do
+# The count of Send taps, the planted fault, and the sample's withdrawal and stream.
+for hook in sendTaps sample-dead-send sample-vanishing sample-streaming; do
   if ! grep -rqa -e "$hook" "$debug"; then
     echo "$hook is not found in the debug build, so its absence would show nothing" >&2
     exit 1

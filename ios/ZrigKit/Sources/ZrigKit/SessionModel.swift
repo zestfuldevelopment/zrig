@@ -8,6 +8,8 @@ public final class SessionModel {
     public var view: Checkpoint { update.view }
     /// The message being typed.
     public var draft = ""
+    /// Nothing but white space, which is not sent. The terminal has the same rule.
+    public var draftIsBlank: Bool { draft.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     public let isSample: Bool
     private let source: (any SessionSource)?
 
@@ -45,6 +47,7 @@ public final class SessionModel {
         // show something else.
         let text = draft
         let seen = view
+        if draftIsBlank { return Task {} }
         return Task {
             let queued = await source?.send(.submit(text: text), on: seen) ?? false
             // Keep what was typed since.

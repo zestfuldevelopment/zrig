@@ -10,9 +10,14 @@
 host=
 host_work=
 
-# Stops the host if this script started it.
+# Stops the host if this script started it. It may have ended already, since a
+# Ctrl-C reaches it too, and it is waited for before its folder, which holds the
+# phone's key, is removed.
 stop_host() {
-  [ -n "$host" ] && kill "$host" 2>/dev/null
+  if [ -n "$host" ]; then
+    kill "$host" 2>/dev/null || true
+    wait "$host" 2>/dev/null || true
+  fi
   # The demo host's scripted provider counts its own starts and what reached it.
   local record=$host_work/session.provider.txt
   if [ -n "$host_work" ] && [ -f "$record" ]; then

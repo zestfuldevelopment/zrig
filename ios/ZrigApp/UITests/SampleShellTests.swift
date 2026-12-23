@@ -49,7 +49,7 @@ final class SampleShellTests: XCTestCase {
         focus(composer, in: app)
         composer.typeText("keep")
         tapSend(send)
-        XCTAssertEqual(composer.value as? String, "keep")
+        assertHolds(composer, "keep")
 
         composer.typeText(" this")
         tapSend(send)
@@ -60,7 +60,25 @@ final class SampleShellTests: XCTestCase {
         focus(composer, in: app)
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
-        XCTAssertEqual(composer.value as? String, "next")
+        assertHolds(composer, "next")
+    }
+
+    /// Updates keep arriving in a real session. None may take a letter from what
+    /// is being typed.
+    @MainActor
+    func testTypingKeepsEveryLetterWhileTheSessionGoesOn() {
+        let app = launch("--sample-streaming")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        let stream = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Streaming'")).firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        XCTAssertTrue(stream.waitForExistence(timeout: 10))
+
+        focus(composer, in: app)
+        let message = "keep typing while the session goes on and every letter should still be here"
+        let before = stream.label.count
+        composer.typeText(message)
+        XCTAssertGreaterThan(stream.label.count, before, "Nothing arrived while typing")
+        assertHolds(composer, message)
     }
 
     /// Tapping again must not hide a fault: a Send that arrives and does nothing
@@ -79,7 +97,7 @@ final class SampleShellTests: XCTestCase {
             assertQueued(composer)
         }
         XCTAssertEqual(send.value as? String, "tapped 1")
-        XCTAssertEqual(composer.value as? String, "go")
+        assertHolds(composer, "go")
     }
 
     /// A question can be withdrawn while its answer is being typed. What is typed
@@ -141,6 +159,32 @@ final class SampleShellTests: XCTestCase {
     private func focus(_ field: XCUIElement, in app: XCUIApplication) {
         tap(field, until: NSPredicate(format: "hasKeyboardFocus == true"))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// Waits up to 10 s for the field to hold exactly `text`, and types nothing
+    /// again. This tells late letters from lost ones: late ones arrive, and are
+    /// reported; lost ones leave a value that has stopped changing.
+    @MainActor
+    private func assertHolds(_ field: XCUIElement, _ text: String) {
+        let start = Date()
+        let first = field.value as? String ?? ""
+        var value = first
+        var changed = start
+        while value != text, Date().timeIntervalSince(start) < 10 {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = field.value as? String ?? ""
+            if now != value {
+                value = now
+                changed = Date()
+            }
+        }
+        if value != text {
+            let still = Int(Date().timeIntervalSince(changed))
+            XCTFail("The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s.")
+        } else if first != text {
+            let late = String(format: "%.1f", Date().timeIntervalSince(start))
+            print("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
+        }
     }
 
     /// For a button whose taps the app counts on sample data.

@@ -10,7 +10,7 @@ The host, the session logic, the bridge and the two transports are the real ones
 
 - `first`: two clients attach, the phone leaves during a tool call, returns and gets each missed event once, and approves; both end with the same state. **It is not M0.**
 - `run`: **it cannot show M0 yet.** Eight of its steps are not written and are reported as blocked, so it exits 2.
-- `linked`: blocked until a terminal and the iOS app can take part.
+- `linked`: blocked until a terminal and the iOS app can take part. This command does not run yet. To try the two together by hand, follow [See it on a Mac, with the iPhone simulator](../README.md#see-it-on-a-mac-with-the-iphone-simulator).
 
 Duplicate and out-of-order delivery also runs on a log given by hand:
 

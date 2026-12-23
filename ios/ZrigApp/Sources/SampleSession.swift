@@ -18,11 +18,15 @@ actor SampleSession: SessionSource {
     /// The question takes a typed answer, and can be withdrawn while it is typed.
     private let vanishing: Bool
     private var withdrawn = false
+    /// A turn's text keeps arriving, as in a real session, so that a test can type
+    /// meanwhile.
+    private let streaming: Bool
 
-    init(revoked: Bool = false, idle: Bool = false, vanishing: Bool = false) {
+    init(revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false) {
         self.revoked = revoked
         self.idle = idle
         self.vanishing = vanishing
+        self.streaming = streaming
     }
 
     nonisolated func updates() -> AsyncStream<SessionUpdate> {
@@ -35,6 +39,16 @@ actor SampleSession: SessionSource {
         self.continuation = continuation
         start()
         publish()
+        if streaming { Task { await self.stream() } }
+    }
+
+    /// An update every tenth of a second, for a minute and a half.
+    private func stream() async {
+        for _ in 0..<900 {
+            try? await Task.sleep(for: .milliseconds(100))
+            event("item.delta", #"{"item":"m3","text":"."}"#)
+            publish()
+        }
     }
 
     /// As a host would, at a time the test chooses.
@@ -61,6 +75,10 @@ actor SampleSession: SessionSource {
         event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
         if idle { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
+        if streaming {
+            event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
+            return
+        }
         event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Run the tests."}"#)
         event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"**Allow this command?** [y/N]"}"#)
         event("sample.unknown", "{}", skippable: true)

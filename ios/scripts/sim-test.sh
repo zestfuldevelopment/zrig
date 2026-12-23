@@ -31,13 +31,13 @@ xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
   -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
 
-# Taps the simulator lost and a test made again. Said where people will see it,
-# so that it is noticed if it becomes frequent.
-lost=$(grep '^ZRIG-LOST-TAP:' "$log" || true)
+# Taps the simulator lost and a test made again, and typed text that showed
+# late. Said where people will see it, so that it is noticed if it is frequent.
+lost=$(grep -E '^ZRIG-(LOST-TAP|LATE-TEXT):' "$log" || true)
 if [ -n "$lost" ]; then
   printf '%s\n' "$lost"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '### UI test taps that did not arrive\n\n```\n%s\n```\n' "$lost" >>"$GITHUB_STEP_SUMMARY"
+    printf '### UI test input that did not arrive at once\n\n```\n%s\n```\n' "$lost" >>"$GITHUB_STEP_SUMMARY"
   fi
 fi
 if [ -d "$result" ]; then

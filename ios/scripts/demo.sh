@@ -5,8 +5,9 @@
 #   ZRIG_HOST=/path/to/stand_in ios/scripts/demo.sh [milliseconds]
 #   ZRIG_LINE=/path/to/line ios/scripts/demo.sh
 #
-# The first also starts the host, and Ctrl-C stops it and the simulator. The
-# second attaches to a running host and returns with the app still up.
+# The first also starts the host, and Ctrl-C stops it. The second attaches to a
+# running host and returns with the app still up. A simulator that this script
+# booted is shut down again, unless the app is left there for use.
 #
 # To disconnect the phone, go to the home screen (drag up from the bottom edge).
 # To reconnect, open ZrigApp again. If the app was quit instead, run this again:
@@ -22,9 +23,10 @@ xcodegen=$(scripts/bootstrap.sh)
 "$xcodegen" generate --spec ZrigApp/project.yml
 udid=$(scripts/simulator.sh)
 
+booted=
+handed_over=
 finish() {
-  # Only the run that started the host takes things down again.
-  if [ -n "$host" ]; then
+  if [ -n "$booted" ] && [ -z "$handed_over" ]; then
     xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
   fi
   stop_host
@@ -32,6 +34,11 @@ finish() {
 trap finish EXIT
 trap 'exit 0' INT TERM
 
+running=$(xcrun simctl list devices booted)
+case $running in
+  *"$udid"*) ;;
+  *) booted=1 ;;
+esac
 xcrun simctl bootstatus "$udid" -b
 [ -n "${ZRIG_HEADLESS:-}" ] || open "devices://device/open?id=$udid" 2>/dev/null || open -a Simulator
 xcodebuild build -quiet -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
@@ -47,8 +54,9 @@ SIMCTL_CHILD_ZRIG_PORT=$ZRIG_PORT \
   xcrun simctl launch --terminate-running-process "$udid" dev.zestful.zrig.mobile
 
 if [ -n "$host" ]; then
-  echo "The app is attached. Ctrl-C stops the host and the simulator."
+  echo "The app is attached. Ctrl-C stops the host${booted:+ and the simulator}."
   wait "$host"
 else
+  handed_over=1
   echo "The app is attached. To stop the simulator: xcrun simctl shutdown $udid"
 fi
