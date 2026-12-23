@@ -30,6 +30,9 @@ fn connect(run: u64, resume: Option<ProviderSessionId>) -> Box<dyn Connection> {
         host: TESTED_HOST.into(),
         // The paths in a trace are not on this machine.
         resolve: |path| Some(path.into()),
+        // Not the user's own folders, which the defaults name.
+        config_dirs: vec![],
+        user_dir: None,
         ..ClaudeCode::default()
     };
     provider.connect(RunId(run), &open)
