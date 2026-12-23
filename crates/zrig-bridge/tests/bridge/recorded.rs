@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use zrig_bridge::Bridge;
-use zrig_core::proto::{self, CommandBody, DispatchId, DispatchStatus, Outcome};
+use zrig_core::proto::{self, CommandBody, DispatchId, DispatchStatus, Outcome, State};
 use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_provider::*;
 
@@ -410,6 +410,53 @@ fn is_shown(asked: &Request, now: &proto::Request) -> bool {
     }
 }
 
+/// What a later run must not change: all that the view shows of the earlier ones.
+fn unchanged(before: &State, now: &State) {
+    assert_eq!(now.turns[..before.turns.len()], before.turns);
+    assert_eq!(now.items[..before.items.len()], before.items);
+    assert_eq!(now.requests[..before.requests.len()], before.requests);
+}
+
+/// RIG-CMD-006: events that come late, twice or in the wrong order do nothing to another
+/// run, although it has the same IDs.
+#[test]
+fn a_disordered_run_changes_nothing_in_another() {
+    for recording in recordings() {
+        println!("{} {}", recording.adapter, recording.name);
+        let of_run = |passed: &Vec<Passed>| {
+            let events = passed.iter().filter_map(|passed| match passed {
+                Passed::Event(body) => Some(body.clone()),
+                Passed::Operation(..) => None,
+            });
+            events.collect::<Vec<_>>()
+        };
+        let mut host = Host::new();
+        for passed in &recording.runs {
+            let mut player = Player::new(host);
+            passed.iter().for_each(|passed| player.play(passed));
+            let before = player.link.host.view.clone();
+
+            // The same again, from the last event to the first and each one twice.
+            let mut link = Link::new(player.link.host, &record());
+            let mut events = of_run(passed);
+            let end = events.pop().unwrap();
+            for body in events.into_iter().rev().chain([end]) {
+                let earlier = Event {
+                    run: RunId(link.run - 1),
+                    body: body.clone(),
+                };
+                assert_eq!(link.bridge.event(earlier, &record()), []);
+                link.event(body.clone(), &record());
+                link.event(body, &record());
+            }
+            host = link.host;
+            unchanged(&before, &host.view);
+            assert_eq!(host.view.unsupported, []);
+            assert_eq!(&host.view, host.session.state());
+        }
+    }
+}
+
 /// RIG-PRV-001, RIG-CMD-006: a view shows each recorded session, and a later run with the
 /// same IDs changes nothing in it.
 #[test]
@@ -426,11 +473,8 @@ fn a_view_shows_what_was_recorded() {
             }
             player.link.check();
             host = player.link.host;
-            let now = &host.view;
-            assert_eq!(now.turns[..before.turns.len()], before.turns);
-            assert_eq!(now.items[..before.items.len()], before.items);
-            assert_eq!(now.requests[..before.requests.len()], before.requests);
-            assert!(now.turns.len() + now.items.len() > before.turns.len() + before.items.len());
+            unchanged(&before, &host.view);
+            assert!(host.view.items.len() > before.items.len());
         }
     }
 }

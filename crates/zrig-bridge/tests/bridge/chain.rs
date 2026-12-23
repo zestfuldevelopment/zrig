@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 
+use zrig_core::Input;
 use zrig_core::proto::{CommandBody, Outcome};
 use zrig_provider::{
     ApprovalPosture, Body, Checker, Connection, Input as ProviderInput, OpenSession, Output,
@@ -135,7 +136,13 @@ impl Chain {
 
     /// `name` makes this command from what the view shows now.
     pub fn send(&mut self, name: &str, body: CommandBody) -> Outcome {
-        let (outcome, operations) = self.link.send(name, body);
+        let command = self.link.host.command(name, body);
+        self.deliver(command)
+    }
+
+    /// A command that was made earlier arrives.
+    pub fn deliver(&mut self, command: Input) -> Outcome {
+        let (outcome, operations) = self.link.deliver(command);
         self.does(operations);
         outcome
     }

@@ -9,7 +9,7 @@ use zrig_provider_fake::adapter::Fake;
 use zrig_provider_fake::process::{About, Act, Ask as Asks, AskItem, During, Plan, Step};
 
 use crate::chain::Chain;
-use crate::link::{Does, choose, say, wants};
+use crate::link::{Does, Host, choose, say, wants};
 
 const FAKE: Fake = Fake {
     confirms: true,
@@ -139,6 +139,47 @@ fn a_session_runs_from_the_first_message_to_the_end_of_the_run() {
     let dispatches: Vec<String> = dispatches.collect();
     assert_eq!(chain.process.received(), dispatches);
     assert_eq!(dispatches.len(), 4);
+}
+
+/// RIG-CMD-006: what someone wanted in an earlier run reaches nobody, although the
+/// provider asks for the same again.
+#[test]
+fn a_command_for_an_earlier_run_never_reaches_a_later_one() {
+    let plan = || plan(vec![vec![Act::Ask(asks("asked"))]]);
+    let start = |host| {
+        let mut chain = Chain::next_run(host, FAKE, plan());
+        assert_eq!(chain.send("phone", say("Go")), Outcome::Accepted);
+        chain.rest();
+        chain
+    };
+    let mut chain = start(Host::new());
+    let late = [Does::Allow, Does::Deny, Does::Interrupt].map(|does| {
+        let body = wants(chain.host(), does).unwrap();
+        chain.link.host.command("phone", body)
+    });
+    chain.crash();
+    chain.link.check();
+    let before = chain.host().view.clone();
+
+    let mut chain = start(chain.link.host);
+    let received = chain.process.received().len();
+    for late in late {
+        let outcome = chain.deliver(late);
+        assert!(matches!(outcome, Outcome::Rejected { .. }), "{outcome:?}");
+    }
+    chain.rest();
+    assert_eq!(chain.process.received().len(), received);
+    assert_eq!(chain.process.effects(), [] as [&str; 0]);
+    chain.link.check();
+    assert_eq!(chain.host().view.requests[0], before.requests[0]);
+    assert_eq!(chain.host().view.turns[0], before.turns[0]);
+
+    // This one still waits for an answer of its own.
+    assert_eq!(chain.host().pending().len(), 1);
+    let allow = wants(chain.host(), Does::Allow).unwrap();
+    assert_eq!(chain.send("phone", allow), Outcome::Accepted);
+    chain.rest();
+    assert_eq!(chain.process.effects(), ["asked"]);
 }
 
 /// Everything that the scripted provider can do in a turn. What it runs after someone

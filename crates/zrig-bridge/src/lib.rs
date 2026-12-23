@@ -18,7 +18,7 @@ use zrig_core::proto::{self, DispatchId, DispatchStatus, OptionId, RunProvider, 
 use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_provider::{
     Access, Answer, Approval, Approver, Ask, Basis, Body, Capability, CapabilityRecord, Choice,
-    ChoiceId, Event, Exit, Field, FileChange, ItemEnd, ItemId, ItemKind, OpId, Operation,
+    ChoiceId, Event, Exit, Field, FileChange, ItemEnd, ItemId, ItemKind, OpId, Operation, Probed,
     ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
     Subject, Support, TurnEnd, TurnId,
 };
@@ -621,13 +621,30 @@ fn why(reason: Rejection, message: String) -> String {
 }
 
 fn provider(version: Option<String>, record: &CapabilityRecord) -> RunProvider {
-    let tested = record.probed.iter().map(|probed| Tested {
-        version: probed.provider_version.clone(),
-        host: probed.host.clone(),
+    let CapabilityRecord {
+        adapter: _,
+        adapter_version: _,
+        transport: _,
+        // Only a guess until the provider has said its version, and then the event has it.
+        provider_version: _,
+        host,
+        probed,
+        // `supports` has these.
+        entries: _,
+    } = record;
+    let tested = probed.iter().map(|probed| {
+        let Probed {
+            provider_version,
+            host,
+        } = probed;
+        Tested {
+            version: provider_version.clone(),
+            host: host.clone(),
+        }
     });
     RunProvider {
         version,
-        host: record.host.clone(),
+        host: host.clone(),
         tested: tested.collect(),
     }
 }
