@@ -8,7 +8,7 @@ you:
 assistant:
 │ I will remove it.
 == request 1 ==
-approval request rev 1 ‹req-1›
+approval needed:
 the provider's reason:
 │ The command deletes files
 command:
@@ -26,7 +26,7 @@ in directory:
 ! CATCHING UP: newer state has not arrived. Actions are off.
 === 06-disconnected
 ! DISCONNECTED: this is the last state received. Nothing can
-  be sent.
+  be sent. Trying to reconnect.
 === 07-decided
 ! CATCHING UP: newer state has not arrived. Actions are off.
 * State is current again.
@@ -70,7 +70,7 @@ tool [outcome unresolved] command
 ! unsupported event ×3 · actions off ‹example.new-event›
 === 13-questions
 == request 2 ==
-question request rev 1 ‹req-2›
+question:
 question 1 of 2:
 │ Which branch?
 question 2 of 2, choose any:
@@ -85,7 +85,7 @@ question 2 of 2, choose any:
 > you can now: interrupt · answer 2
 === 14-grant-withheld
 == request 3 ==
-approval request rev 1 ‹req-3›
+approval needed:
 the provider's reason:
 │ The command deletes files
 command:
@@ -99,7 +99,7 @@ in directory:
 ! NO SANDBOX: whatever is allowed runs with your own access.
 ! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
 == request 4 ==
-approval request rev 1 ‹req-4›
+approval needed:
 the provider's reason:
 │ The command deletes files
 file change:

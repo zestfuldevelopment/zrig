@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 4 · ‹ses_1›
+zrig · connected · idle
 ! It is not known who decides approvals in this run.
 
 
@@ -29,7 +29,7 @@ zrig · live · idle · cursor 4 · ‹ses_1›
 
 * The state could not be continued, so it was asked for again.
 > _
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

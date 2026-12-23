@@ -1158,3 +1158,33 @@ fn rig_cmd_001_a_blank_message_is_never_queued() {
     assert_eq!(client.unanswered(), 0);
     assert!(client.submit("  hello ".into()).is_some());
 }
+
+#[test]
+fn rig_ren_001_the_screen_uses_plain_words_until_asked_for_details() {
+    let mut app = waiting_app();
+    let now = Instant::now();
+    let plain_words = shown(&mut app, now);
+    for internal in ["cursor", "rev 1", "req-1", "ses-1"] {
+        assert!(
+            !plain_words.contains(internal),
+            "{internal}:\n{plain_words}"
+        );
+    }
+    assert!(
+        plain_words.contains("waiting for an answer"),
+        "{plain_words}"
+    );
+    // Sending is off, and the screen says what to do about it.
+    let next = "press Tab to answer the request first";
+    assert!(plain_words.contains(next), "{plain_words}");
+    app.key(Key::Char('h'), now);
+    app.key(Key::Enter, now);
+    let kept = shown(&mut app, now);
+    assert!(kept.contains(&format!("* Not sent: {next}.")), "{kept}");
+
+    app.key(Key::Details, now);
+    let detailed = shown(&mut app, now);
+    for internal in ["cursor", "rev 1", "req-1", "ses-1"] {
+        assert!(detailed.contains(internal), "{internal}:\n{detailed}");
+    }
+}

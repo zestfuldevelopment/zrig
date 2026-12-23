@@ -1,10 +1,10 @@
-zrig · live · turn running · cursor 35 · ‹ses-1›
+zrig · connected · working
 ! Interrupt acknowledged; the turn has not ended.
 you:
 │ Clean the build directory.
 assistant:
 │ I will remove it.
-approval request rev 1 ‹req-1›
+approval request:
 the provider's reason:
 │ The command deletes files
 command:
@@ -20,8 +20,8 @@ tool [running] command
   (output lines: 1; Ctrl-O shows details)
 
 * Events were lost on the way, so they were asked for again.
-> (sending is off: a turn is active)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

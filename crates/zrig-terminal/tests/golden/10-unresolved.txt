@@ -1,11 +1,11 @@
-zrig · live · turn running · cursor 36 · ‹ses-1›
+zrig · connected · working
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
 ! Dispatches unresolved: 1. They are not sent again.
 │ Clean the build directory.
 assistant:
 │ I will remove it.
-approval request rev 1 ‹req-1›
+approval request:
 the provider's reason:
 │ The command deletes files
 command:
@@ -20,8 +20,8 @@ tool [running] command
   │ cargo test --workspace
   (output lines: 1; Ctrl-O shows details)
 * Events were lost on the way, so they were asked for again.
-> (sending is off: a turn is active)
-Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"turn-1"}
 --- blocked ---

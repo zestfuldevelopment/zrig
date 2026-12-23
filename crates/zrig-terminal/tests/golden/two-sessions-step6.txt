@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 3 · ‹One›
+zrig · connected · idle · ‹One›
 notice:
 │ In one
 
@@ -28,8 +28,8 @@ notice:
 
 
 
-> (sending is off: the provider is not ready)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (the provider is not ready)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 47 · ‹Long session›
+zrig · connected · idle · ‹Long session›
 ! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! The turn failed.
@@ -10,7 +10,7 @@ notice:
 tool [failed · exit 2] command
   │ make install
   (output lines: 1; Ctrl-O shows details)
-approval request rev 1 ‹req_1›
+approval request:
 command:
 │ make install
   answered by ‹Terminal›:
@@ -18,7 +18,7 @@ command:
   │ Allow once
   the provider closed the request; that does not show it used the
   answer
-approval request rev 2 ‹req_2›
+approval request (changed):
 command:
 │ make install
   answered by you:
@@ -29,7 +29,7 @@ command:
 
 
 > _
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

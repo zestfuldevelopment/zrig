@@ -169,34 +169,43 @@ pub(crate) fn status_line(
     sync: Option<&Sync>,
     cursor: Option<&Cursor>,
     session: &SessionId,
+    details: bool,
 ) -> Row {
     let Some(sync) = sync else {
-        let words = format!("zrig · connecting · {}", text::quoted(session.as_str(), 48));
         let mut out = Vec::new();
-        page.line(&mut out, Style::Chrome, &words);
+        page.line(
+            &mut out,
+            Style::Chrome,
+            "zrig · connecting to the session host",
+        );
         return out.remove(0);
     };
     let link = match sync {
-        Sync::Live => "live",
+        Sync::Live => "connected",
         Sync::CatchingUp { .. } => "catching up",
-        Sync::Gap { .. } => "gap",
+        Sync::Gap { .. } => "missing events",
         Sync::Resync { .. } => "out of sync",
         Sync::Closed {
             reason: CloseReason::Revoked,
         } => "revoked",
         Sync::Closed { .. } => "disconnected",
     };
-    let turn = if state.turns.iter().any(|t| t.outcome.is_none()) {
-        "turn running"
+    let doing = if !pending(state).is_empty() {
+        "waiting for an answer"
+    } else if state.turns.iter().any(|t| t.outcome.is_none()) {
+        "working"
     } else {
         "idle"
     };
-    let name = state.title.as_deref().unwrap_or(session.as_str());
-    let words = format!(
-        "zrig · {link} · {turn} · cursor {} · {}",
-        cursor.map_or(0, |c| c.sequence),
-        text::quoted(name, 32)
-    );
+    let mut words = format!("zrig · {link} · {doing}");
+    if let Some(title) = &state.title {
+        words.push_str(&format!(" · {}", text::quoted(title, 32)));
+    }
+    if details {
+        let at = cursor.map_or(0, |c| c.sequence);
+        let session = text::quoted(session.as_str(), 48);
+        words.push_str(&format!(" · cursor {at} · {session}"));
+    }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);
     out.remove(0)
@@ -218,7 +227,8 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
         } => "! OUT OF SYNC: the host sent something that does not fit. Loading again.",
         Sync::Closed { reason } => match reason {
             CloseReason::Disconnected => {
-                "! DISCONNECTED: this is the last state received. Nothing can be sent."
+                "! DISCONNECTED: this is the last state received. Nothing can be sent. Trying to \
+                 reconnect."
             }
             CloseReason::Revoked => {
                 "! REVOKED: this client's access was removed. Nothing can be sent."
@@ -492,28 +502,42 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
     }
 }
 
+/// Which of the waiting requests this is, when there is more than one.
+pub(crate) fn place(state: &State, id: &RequestId) -> String {
+    let waiting = pending(state);
+    match waiting.iter().position(|r| r.id == *id) {
+        Some(at) if waiting.len() > 1 => format!(" ({} of {})", at + 1, waiting.len()),
+        _ => String::new(),
+    }
+}
+
+/// The revision and ID, for those who ask for details.
+pub(crate) fn identity(request: &Request) -> String {
+    let id = clip(request.id.as_str(), NAME_WIDTH);
+    format!(" rev {} ‹{id}›", request.revision)
+}
+
 /// The parts of a request a person needs to read before answering it. `refused`
-/// is why core would take no answer to it.
+/// is why core would take no answer to it. `known` follows the heading.
 pub(crate) fn request_rows(
     page: Page,
     request: &Request,
     run: Option<&Run>,
     refused: Option<&Reason>,
+    known: &str,
 ) -> Vec<Row> {
     let mut out = Vec::new();
-    let kind = match request.ask {
-        Ask::Approval { .. } => "approval",
-        Ask::Question { .. } => "question",
+    let kind = match (&request.ask, request.status) {
+        (Ask::Approval { .. }, RequestStatus::Pending) => "approval needed",
+        (Ask::Approval { .. }, _) => "approval request",
+        (Ask::Question { .. }, _) => "question",
     };
-    page.line(
-        &mut out,
-        Style::Chrome,
-        &format!(
-            "{kind} request rev {} ‹{}›",
-            request.revision,
-            clip(request.id.as_str(), NAME_WIDTH)
-        ),
-    );
+    let changed = if request.revision > 1 {
+        " (changed)"
+    } else {
+        ""
+    };
+    page.line(&mut out, Style::Chrome, &format!("{kind}{changed}{known}:"));
     match &request.ask {
         Ask::Approval {
             operation,
@@ -713,7 +737,8 @@ pub(crate) fn resolution_rows(
 ) -> Vec<Row> {
     let mut out = Vec::new();
     match request.status {
-        RequestStatus::Pending => page.say(&mut out, Style::Chrome, "  waiting for an answer"),
+        // The answer box says what to do about it.
+        RequestStatus::Pending => {}
         RequestStatus::Decided => {
             if let Some(decision) = &request.decision {
                 page.line(
@@ -949,7 +974,11 @@ pub(crate) fn transcript(
                 let start = rows.len();
                 let refused = client.unanswerable(request);
                 let run = state.run.as_ref();
-                rows.extend(request_rows(page, request, run, refused.as_ref()));
+                let mut known = place(state, &request.id);
+                if details {
+                    known.push_str(&identity(request));
+                }
+                rows.extend(request_rows(page, request, run, refused.as_ref(), &known));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }

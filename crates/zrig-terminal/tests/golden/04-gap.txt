@@ -1,27 +1,27 @@
-zrig · gap · turn running · cursor 22 · ‹ses-1›
+zrig · missing events · waiting for an answer
 ! GAP: events are missing. Actions are off until they arrive.
 you:
 │ Clean the build directory.
 assistant:
 │ I will remove it.
-approval request rev 1 ‹req-1›
+approval needed:
 the provider's reason:
 │ The command deletes files
 command:
 │ rm -r build
 in directory:
 │ /work/demo
-  waiting for an answer
 
 
 
 
-== approval needed 1/1 rev 1 ‹req-1› ==
+
+== your answer to the approval ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
   Answering is off: events are missing.
-> (sending is off: events are missing)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (events are missing)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"gap"}

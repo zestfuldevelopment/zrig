@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 142 · ‹ses_1›
+zrig · connected · idle
 ! It is not known who decides approvals in this run.
 ! Dispatches unresolved: 5. They are not sent again.
 ! unsupported event ×16 · actions off ‹dispatch.updated›
@@ -28,8 +28,8 @@ you:
 you:
 │ Go
   (unresolved whether the provider got this message)
-> (sending is off: an event this version cannot read)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (an event this version cannot read)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}
