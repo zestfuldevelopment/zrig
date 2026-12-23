@@ -1,10 +1,10 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-! The turn was lost: what it did last is unknown.
+! The turn was lost: what it did last is unknown. Check what it
+  changed, then send your message again.
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 2. They are not sent again.
-  (deny)
   │ Deny
   unresolved whether the provider has it; it is not sent again
 approval request:

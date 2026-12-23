@@ -6,7 +6,6 @@ assistant:
 │ I will remove it.
 tool [waiting for approval] command
   │ rm -r build
-  (output lines: 0; Ctrl-O shows details)
 approval needed:
 the provider's reason:
 │ The command deletes files
@@ -14,6 +13,7 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
+
 
 
 

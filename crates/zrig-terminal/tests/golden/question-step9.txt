@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+│ Anything else?
 question 3 of 3, choose any:
 │ Which parts?
   answered by you:
@@ -11,7 +12,6 @@ question 3 of 3, choose any:
   answer
 tool [running] ‹ask›
   │ branch
-  (output lines: 0; Ctrl-O shows details)
 question (1 of 4):
 question 1 of 1:
 │ Paste the token

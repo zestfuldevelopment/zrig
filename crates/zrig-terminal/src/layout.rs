@@ -301,7 +301,8 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
         Some(TurnOutcome::Lost) => page.say(
             out,
             Style::Alert,
-            "! The turn was lost: what it did last is unknown.",
+            "! The turn was lost: what it did last is unknown. Check what it changed, then \
+             send your message again.",
         ),
         _ => {}
     }
@@ -908,12 +909,11 @@ fn item_rows(
                     page.say(&mut out, Style::Chrome, &words);
                 }
             }
-            let count = if empty(&output) { 0 } else { output.len() };
-            page.say(
-                &mut out,
-                Style::Chrome,
-                &format!("  (output lines: {count}; Ctrl-O shows details)"),
-            );
+            if !empty(&output) {
+                let count = output.len();
+                let words = format!("  (output lines: {count}; Ctrl-O shows details)");
+                page.say(&mut out, Style::Chrome, &words);
+            }
         }
         return out;
     }

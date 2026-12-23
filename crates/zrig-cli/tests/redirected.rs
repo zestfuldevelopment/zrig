@@ -167,6 +167,33 @@ fn stop_ends_the_host_and_keeps_the_session() {
 }
 
 #[test]
+fn a_phone_is_told_how_to_reach_the_running_host() {
+    let home = Home::new("phone");
+    let ask = || home.zrig(&["phone"]).output().unwrap();
+    assert!(!ask().status.success());
+
+    let mut run = Run::start(&home);
+    run.until("you can now: say");
+    let answer = ask();
+    assert!(answer.status.success());
+    let file = PathBuf::from(String::from_utf8(answer.stdout).unwrap().trim());
+    let told = fs::read_to_string(&file).unwrap();
+    for field in ["\"port\"", "\"device_id\"", "\"key\"", "\"session\""] {
+        assert!(told.contains(field), "no {field}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    run.detach();
+    home.stop();
+    assert!(!file.exists());
+    assert!(!ask().status.success());
+}
+
+#[test]
 fn a_closed_reader_is_not_an_error() {
     let home = Home::new("closed");
     let mut child = home.zrig(&[]).spawn().unwrap();

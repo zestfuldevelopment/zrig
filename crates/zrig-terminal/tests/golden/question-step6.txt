@@ -9,7 +9,7 @@ question 3 of 3, choose any:
 │ Which parts?
 tool [waiting for an answer] ‹ask›
   │ branch
-  (output lines: 0; Ctrl-O shows details)
+
 
 
 

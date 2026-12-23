@@ -4,7 +4,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread::sleep;
@@ -47,6 +47,32 @@ fn stop_file(directory: &Path) -> PathBuf {
 
 fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
+}
+
+/// What a phone needs to reach the running host. It holds the phone's key.
+fn phone_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("phone.json")
+}
+
+/// Where a phone finds the host of `directory`, if one has said so.
+pub fn phone(directory: &Path) -> Option<PathBuf> {
+    let file = phone_file(directory);
+    (directory.join("endpoint.json").exists() && file.exists()).then_some(file)
+}
+
+/// Written whole, and for this user only.
+fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
+    let new = directory.with_added_extension("phone.new");
+    let _ = fs::remove_file(&new);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new)?;
+    file.write_all(line)?;
+    file.write_all(b"\n")?;
+    drop(file);
+    fs::rename(new, phone_file(directory))
 }
 
 /// Starts a host in `directory` unless one runs there, and returns once clients
@@ -105,7 +131,11 @@ fn apart(command: &mut Command) {
 /// The host itself, in the process that [`start`] made.
 pub fn serve(directory: &Path) -> ExitCode {
     let stop = stop_file(directory);
-    let served = demo::serve(directory, PACE, |_| {
+    let served = demo::serve(directory, PACE, |phone| {
+        let line = serde_json::to_vec(phone).expect("it has only plain values");
+        if let Err(error) = tell_the_phone(directory, &line) {
+            eprintln!("a phone cannot be told where the session is: {error}");
+        }
         // Left over from a time when no host was there to take it.
         let _ = fs::remove_file(&stop);
         std::thread::spawn(move || {
@@ -117,7 +147,12 @@ pub fn serve(directory: &Path) -> ExitCode {
         });
     });
     match served {
-        Ok(()) | Err(demo::Error::InUse) => ExitCode::SUCCESS,
+        Ok(()) => {
+            let _ = fs::remove_file(phone_file(directory));
+            ExitCode::SUCCESS
+        }
+        // Another host has the directory, and the file is its own.
+        Err(demo::Error::InUse) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -163,5 +198,6 @@ pub fn stop(directory: &Path) -> io::Result<bool> {
     if cfg!(windows) {
         let _ = fs::remove_file(&endpoint);
     }
+    let _ = fs::remove_file(phone_file(directory));
     Ok(true)
 }

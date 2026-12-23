@@ -12,12 +12,14 @@ use zrig_terminal::Session;
 
 const USAGE: &str = "usage: zrig [--plain]
        zrig stop
+       zrig phone
        zrig attach <session directory> [--plain]
 
   zrig     go to your session, starting its host if none runs. For now the
            provider is scripted: it shows a turn and asks for an approval,
            and runs nothing. Ctrl-Q leaves; zrig again continues
   stop     end the host that zrig started. The session is kept
+  phone    say which file tells a phone how to reach that host
   attach   follow and answer the session of another host on this computer
   --plain  append-only output, answered with typed commands; used by itself
            when input or output is not a terminal";
@@ -25,6 +27,7 @@ const USAGE: &str = "usage: zrig [--plain]
 enum Command {
     Go,
     Stop,
+    Phone,
     Attach(PathBuf),
 }
 
@@ -44,6 +47,7 @@ fn main() -> ExitCode {
     let command = match args.as_slice() {
         [] => Command::Go,
         [word] if word == "stop" && !force_plain => Command::Stop,
+        [word] if word == "phone" && !force_plain => Command::Phone,
         [word, directory] if word == "attach" => Command::Attach(directory.into()),
         [word] if word == "--help" || word == "-h" || word == "help" => {
             let _ = writeln!(io::stdout(), "{USAGE}");
@@ -57,6 +61,7 @@ fn main() -> ExitCode {
     let done = match command {
         Command::Go => go(force_plain),
         Command::Stop => stop(),
+        Command::Phone => phone(),
         Command::Attach(directory) => attach(&directory, force_plain),
     };
     match done {
@@ -85,6 +90,14 @@ fn stop() -> io::Result<()> {
         false => "no host is running",
     };
     writeln!(io::stdout(), "zrig: {words}")
+}
+
+fn phone() -> io::Result<()> {
+    let found = background::phone(&background::directory()?);
+    let Some(file) = found else {
+        return Err(io::Error::other("no host is running; `zrig` starts one"));
+    };
+    writeln!(io::stdout(), "{}", file.display())
 }
 
 fn attach(directory: &Path, force_plain: bool) -> io::Result<()> {
