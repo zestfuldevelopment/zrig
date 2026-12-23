@@ -74,6 +74,16 @@ impl Fake {
         true
     }
 
+    /// It did not take this answer, so it goes on waiting for one to the same version.
+    pub fn refuses(&mut self, dispatch: &DispatchId) -> bool {
+        let mut requests = self.requests.values_mut();
+        let Some(request) = requests.find(|r| r.answered.as_ref() == Some(dispatch)) else {
+            return false;
+        };
+        (request.open, request.answered) = (true, None);
+        true
+    }
+
     /// Asks the same as before under a name for which it still waits, for another item.
     /// An answer may be on its way.
     pub fn repeat(&mut self) -> Option<(u64, Signal)> {

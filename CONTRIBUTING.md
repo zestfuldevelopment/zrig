@@ -20,7 +20,7 @@ Keep IDs stable. When changing an obligation materially, allocate a new ID, reta
 | [`zrig-provider-codex`](crates/zrig-provider-codex) | Drives Codex through its App Server | providers |
 | [`zrig-provider-claude`](crates/zrig-provider-claude) | Drives Claude Code through its command line | providers |
 | [`zrig-provider-fake`](crates/zrig-provider-fake) | Scripted provider for simulated sessions | reliability |
-| [`zrig-sim`](crates/zrig-sim) | Fault-injection simulator, so far against a stand-in host | reliability |
+| [`zrig-sim`](crates/zrig-sim) | Fault-injection simulator, against the real host, session logic and replica, and a stand-in | reliability |
 | [`zrig-terminal`](crates/zrig-terminal) | Terminal view of a session: full screen and plain text | terminal |
 | [`zrig-cli`](crates/zrig-cli) | The `zrig` command | terminal |
 | [`zrig-demo`](demo) | Runs the ZH-M0 demonstration without a screen | demo |

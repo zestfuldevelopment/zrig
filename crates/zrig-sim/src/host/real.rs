@@ -4,7 +4,8 @@
 //! The model is written from `docs/design/session-protocol.md`, not from the code.
 //! It reads nothing but the stored events and what the clients sent.
 
-use zrig_core::{Call, Input as Told, Session, Step, Task};
+use zrig_core::{Call, Session, Task};
+use zrig_host::logic::Run;
 
 use super::*;
 
@@ -54,41 +55,45 @@ impl Logic for Scripted {
 
 impl Scripted {
     fn answer(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
-        let told = match cause {
-            Cause::Created => Told::Created,
-            Cause::Restarted { .. } => Told::Restarted,
-            Cause::Admit { actor, label, can } => Told::Admit { actor, label, can },
-            Cause::Revoke { actor } => Told::Revoke { actor },
+        let cause = match cause {
+            Cause::Created => Cause::Created,
+            Cause::Restarted { lost_from } => Cause::Restarted { lost_from },
+            Cause::Admit { actor, label, can } => Cause::Admit { actor, label, can },
+            Cause::Revoke { actor } => Cause::Revoke { actor },
             Cause::Command {
                 actor,
                 command,
                 digest,
-            } => Told::Command {
+            } => Cause::Command {
                 actor,
                 command,
                 digest,
             },
-            Cause::Tick => return Decision::default(),
+            Cause::Tick => Cause::Tick,
             Cause::Provider(Provider::StartRun) => {
                 let label = "fake".into();
-                Told::StartRun { label }
+                Cause::Provider(Run::Start { label })
             }
-            Cause::Provider(Provider::Says(run, signal)) => Told::Signal { run, signal },
+            Cause::Provider(Provider::Says(run, signal)) => {
+                Cause::Provider(Run::Signal { run, signal })
+            }
             // Only the stand-in decides by itself what its provider does.
             Cause::Provider(_) => return Decision::default(),
         };
         let live = self.state().run.as_ref();
         let live = live.filter(|run| run.status != RunStatus::Ended);
-        let dead = match &told {
-            Told::Signal { run, .. } => live.is_none_or(|live| live.id != *run).then_some(*run),
+        let dead = match &cause {
+            Cause::Provider(Run::Signal { run, .. }) => {
+                live.is_none_or(|live| live.id != *run).then_some(*run)
+            }
             _ => None,
         };
-        let Step {
+        let Decision {
             events,
-            tasks,
+            effects,
             reply,
-        } = self.session.decide(told, &mut || ids.text());
-        if let (Some(run), false) = (dead, events.is_empty() && tasks.is_empty()) {
+        } = Logic::decide(&self.session, cause, ids);
+        if let (Some(run), false) = (dead, events.is_empty() && effects.is_empty()) {
             let what = format!("run {run} has ended, and what it says has an effect: {events:?}");
             NOTES.with_borrow_mut(|notes| notes.dead.push(what));
         }
@@ -109,7 +114,7 @@ impl Scripted {
                 }
             }
         });
-        let effects = tasks.into_iter().map(|task| match task {
+        let effects = effects.into_iter().map(|task| match task {
             Task::StartRun { run } => Effect::Start(run),
             Task::Dispatch {
                 run,
@@ -121,10 +126,7 @@ impl Scripted {
         Decision {
             events,
             effects: effects.collect(),
-            reply: reply.map(|r| Reply {
-                outcome: r.outcome,
-                recorded: r.recorded,
-            }),
+            reply,
         }
     }
 }

@@ -9,11 +9,11 @@ use std::io;
 use std::rc::Rc;
 
 use zrig_core::proto::*;
-use zrig_core::{Asked, Call, Name, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Task};
 use zrig_host::host::{ConnId, Host, Ids, Input, Limits};
+use zrig_host::logic::Run;
 use zrig_sim::dir::Dir;
 use zrig_sim::rng::Rng;
-use zrig_sim::session::{News, Real};
 use zrig_store::Disk;
 
 const TURN: Name = Name(1);
@@ -125,7 +125,7 @@ const KINDS: [Kind; 3] = [Kind::Submit, Kind::Decide, Kind::Interrupt];
 struct World {
     files: Shared,
     limits: Limits,
-    host: Option<Host<Real, Shared>>,
+    host: Option<Host<Session, Shared>>,
     starts: u64,
     conns: u64,
     /// Every dispatch that reached the provider, over all its runs.
@@ -182,23 +182,23 @@ impl World {
         self.host = Some(host.expect("the files are intact"));
     }
 
-    fn host(&mut self) -> &mut Host<Real, Shared> {
+    fn host(&mut self) -> &mut Host<Session, Shared> {
         self.host.as_mut().expect("the host runs")
     }
 
-    fn give(&mut self, input: Input<News>) {
+    fn give(&mut self, input: Input<Run>) {
         self.host().input(0, input).expect("it can be staged");
         self.host().commit().expect("the files work");
     }
 
     fn signal(&mut self, signal: Signal) {
         let run = self.state().run.expect("a run").id;
-        self.give(Input::Provider(News::Signal { run, signal }));
+        self.give(Input::Provider(Run::Signal { run, signal }));
     }
 
     fn start_run(&mut self) {
         let label = "Fake".into();
-        self.give(Input::Provider(News::StartRun { label }));
+        self.give(Input::Provider(Run::Start { label }));
         assert!(matches!(self.tasks()[..], [Task::StartRun { .. }]));
         let supported = ["interrupt", "command_approval"];
         let supported = supported.map(|name| (name.to_owned(), Support::Supported));
@@ -495,7 +495,7 @@ fn a_dispatch_that_a_crash_leaves_in_doubt_is_unresolved_and_never_sent_again() 
                                 detail: None,
                                 turn: None,
                             };
-                            let news = Input::Provider(News::Signal { run, signal });
+                            let news = Input::Provider(Run::Signal { run, signal });
                             world.host().input(0, news).expect("it can be staged");
                         }
                     }

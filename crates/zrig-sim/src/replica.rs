@@ -1262,9 +1262,9 @@ impl Client {
     /// A command the viewer would make now has to fit the state on the screen.
     fn check_command(&mut self) {
         let body = CommandBody::Submit(Submit { text: "go".into() });
-        let command = self
-            .replica
-            .command(&self.viewer, make!(CommandId, "new"), body);
+        // The replica keeps each command, and takes an ID only once.
+        let mut replica = self.replica.clone();
+        let command = replica.command(&self.viewer, make!(CommandId, "new"), body);
         let at = self.replica.cursor().map_or(0, |c| c.sequence);
         let live = *self.replica.sync() == Sync::Live && !self.stopped;
         let history = Rc::clone(&self.shown);

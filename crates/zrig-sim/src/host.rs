@@ -1035,6 +1035,15 @@ impl Truth {
         Ok(())
     }
 
+    /// Whether the provider refused the answer to this revision of a request.
+    fn refused_answer(&self, (id, revision): &(RequestId, u64)) -> bool {
+        let mut requests = self.state.requests.iter();
+        let request = requests.find(|known| (&known.id, &known.revision) == (id, revision));
+        let decision = request.and_then(|request| request.decision.as_ref());
+        let dispatch = decision.and_then(|decision| decision.dispatch.as_ref());
+        dispatch.is_some_and(|dispatch| dispatch.status == DispatchStatus::Refused)
+    }
+
     /// The end of a turn, or an interrupt, ends what the turn asks. There is no event
     /// for each request.
     fn withdraw(&mut self, turn: &TurnId, reason: &WithdrawReason) {
@@ -1326,8 +1335,9 @@ struct World<L: Driven> {
     /// What the provider calls each turn and item, with its start.
     turns: BTreeMap<TurnId, (u64, Name)>,
     items: BTreeMap<ItemId, (u64, Name)>,
-    /// Versions that the host refused or cancelled by itself.
-    refused: BTreeSet<(u64, Name, u64)>,
+    /// Versions that the host refused or cancelled by itself. Whether the last thing it
+    /// said was a denial.
+    refused: BTreeMap<(u64, Name, u64), bool>,
     /// The provider has said something that is not committed.
     unheard: bool,
     /// The next input is a command frame, already noted for its connection.
@@ -1476,7 +1486,7 @@ impl<L: Driven> World<L> {
             shown: BTreeMap::new(),
             turns: BTreeMap::new(),
             items: BTreeMap::new(),
-            refused: BTreeSet::new(),
+            refused: BTreeMap::new(),
             unheard: false,
             sending: false,
             clock: 1_000_000,
@@ -2202,6 +2212,17 @@ impl<L: Driven> World<L> {
                 self.given.push(dispatch.clone());
             }
         }
+        let heard = self.heard.get(&dispatch);
+        let is_final = heard.is_some_and(|heard| {
+            heard.contains(&DispatchStatus::Acknowledged)
+                || heard.contains(&DispatchStatus::Refused)
+        });
+        if let (Some(fake), DispatchStatus::Refused, false) = (&mut self.fake, status, is_final)
+            && fake.run == run
+            && fake.refuses(&dispatch)
+        {
+            self.hit("provider waits on after it refused an answer");
+        }
         let starts = message && status == DispatchStatus::Acknowledged;
         let fake = self.fake.as_mut();
         let fake = fake.filter(|fake| starts && fake.run == run && !fake.ended);
@@ -2240,8 +2261,9 @@ impl<L: Driven> World<L> {
         false
     }
 
-    /// The host refuses or cancels a request by itself. It may do that once, for the
-    /// reason in the log, and in the way that the contract names for it.
+    /// The host refuses or cancels a request by itself, for the reason in the log and in
+    /// the way that the contract names for it. It may cancel one after a denial, which the
+    /// adapter may not take, and one whose answer was refused. It does each only once.
     fn told(&mut self, task: &zrig_core::Task) {
         let (run, asked, option) = match task {
             zrig_core::Task::Decline {
@@ -2256,21 +2278,30 @@ impl<L: Driven> World<L> {
             return self.breach(Rule::Follows, format!("{task:?} is for another run"));
         };
         let start = fake.start;
-        fake.takes(asked, None);
+        // An adapter does not take every denial. The provider then goes on waiting.
+        if option.is_none() || self.rng.chance(70) {
+            fake.takes(asked, None);
+        }
         let mut shown = self.shown.iter();
         let found = shown.find(|(_, offer)| (offer.start, offer.asked) == (start, asked));
         let reason = found.and_then(|(at, _)| self.truth.withdrawn.get(at));
-        let good = found
-            .zip(reason)
-            .is_some_and(|((_, offer), reason)| refuses(&offer.ask, reason, option));
-        let once = self.refused.insert((start, asked.name, asked.version));
-        if !good || !once {
+        let version = (start, asked.name, asked.version);
+        let before = self.refused.insert(version, option.is_some());
+        let good = found.is_some_and(|(at, offer)| match (before, reason) {
+            (None, Some(reason)) => refuses(&offer.ask, reason, option),
+            (None, None) => option.is_none() && self.truth.refused_answer(at),
+            (Some(denial), _) => denial && option.is_none(),
+        });
+        let late = reason.is_none();
+        if !good {
             let ask = found.map(|(_, offer)| &offer.ask);
-            let detail = format!("{task:?}, once: {once}, for {reason:?} of {ask:?}");
+            let detail = format!("{task:?} after {before:?}, for {reason:?} of {ask:?}");
             self.breach(Rule::Follows, detail);
         }
         if option.is_some() {
             self.hit("request refused by the host with a denial");
+        } else if late {
+            self.hit("request withdrawn after its answer was refused");
         }
     }
 
@@ -2468,8 +2499,8 @@ impl<L: Driven> World<L> {
     }
 
     fn command(&mut self, who: usize) {
-        let client = &self.clients[who];
-        let (Some(replica), Some(_)) = (&client.replica, client.conn) else {
+        let client = &mut self.clients[who];
+        let (Some(replica), Some(_)) = (&mut client.replica, client.conn) else {
             return;
         };
         let Some(cursor) = replica.cursor() else {

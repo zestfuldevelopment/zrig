@@ -11,7 +11,6 @@ pub mod host;
 pub mod ports;
 pub mod replica;
 pub mod rng;
-pub mod session;
 pub mod standin;
 pub mod sweep;
 pub mod world;

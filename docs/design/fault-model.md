@@ -123,12 +123,14 @@ Not covered here: sockets, real files, and damage to the last batch together wit
 
 ## The real session logic
 
-The host simulation can run `zrig_core::Session` instead of the stand-in. Everything in the section above is still checked. One more rule, `Follows`, compares the session with two things that don't use its code:
+The host simulation can run `zrig_core::Session` instead of the stand-in, through the same code in `zrig-host` as the real host. Everything in the section above is still checked. One more rule, `Follows`, compares the session with two things that don't use its code:
 
 - **A model of the outcomes**, written from [the session protocol](session-protocol.md). It reads the stored events and what the clients sent, and says what each command may lead to.
 - **A provider with its own table.** It knows what it asked, in which version, and what it was told. An answer must reach exactly the version that the person saw. What the provider waits for must be what people see as open.
 
-What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. An interrupt has to go to the run and turn that the person saw. A dispatch may be `closed` only if the provider closed the request that it answered.
+What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. It may come once, with one cancellation after a denial. An interrupt has to go to the run and turn that the person saw. A dispatch may be `closed` only if the provider closed the request that it answered.
+
+The provider may refuse an answer, and its adapter may not take a denial. The simulated provider then goes on waiting until the host cancels the request, so a missing cancellation is noticed too.
 
 The protocol does not say how the host ends a request that is `not_answerable`. The check accepts a cancellation or a denial that holds once.
 
@@ -140,6 +142,7 @@ The protocol does not say how the host ends a request that is `not_answerable`. 
 | A request that ends with its turn, its run or an interrupt, before and after an answer | RIG-CMD-006 |
 | A request that changes, also when only its turn or item differs or when it looks the same, and while an answer is on its way | RIG-AUTH-003, RIG-CMD-006 |
 | A request that would expand access or might | RIG-AUTH-003 |
+| An answer or a denial that the provider does not take | RIG-CMD-006, RIG-AUTH-003 |
 
 The test fails if its seeds miss one of the situations that it lists.
 
