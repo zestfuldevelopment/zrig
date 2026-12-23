@@ -20,6 +20,7 @@ use zrig_proto::*;
 use zrig_provider::{
     ApprovalPosture, CapabilityRecord, Event, OpId, OpenSession, Operation as Does, RunId,
 };
+use zrig_provider_fake::process::Act;
 use zrig_store::{FsDisk, StoreError};
 
 const PACE: Duration = Duration::from_millis(60);
@@ -31,15 +32,34 @@ const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"
 fn the_provider() {
     let record = PathBuf::from(std::env::var_os("ZRIG_TEST_RECORD").unwrap());
     let mut plan = demo::plan(PACE);
-    plan.confirms = std::env::var_os("ZRIG_TEST_SILENT").is_none();
+    match std::env::var("ZRIG_TEST_SCRIPT").unwrap().as_str() {
+        "silent" => plan.confirms = false,
+        "stays busy" => {
+            let mut steps = plan.turns[0].iter_mut();
+            let ask = steps.find(|step| matches!(step.act, Act::Ask(_)));
+            // Longer than any test takes.
+            ask.unwrap().delay = 3_600_000_000;
+        }
+        script => assert_eq!(script, "whole"),
+    }
     let code = demo::play(plan, Some(record)).unwrap();
     std::process::exit(code);
+}
+
+/// What the provider does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    Whole,
+    /// It confirms nothing that it gets.
+    Silent,
+    /// It runs its first command and never gets to the request.
+    StaysBusy,
 }
 
 /// Starts the host in a directory, which can have a session already.
 async fn start<B: run::Bridge>(
     root: &Path,
-    confirms: bool,
+    script: Script,
     bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
 ) -> (Hosted, SessionId) {
     let directory = root.join("s");
@@ -58,16 +78,21 @@ async fn start<B: run::Bridge>(
     }
     let session = host.session().clone();
     let record = root.join("record").to_str().unwrap().to_owned();
-    let mut env = vec![("ZRIG_TEST_RECORD".into(), record)];
-    if !confirms {
-        env.push(("ZRIG_TEST_SILENT".into(), "1".into()));
-    }
+    let name = match script {
+        Script::Whole => "whole",
+        Script::Silent => "silent",
+        Script::StaysBusy => "stays busy",
+    };
+    let env = vec![
+        ("ZRIG_TEST_RECORD".into(), record),
+        ("ZRIG_TEST_SCRIPT".into(), name.into()),
+    ];
     let setup = Setup {
         provider: Scripted {
             program: std::env::current_exe().unwrap(),
             args: HELPER.map(Into::into).to_vec(),
             env,
-            confirms,
+            confirms: script != Script::Silent,
         },
         bridge,
         open: OpenSession {
@@ -124,7 +149,7 @@ async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
         (Effect::Deny, ItemOutcome::Declined),
     ] {
         let root = tempfile::tempdir().unwrap();
-        let (hosted, session) = start(root.path(), true, Bridge::new).await;
+        let (hosted, session) = start(root.path(), Script::Whole, Bridge::new).await;
         let loopback = Target::Loopback {
             port: hosted.server().port().unwrap(),
             device: actor("phone"),
@@ -218,11 +243,11 @@ async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
     }
 }
 
-/// RIG-CMD-003, for a provider that confirms the interrupt.
-#[tokio::test]
-async fn the_phone_interrupts_a_running_turn() {
+/// The phone interrupts the turn once its view shows what `when` asks for. Returns the
+/// state that both views have at the end of the turn.
+async fn interrupted(script: Script, when: impl Fn(&State) -> bool) -> State {
     let root = tempfile::tempdir().unwrap();
-    let (hosted, session) = start(root.path(), true, Bridge::new).await;
+    let (hosted, session) = start(root.path(), script, Bridge::new).await;
     let loopback = Target::Loopback {
         port: hosted.server().port().unwrap(),
         device: actor("phone"),
@@ -236,8 +261,8 @@ async fn the_phone_interrupts_a_running_turn() {
         .await;
     terminal.submit("c1", "Please install it.");
     phone
-        .until("a running command", |replica, _| {
-            item(replica.state(), "make test").is_some()
+        .until("the moment to interrupt", |replica, _| {
+            when(replica.state())
         })
         .await;
     let state = phone.replica.as_ref().unwrap().state();
@@ -250,18 +275,40 @@ async fn the_phone_interrupts_a_running_turn() {
             turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Interrupted))
         })
         .await;
-        // On a slow machine, the script may have come to the request before that. Then
-        // nobody can answer it any more.
-        let state = view.replica.as_ref().unwrap().state();
-        let mut requests = state.requests.iter();
-        assert!(requests.all(|request| request.status == RequestStatus::Withdrawn));
     }
+    let state = terminal.replica.as_ref().unwrap().state().clone();
     timeout(Duration::from_secs(20), hosted.stop())
         .await
         .unwrap()
         .unwrap();
     let count = |what| counted(root.path(), what);
     assert_eq!((count("received "), count("ran make install")), (2, 0));
+    state
+}
+
+/// RIG-CMD-003, for a provider that confirms the interrupt.
+#[tokio::test]
+async fn an_interrupt_during_a_command_ends_the_turn_before_it_asks_for_anything() {
+    let running = |state: &State| item(state, "make test").is_some();
+    let state = interrupted(Script::StaysBusy, running).await;
+    assert_eq!(state.requests, []);
+    assert!(item(&state, "make install").is_none());
+}
+
+/// RIG-CMD-003, for a provider that confirms the interrupt.
+#[tokio::test]
+async fn an_interrupt_during_a_request_withdraws_it() {
+    let asked = |state: &State| {
+        let mut requests = state.requests.iter();
+        requests.any(|request| request.status == RequestStatus::Pending)
+    };
+    let state = interrupted(Script::Whole, asked).await;
+    let [request] = &state.requests[..] else {
+        panic!("{:?}", state.requests);
+    };
+    assert_eq!(request.status, RequestStatus::Withdrawn);
+    assert_eq!(request.reason, Some(WithdrawReason::Interrupted));
+    assert_eq!(request.decision, None);
 }
 
 /// Hands over the first dispatches of a run and loses all later ones, like a host that
@@ -335,7 +382,7 @@ async fn rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_noth
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let hands_over = sent_before + usize::from(is_sent);
-        let (hosted, session) = start(root, false, move |run, record| Loses {
+        let (hosted, session) = start(root, Script::Silent, move |run, record| Loses {
             bridge: Bridge::new(run, record),
             hands_over,
             then_deaf: is_sent,
@@ -377,7 +424,7 @@ async fn rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_noth
         drop(hosted);
         assert_eq!(dispatches(&stored(root).await).last(), Some(&on_its_way));
 
-        let (hosted, same) = start(root, false, Bridge::new).await;
+        let (hosted, same) = start(root, Script::Silent, Bridge::new).await;
         assert_eq!(same, session);
         let mut view = Remote::attach(Target::local(&root.join("s")).unwrap(), session);
         view.until("the next run", |replica, _| is_ready(replica.state(), 2))
@@ -431,7 +478,7 @@ impl run::Bridge for Panics {
 #[tokio::test]
 async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
     let root = tempfile::tempdir().unwrap();
-    let (hosted, session) = start(root.path(), true, |run, record| {
+    let (hosted, session) = start(root.path(), Script::Whole, |run, record| {
         Panics(Bridge::new(run, record), run.0 == 1)
     })
     .await;

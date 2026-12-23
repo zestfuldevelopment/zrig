@@ -248,8 +248,11 @@ async fn two_views_share_one_provider_process() {
         })
         .await;
     }
-    let state = two.replica.as_ref().unwrap().state();
-    assert_eq!(sent(state), [("hello".to_owned(), DispatchStatus::Sent)]);
+    // The answer can be there before the host knows that its write is done.
+    two.until("a message that was sent", |replica, _| {
+        sent(replica.state()) == [("hello".to_owned(), DispatchStatus::Sent)]
+    })
+    .await;
     let (state, heard) = test.stop().await;
     assert_eq!(heard, ["start", "hello"]);
     // It never confirmed the message.
