@@ -1759,6 +1759,16 @@ fn an_exit_during_the_sandbox_check_rejects_the_waiting_input() {
 }
 
 #[test]
+fn a_run_that_ends_while_it_opens_is_not_opening() {
+    let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+    let mut out = Vec::new();
+    connection.start(&mut out);
+    assert!(connection.opening());
+    connection.receive(Input::Exited(Exit { code: Some(1) }), &mut out);
+    assert!(!connection.opening());
+}
+
+#[test]
 fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
     for (host, sandbox) in [
         ("windows-x86_64", "readOnly"),
