@@ -63,6 +63,10 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: python3 -I .github/scripts/require-crate-rows.py
 
+      - name: standalone.toml lists every test its build leaves out
+        if: matrix.name == 'linux-x86_64'
+        run: python3 -I .github/scripts/require-omitted-tests.py
+
       - name: Format
         run: cargo fmt --all --check
 

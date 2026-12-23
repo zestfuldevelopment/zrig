@@ -256,7 +256,7 @@ jobs:
                       result(stage, "Blocked", empty)
 
           def crashed(kind, error, trace):  # whatever broke, leave evidence behind
-              result("harness", "Blocked", f"{kind.__name__}: {error}"[-500:])
+              result("harness", "Blocked", scrub(f"{kind.__name__}: {error}")[-500:])
               why = "not reached: the job step failed"
               if not any(s["stage"] == "build" for s in record["stages"]):
                   result("build", "Blocked", why)
@@ -323,7 +323,7 @@ jobs:
               out = done.stdout.decode(errors="replace")
               err = done.stderr.decode(errors="replace")
               # An end of each: cargo names failed tests on stdout, and stderr alone can fill one tail.
-              entry.update(exit=done.returncode, output_tail=out[-3000:] + err[-3000:])
+              entry.update(exit=done.returncode, output_tail=scrub(out)[-3000:] + scrub(err)[-3000:])
               if done.returncode != expected_exit:  # the log keeps all of it
                   text = f"--- {scrub(argv)} exited {done.returncode}\n{scrub(out)}\n{scrub(err)}\n"
                   sys.stdout.flush()  # bytes: a Windows console encoding cannot take every character
@@ -531,7 +531,7 @@ jobs:
                   expected["stdout_json"] = check["expected"]
                   expected["stdout_json_sha256"] = check["expected_sha256"]
               observed = {} if not done else {
-                  "exit": done[0], "stdout": done[1][-3000:], "stdout_sha256": sha256(done[3])}
+                  "exit": done[0], "stdout": scrub(done[1])[-3000:], "stdout_sha256": sha256(done[3])}
               seen[(stage, name)] = {"started": began, "ended": now(),
                                      "expected": expected, "observed": observed}
               why = []
