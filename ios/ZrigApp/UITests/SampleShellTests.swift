@@ -238,13 +238,14 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-ended")
         // The last one is at the bottom, where the screen starts.
         for (index, words) in ends.enumerated().reversed() {
-            let card = app.descendants(matching: .any)["tool-t\(index)"].firstMatch
-            for _ in 0..<5 where !card.exists { app.swipeDown() }
-            // The label is what VoiceOver reads. It says these words and no longer ones.
-            let label = card.label
-            XCTAssertTrue(label.contains("make step\(index)"), label)
-            let said = ends.filter { label.contains($0) }.max { $0.count < $1.count }
-            XCTAssertEqual(said, words, label)
+            let card = app.descendants(matching: .any).matching(identifier: "tool-t\(index)")
+            for _ in 0..<5 where !card.firstMatch.exists { app.swipeDown() }
+            // What VoiceOver reads, in one element or in several. It says these words
+            // and no longer ones.
+            let read = card.allElementsBoundByIndex.map { $0.label }.joined(separator: ", ")
+            XCTAssertTrue(read.contains("make step\(index)"), read)
+            let said = ends.filter { read.contains($0) }.max { $0.count < $1.count }
+            XCTAssertEqual(said, words, read)
         }
         attach(app, named: "sample-ended-top")
     }
