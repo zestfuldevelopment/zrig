@@ -294,6 +294,10 @@ final class SampleShellTests: XCTestCase {
     /// the first test that types, this waits until the app has had a letter and a
     /// number from it. A tap that got no answer is made again here, and only
     /// here: nothing that a test types afterwards is tried twice.
+    ///
+    /// The two minutes are the keyboard's: they count from the first tap on a
+    /// key. On a slow runner the launch and the tap on the box have taken that
+    /// long by themselves. Without any tap on a key it gives up after five.
     @MainActor
     private func warmUpKeyboard() {
         if Self.keyboardReady == true { return }
@@ -312,6 +316,8 @@ final class SampleShellTests: XCTestCase {
         app.launchArguments = ["--sample-idle"]
         app.launch()
         let composer = app.descendants(matching: .any)["composer"].firstMatch
+        var firstKey: Date?
+        var taps = 0
         // The number is on the keyboard's other page.
         for sign in ["a", "1"] {
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", sign)).firstMatch
@@ -319,14 +325,18 @@ final class SampleShellTests: XCTestCase {
             while !(app.staticTexts["sample-notice"].exists
                 && history(app).range(of: asked, options: .regularExpression) != nil)
             {
-                guard Date().timeIntervalSince(start) < 120 else {
-                    print("ZRIG-KEYBOARD: \(notReady): no \(sign) reached the app in 120 s")
+                guard Date().timeIntervalSince(firstKey ?? start) < (firstKey == nil ? 300 : 120) else {
+                    let after = Int(Date().timeIntervalSince(start))
+                    print("ZRIG-KEYBOARD: \(notReady): no \(sign) reached the app; \(taps) key taps, \(after) s")
+                    whyNotReady(app, composer)
                     XCTFail(notReady)
                     return
                 }
                 if !app.keyboards.firstMatch.exists {
                     if composer.exists { composer.tap() }
                 } else if key.exists {
+                    firstKey = firstKey ?? Date()
+                    taps += 1
                     key.tap()
                 } else if app.keys["more"].firstMatch.exists {
                     app.keys["more"].firstMatch.tap()
@@ -336,6 +346,17 @@ final class SampleShellTests: XCTestCase {
         }
         Self.keyboardReady = true
         print("ZRIG-KEYBOARD-READY: after \(Int(Date().timeIntervalSince(start))) s")
+    }
+
+    /// What tells a keyboard that stood still from an app that was not there.
+    @MainActor
+    private func whyNotReady(_ app: XCUIApplication, _ composer: XCUIElement) {
+        let focused = composer.exists ? "\(composer.value(forKey: "hasKeyboardFocus") ?? "unknown")" : "no box"
+        let had = app.staticTexts["sample-notice"].exists ? history(app) : "no notice"
+        print(
+            "ZRIG-KEYBOARD: app state \(app.state.rawValue) (4 is in front), keyboard on screen "
+                + "\(app.keyboards.firstMatch.exists), box has focus \(focused), history \(had)")
+        attach(app, named: "keyboard-not-ready")
     }
 
     /// A field has had its tap once it has the keyboard.
