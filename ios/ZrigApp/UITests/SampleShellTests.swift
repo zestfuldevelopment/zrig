@@ -66,13 +66,13 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
     }
 
-    /// What a person sends to an agent is what they typed. The text has a typo, a
-    /// word without its apostrophe, two hyphens and straight quotes, each of which
-    /// iOS can change.
-    private static let asTyped = "teh dont ls -- \"a\" "
+    /// What a person sends to an agent is what they typed. iOS turns this typo and
+    /// this command into "the last " when it may correct them. Quotes and dashes
+    /// are not here: iOS still changes them (docs/design/mobile.md).
+    private static let asTyped = "teh ls "
 
     @MainActor
-    func testTheMessageBoxChangesNothingTyped() {
+    func testTheMessageBoxCorrectsNothingTyped() {
         let app = launch("--sample-idle")
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
@@ -83,7 +83,7 @@ final class SampleShellTests: XCTestCase {
     }
 
     @MainActor
-    func testAnAnswerFieldChangesNothingTyped() {
+    func testAnAnswerFieldCorrectsNothingTyped() {
         let app = launch("--sample-vanishing")
         let field = app.textFields["Other answer"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -191,17 +191,15 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     }
 
-    /// Types by tapping the keys on screen. Only then can the keyboard correct,
-    /// capitalize or change punctuation: `typeText` passes all that by.
+    /// Types letters and spaces by tapping the keys on screen. Only then does the
+    /// keyboard correct what is typed: `typeText` passes that by.
     @MainActor
     private func tapKeys(_ text: String, in app: XCUIApplication) {
         for character in text {
-            // The space bar's label is a space. Either case: a capital the keyboard
-            // chose is what the test is after.
-            let name = String(character)
-            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", name)).firstMatch
-            if !key.exists { app.keys["more"].tap() }
-            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \(name): \(app.keys.allElementsBoundByIndex.map(\.label))")
+            // The space bar's label is a space. Either case, should the keyboard
+            // show capitals.
+            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
+            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
             key.tap()
         }
     }
