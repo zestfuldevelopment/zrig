@@ -43,6 +43,15 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both. It refuses a change with a missing or unknown field, because it could not show the whole change.
 14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
 15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
+16. **Codex downloads by itself, and that can outlive the session.** With a new `CODEX_HOME` it fetches a list of plugins from GitHub with `git`. No message to the client mentioned it (4 runs, read unreduced). zrig's users have this too. Observed with the stand-in on Linux ARM64:
+
+    | Session lasted | Runs | After Codex had ended |
+    | --- | --- | --- |
+    | Under 1 s | 9 | No download had started |
+    | 2 to 3 s | 4 | `git` ran for another 2 to 5 s, and an unfinished copy of about 30 MB stayed each time |
+    | 5 to 9 s | 8 | Nothing was running. The finished copy took about 120 MB |
+
+    So a host cannot take the end of Codex as the end of everything it started. This `git` stayed in Codex's process group, and killing the group stopped it (2 runs). Turning plugins off in Codex's configuration stops the download (`plugins = false` under `[features]`). The adapter does not do that, because it is the user's choice. A `CODEX_HOME` that has been in use for longer was not tried.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -314,7 +323,7 @@ cargo run --locked -p zrig-provider-codex --example probe -- without-account <em
 It runs 20 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
 
 - **The server** listens on `127.0.0.1` only and ends with the command. With no other network the results were the same (1 run).
-- **The configuration** is not quite empty. It names the server and turns plugins off. Otherwise Codex fetches a list of plugins from GitHub into each new `CODEX_HOME`, and can leave `git` running.
+- **The configuration** is not quite empty. It names the server and turns plugins off. Otherwise Codex [downloads from GitHub](#what-the-host-must-handle) into each one, and can leave `git` running.
 - **Not shown:** being signed in, real token counts, a question that reaches the adapter, and what a real model does.
 - **Left out:** `signed-out`, because its turn goes to OpenAI, and the `access-` scenarios, because they show what a real model asks for.
 
