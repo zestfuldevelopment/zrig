@@ -51,7 +51,7 @@ fn a_provider() {
         }
     };
     match does.as_str() {
-        "hang" => endless(),
+        "hang" | "never opens" => endless(),
         "environment" => {
             // Cargo sets the first one for every test. The second one was named.
             for name in ["CARGO_MANIFEST_DIR", "PATH"] {
@@ -183,6 +183,7 @@ impl Provider for Plain {
     fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
         Box::new(Silent {
             loud: true,
+            waits: self.does == "never opens",
             sticks: self.does == "stuck",
             ..Silent::default()
         })
@@ -226,6 +227,11 @@ impl Test {
             limits: match does {
                 "hang" | "parent" | "holder" | "stuck" => run::Limits {
                     news: 300,
+                    exit: 300,
+                    ..Default::default()
+                },
+                "never opens" => run::Limits {
+                    open: 300,
                     exit: 300,
                     ..Default::default()
                 },
@@ -365,6 +371,22 @@ async fn a_provider_that_exits_leaves_the_host_usable() {
             .iter()
             .all(|(_, status)| *status != DispatchStatus::Pending)
     );
+}
+
+/// RIG-OBS-001: with a real process and the real clock. `tests/opening.rs` has the rest.
+#[tokio::test]
+async fn a_provider_that_never_opens_is_shown_as_slow_and_can_be_stopped() {
+    let test = Test::start("never opens").await;
+    let mut view = test.view();
+    view.until("that it takes long", |replica, _| {
+        let run = replica.state().run.as_ref();
+        run.is_some_and(|run| run.delayed && run.status == RunStatus::Starting)
+    })
+    .await;
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start"], "it was started once and got nothing");
+    assert!(has_ended(&state, 1));
+    assert!(!state.run.unwrap().delayed);
 }
 
 /// It reads nothing, so a long message gets stuck on its way. RIG-CMD-004.
