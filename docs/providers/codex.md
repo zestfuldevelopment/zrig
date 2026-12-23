@@ -95,6 +95,30 @@ A `PermissionRequest` hook of the user's own can do the same. With a trusted hoo
 
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
+### What can change without Codex saying so
+
+Three changes went unreported. All of this was observed with codex-cli 0.179.0 on Linux ARM64, with the local stand-in, an isolated configuration directory and no account. Unless noted, each case ran three times when asking first and three times with `on-request`, always with the same result. Other systems are unknown.
+
+| Change | Effect | Reported |
+| --- | --- | --- |
+| The Codex program is replaced during a run | The next command's sandbox was run by the new program (4 runs, asking first) | **No** |
+| The user adds a rule that allows a command | None on the running session (3 runs in each mode). After the next resume the command ran outside, unasked (5 runs in each mode) | **No** |
+| The user adds and trusts a hook that allows everything | None on the running session (5 runs in each mode). After the next resume the command ran outside, unasked (5 runs in each mode) | **No** |
+| The Codex program is removed during a run | Commands fail (2 runs, asking first) | As a failed command |
+| Another App Server resumes the running thread with full access | Refused: "already has an active writer" | Nothing changed |
+| A fork asks for full access | Only the fork has it | In the fork's reply |
+| `config.toml` is set to full access, or the project is marked trusted, during a run | None on the running session (3 runs in each mode). After a resume with the adapter's settings the limits were the same (5 runs in each mode) | Nothing changed |
+| `config.toml` is set to full access, then a resume sends no settings | Full access | In the reply |
+| A fork or resume sends no settings | Read-only instead of a writable workspace | In the reply |
+
+After the rule or hook was added, the resume reply named the same sandbox, policy and approver as before.
+
+**What follows for the adapter**
+
+- **Rules and hooks:** the notice above appears each time a session opens with an active sandbox, so also after every resume. zrig cannot tell whether one was added.
+- **Settings:** the adapter sends them with every start and resume when it asks first, and believes only the reply.
+- **A replaced program (proposal, not built):** the host remembers which program file it started and checks it before each turn. If the file changed, the sandbox and the access of every request count as unknown until the session is restarted. A change in the middle of a turn can still slip through. Each resume starts a new App Server, and the adapter reads that server's version, so a version that was not probed is already treated as unknown there.
+
 ### Is there a setting that stops it?
 
 Yes, but it cannot be used with asking first. OpenAI documents `approval_policy = { granular = { sandbox_approval = false, ... } }`, which rejects "sandbox escalation approval prompts" ([configuration reference][config]). Observed:
@@ -201,6 +225,20 @@ Also relevant:
 - The [Codex source](https://github.com/openai/codex) is under Apache-2.0, which grants no trademark rights.
 
 The prototype uses an existing sign-in. It never starts a login and never reads a token.
+
+## Checking a new version without an account
+
+A local stand-in for the model can make Codex send real approval requests, without an account or an API key. It is a small HTTP server that answers `POST /v1/responses` with a scripted call. Codex uses it through a custom model provider, which is a documented setting ([configuration reference][config]), in a configuration directory of its own.
+
+`tests/sandbox.rs` works this way. It checks what commands can do in the sandbox, which the schema test cannot. These tests need Codex installed, so an ordinary `cargo test` leaves them out. This command checks the pinned version only, `TESTED_VERSION` in the adapter:
+
+```sh
+cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored
+```
+
+With any other version installed, each test stops before it tries anything. To check a new version, first change the pinned version on a branch, as [the page on CI](../ci.md#the-codex-workflow) describes. The tests also stop if Cargo's target directory is in `/tmp` or the system's temporary directory, because the sandbox lets commands write there.
+
+The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
 
 ## Reproduce
 
