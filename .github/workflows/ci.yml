@@ -89,6 +89,14 @@ jobs:
           cargo test -p zrig-host --locked --test other_user -- --ignored another_user | tee "$RUNNER_TEMP/other-user.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/other-user.log"
 
+      # They are left out above, because the isolated build is traced itself. The count
+      # catches a renamed test, which the filter would not find.
+      - name: Trace a whole run for internet connections
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p zrig-host --locked --test privacy -- --ignored traced:: | tee "$RUNNER_TEMP/traced.log"
+          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/traced.log"
+
       # The account and its password exist only for this step.
       - name: Try to reach a session as another user (Windows)
         if: runner.os == 'Windows'

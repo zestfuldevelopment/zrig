@@ -1,10 +1,13 @@
 //! RIG-PRIV-001, observed from the operating system: a whole run of the host with a
 //! provider process, two views, a tool call and a decision, from its start to its stop.
 //!
-//! The host and its views run in a process of their own. On Linux, that process and all
-//! that it starts are followed at every system call, so no connection is missed, however
-//! short. On macOS and Windows, the sockets of the two processes are listed again and
-//! again. A connection that opens and closes between two lists is missed there.
+//! The host and its views run in a process of their own, which is watched in two ways:
+//!
+//! - On every system, the sockets of both processes are listed again and again. A
+//!   connection that opens and closes between two lists is missed.
+//! - On Linux, both are also followed at every system call, so nothing is missed. A
+//!   process can be followed by one other only. These tests are therefore left out where
+//!   the whole build is traced, and CI runs them in a step of its own.
 
 mod support;
 
@@ -38,18 +41,20 @@ const LOOPBACK: &str = "ZRIG_TEST_LOOPBACK";
 /// Where a process connects to although it must not.
 const HOST_LEAKS_TO: &str = "ZRIG_TEST_HOST_LEAKS_TO";
 const PROVIDER_LEAKS_TO: &str = "ZRIG_TEST_PROVIDER_LEAKS_TO";
+/// Set if that connection closes at once, so that a list would hardly show it.
+const BRIEFLY: &str = "ZRIG_TEST_BRIEFLY";
 
 fn helper(name: &str) -> [String; 4] {
     ["--ignored", "--exact", "--nocapture", name].map(Into::into)
 }
 
-/// Makes the planted connection, if there is one. On Linux it closes at once. Elsewhere it
-/// stays until the process ends, because only what is open during a list is seen there.
+/// Makes the planted connection, if there is one. It stays until the process ends, or
+/// closes at once.
 fn leak(variable: &str) {
     if let Ok(port) = std::env::var(variable) {
         let port: u16 = port.parse().unwrap();
         let connection = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        if !cfg!(target_os = "linux") {
+        if std::env::var_os(BRIEFLY).is_none() {
             std::mem::forget(connection);
         }
     }
@@ -90,7 +95,7 @@ async fn a_whole_run() {
     host.commit().unwrap();
     let session = host.session().clone();
 
-    let passed_on = [ROOT, PROVIDER_LEAKS_TO];
+    let passed_on = [ROOT, PROVIDER_LEAKS_TO, BRIEFLY];
     let env = passed_on.map(|name| Some((name.to_owned(), std::env::var(name).ok()?)));
     let setup = Setup {
         provider: Scripted {
@@ -159,8 +164,21 @@ struct Watched {
     allowed: usize,
 }
 
+/// One of the two ways to watch it.
+#[derive(Clone, Copy)]
+struct Look {
+    at: fn(Child, &Path) -> Watched,
+    /// Whether it sees a connection that closes at once.
+    briefly: bool,
+}
+
+const LISTED: Look = Look {
+    at: list,
+    briefly: false,
+};
+
 /// Runs it once, and checks that the run itself was as it should be.
-fn watch(loopback: bool, leak: Option<(&str, u16)>) -> Watched {
+fn watch(look: Look, loopback: bool, leak: Option<(&str, u16)>) -> Watched {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let mut program = Program::new(std::env::current_exe().unwrap());
@@ -175,7 +193,10 @@ fn watch(loopback: bool, leak: Option<(&str, u16)>) -> Watched {
     if let Some((who, port)) = leak {
         program.env(who, port.to_string());
     }
-    let watched = look(program.spawn().unwrap(), root);
+    if look.briefly {
+        program.env(BRIEFLY, "yes");
+    }
+    let watched = (look.at)(program.spawn().unwrap(), root);
     let record = std::fs::read_to_string(root.join("record")).unwrap();
     let count = |what| record.lines().filter(|line| line.starts_with(what)).count();
     assert_eq!((count("started"), count("received ")), (1, 2), "{record}");
@@ -189,37 +210,7 @@ fn noted(root: &Path, name: &str) -> Option<u32> {
     text.parse().ok()
 }
 
-#[cfg(target_os = "linux")]
-fn look(mut child: Child, root: &Path) -> Watched {
-    use trace::{Address, Use};
-    let seen = trace::follow(&mut child);
-    assert_eq!(seen.exit, Some(0));
-    let provider = i32::try_from(noted(root, "provider").unwrap()).unwrap();
-    assert!(seen.processes.contains(&provider), "{:?}", seen.processes);
-    let port = noted(root, "port").map(|port| u16::try_from(port).unwrap());
-    let is_allowed = |is: &Use| match is {
-        Use::Bind(Address::Unix) | Use::Connect(Address::Unix) | Use::Send(Address::Unix) => true,
-        // Only for the listener of the phone's simulator, and for that view itself.
-        Use::Socket { family, kind } => {
-            use nix::libc::{AF_INET, SOCK_STREAM};
-            port.is_some() && (*family, *kind) == (AF_INET as u64, SOCK_STREAM as u64)
-        }
-        Use::Bind(Address::Internet(at)) => port.is_some() && at.to_string() == "127.0.0.1:0",
-        Use::Connect(Address::Internet(at)) => {
-            port.is_some_and(|port| at.to_string() == format!("127.0.0.1:{port}"))
-        }
-        _ => false,
-    };
-    let (allowed, forbidden): (Vec<_>, Vec<_>) = seen.uses.into_iter().partition(is_allowed);
-    println!("allowed: {allowed:?}");
-    Watched {
-        forbidden: forbidden.iter().map(ToString::to_string).collect(),
-        allowed: allowed.len(),
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn look(mut child: Child, root: &Path) -> Watched {
+fn list(mut child: Child, root: &Path) -> Watched {
     use std::collections::BTreeSet;
     let mut seen = BTreeSet::new();
     let mut lists_with_both = 0;
@@ -236,6 +227,7 @@ fn look(mut child: Child, root: &Path) -> Watched {
         }
         lists_with_both += usize::from(provider.is_some());
         seen.extend(found);
+        std::thread::sleep(Duration::from_millis(5));
     };
     assert!(exit.success(), "{exit}");
     let port = noted(root, "port");
@@ -264,6 +256,45 @@ fn look(mut child: Child, root: &Path) -> Watched {
 }
 
 /// Every internet socket of these processes, one line each.
+#[cfg(target_os = "linux")]
+fn internet_sockets(processes: &[u32]) -> Vec<String> {
+    let mut found = Vec::new();
+    for id in processes {
+        // It may end at any time.
+        let Ok(files) = std::fs::read_dir(format!("/proc/{id}/fd")) else {
+            continue;
+        };
+        let targets = files.filter_map(|file| std::fs::read_link(file.ok()?.path()).ok());
+        let sockets: Vec<String> = targets
+            .filter_map(|target| {
+                let inode = target.to_str()?.strip_prefix("socket:[")?;
+                Some(inode.strip_suffix(']')?.to_owned())
+            })
+            .collect();
+        for table in ["tcp", "tcp6", "udp", "udp6"] {
+            let lines = std::fs::read_to_string(format!("/proc/{id}/net/{table}"));
+            for line in lines.unwrap_or_default().lines().skip(1) {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                if sockets.iter().any(|inode| inode == fields[9]) {
+                    let (own, other) = (in_words(fields[1]), in_words(fields[2]));
+                    found.push(format!("{table} {own} {other}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// An IPv4 address as the kernel lists it, in hexadecimal. A longer one stays as it is.
+#[cfg(target_os = "linux")]
+fn in_words(listed: &str) -> String {
+    let (ip, port) = listed.split_once(':').unwrap();
+    let port = u16::from_str_radix(port, 16).unwrap();
+    let ip = u32::from_str_radix(ip, 16)
+        .map(|raw| std::net::Ipv4Addr::from(raw.to_ne_bytes()).to_string());
+    format!("{}:{port}", ip.unwrap_or_else(|_| listed.to_owned()))
+}
+
 #[cfg(target_os = "macos")]
 fn internet_sockets(processes: &[u32]) -> Vec<String> {
     let ids: Vec<String> = processes.iter().map(ToString::to_string).collect();
@@ -288,33 +319,22 @@ fn internet_sockets(processes: &[u32]) -> Vec<String> {
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-#[test]
-fn rig_priv_001_a_whole_run_makes_no_internet_connection() {
-    within(LIMIT, || {
-        let watched = watch(false, None);
+fn nothing_leaves(look: Look, loopback: bool) {
+    within(LIMIT, move || {
+        let watched = watch(look, loopback, None);
         assert_eq!(watched.forbidden, [""; 0]);
         assert!(watched.allowed > 0);
     });
 }
 
-/// The listener for the phone's simulator is on 127.0.0.1, and nothing else is used.
-#[test]
-fn rig_priv_001_a_whole_run_over_loopback_stays_on_this_computer() {
-    within(LIMIT, || {
-        let watched = watch(true, None);
-        assert_eq!(watched.forbidden, [""; 0]);
-        assert!(watched.allowed > 0);
-    });
-}
-
-/// The two tests above would fail for a connection that somebody makes. It goes to this
-/// test and not to the internet, which the others don't tell apart.
-fn a_planted_connection_is_seen(who: &'static str) {
+/// The other tests would fail for a connection that somebody makes. It goes to this one
+/// and not to the internet, which they don't tell apart.
+fn a_planted_connection_is_seen(look: Look, who: &'static str) {
     within(LIMIT, move || {
         for loopback in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
-            let forbidden = watch(loopback, Some((who, port))).forbidden;
+            let forbidden = watch(look, loopback, Some((who, port))).forbidden;
             let planted = format!("127.0.0.1:{port}");
             let is_seen = forbidden.iter().any(|line| line.contains(&planted));
             assert!(is_seen, "loopback {loopback}: {forbidden:?}");
@@ -323,11 +343,88 @@ fn a_planted_connection_is_seen(who: &'static str) {
 }
 
 #[test]
-fn a_planted_connection_of_the_host_is_seen() {
-    a_planted_connection_is_seen(HOST_LEAKS_TO);
+fn rig_priv_001_a_whole_run_shows_no_internet_connection() {
+    nothing_leaves(LISTED, false);
+}
+
+/// The listener for the phone's simulator is on 127.0.0.1, and nothing else is used.
+#[test]
+fn rig_priv_001_a_whole_run_over_loopback_shows_only_this_computer() {
+    nothing_leaves(LISTED, true);
 }
 
 #[test]
-fn a_planted_connection_of_the_provider_is_seen() {
-    a_planted_connection_is_seen(PROVIDER_LEAKS_TO);
+fn a_lasting_connection_of_the_host_is_seen() {
+    a_planted_connection_is_seen(LISTED, HOST_LEAKS_TO);
+}
+
+#[test]
+fn a_lasting_connection_of_the_provider_is_seen() {
+    a_planted_connection_is_seen(LISTED, PROVIDER_LEAKS_TO);
+}
+
+/// CI runs these in a step of its own and counts them. They fail where nothing can be
+/// traced, and never leave themselves out.
+#[cfg(target_os = "linux")]
+mod traced {
+    use super::*;
+
+    const TRACED: Look = Look {
+        at: look,
+        briefly: true,
+    };
+
+    fn look(mut child: Child, root: &Path) -> Watched {
+        use trace::{Address, Use};
+        let seen = trace::follow(&mut child);
+        assert_eq!(seen.exit, Some(0));
+        let provider = i32::try_from(noted(root, "provider").unwrap()).unwrap();
+        assert!(seen.processes.contains(&provider), "{:?}", seen.processes);
+        let port = noted(root, "port").map(|port| u16::try_from(port).unwrap());
+        let is_allowed = |is: &Use| match is {
+            Use::Bind(Address::Unix) | Use::Connect(Address::Unix) | Use::Send(Address::Unix) => {
+                true
+            }
+            // Only for the listener of the phone's simulator, and for that view itself.
+            Use::Socket { family, kind } => {
+                use nix::libc::{AF_INET, SOCK_STREAM};
+                port.is_some() && (*family, *kind) == (AF_INET as u64, SOCK_STREAM as u64)
+            }
+            Use::Bind(Address::Internet(at)) => port.is_some() && at.to_string() == "127.0.0.1:0",
+            Use::Connect(Address::Internet(at)) => {
+                port.is_some_and(|port| at.to_string() == format!("127.0.0.1:{port}"))
+            }
+            _ => false,
+        };
+        let (allowed, forbidden): (Vec<_>, Vec<_>) = seen.uses.into_iter().partition(is_allowed);
+        println!("allowed: {allowed:?}");
+        Watched {
+            forbidden: forbidden.iter().map(ToString::to_string).collect(),
+            allowed: allowed.len(),
+        }
+    }
+
+    #[test]
+    #[ignore = "traces, which a build that is traced itself does not allow"]
+    fn rig_priv_001_a_whole_run_makes_no_internet_connection() {
+        nothing_leaves(TRACED, false);
+    }
+
+    #[test]
+    #[ignore = "traces, which a build that is traced itself does not allow"]
+    fn rig_priv_001_a_whole_run_over_loopback_stays_on_this_computer() {
+        nothing_leaves(TRACED, true);
+    }
+
+    #[test]
+    #[ignore = "traces, which a build that is traced itself does not allow"]
+    fn a_brief_connection_of_the_host_is_seen() {
+        a_planted_connection_is_seen(TRACED, HOST_LEAKS_TO);
+    }
+
+    #[test]
+    #[ignore = "traces, which a build that is traced itself does not allow"]
+    fn a_brief_connection_of_the_provider_is_seen() {
+        a_planted_connection_is_seen(TRACED, PROVIDER_LEAKS_TO);
+    }
 }

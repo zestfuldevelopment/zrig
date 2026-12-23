@@ -56,9 +56,9 @@ blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]
 file = "crates/zrig-host/tests/privacy.rs"
-reason = "a_whole_run and the_provider are helper processes, not tests of their own"
-runs_on = "every test run: the other tests in the file start them as the host and as the provider"
-blocked_in_ci = "not blocked: CI runs them through those tests"
+reason = "four tests trace the processes that they start, and a process has one tracer at most, so they fail where the build itself is traced: traced::rig_priv_001_a_whole_run_makes_no_internet_connection, traced::rig_priv_001_a_whole_run_over_loopback_stays_on_this_computer, traced::a_brief_connection_of_the_host_is_seen and traced::a_brief_connection_of_the_provider_is_seen. The other tests in the file run here. a_whole_run and the_provider are their helper processes"
+runs_on = "every CI run on Linux ARM64 and x86-64, in a step of its own that counts them. So a pass of this build does not cover RIG-PRIV-001 for a whole run"
+blocked_in_ci = "not blocked: CI runs them in that step"
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox.rs"
