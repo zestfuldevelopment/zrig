@@ -95,7 +95,7 @@ They are in `crates/zrig-bridge/tests/bridge`, with the real session logic behin
 | `fake.rs` | The scripted provider. At any moment, someone answers, interrupts or writes, or the provider exits or dies, while the session logic is up to two steps behind. |
 | `check.rs` | What the log and a view must show after that, worked out without the bridge. The recordings and the scripted provider go through the same checks. |
 
-`ZRIG_PAIRS=1 cargo test -p zrig-bridge` plays every pair of things that the scripted provider can do. That takes some minutes.
+`ZRIG_PAIRS=1 cargo test -p zrig-bridge` plays every pair of things that the scripted provider can do. That takes about three minutes of processor time.
 
 ## Not covered
 

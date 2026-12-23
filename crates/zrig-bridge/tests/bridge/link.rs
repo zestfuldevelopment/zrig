@@ -179,6 +179,8 @@ pub struct Link {
     /// session.
     pub slow: bool,
     held: Vec<Signal>,
+    /// How many tasks came too late: dispatches, and what the host wanted by itself.
+    pub too_late: (u32, u32),
 }
 
 impl Link {
@@ -192,6 +194,7 @@ impl Link {
             passed: Vec::new(),
             slow: false,
             held: Vec::new(),
+            too_late: (0, 0),
         };
         link.held = link.bridge.started();
         assert_eq!(link.hear(), []);
@@ -241,12 +244,19 @@ impl Link {
     fn tasks(&mut self, tasks: Vec<Task>) -> Operations {
         let mut operations = Vec::new();
         for task in tasks {
+            let late = match task {
+                Task::Dispatch { .. } => &mut self.too_late.0,
+                Task::Decline { .. } | Task::Withdraw { .. } => &mut self.too_late.1,
+                Task::StartRun { .. } => panic!("the run has started"),
+            };
             let (operation, signals) = self.bridge.task(task);
             self.held.extend(signals);
             if let Some((op, operation)) = operation {
                 let passed = Passed::Operation(op.clone(), operation.clone());
                 self.passed.push(passed);
                 operations.push((op, operation));
+            } else {
+                *late += 1;
             }
         }
         operations

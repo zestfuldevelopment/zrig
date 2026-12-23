@@ -335,6 +335,7 @@ fn providers(turn: &[Act]) -> [(Fake, Plan); 3] {
 fn at_any_moment(does: Does) {
     let mut ran = BTreeSet::new();
     let mut statuses = BTreeSet::new();
+    let mut too_late = (0, 0);
     let mut count = 0;
     for provider in turns().iter().flat_map(|turn| providers(turn)) {
         for at in 0..5 {
@@ -350,11 +351,22 @@ fn at_any_moment(does: Does) {
                         statuses.insert(format!("{:?}", e.status));
                     }
                 }
+                too_late.0 += chain.link.too_late.0;
+                too_late.1 += chain.link.too_late.1;
                 count += 1;
             }
         }
     }
-    println!("{does:?} {count} runs, {ran:?}, {statuses:?}");
+    println!("{does:?} {count} runs, {ran:?}, {statuses:?}, {too_late:?} too late");
+    // Otherwise this would not show much.
+    if matches!(does, Does::Allow | Does::Deny) {
+        assert!(too_late.0 > 0, "an answer crossed with something new");
+        assert_eq!(statuses.len(), 5, "{statuses:?}");
+    }
+    assert!(
+        too_late.1 > 0,
+        "a denial or withdrawal crossed with something new"
+    );
 }
 
 #[test]
