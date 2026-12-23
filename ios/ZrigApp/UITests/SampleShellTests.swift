@@ -196,8 +196,9 @@ final class SampleShellTests: XCTestCase {
     @MainActor
     private func tapKeys(_ text: String, in app: XCUIApplication) {
         for character in text {
-            let name = character == " " ? "space" : String(character)
-            // Either case: a capital the keyboard chose is what the test is after.
+            // The space bar's label is a space. Either case: a capital the keyboard
+            // chose is what the test is after.
+            let name = String(character)
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", name)).firstMatch
             if !key.exists { app.keys["more"].tap() }
             XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \(name): \(app.keys.allElementsBoundByIndex.map(\.label))")
