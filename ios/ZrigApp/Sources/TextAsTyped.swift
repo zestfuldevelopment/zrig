@@ -27,15 +27,24 @@ private func keepAsTyped(_ field: some Typed) {
     field.smartInsertDeleteType = .no
 }
 
+#if DEBUG
+    extension EnvironmentValues {
+        /// For a failed UI test on sample data: each change the keyboard asks of
+        /// a field, before it is made, the field's focus, and what an answer
+        /// field then held. So a lost letter shows on which side it was lost.
+        /// The model records what the message box held.
+        @Entry var recordTyping: (String) -> Void = { _ in }
+    }
+#endif
+
 /// The message box: it grows with its text, and scrolls past eight lines.
 struct MessageBox: View {
     @Binding var text: String
     /// Each change lets go of the keyboard.
     let release: Int
-    let focus: (Bool) -> Void
 
     var body: some View {
-        GrowingText(text: $text, release: release, focus: focus)
+        GrowingText(text: $text, release: release)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("Message")
@@ -55,7 +64,6 @@ private struct GrowingText: UIViewRepresentable {
 
     @Binding var text: String
     let release: Int
-    let focus: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -76,6 +84,9 @@ private struct GrowingText: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
+        #if DEBUG
+            context.coordinator.record = context.environment.recordTyping
+        #endif
         // Only what the app itself changed, such as clearing a queued message.
         if view.text != text { view.text = text }
         if context.coordinator.release != release {
@@ -103,8 +114,20 @@ private struct GrowingText: UIViewRepresentable {
         }
 
         func textViewDidChange(_ view: UITextView) { parent.text = view.text }
-        func textViewDidBeginEditing(_ view: UITextView) { parent.focus(true) }
-        func textViewDidEndEditing(_ view: UITextView) { parent.focus(false) }
+
+        #if DEBUG
+            var record: (String) -> Void = { _ in }
+
+            func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String)
+                -> Bool
+            {
+                record("asks \(range.location),\(range.length) [\(text)]")
+                return true
+            }
+
+            func textViewDidBeginEditing(_ view: UITextView) { record("focus true") }
+            func textViewDidEndEditing(_ view: UITextView) { record("focus false") }
+        #endif
     }
 }
 
@@ -131,6 +154,9 @@ struct AnswerField: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.parent = self
+        #if DEBUG
+            context.coordinator.record = context.environment.recordTyping
+        #endif
         if field.text != text { field.text = text }
         field.isEnabled = context.environment.isEnabled
         field.textColor = context.environment.isEnabled ? .label : .tertiaryLabel
@@ -147,7 +173,26 @@ struct AnswerField: UIViewRepresentable {
 
         init(_ parent: AnswerField) { self.parent = parent }
 
-        @objc func changed(_ field: UITextField) { parent.text = field.text ?? "" }
+        @objc func changed(_ field: UITextField) {
+            parent.text = field.text ?? ""
+            #if DEBUG
+                record("answer holds[\(parent.text)]")
+            #endif
+        }
+
+        #if DEBUG
+            var record: (String) -> Void = { _ in }
+
+            func textField(
+                _ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String
+            ) -> Bool {
+                record("answer asks \(range.location),\(range.length) [\(string)]")
+                return true
+            }
+
+            func textFieldDidBeginEditing(_ field: UITextField) { record("answer focus true") }
+            func textFieldDidEndEditing(_ field: UITextField) { record("answer focus false") }
+        #endif
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             field.resignFirstResponder()
