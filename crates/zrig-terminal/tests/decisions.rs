@@ -1144,3 +1144,17 @@ fn rig_plat_001_after_a_resize_the_request_is_read_again() {
     draw(&mut app, later);
     assert_eq!(app.key(Key::Enter, later + REQUEST_DWELL).send.len(), 1);
 }
+
+/// A host does not read a blank message, so none may wait to be answered.
+#[test]
+fn rig_cmd_001_a_blank_message_is_never_queued() {
+    let mut client = client();
+    for frame in join(ready()) {
+        client.receive(frame);
+    }
+    for blank in ["", "   ", "\n\t", "\u{3000}"] {
+        assert!(client.submit(blank.into()).is_none(), "{blank:?}");
+    }
+    assert_eq!(client.unanswered(), 0);
+    assert!(client.submit("  hello ".into()).is_some());
+}

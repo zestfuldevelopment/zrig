@@ -311,9 +311,10 @@ impl Client {
         Some(ClientFrame::Command(command))
     }
 
-    /// `None` when the action is not offered now.
+    /// `None` when the action is not offered now, or the message is blank: a
+    /// host refuses to read a blank one.
     pub fn submit(&mut self, text: String) -> Option<ClientFrame> {
-        if !self.offered().contains(&Action::Submit) {
+        if text.trim().is_empty() || !self.offered().contains(&Action::Submit) {
             return None;
         }
         self.command(CommandBody::Submit(Submit { text }))
