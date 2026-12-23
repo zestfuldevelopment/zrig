@@ -67,9 +67,9 @@ final class SampleShellTests: XCTestCase {
     }
 
     /// What a person sends to an agent is what they typed. iOS turns this typo and
-    /// this command into "the last " when it may correct them. Quotes and dashes
-    /// are not here: iOS still changes them (docs/design/mobile.md).
-    private static let asTyped = "teh ls "
+    /// this command into "the last " when it may correct them, and the hyphens and
+    /// quotes into a dash and curly quotes unless each is turned off.
+    private static let asTyped = #"teh ls -- "a""#
 
     @MainActor
     func testTheMessageBoxCorrectsNothingTyped() {
@@ -191,14 +191,16 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     }
 
-    /// Types letters and spaces by tapping the keys on screen. Only then does the
-    /// keyboard correct what is typed: `typeText` passes that by.
+    /// Types by tapping the keys on screen, turning to the numbers and back as
+    /// needed. Only then does the keyboard correct what is typed: `typeText`
+    /// passes that by.
     @MainActor
     private func tapKeys(_ text: String, in app: XCUIApplication) {
         for character in text {
             // The space bar's label is a space. Either case, should the keyboard
             // show capitals.
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
+            if !key.waitForExistence(timeout: 1) { app.keys["more"].firstMatch.tap() }
             XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
             key.tap()
         }
