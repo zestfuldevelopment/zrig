@@ -58,6 +58,9 @@ public struct Run: Equatable, Sendable, Codable {
     public var id: UInt64
     public var label: WireString
     public var status: RunStatus
+    /// True while it is still starting after the time that the host allows for that,
+    /// and nil otherwise. It changes nothing that anyone can do.
+    public var delayed: Bool?
     public var capabilities: [String: Support]
     /// Nil when it is not known, like `approver`.
     public var sandbox: Sandbox?
@@ -68,7 +71,7 @@ public struct Run: Equatable, Sendable, Codable {
     public var detail: WireString?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, status, capabilities, sandbox, approver, provider, reason, detail
+        case id, label, status, delayed, capabilities, sandbox, approver, provider, reason, detail
         case exitCode = "exit_code"
     }
 }
