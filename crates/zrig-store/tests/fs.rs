@@ -1,6 +1,7 @@
 //! The real file system.
 
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use zrig_store::{FsDisk, Incarnation, Status, Store, StoreError};
 
@@ -32,15 +33,33 @@ fn records_and_snapshots_survive_reopening() {
     );
 }
 
+/// Fails if `test` takes longer than this. Without it, a test that waits for ever is
+/// noticed only when CI gives up.
+fn within(limit: Duration, test: impl FnOnce() + Send + 'static) {
+    let (tell, done) = std::sync::mpsc::channel();
+    let running = std::thread::spawn(move || {
+        test();
+        let _ = tell.send(());
+    });
+    let waited = done.recv_timeout(limit);
+    let too_long = waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+    assert!(!too_long, "still running after {limit:?}");
+    if let Err(panic) = running.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// RIG-SES-001: a session has one host.
 #[test]
 fn a_second_opener_is_refused_until_the_first_is_gone() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("session");
-    let first = FsDisk::open(&dir).unwrap();
-    assert!(matches!(FsDisk::open(&dir), Err(StoreError::InUse(_))));
-    drop(first);
-    FsDisk::open(&dir).unwrap();
+    within(Duration::from_secs(20), || {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        let first = FsDisk::open(&dir).unwrap();
+        assert!(matches!(FsDisk::open(&dir), Err(StoreError::InUse(_))));
+        drop(first);
+        FsDisk::open(&dir).unwrap();
+    });
 }
 
 /// A host starts its provider while it holds the lock. On Unix, the new process has a

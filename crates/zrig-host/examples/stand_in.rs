@@ -13,7 +13,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use support::running::random_ids;
-use support::{StandIn, actor, script};
+use support::stand_in::StandIn;
+use support::{actor, script};
 use zrig_client::auth::Key;
 use zrig_host::host::{Host, Input, Limits};
 use zrig_host::serve::Server;

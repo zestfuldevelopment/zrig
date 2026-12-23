@@ -9,6 +9,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use support::running::*;
+use support::stand_in::StandIn;
 use support::*;
 use tokio::io::AsyncReadExt;
 #[cfg(windows)]
@@ -20,8 +21,9 @@ use zrig_client::auth::{Bytes32, FromClient, FromHost};
 use zrig_client::connect::{Connection, Incoming, Target};
 #[cfg(windows)]
 use zrig_client::frame::{Decoder, MAX_UNAUTHENTICATED, encode};
-use zrig_core::{Replica, Sync, check_submit};
+use zrig_core::{Replica, Session, Signal, Sync, Task, check_submit};
 use zrig_host::host::{Host, Input, Limits};
+use zrig_host::logic::Run;
 use zrig_host::serve::Server;
 use zrig_proto::*;
 use zrig_store::{Disk, FsDisk};
@@ -50,7 +52,7 @@ async fn two_clients_share_a_session_over_different_transports() {
         .await;
     phone
         .commands
-        .send(phone.command("c1", answer("yes")))
+        .send(phone.command("c1", answer(phone.replica.as_ref().unwrap(), "yes")))
         .unwrap();
     phone
         .until("the answer", |_, results| !results.is_empty())
@@ -66,18 +68,41 @@ async fn two_clients_share_a_session_over_different_transports() {
     let effects: Vec<_> = running.effects.try_iter().collect();
     assert!(matches!(
         effects[..],
-        [Task::StartRun(1), Task::Dispatch(..)]
+        [Task::StartRun { run: 1 }, Task::Dispatch { .. }]
     ));
     running.server.stop().await.unwrap();
 }
 
-/// What `examples/stand_in.rs` serves to somebody who tries a client.
+/// What `examples/stand_in.rs` serves to somebody who tries a client. It has the
+/// stand-in for the session logic.
 #[tokio::test]
 async fn the_scripted_provider_plays_whole_turns() {
     let root = tempfile::tempdir().unwrap();
-    let running = start(&root.path().join("s")).await;
-    let mut phone = running.phone();
-    script::play(running.effects, running.server.inputs(), Duration::ZERO);
+    let directory = root.path().join("s");
+    let disk = FsDisk::open(&directory).unwrap();
+    let mut host: Host<StandIn, _> =
+        Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+    let admit = Input::Admit {
+        actor: actor("phone"),
+        label: "phone".into(),
+        can: vec![CommandKind::Submit, CommandKind::Decide],
+        key: Some(KEY),
+    };
+    host.input(1000, admit).unwrap();
+    host.commit().unwrap();
+    let session = host.session().clone();
+    let (tell, effects) = mpsc::channel();
+    let server = Server::start(host, &directory, true, move |effect| {
+        let _ = tell.send(effect);
+    });
+    let server = server.await.unwrap();
+    let target = Target::Loopback {
+        port: server.port().unwrap(),
+        device: actor("phone"),
+        key: KEY,
+    };
+    let mut phone = Remote::attach(target, session);
+    script::play(effects, server.inputs(), Duration::ZERO);
     for (turn, option, said) in [(1, "yes", "Installed."), (2, "no", "Not installed.")] {
         phone
             .until("a turn can start", |replica, _| {
@@ -107,7 +132,7 @@ async fn the_scripted_provider_plays_whole_turns() {
     let accepted = |result: &CommandResult| result.outcome == Outcome::Accepted;
     assert_eq!(phone.results.len(), 4);
     assert!(phone.results.iter().all(accepted));
-    running.server.stop().await.unwrap();
+    server.stop().await.unwrap();
 }
 
 #[tokio::test]
@@ -131,8 +156,11 @@ async fn a_client_reconnects_to_a_restarted_host() {
     terminal.commands.send(command).unwrap();
 
     let running = start(&directory).await;
-    running.provider(output(" two"));
-    terminal.until_text("one two").await;
+    // The run of the first host ended with it, and so did its tool.
+    running.provider(turn_with_tool());
+    running.provider(output("two"));
+    terminal.until_text("two").await;
+    terminal.until_text("one").await;
     terminal
         .until("the answer", |_, results| !results.is_empty())
         .await;
@@ -149,8 +177,11 @@ async fn a_client_reconnects_to_a_restarted_host() {
                     .is_some_and(|cursor| cursor.sequence > answered)
         })
         .await;
-    running.provider(output(" three"));
-    terminal.until_text("one two three").await;
+    running.provider(turn_with_tool());
+    running.provider(output("three"));
+    for text in ["three", "two", "one"] {
+        terminal.until_text(text).await;
+    }
     assert_eq!(terminal.results.len(), 1);
     running.server.stop().await.unwrap();
 }
@@ -375,6 +406,51 @@ async fn a_device_cannot_open_connections_without_limit() {
     running.server.stop().await.unwrap();
 }
 
+/// The phone stops reading, misses more than the host keeps for it, and reads on over
+/// the same connection. RIG-EVT-006.
+#[tokio::test]
+async fn a_client_that_reads_again_gets_a_snapshot_and_converges() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, effects) = mpsc::channel();
+    let limits = Limits {
+        history_bytes: 256 * 1024,
+        ..Limits::default()
+    };
+    let directory = root.path().join("s");
+    let running = start_limited(&directory, true, effects, |_| {}, limits).await;
+    let mut phone = Wire::phone(running.server.port().unwrap()).await;
+    let mut replica = Replica::new(running.session.clone());
+    let attach = ClientFrame::Attach(replica.attach());
+    phone.send(&[hello(), attach]).await;
+
+    let mut terminal = running.terminal();
+    running.provider(turn_with_tool());
+    // More than the socket buffers and the history hold, in a session that still fits
+    // into one snapshot.
+    let chunk = "x".repeat(64 * 1024);
+    for _ in 0..180 {
+        running.provider(output(&chunk));
+    }
+    running.provider(output("the end"));
+    let ends = |replica: &Replica| {
+        let first = replica.state().items.first();
+        first.is_some_and(|item| item.text.ends_with("the end"))
+    };
+    terminal.until("the end", |replica, _| ends(replica)).await;
+
+    let mut snapshots = 0;
+    while !ends(&replica) {
+        let frame: HostFrame = phone.receive().await.expect("it is still connected");
+        snapshots += usize::from(matches!(frame, HostFrame::Snapshot(_)));
+        replica.receive(frame);
+    }
+    assert!(snapshots >= 1);
+    let shown = terminal.replica.as_ref().unwrap();
+    assert_eq!(replica.state(), shown.state());
+    assert_eq!(replica.cursor(), shown.cursor());
+    running.server.stop().await.unwrap();
+}
+
 /// The host is held up in its effects callback, as it would be by a slow disk.
 /// RIG-EVT-006.
 #[tokio::test]
@@ -388,13 +464,15 @@ async fn a_provider_that_is_faster_than_the_host_is_slowed_down() {
     })
     .await;
     let inputs = running.server.inputs();
-    inputs.send(Input::Provider(turn_with_tool()));
-    let sent = Arc::new(AtomicUsize::new(1));
+    for signal in turn_with_tool() {
+        inputs.send(says(signal));
+    }
+    let sent = Arc::new(AtomicUsize::new(turn_with_tool().len()));
     let provider = {
         let (sent, inputs) = (sent.clone(), inputs.clone());
         std::thread::spawn(move || {
             for _ in 1..3_000 {
-                assert!(inputs.send(Input::Provider(output("x"))));
+                assert!(inputs.send(says(output("x").remove(0))));
                 sent.fetch_add(1, Ordering::SeqCst);
             }
         })
@@ -471,6 +549,11 @@ async fn a_burst_of_commands_is_answered_without_closing() {
         }
     }
     running.server.stop().await.unwrap();
+}
+
+/// What the first run of the provider says.
+fn says(signal: Signal) -> Input<Run> {
+    Input::Provider(Run::Signal { run: 1, signal })
 }
 
 fn hello() -> ClientFrame {
@@ -619,15 +702,19 @@ async fn the_endpoint_is_gone_before_the_session_is_released() {
             // The socket is there by the time this gets in the way.
             std::fs::create_dir(directory.join("endpoint.json")).unwrap();
         }
-        let host: Host<StandIn, _> =
+        let host: Host<Session, _> =
             Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
         let started = Server::start(host, &directory, true, move |effect| {
             assert!(
-                end != "panic" || matches!(effect, Task::StartRun(_)),
+                end != "panic" || matches!(effect, Task::StartRun { .. }),
                 "on purpose"
             );
         });
         let started = started.await;
+        let starts = || {
+            let label = "Fake provider".to_owned();
+            Input::Provider(Run::Start { label })
+        };
         if end == "failed start" {
             assert!(started.is_err());
         } else {
@@ -639,13 +726,15 @@ async fn the_endpoint_is_gone_before_the_session_is_released() {
                 "drop" => drop(server),
                 "failure" => {
                     fails.store(true, Ordering::SeqCst);
-                    server.inputs().send(Input::Provider(ready()));
+                    server.inputs().send(starts());
                     server.failed().await;
                 }
                 _ => {
                     let inputs = server.inputs();
-                    for events in [ready(), turn_with_tool(), approval_with(None)] {
-                        inputs.send(Input::Provider(events));
+                    inputs.send(starts());
+                    let signals = [ready(), turn_with_tool(), approval_with(None)];
+                    for signal in signals.concat() {
+                        inputs.send(says(signal));
                     }
                     server.failed().await;
                 }
@@ -699,10 +788,12 @@ async fn a_provider_is_not_left_waiting_when_the_host_stops() {
     let root = tempfile::tempdir().unwrap();
     let running = start(&root.path().join("s")).await;
     let inputs = running.server.inputs();
-    inputs.send(Input::Provider(turn_with_tool()));
+    for signal in turn_with_tool() {
+        inputs.send(says(signal));
+    }
     let (tell, ended) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        while inputs.send(Input::Provider(output("x"))) {}
+        while inputs.send(says(output("x").remove(0))) {}
         let _ = tell.send(());
     });
     sleep(A_WHILE).await;

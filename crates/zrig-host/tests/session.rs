@@ -6,8 +6,11 @@
 mod common;
 mod support;
 
+use std::collections::BTreeMap;
+
 use common::{MemDisk, Rng};
-use support::{World, actor, ask, made_from, submit};
+use support::stand_in::StandIn;
+use support::{Client, World, actor, ask, made_from, submit};
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::{Asked, Call, Name, Session, Signal, Task};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
@@ -385,14 +388,19 @@ fn a_retry_gets_the_recorded_answer_and_dispatches_nothing() {
     }
 }
 
-fn scenario(
-    disk: &MemDisk,
-    limits: Limits,
-    seen: &mut Vec<Event>,
-    results: &mut Vec<CommandResult>,
-    tasks: &mut Vec<Task>,
-) -> Result<(), HostError> {
-    let mut world: Real = World::open_with(disk.clone(), 1, limits)?;
+/// What a host that crashed had given out.
+#[derive(Default)]
+struct Past {
+    clients: BTreeMap<&'static str, Client>,
+    commands: Vec<(&'static str, Command)>,
+    tasks: Vec<Task>,
+}
+
+fn scenario(disk: &MemDisk, limits: Limits) -> (Past, Result<(), HostError>) {
+    let mut world: Real = match World::open_with(disk.clone(), 1, limits) {
+        Ok(world) => world,
+        Err(error) => return (Past::default(), Err(error)),
+    };
     let result = (|| {
         asking(&mut world)?;
         let bodies =
@@ -412,106 +420,185 @@ fn scenario(
         })?;
         world.pump()
     })();
-    for client in world.clients.values() {
-        seen.extend(client.events().into_iter().cloned());
-        results.extend(client.results().into_iter().cloned());
-    }
-    tasks.append(&mut world.effects);
-    result
+    let past = Past {
+        clients: world.clients,
+        commands: world.commands,
+        tasks: world.effects,
+    };
+    (past, result)
 }
 
-/// Kill the host at every storage operation, with and without power loss.
-/// Whatever a client saw or the provider was told must still be on record, and
-/// nothing is told to it again.
+fn answer_to<'a>(client: &'a Client, id: &CommandId) -> Option<&'a CommandResult> {
+    let mut results = client.results().into_iter().rev();
+    results.find(|result| result.command == *id)
+}
+
+/// What the recovered hosts were compared with, to show that nothing was skipped.
+#[derive(Default)]
+struct Compared {
+    /// Events that a client had, with the same ones in the log.
+    logged: usize,
+    /// Clients that came back and got the events that they had missed.
+    replayed: usize,
+    dispatched: usize,
+    /// The answers that a client had, with the same ones in the log.
+    recorded: BTreeMap<String, usize>,
+    /// The commands that were answered again.
+    answers: BTreeMap<String, usize>,
+}
+
+/// Starts a host on what a crash left, and compares it with what was given out.
+fn check_recovery(disk: MemDisk, past: &Past, compacts: bool, context: &str, seen: &mut Compared) {
+    // Read before the new host writes anything.
+    let log = stored_events(&mut disk.fork()).unwrap();
+    for event in past.clients.values().flat_map(Client::events) {
+        let sequence = event.cursor.sequence;
+        if let Some(stored) = log.iter().find(|e| e.cursor.sequence == sequence) {
+            assert_eq!(stored, event, "{context}: an event changed");
+            seen.logged += 1;
+        } else {
+            let first = log.first().map(|event| event.cursor.sequence);
+            let in_snapshot = compacts && first.is_none_or(|first| sequence < first);
+            assert!(in_snapshot, "{context}: event {sequence} is gone");
+        }
+    }
+
+    let mut world: Real = World::open_with(disk, 2, Limits::default())
+        .unwrap_or_else(|error| panic!("{context}: {error}"));
+    world.admit("checker").unwrap();
+    world.connect("checker").unwrap();
+    world.pump().unwrap();
+    assert_eq!(world.effects, [], "{context}");
+    let state = world.clients["checker"].replica.state().clone();
+    assert_eq!(state.unsupported, [], "{context}");
+    for id in past.tasks.iter().filter_map(dispatched) {
+        let on_items = state.items.iter().filter_map(|item| item.dispatch.as_ref());
+        let decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
+        let interrupts = state.turns.iter().flat_map(|turn| &turn.interrupts);
+        let mut known = on_items
+            .chain(decisions.filter_map(|d| d.dispatch.as_ref()))
+            .chain(interrupts.filter_map(|i| i.dispatch.as_ref()));
+        let status = known.find(|known| known.id == *id).map(|d| d.status);
+        let settled = [DispatchStatus::Unresolved, DispatchStatus::Acknowledged];
+        assert!(
+            status.is_some_and(|status| settled.contains(&status)),
+            "{context}: {status:?}"
+        );
+        seen.dispatched += 1;
+    }
+
+    // Every answer is on record where it says, also that of a client that may not
+    // come back.
+    let head = world.clients["checker"].replica.cursor().unwrap().sequence;
+    for result in past.clients.values().flat_map(Client::results) {
+        let id = &result.command;
+        let place = result.sequence.expect("no command here is refused");
+        assert!(place < head, "{context}: the answer to {id} is gone");
+        if let Some(event) = log.iter().find(|e| e.cursor.sequence == place) {
+            let Ok(EventBody::CommandRecorded(recorded)) = event.decode() else {
+                panic!("{context}: {event:?} does not record {id}");
+            };
+            assert_eq!(recorded.command, *id, "{context}");
+            assert_eq!(recorded.outcome, result.outcome, "{context}");
+            *seen.recorded.entry(id.to_string()).or_default() += 1;
+        }
+        let mut decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
+        let decided = decisions.any(|decision| decision.command == *id);
+        let has_effect = decided
+            || state.items.iter().any(|i| i.command.as_ref() == Some(id))
+            || (state.turns.iter()).any(|t| t.interrupts.iter().any(|i| i.command == *id));
+        let accepted = result.outcome == Outcome::Accepted;
+        assert_eq!(has_effect, accepted, "{context}: the effect of {id}");
+    }
+
+    // The same clients come back, each from where it was.
+    let mut back = vec!["checker"];
+    for (&name, client) in &past.clients {
+        let known = state.actors.iter().find(|known| known.id == client.actor);
+        let Some(known) = known else {
+            assert_eq!(client.frames, [], "{context}: {name} is gone");
+            continue;
+        };
+        if known.revoked {
+            continue;
+        }
+        let mut client = client.clone();
+        client.replica.disconnected();
+        let (had, shown) = (client.frames.len(), client.replica.cursor().is_some());
+        world.clients.insert(name, client);
+        world.connect(name).unwrap();
+        world.pump().unwrap();
+        back.push(name);
+        let new = &world.clients[name].frames[had..];
+        let snapshot = new.iter().any(|f| matches!(f, HostFrame::Snapshot(_)));
+        let events = new.iter().any(|f| matches!(f, HostFrame::Event(_)));
+        if shown && !snapshot && events {
+            seen.replayed += 1;
+        }
+    }
+    // Continued from the old events, it is the same as read from the disk.
+    world.assert_converged(&back);
+
+    // Every command is sent again as it was. What was answered gets the same answer,
+    // and the provider is told nothing twice.
+    for (name, command) in &past.commands {
+        if !back.contains(name) {
+            continue;
+        }
+        let had = world.clients[name].results().len();
+        let again = ClientFrame::Command(command.clone());
+        world.send(name, &again).unwrap();
+        world.pump().unwrap();
+        let client = &world.clients[name];
+        let id = &command.id;
+        assert_eq!(client.results().len(), had + 1, "{context}: {id}");
+        if let Some(first) = answer_to(&past.clients[name], id) {
+            assert_eq!(answer_to(client, id), Some(first), "{context}");
+            *seen.answers.entry(id.to_string()).or_default() += 1;
+        }
+    }
+    assert_eq!(world.effects, [], "{context}");
+    world.assert_converged(&back);
+}
+
+/// Kill the host at every storage operation, with and without power loss, once with
+/// the whole log on disk and once with a snapshot after every few records. What a
+/// client saw or the provider was told must still be on record, and nothing is told
+/// to the provider again.
 /// RIG-EVT-004, RIG-CMD-004, RIG-REC-003.
 #[test]
 fn everything_published_or_dispatched_survives_every_crash() {
-    let limits = Limits {
-        history: 100,
-        ..small()
-    };
-    let whole = MemDisk::default();
-    let mut all = (Vec::new(), Vec::new(), Vec::new());
-    scenario(&whole, limits, &mut all.0, &mut all.1, &mut all.2).unwrap();
-    // The message, one of two decisions, and the interrupt.
-    assert_eq!(all.2.iter().filter_map(dispatched).count(), 3);
-    let mut checked = 0;
-    for op in 0..whole.ops() {
-        let disk = MemDisk::default();
-        disk.crash_at(op, 100);
-        let (mut seen, mut results, mut tasks) = (Vec::new(), Vec::new(), Vec::new());
-        scenario(&disk, limits, &mut seen, &mut results, &mut tasks).unwrap_err();
-        let mut survivors = vec![disk.after_kill()];
-        survivors
-            .extend((0..8).map(|seed| disk.after_power_loss(&mut Rng(seed << 32 | op as u64))));
-        for (case, disk) in survivors.into_iter().enumerate() {
-            let context = format!("crash at {op}, case {case}");
-            let mut world: Real = World::open_with(disk, 2, Limits::default())
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
-            world.admit("checker").unwrap();
-            world.connect("checker").unwrap();
-            world.pump().unwrap();
-            assert_eq!(world.effects, [], "{context}");
-            let checker = &world.clients["checker"];
-            let state = checker.replica.state();
-            assert_eq!(state.unsupported, [], "{context}");
-            let head = checker.replica.cursor().unwrap().sequence;
-            for event in &seen {
-                assert!(event.cursor.sequence < head, "{context}: an event is gone");
-                if let Some(stored) = checker.events().iter().find(|e| e.cursor == event.cursor) {
-                    assert_eq!(*stored, event, "{context}: an event changed");
-                }
-            }
-            for id in tasks.iter().filter_map(dispatched) {
-                let on_items = state.items.iter().filter_map(|item| item.dispatch.as_ref());
-                let decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
-                let interrupts = state.turns.iter().flat_map(|turn| &turn.interrupts);
-                let known = on_items
-                    .chain(decisions.filter_map(|d| d.dispatch.as_ref()))
-                    .chain(interrupts.filter_map(|i| i.dispatch.as_ref()));
-                let found = known.into_iter().find(|dispatch| dispatch.id == *id);
-                let status = found.map(|dispatch| dispatch.status);
-                let settled = [DispatchStatus::Unresolved, DispatchStatus::Acknowledged];
-                assert!(
-                    status.is_some_and(|status| settled.contains(&status)),
-                    "{context}: {status:?}"
-                );
-                checked += 1;
-            }
-            // Every answer that a client has is given again, word for word. The
-            // phone may have lost its access.
-            let answered = results.iter().filter(|r| r.command.as_str() != "yes");
-            for result in answered {
-                let stored = stored_answer(&world, result);
-                assert_eq!(stored.as_ref(), Some(&result.outcome), "{context}");
+    for compacts in [false, true] {
+        let limits = Limits {
+            history: 100,
+            records_per_snapshot: if compacts { 4 } else { u64::MAX },
+            ..Limits::default()
+        };
+        let whole = MemDisk::default();
+        let (all, result) = scenario(&whole, limits);
+        result.unwrap();
+        // The message, one of two decisions, and the interrupt.
+        assert_eq!(all.tasks.iter().filter_map(dispatched).count(), 3);
+        assert_eq!(all.commands.len(), 4);
+        let mut seen = Compared::default();
+        for op in 0..whole.ops() {
+            let disk = MemDisk::default();
+            disk.crash_at(op, 100);
+            let (past, result) = scenario(&disk, limits);
+            result.unwrap_err();
+            let lost = |seed: u64| disk.after_power_loss(&mut Rng(seed << 32 | op as u64));
+            let survivors = std::iter::once(disk.after_kill()).chain((0..12).map(lost));
+            for (case, disk) in survivors.enumerate() {
+                let context = format!("compacts: {compacts}, crash at {op}, case {case}");
+                check_recovery(disk, &past, compacts, &context, &mut seen);
             }
         }
+        assert!(seen.logged > 0 && seen.replayed > 0 && seen.dispatched > 0);
+        for answers in [&seen.recorded, &seen.answers] {
+            let commands: Vec<_> = answers.keys().map(String::as_str).collect();
+            assert_eq!(commands, ["m1", "no", "stop", "yes"]);
+        }
     }
-    assert!(checked > 0);
-}
-
-/// What the state says became of a command of the terminal.
-fn stored_answer(world: &Real, result: &CommandResult) -> Option<Outcome> {
-    let state = world.clients["checker"].replica.state();
-    let id = &result.command;
-    let effect = state
-        .items
-        .iter()
-        .any(|item| item.command.as_ref() == Some(id))
-        || state
-            .requests
-            .iter()
-            .any(|r| r.decision.as_ref().is_some_and(|d| d.command == *id))
-        || state
-            .turns
-            .iter()
-            .any(|turn| turn.interrupts.iter().any(|i| i.command == *id));
-    // A rejected one leaves no effect.
-    Some(if effect {
-        Outcome::Accepted
-    } else {
-        rejected(Reason::AlreadyDecided)
-    })
 }
 
 /// An older copy of the log is put back, and the same run number comes again. The
@@ -638,7 +725,8 @@ fn the_host_and_the_session_logic_refuse_for_the_same_reason() {
 fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
     let later = Access::Other("a_later_value".into());
     for access in [None, Some(Access::Expands), Some(later)] {
-        let mut world = open(&MemDisk::default(), 1, Limits::default());
+        let disk = MemDisk::default();
+        let mut world = open(&disk, 1, Limits::default());
         two_views(&mut world).unwrap();
         signal(&mut world, 1, Signal::TurnStarted { turn: TURN }).unwrap();
         signal(&mut world, 1, asks(access.clone())).unwrap();
@@ -663,6 +751,19 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
             assert_eq!(outcomes(&world, name), [rejected(Reason::Withdrawn)]);
         }
         assert_eq!(world.effects.len(), done, "nothing reaches the provider");
+
+        // Also refused while it is open, should the host not have closed it.
+        let mut state = State::default();
+        for event in on_disk(&disk) {
+            zrig_core::apply(&mut state, &event);
+            if event.kind == "request.opened" {
+                break;
+            }
+        }
+        let request = &state.requests[0];
+        assert_eq!(request.status, RequestStatus::Pending);
+        let allowed = zrig_core::check_decide(&state, &actor("phone"), &request.id, 1);
+        assert_eq!(allowed, Err(Reason::ExpandsAccess), "{access:?}");
     }
 }
 
@@ -748,10 +849,11 @@ fn after_a_loss_the_session_goes_on_without_its_devices() {
 #[test]
 fn a_loss_is_recorded_even_if_the_log_cannot_be_used() {
     let disk = MemDisk::default();
-    let mut writer = World::open(disk.clone(), 1, Limits::default()).unwrap();
+    let mut writer = World::<_, StandIn>::open_with(disk.clone(), 1, Limits::default()).unwrap();
     writer.admit("phone").unwrap();
-    // No run is live, so nothing can ask.
-    writer.provider(support::approval_with(None)).unwrap();
+    // No run is live, so nothing can ask. The real session logic would not write it.
+    let asks = support::stand_in::approval_with(None);
+    writer.input(Input::Provider(asks)).unwrap();
     writer.host.commit().unwrap();
     writer.admit("tablet").unwrap();
     writer.host.commit().unwrap();
@@ -815,4 +917,154 @@ fn a_blank_message_is_malformed_whatever_else_is_wrong() {
         }
     }
     assert_eq!(dispatches(&world), 0);
+}
+
+/// Everything that a disk holds of a session, in order.
+fn on_disk(disk: &MemDisk) -> Vec<Event> {
+    stored_events(&mut disk.clone()).unwrap()
+}
+
+/// The two sessions run at the same time, and their events are written in turn. One of
+/// them also restarts in between.
+#[test]
+fn rig_evt_001_two_sessions_written_in_turn_have_their_own_cursors() {
+    let disks = [MemDisk::default(), MemDisk::default()];
+    let mut worlds: Vec<Real> = (1..)
+        .zip(&disks)
+        .map(|(seed, disk)| open(disk, seed, Limits::default()))
+        .collect();
+    for world in &mut worlds {
+        asking(world).unwrap();
+    }
+    // The second says three things whenever the first says one.
+    for n in 0..20 {
+        for (world, times) in worlds.iter_mut().zip([1, 3]) {
+            for _ in 0..times {
+                signal(world, 1, output(&format!("{n} "))).unwrap();
+                world.pump().unwrap();
+            }
+        }
+        if n == 10 {
+            let before = worlds[1].host.head();
+            worlds[0] = open(&disks[0], 3, Limits::default());
+            start(&mut worlds[0]).unwrap();
+            signal(&mut worlds[0], 2, ready()).unwrap();
+            signal(&mut worlds[0], 2, Signal::TurnStarted { turn: TURN }).unwrap();
+            signal(&mut worlds[0], 2, tool()).unwrap();
+            worlds[0].connect("phone").unwrap();
+            worlds[0].pump().unwrap();
+            assert_eq!(worlds[1].host.head(), before);
+        }
+    }
+
+    let logs: Vec<Vec<Event>> = disks.iter().map(on_disk).collect();
+    assert!(logs[0].len() + 20 < logs[1].len(), "they differ in length");
+    for (log, world) in logs.iter().zip(&worlds) {
+        for (event, sequence) in log.iter().zip(1..) {
+            assert_eq!(event.schema, SCHEMA);
+            assert_eq!(event.session, *world.host.session());
+            assert_eq!(event.cursor.sequence, sequence);
+        }
+        assert_eq!(log.len() as u64, world.host.head());
+        // The phone got them in the same order, from the first to the last.
+        let phone = &world.clients["phone"];
+        let last = phone.events().last().unwrap().cursor.clone();
+        assert_eq!(last, log.last().unwrap().cursor);
+        for pair in phone.events().windows(2) {
+            assert_eq!(pair[0].cursor.sequence + 1, pair[1].cursor.sequence);
+        }
+    }
+    assert_ne!(logs[0][0].session, logs[1][0].session);
+    let ids: std::collections::BTreeSet<&EventId> =
+        logs.iter().flatten().map(|event| &event.id).collect();
+    assert_eq!(
+        ids.len(),
+        logs[0].len() + logs[1].len(),
+        "an ID is used once"
+    );
+}
+
+/// What is staged is not waiting for anybody yet, and does not change what is.
+/// RIG-EVT-006.
+#[test]
+fn what_waits_for_a_client_does_not_depend_on_what_is_staged() {
+    let mut world = open(&MemDisk::default(), 1, Limits::default());
+    asking(&mut world).unwrap();
+    let conn = world.clients["phone"].conn;
+    world.clients.get_mut("phone").unwrap().stalled = true;
+    signal(&mut world, 1, output("one")).unwrap();
+    signal(&mut world, 1, output("two")).unwrap();
+    world.pump().unwrap();
+    let before = world.host.waiting(conn);
+    assert_eq!(before.events, 2);
+    // More than all that came before.
+    for _ in 0..50 {
+        signal(&mut world, 1, output("staged")).unwrap();
+        assert_eq!(world.host.waiting(conn), before);
+    }
+    world.pump().unwrap();
+    assert_eq!(world.host.waiting(conn).events, 52);
+}
+
+/// The limit is a number of events or a number of bytes, whichever is reached first.
+#[test]
+fn rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later() {
+    let by_number = Limits {
+        history: 8,
+        ..Limits::default()
+    };
+    let by_size = Limits {
+        history_bytes: 4_000,
+        ..Limits::default()
+    };
+    for limits in [by_number, by_size] {
+        let mut world = open(&MemDisk::default(), 1, limits);
+        asking(&mut world).unwrap();
+        world.clients.get_mut("phone").unwrap().stalled = true;
+        let conn = world.clients["phone"].conn;
+        let (mut events, mut bytes, mut streamed) = (0, 0, 0);
+        for n in 1..=100 {
+            let before = world.host.head();
+            signal(&mut world, 1, output("x")).unwrap();
+            // The other view can still act.
+            if n == 50 {
+                let allow = answer(&world, "terminal", "yes");
+                send(&mut world, "terminal", "a1", allow).unwrap();
+            }
+            world.pump().unwrap();
+            streamed += world.host.head() - before;
+            let waiting = world.host.waiting(conn);
+            assert!(waiting.events <= limits.history, "{waiting:?}");
+            assert!(waiting.bytes <= limits.history_bytes, "{waiting:?}");
+            events = events.max(waiting.events);
+            bytes = bytes.max(waiting.bytes);
+            // It has all of it while the phone is still stopped.
+            let state = world.clients["terminal"].replica.state();
+            let tool = state.items.iter().find(|item| item.kind == ItemKind::Tool);
+            assert_eq!(tool.unwrap().text.len(), n);
+        }
+        assert_eq!(
+            outcomes(&world, "terminal").last(),
+            Some(&Outcome::Accepted)
+        );
+        // The phone did get near the limit, and far more than that was streamed.
+        assert!(events >= 8, "{events}");
+        assert!(events == limits.history || bytes * 2 > limits.history_bytes);
+        assert!(streamed > 5 * events as u64, "{streamed} of {events}");
+        assert_eq!(world.host.waiting(conn).events, 0, "a snapshot is next");
+
+        let phone = world.clients.get_mut("phone").unwrap();
+        phone.stalled = false;
+        let before = phone.frames.len();
+        world.pump().unwrap();
+        world.assert_converged(&["terminal", "phone"]);
+        let received = &world.clients["phone"].frames[before..];
+        assert!(matches!(received, [HostFrame::Snapshot(_)]), "{received:?}");
+        // From here on, it gets the events again.
+        signal(&mut world, 1, output("y")).unwrap();
+        world.pump().unwrap();
+        world.assert_converged(&["terminal", "phone"]);
+        let last = world.clients["phone"].frames.last();
+        assert!(matches!(last, Some(HostFrame::Event(_))), "{last:?}");
+    }
 }

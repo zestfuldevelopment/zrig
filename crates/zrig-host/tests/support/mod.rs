@@ -1,242 +1,34 @@
-//! A driver, clients and stand-in session logic for host tests.
+//! A driver and clients for host tests, with the real session logic.
 
 // Each test binary uses a part of this.
 #![allow(dead_code)]
 
 pub mod running;
 pub mod script;
+pub mod stand_in;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
-use zrig_core::{Delivery, Replica, Sync, apply, check_decide, check_submit};
-use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
+use zrig_core::{Asked, Delivery, Name, Replica, Session, Signal, Sync};
+use zrig_host::host::{ConnId, Host, HostError, Ids, Input, Limits, Logic};
+use zrig_host::logic::Run;
 use zrig_proto::*;
 use zrig_store::Disk;
 
-/// Just enough of the session logic to exercise the host. The real one belongs
-/// to zrig-core.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct StandIn {
-    state: State,
-    receipts: BTreeMap<CommandId, (ActorId, String, Outcome, u64)>,
-    /// Recorded by the commit that is being applied.
-    recorded: Option<CommandId>,
-    pending: Vec<(DispatchId, Target)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Task {
-    StartRun(u64),
-    /// With the answer, if it delivers a decision.
-    Dispatch(DispatchId, Target, Option<Answer>),
-    /// Nobody may allow this, so the provider is told no.
-    Decline(RequestId),
-}
-
-impl Logic for StandIn {
-    type Provider = Vec<EventBody>;
-    type Effect = Task;
-
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn load(saved: &RawValue) -> Result<Self, String> {
-        serde_json::from_str(saved.get()).map_err(|error| error.to_string())
-    }
-
-    fn save(&self) -> Result<Box<RawValue>, String> {
-        serde_json::value::to_raw_value(self).map_err(|error| error.to_string())
-    }
-
-    fn state(&self) -> &State {
-        &self.state
-    }
-
-    fn apply(&mut self, event: &Event) {
-        apply(&mut self.state, event);
-        match event.decode().unwrap() {
-            EventBody::CommandRecorded(e) => {
-                self.recorded = Some(e.command.clone());
-                let receipt = (e.actor, e.digest, e.outcome, 0);
-                self.receipts.insert(e.command, receipt);
-            }
-            EventBody::DispatchIntended(e) => self.pending.push((e.dispatch, e.target)),
-            EventBody::DispatchUpdated(e) => self.pending.retain(|(id, _)| *id != e.dispatch),
-            _ => {}
-        }
-        if event.ends_commit
-            && let Some(id) = self.recorded.take()
-        {
-            self.receipts.get_mut(&id).unwrap().3 = event.cursor.sequence;
-        }
-    }
-
-    fn decide(&self, cause: Cause<Self::Provider>, ids: &mut Ids) -> Decision<Task> {
-        let mut decision = Decision::default();
-        match cause {
-            Cause::Created => {
-                decision.events.push(SessionCreated { title: None }.into());
-                decision.events.push(
-                    RunStarting {
-                        run: 1,
-                        label: "fake".into(),
-                    }
-                    .into(),
-                );
-                decision.effects.push(Task::StartRun(1));
-            }
-            Cause::Restarted { .. } => {
-                decision.events.push(SessionRestarted {}.into());
-                for (dispatch, target) in &self.pending {
-                    let (dispatch, target) = (dispatch.clone(), target.clone());
-                    let status = DispatchStatus::Unresolved;
-                    let update = DispatchUpdated {
-                        dispatch,
-                        target,
-                        status,
-                        detail: None,
-                        turn: None,
-                    };
-                    decision.events.push(update.into());
-                }
-            }
-            Cause::Admit { actor, label, can } => {
-                decision
-                    .events
-                    .push(ActorAdmitted { actor, label, can }.into());
-            }
-            Cause::Revoke { actor } => decision.events.push(ActorRevoked { actor }.into()),
-            Cause::Provider(events) => {
-                for event in events {
-                    let declined = declined(&event);
-                    decision.events.push(event);
-                    if let Some(withdrawn) = declined {
-                        let request = withdrawn.request.clone();
-                        decision.effects.push(Task::Decline(request));
-                        decision.events.push(withdrawn.into());
-                    }
-                }
-            }
-            Cause::Tick => {}
-            Cause::Command {
-                actor,
-                command,
-                digest,
-            } => return self.command(actor, command, digest, ids),
-        }
-        decision
-    }
-}
-
-/// What closes a request that nobody may allow.
-fn declined(event: &EventBody) -> Option<RequestWithdrawn> {
-    let EventBody::RequestOpened(opened) = event else {
-        return None;
-    };
-    let Ask::Approval { access, .. } = &opened.ask else {
-        return None;
-    };
-    let within = access.as_ref().is_some_and(Access::is_within);
-    (!within).then(|| RequestWithdrawn {
-        request: opened.request.clone(),
-        revision: opened.revision,
-        reason: WithdrawReason::ExpandsAccess,
-    })
-}
-
-impl StandIn {
-    fn command(
-        &self,
-        actor: ActorId,
-        command: Command,
-        digest: String,
-        ids: &mut Ids,
-    ) -> Decision<Task> {
-        let mut decision = Decision::default();
-        if let Some((by, earlier, outcome, at)) = self.receipts.get(&command.id) {
-            let same = *by == actor && *earlier == digest;
-            let refused = Outcome::Refused {
-                reason: Reason::IdReused,
-            };
-            decision.reply = Some(Reply {
-                outcome: if same { outcome.clone() } else { refused },
-                recorded: same.then_some(*at),
-            });
-            return decision;
-        }
-        let checked = match &command.body {
-            CommandBody::Submit(_) => check_submit(&self.state, &actor),
-            CommandBody::Decide(d) => check_decide(&self.state, &actor, &d.request, d.revision),
-            CommandBody::Interrupt(_) | CommandBody::Other(_) => Err(Reason::Unsupported),
-        };
-        let outcome = match checked {
-            Err(reason) => Outcome::Rejected { reason },
-            Ok(()) => {
-                let id = command.id.clone();
-                let target = match &command.body {
-                    CommandBody::Decide(d) => {
-                        let decided = RequestDecided {
-                            request: d.request.clone(),
-                            revision: d.revision,
-                            answer: d.answer.clone(),
-                            by: actor.clone(),
-                            command: id.clone(),
-                        };
-                        decision.events.push(decided.into());
-                        Target::Request(d.request.clone())
-                    }
-                    CommandBody::Submit(submit) => {
-                        let item = ItemId::new(ids.text()).unwrap();
-                        let added = ItemAdded {
-                            item: item.clone(),
-                            turn: None,
-                            kind: ItemKind::UserMessage,
-                            text: submit.text.clone(),
-                            operation: None,
-                            outcome: Some(ItemOutcome::Completed),
-                            by: Some(actor.clone()),
-                            command: Some(id.clone()),
-                        };
-                        decision.events.push(added.into());
-                        Target::Item(item)
-                    }
-                    CommandBody::Interrupt(_) | CommandBody::Other(_) => unreachable!(),
-                };
-                let dispatch = DispatchId::new(ids.text()).unwrap();
-                let answer = match &command.body {
-                    CommandBody::Decide(decide) => Some(decide.answer.clone()),
-                    _ => None,
-                };
-                let task = Task::Dispatch(dispatch.clone(), target.clone(), answer);
-                decision.effects.push(task);
-                let intent = DispatchIntended {
-                    dispatch,
-                    command: id,
-                    run: 1,
-                    target,
-                };
-                decision.events.push(intent.into());
-                Outcome::Accepted
-            }
-        };
-        let recorded = CommandRecorded {
-            actor,
-            command: command.id,
-            digest,
-            outcome: outcome.clone(),
-        };
-        // After what the command caused, and before the dispatch, so that it is
-        // not the end of the commit.
-        let at = usize::from(outcome == Outcome::Accepted);
-        decision.events.insert(at, recorded.into());
-        decision.reply = Some(Reply {
-            outcome,
-            recorded: None,
-        });
-        decision
+/// Fails if `test` takes longer than this. Without it, a test that waits for ever is
+/// noticed only when CI gives up.
+pub fn within(limit: Duration, test: impl FnOnce() + Send + 'static) {
+    let (tell, done) = std::sync::mpsc::channel();
+    let running = std::thread::spawn(move || {
+        test();
+        let _ = tell.send(());
+    });
+    let waited = done.recv_timeout(limit);
+    let too_long = waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+    assert!(!too_long, "still running after {limit:?}");
+    if let Err(panic) = running.join() {
+        std::panic::resume_unwind(panic);
     }
 }
 
@@ -257,6 +49,7 @@ pub fn actor(name: &str) -> ActorId {
 }
 
 /// A client: a connection and the replica that survives it.
+#[derive(Clone)]
 pub struct Client {
     pub conn: ConnId,
     pub actor: ActorId,
@@ -305,10 +98,14 @@ pub fn made_from(replica: &Replica, actor: &ActorId, id: &str, body: CommandBody
 }
 
 /// Drives a host the way the process does, with every client in one place.
-pub struct World<D: Disk, L: Logic = StandIn> {
+pub struct World<D: Disk, L: Logic = Session> {
     pub host: Host<L, D>,
     pub clients: BTreeMap<&'static str, Client>,
     pub effects: Vec<L::Effect>,
+    /// Every command that was sent, and by whom.
+    pub commands: Vec<(&'static str, Command)>,
+    /// The run that the provider's signals are about.
+    pub run: u64,
     next_conn: u64,
 }
 
@@ -317,8 +114,20 @@ impl<D: Disk> World<D> {
         Self::open_with(disk, seed, limits)
     }
 
-    pub fn provider(&mut self, events: Vec<EventBody>) -> Result<(), HostError> {
-        self.input(Input::Provider(events))
+    /// Asks for this run. Every start of the host ends the one before.
+    pub fn start_run(&mut self, run: u64) -> Result<(), HostError> {
+        self.run = run;
+        let label = "Fake provider".to_owned();
+        self.input(Input::Provider(Run::Start { label }))
+    }
+
+    /// Every signal is a commit of its own.
+    pub fn provider(&mut self, signals: Vec<Signal>) -> Result<(), HostError> {
+        for signal in signals {
+            let run = self.run;
+            self.input(Input::Provider(Run::Signal { run, signal }))?;
+        }
+        Ok(())
     }
 }
 
@@ -330,6 +139,8 @@ impl<D: Disk, L: Logic> World<D, L> {
             host,
             clients: BTreeMap::new(),
             effects: Vec::new(),
+            commands: Vec::new(),
+            run: 1,
             next_conn: 0,
         })
     }
@@ -386,7 +197,11 @@ impl<D: Disk, L: Logic> World<D, L> {
     }
 
     pub fn send(&mut self, name: &str, frame: &ClientFrame) -> Result<(), HostError> {
-        let conn = self.clients[name].conn;
+        let (&name, client) = self.clients.get_key_value(name).unwrap();
+        let conn = client.conn;
+        if let ClientFrame::Command(command) = frame {
+            self.commands.push((name, command.clone()));
+        }
         self.input(Input::Frame {
             conn,
             body: serde_json::to_vec(frame).unwrap(),
@@ -398,14 +213,27 @@ impl<D: Disk, L: Logic> World<D, L> {
         made_from(&client.replica, &client.actor, id, body)
     }
 
-    /// Commits, then delivers everything to every client that reads.
+    /// Commits, and delivers everything to every client that reads. It also asks
+    /// for frames and effects before the commit and after one that failed. A host
+    /// that gives out something too early is then noticed by what was received.
     pub fn pump(&mut self) -> Result<(), HostError> {
-        self.host.commit()?;
+        self.deliver();
+        let committed = self.host.commit();
+        self.deliver();
+        committed
+    }
+
+    fn deliver(&mut self) {
         while let Some(effect) = self.host.next_effect() {
             self.effects.push(effect);
         }
         for client in self.clients.values_mut().filter(|client| !client.stalled) {
+            let had = client.frames.len();
             while let Some(body) = self.host.next_frame(client.conn) {
+                assert!(
+                    client.frames.len() < had + 20_000,
+                    "it gets frames for ever"
+                );
                 let frame: HostFrame = serde_json::from_slice(&body).unwrap();
                 // A revoked replica takes nothing more, not even another `closed`.
                 let reason = CloseReason::Revoked;
@@ -416,7 +244,6 @@ impl<D: Disk, L: Logic> World<D, L> {
                 client.frames.push(frame);
             }
         }
-        Ok(())
     }
 
     /// Every connected client that reads shows exactly what the host has.
@@ -433,71 +260,61 @@ impl<D: Disk, L: Logic> World<D, L> {
     }
 }
 
-pub fn ready() -> Vec<EventBody> {
-    vec![
-        RunReady {
-            run: 1,
-            capabilities: BTreeMap::new(),
-            sandbox: None,
-            approver: None,
-            provider: None,
-        }
-        .into(),
-    ]
+pub const TURN: Name = Name(1);
+pub const TOOL: Name = Name(2);
+
+/// The first version of the request.
+pub const ASKED: Asked = Asked {
+    name: Name(3),
+    version: 1,
+};
+
+pub fn ready() -> Vec<Signal> {
+    let supported = ["interrupt", "command_approval"];
+    let supported = supported.map(|name| (name.to_owned(), Support::Supported));
+    vec![Signal::Ready {
+        capabilities: supported.into_iter().collect(),
+        sandbox: Some(Sandbox::Active),
+        approver: Some(Approver::User),
+        provider: None,
+    }]
 }
 
-pub fn turn_with_tool() -> Vec<EventBody> {
-    let turn = TurnId::new("t1").unwrap();
+pub fn turn_started() -> Signal {
+    Signal::TurnStarted { turn: TURN }
+}
+
+pub fn turn_with_tool() -> Vec<Signal> {
     let operation = Operation::Command {
         command: "make".into(),
         directory: None,
     };
-    vec![
-        TurnStarted {
-            turn: turn.clone(),
-            run: 1,
-        }
-        .into(),
-        ItemAdded {
-            item: ItemId::new("tool").unwrap(),
-            turn: Some(turn),
-            kind: ItemKind::Tool,
-            text: String::new(),
-            operation: Some(operation),
-            outcome: None,
-            by: None,
-            command: None,
-        }
-        .into(),
-    ]
+    let tool = Signal::ItemStarted {
+        item: TOOL,
+        turn: Some(TURN),
+        kind: ItemKind::Tool,
+        text: String::new(),
+        operation: Some(operation),
+    };
+    vec![turn_started(), tool]
 }
 
-pub fn output(text: &str) -> Vec<EventBody> {
-    vec![
-        ItemDelta {
-            item: ItemId::new("tool").unwrap(),
-            text: text.into(),
-        }
-        .into(),
-    ]
+pub fn output(text: &str) -> Vec<Signal> {
+    let text = text.to_owned();
+    vec![Signal::ItemOutput { item: TOOL, text }]
 }
 
-pub fn approval() -> Vec<EventBody> {
+pub fn approval() -> Vec<Signal> {
     approval_with(Some(Access::NoMarker))
 }
 
-pub fn approval_with(access: Option<Access>) -> Vec<EventBody> {
-    vec![
-        RequestOpened {
-            request: RequestId::new("r1").unwrap(),
-            revision: 1,
-            turn: Some(TurnId::new("t1").unwrap()),
-            item: None,
-            ask: ask(access),
-            digest: "d1".into(),
-        }
-        .into(),
-    ]
+pub fn approval_with(access: Option<Access>) -> Vec<Signal> {
+    vec![Signal::RequestOpened {
+        request: ASKED,
+        turn: Some(TURN),
+        item: None,
+        ask: ask(access),
+    }]
 }
 
 pub fn ask(access: Option<Access>) -> Ask {
@@ -522,11 +339,13 @@ pub fn ask(access: Option<Access>) -> Ask {
     }
 }
 
-pub fn answer(option: &str) -> CommandBody {
+/// The decision of a person who is shown this. It is about the latest request.
+pub fn answer(shown: &Replica, option: &str) -> CommandBody {
+    let request = shown.state().requests.last().unwrap();
     CommandBody::Decide(Decide {
-        request: RequestId::new("r1").unwrap(),
-        revision: 1,
-        digest: "d1".into(),
+        request: request.id.clone(),
+        revision: request.revision,
+        digest: request.digest.clone(),
         answer: Answer::Option {
             option: OptionId::new(option).unwrap(),
         },

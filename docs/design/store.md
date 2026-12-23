@@ -4,7 +4,9 @@
 
 `crates/zrig-store` keeps the event log and the snapshots of one session. It serves [RIG-EVT-004](../requirements.md#rig-evt-004), [RIG-EVT-005](../requirements.md#rig-evt-005) and [RIG-PRIV-004](../requirements.md#rig-priv-004). It knows nothing about events or commands. The host decides what a record holds and what follows from a loss.
 
-One directory per session. Records are opaque bytes and one record is one atomic step.
+One directory per session, and one host at a time (RIG-SES-001). A second one is refused after 250 milliseconds. It waits that long because on Unix a process that is just being started has a copy of its parent's lock until it runs its own program, so a session that was just closed can look open for a moment.
+
+Records are opaque bytes and one record is one atomic step.
 
 | File | Content |
 | --- | --- |

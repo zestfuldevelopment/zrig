@@ -1,4 +1,5 @@
-//! The host with several clients, faults and a stand-in for the session logic.
+//! The host with several clients and faults. `session.rs` has what depends more on the
+//! session logic. It is the real one here too, except where a test says otherwise.
 
 #[path = "../../zrig-store/tests/common/mod.rs"]
 #[allow(dead_code)]
@@ -8,8 +9,10 @@ mod support;
 use common::{MemDisk, Rng};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
+use support::stand_in::{self, StandIn};
 use support::*;
 use zrig_client::auth::{Bytes32, Key};
+use zrig_core::{Signal, Task};
 use zrig_host::host::{
     Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, stored_events,
 };
@@ -41,73 +44,15 @@ fn two_views(world: &mut World<MemDisk>) {
         world.admit(name).unwrap();
         world.connect(name).unwrap();
     }
+    world.start_run(1).unwrap();
     world.provider(ready()).unwrap();
     world.pump().unwrap();
 }
 
-#[test]
-fn rig_ses_001_two_views_share_one_session_and_one_provider_start() {
-    let mut world = world(&MemDisk::default(), 1);
-    two_views(&mut world);
-    world.assert_converged(&["terminal", "phone"]);
-    let session = world.host.session();
-    for client in world.clients.values() {
-        assert_eq!(client.replica.session(), session);
-        assert!(
-            client
-                .events()
-                .iter()
-                .all(|event| event.session == *session)
-        );
-    }
-    assert_eq!(world.effects, [Task::StartRun(1)]);
-}
-
-#[test]
-fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
-    let mut world = world(&MemDisk::default(), 1);
-    two_views(&mut world);
-    let command = world.command("terminal", "c1", submit("build it"));
-    world
-        .send("terminal", &ClientFrame::Command(command))
-        .unwrap();
-    world.provider(turn_with_tool()).unwrap();
-    world.pump().unwrap();
-    world.disconnect("terminal").unwrap();
-    world.provider(output("working")).unwrap();
-    world.provider(approval()).unwrap();
-    world.pump().unwrap();
-    let command = world.command("phone", "c2", answer("yes"));
-    world.send("phone", &ClientFrame::Command(command)).unwrap();
-    world.provider(output("done")).unwrap();
-    world.pump().unwrap();
-    let phone = &world.clients["phone"];
-    assert_eq!(phone.results()[0].outcome, Outcome::Accepted);
-    assert_eq!(
-        phone.replica.state().requests[0].status,
-        RequestStatus::Decided
-    );
-
-    let before = world.clients["terminal"].events().len();
-    world.connect("terminal").unwrap();
-    world.pump().unwrap();
-    world.assert_converged(&["terminal", "phone"]);
-    // It got only what it had missed.
-    let sequences: Vec<_> = world.clients["terminal"]
-        .events()
-        .iter()
-        .map(|event| event.cursor.sequence)
-        .collect();
-    assert!(sequences.len() > before);
-    assert!(sequences.is_sorted_by(|a, b| a < b));
-    assert_eq!(
-        world
-            .effects
-            .iter()
-            .filter(|e| matches!(e, Task::StartRun(_)))
-            .count(),
-        1
-    );
+/// The phone allows what it shows.
+fn allow(world: &World<MemDisk>, id: &str) -> Command {
+    let shown = &world.clients["phone"].replica;
+    world.command("phone", id, answer(shown, "yes"))
 }
 
 /// RIG-EVT-004, RIG-CMD-004.
@@ -138,11 +83,9 @@ fn nothing_is_visible_before_the_commit() {
 fn nothing_is_sent_after_a_failed_compaction() {
     let disk = MemDisk::default();
     let mut world = World::open(disk.clone(), 1, small()).unwrap();
-    assert_eq!(
-        world.host.next_effect(),
-        Some(Task::StartRun(1)),
-        "opening commits"
-    );
+    world.start_run(1).unwrap();
+    world.host.commit().unwrap();
+    assert_eq!(world.host.next_effect(), Some(Task::StartRun { run: 1 }));
     two_views(&mut world);
     let conn = world.clients["phone"].conn;
     // Leaves a dispatch, a result and events that nobody has taken yet.
@@ -160,7 +103,8 @@ fn nothing_is_sent_after_a_failed_compaction() {
             failed_in_snapshot = last == Some(world.host.head());
             break;
         }
-        world.admit("terminal").unwrap();
+        let text = "still here".to_owned();
+        world.provider(vec![Signal::Notice { text }]).unwrap();
     }
     assert!(failed_in_snapshot);
     assert_eq!(world.host.next_frame(conn), None);
@@ -246,7 +190,7 @@ fn rig_cmd_001_a_retry_dispatches_once_even_after_compaction_and_restart() {
         world
             .effects
             .iter()
-            .filter(|effect| matches!(effect, Task::Dispatch(..)))
+            .filter(|effect| matches!(effect, Task::Dispatch { .. }))
             .count()
     };
     assert_eq!(dispatches(&world), 1);
@@ -346,12 +290,12 @@ fn a_client_that_ignores_its_answers_is_not_read_from() {
     let conn = world.clients["phone"].conn;
     for n in 0..3 {
         assert!(world.host.accepts_input(conn));
-        let command = world.command("phone", &format!("c{n}"), answer("yes"));
+        let command = world.command("phone", &format!("c{n}"), submit("go"));
         world.send("phone", &ClientFrame::Command(command)).unwrap();
         world.pump().unwrap();
     }
     assert!(!world.host.accepts_input(conn));
-    let command = world.command("phone", "c9", answer("yes"));
+    let command = world.command("phone", "c9", submit("go"));
     world.send("phone", &ClientFrame::Command(command)).unwrap();
     world.clients.get_mut("phone").unwrap().stalled = false;
     world.pump().unwrap();
@@ -579,7 +523,10 @@ fn a_result_follows_the_events_that_explain_it() {
         for _ in 0..8 {
             world.provider(output("x")).unwrap();
         }
-        let command = world.command("phone", "c1", answer("no"));
+        // The person at the phone was shown the request elsewhere.
+        world.pump().unwrap();
+        let shown = &world.clients["terminal"].replica;
+        let command = world.command("phone", "c1", answer(shown, "no"));
         world.send("phone", &ClientFrame::Command(command)).unwrap();
         world.provider(output("after")).unwrap();
         world.clients.get_mut("phone").unwrap().stalled = false;
@@ -610,7 +557,7 @@ fn a_revoked_device_gets_nothing_more_and_changes_nothing_more() {
         world.provider(approval()).unwrap();
         world.pump().unwrap();
         let received = world.clients["phone"].frames.len();
-        let command = ClientFrame::Command(world.command("phone", "c1", answer("yes")));
+        let command = ClientFrame::Command(allow(&world, "c1"));
         for step in 0..4 {
             if step == position {
                 world
@@ -758,6 +705,8 @@ fn after_a_loss_no_device_keeps_its_access() {
     };
     first.input(admit).unwrap();
     first.admit("terminal").unwrap();
+    first.start_run(1).unwrap();
+    first.provider(ready()).unwrap();
     first.pump().unwrap();
     let log = "log-00000000000000000001";
     let files = disk.files();
@@ -871,7 +820,7 @@ fn a_command_from_before_a_restored_copy_is_refused() {
                 "{why}"
             );
             assert_eq!(results[before].sequence, None, "{why}");
-            let dispatched = |task: &Task| matches!(task, Task::Dispatch(..));
+            let dispatched = |task: &Task| matches!(task, Task::Dispatch { .. });
             assert!(!world.effects.iter().any(dispatched), "{why}");
         };
         let mut world = World::open(copy.clone(), 2, limits).unwrap();
@@ -881,8 +830,10 @@ fn a_command_from_before_a_restored_copy_is_refused() {
         world.disconnect("phone").unwrap();
         world.connect("phone").unwrap();
         refused(&mut world, "after a reconnect at a position that fits");
+        world.start_run(2).unwrap();
         for _ in 0..20 {
-            world.provider(ready()).unwrap();
+            let text = "still here".to_owned();
+            world.provider(vec![Signal::Notice { text }]).unwrap();
             world.pump().unwrap();
         }
         let shown = clone(&world.clients["phone"]);
@@ -903,6 +854,8 @@ fn a_command_from_before_a_restored_copy_is_refused() {
         let now = &world.clients["phone"].replica;
         assert_ne!(fence(now, "phone"), fence(&phone.replica, "phone"));
         assert_eq!(fence(now, "terminal"), fence(&terminal.replica, "terminal"));
+        world.start_run(3).unwrap();
+        world.provider(ready()).unwrap();
         let new = world.command("phone", "c2", submit("new"));
         world.send("phone", &ClientFrame::Command(new)).unwrap();
         world.pump().unwrap();
@@ -1034,57 +987,13 @@ fn a_client_cannot_cause_fences_without_limit() {
     }
 }
 
-/// An adapter leaves `access` out when it cannot tell whether an operation stays
-/// in the sandbox. For some providers that is every command.
-/// RIG-AUTH-003.
-#[test]
-fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
-    let later = Access::Other("a_later_value".into());
-    for access in [None, Some(Access::Expands), Some(later)] {
-        let disk = MemDisk::default();
-        let mut world = world(&disk, 1);
-        two_views(&mut world);
-        world.provider(turn_with_tool()).unwrap();
-        world.provider(approval_with(access.clone())).unwrap();
-        world.pump().unwrap();
-        // The provider is told no, and the log names no person.
-        let request = RequestId::new("r1").unwrap();
-        assert_eq!(world.effects.last(), Some(&Task::Decline(request.clone())));
-        let shown = &world.clients["phone"].replica.state().requests[0];
-        assert_eq!(shown.status, RequestStatus::Withdrawn);
-        assert_eq!(shown.reason, Some(WithdrawReason::ExpandsAccess));
-        let done = world.effects.len();
-        for (name, id) in [("phone", "c1"), ("terminal", "c2")] {
-            let allow = ClientFrame::Command(world.command(name, id, answer("yes")));
-            world.send(name, &allow).unwrap();
-            world.pump().unwrap();
-            let reason = Reason::Withdrawn;
-            let results = world.clients[name].results();
-            assert_eq!(results[0].outcome, Outcome::Rejected { reason });
-        }
-        assert_eq!(world.effects.len(), done, "nothing reaches the provider");
-
-        // Also refused while it is open, should the host not have closed it.
-        let mut state = State::default();
-        for event in stored_events(&mut disk.clone()).unwrap() {
-            zrig_core::apply(&mut state, &event);
-            if event.kind == "request.opened" {
-                break;
-            }
-        }
-        assert_eq!(state.requests[0].status, RequestStatus::Pending);
-        let allowed = zrig_core::check_decide(&state, &actor("phone"), &request, 1);
-        assert_eq!(allowed, Err(Reason::ExpandsAccess), "{access:?}");
-    }
-}
-
 /// Session logic that gives a device access again right after a loss, and that has
-/// something to do at a tick without anything to record.
+/// something to do at a tick without anything to record. The real one does neither.
 struct Careless(StandIn);
 
 impl Logic for Careless {
     type Provider = Vec<EventBody>;
-    type Effect = Task;
+    type Effect = stand_in::Task;
 
     fn new() -> Self {
         Self(StandIn::new())
@@ -1101,12 +1010,12 @@ impl Logic for Careless {
     fn apply(&mut self, event: &Event) {
         self.0.apply(event);
     }
-    fn decide(&self, cause: Cause<Self::Provider>, ids: &mut Ids) -> Decision<Task> {
+    fn decide(&self, cause: Cause<Self::Provider>, ids: &mut Ids) -> Decision<stand_in::Task> {
         let lost = matches!(cause, Cause::Restarted { lost_from: Some(_) });
         let tick = matches!(cause, Cause::Tick);
         let mut decision = self.0.decide(cause, ids);
         if tick {
-            decision.effects.push(Task::StartRun(7));
+            decision.effects.push(stand_in::Task::StartRun(7));
         }
         if lost {
             let admitted = ActorAdmitted {
@@ -1133,7 +1042,7 @@ fn a_session_that_keeps_access_after_a_loss_does_not_open() {
     };
     first.input(admit).unwrap();
     first.pump().unwrap();
-    first.provider(ready()).unwrap();
+    first.start_run(1).unwrap();
     first.pump().unwrap();
     drop(first);
     let limits = Limits::default();
@@ -1158,7 +1067,7 @@ fn an_effect_without_an_event_is_released_with_its_own_commit() {
     host.input(1, Input::Tick).unwrap();
     assert_eq!(host.next_effect(), None);
     host.commit().unwrap();
-    assert_eq!(host.next_effect(), Some(Task::StartRun(7)));
+    assert_eq!(host.next_effect(), Some(stand_in::Task::StartRun(7)));
     assert_eq!(host.head(), head);
     drop(host);
     World::open(disk, 2, limits).unwrap();
@@ -1214,10 +1123,12 @@ fn a_commit_is_marked_on_its_last_event_only() {
         world.pump().unwrap();
     }
     let events = world.clients["terminal"].events();
-    let from = events
-        .iter()
-        .position(|event| event.kind == "command.recorded");
-    let commit = &events[from.unwrap() - 1..];
+    let kinds = ["item.added", "dispatch.intended", "command.recorded"];
+    let commit = &events[events.len() - 3..];
+    assert!(events[events.len() - 4].ends_commit);
+    let mut found: Vec<_> = commit.iter().map(|event| event.kind.as_str()).collect();
+    found.sort_by_key(|kind| kinds.iter().position(|known| known == kind));
+    assert_eq!(found, kinds);
     let marks: Vec<_> = commit.iter().map(|event| event.ends_commit).collect();
     assert_eq!(marks, [false, false, true]);
     // The retry is told the same as the first time.
@@ -1244,7 +1155,7 @@ fn no_position_inside_a_commit_is_continued() {
     first.provider(output("a")).unwrap();
     first.provider(approval()).unwrap();
     first.pump().unwrap();
-    let answer = first.command("phone", "c1", answer("yes"));
+    let answer = allow(&first, "c1");
     first.send("phone", &ClientFrame::Command(answer)).unwrap();
     first.pump().unwrap();
     let events = stored_events(&mut disk.clone()).unwrap();
@@ -1286,19 +1197,32 @@ fn no_position_inside_a_commit_is_continued() {
 }
 
 /// A client gives up on a commit of more than 256 events, so it must get past
-/// one without seeing it as events.
+/// one without seeing it as events. The real session logic makes none that long, so
+/// this has the stand-in.
 #[test]
 fn a_commit_that_is_too_long_for_clients_does_not_stop_them() {
     for (length, replaced) in [(MAX_COMMIT, false), (MAX_COMMIT + 1, true)] {
         let disk = MemDisk::default();
-        let mut world = world(&disk, 1);
-        two_views(&mut world);
-        world.provider(turn_with_tool()).unwrap();
+        let open = |seed| {
+            let limits = Limits::default();
+            World::<_, StandIn>::open_with(disk.clone(), seed, limits).unwrap()
+        };
+        let mut world = open(1);
+        for name in ["terminal", "phone"] {
+            world.admit(name).unwrap();
+            world.connect(name).unwrap();
+        }
+        let provider = |world: &mut World<_, StandIn>, events| {
+            world.input(Input::Provider(events)).unwrap();
+        };
+        provider(&mut world, stand_in::ready());
+        provider(&mut world, stand_in::turn_with_tool());
         world.pump().unwrap();
         world.disconnect("phone").unwrap();
-        world.provider(vec![output("x").remove(0); length]).unwrap();
+        let one = stand_in::output("x").remove(0);
+        provider(&mut world, vec![one; length]);
         world.pump().unwrap();
-        world.provider(output("y")).unwrap();
+        provider(&mut world, stand_in::output("y"));
         world.connect("phone").unwrap();
         world.pump().unwrap();
         world.assert_converged(&["terminal", "phone"]);
@@ -1309,7 +1233,7 @@ fn a_commit_that_is_too_long_for_clients_does_not_stop_them() {
         }
         // The same holds for a host that finds it in the log.
         drop(world);
-        let mut world = World::open(disk, 2, Limits::default()).unwrap();
+        let mut world = open(2);
         world.connect("phone").unwrap();
         world.pump().unwrap();
         world.assert_converged(&["phone"]);
@@ -1403,6 +1327,7 @@ fn a_client_from_a_future_that_was_rolled_back_is_told_and_others_are_not() {
         let mut world = World::open(copy.fork(), 2, small()).unwrap();
         world.clients.insert("phone", clone(&ahead));
         world.clients.insert("terminal", clone(&behind));
+        world.start_run(2).unwrap();
         world.provider(turn_with_tool()).unwrap();
         for _ in 0..more {
             world.provider(output("x")).unwrap();
@@ -1446,7 +1371,7 @@ fn a_loss_starts_a_new_incarnation_that_old_positions_do_not_match() {
     // This one stopped at an event that survives.
     first.disconnect("terminal").unwrap();
     let terminal = first.clients.remove("terminal").unwrap();
-    first.provider(turn_with_tool()).unwrap();
+    first.provider(vec![turn_started()]).unwrap();
     first.pump().unwrap();
     let phone = first.clients.remove("phone").unwrap();
     let old = phone.replica.cursor().unwrap().clone();
@@ -1462,7 +1387,7 @@ fn a_loss_starts_a_new_incarnation_that_old_positions_do_not_match() {
     }
     world.connect("phone").unwrap();
     world.connect("terminal").unwrap();
-    world.provider(output("x")).unwrap();
+    world.start_run(2).unwrap();
     world.pump().unwrap();
     world.assert_converged(&["terminal", "phone"]);
     world.admit("new").unwrap();
@@ -1567,112 +1492,4 @@ fn stopping_tells_every_client() {
     for name in ["terminal", "phone"] {
         assert_eq!(closed(&world, name), Some(CloseReason::HostStopping));
     }
-}
-
-/// A session with every kind of step. Stops at the first failure.
-fn scenario(
-    disk: &MemDisk,
-    seen: &mut Vec<Event>,
-    effects: &mut Vec<Task>,
-) -> Result<(), HostError> {
-    let mut world = World::open(
-        disk.clone(),
-        1,
-        Limits {
-            history: 100,
-            ..small()
-        },
-    )?;
-    let result = (|| {
-        for name in ["terminal", "phone"] {
-            world.admit(name)?;
-            world.connect(name)?;
-        }
-        world.provider(ready())?;
-        world.pump()?;
-        let command = world.command("terminal", "c1", submit("go"));
-        world.send("terminal", &ClientFrame::Command(command))?;
-        world.pump()?;
-        world.provider(turn_with_tool())?;
-        world.provider(approval())?;
-        world.pump()?;
-        for (name, option) in [("phone", "yes"), ("terminal", "no")] {
-            let command = world.command(name, name, answer(option));
-            world.send(name, &ClientFrame::Command(command))?;
-        }
-        world.pump()?;
-        world.input(Input::Revoke {
-            actor: actor("phone"),
-        })?;
-        world.pump()
-    })();
-    for client in world.clients.values() {
-        seen.extend(client.events().into_iter().cloned());
-    }
-    effects.append(&mut world.effects);
-    result
-}
-
-/// Kill the host at every storage operation, with and without power loss.
-/// Whatever a client saw or the driver was told to do must still be on record.
-/// RIG-EVT-004, RIG-CMD-004.
-#[test]
-fn everything_published_or_dispatched_survives_every_crash() {
-    let whole = MemDisk::default();
-    scenario(&whole, &mut Vec::new(), &mut Vec::new()).unwrap();
-    let mut dispatched = 0;
-    for op in 0..whole.ops() {
-        let disk = MemDisk::default();
-        disk.crash_at(op, 100);
-        let (mut seen, mut effects) = (Vec::new(), Vec::new());
-        scenario(&disk, &mut seen, &mut effects).unwrap_err();
-        dispatched += effects.len();
-        let mut survivors = vec![disk.after_kill()];
-        survivors
-            .extend((0..12).map(|seed| disk.after_power_loss(&mut Rng(seed << 32 | op as u64))));
-        for (case, disk) in survivors.into_iter().enumerate() {
-            let context = format!("crash at {op}, case {case}");
-            let mut world = World::open(disk, 2, Limits::default())
-                .unwrap_or_else(|error| panic!("{context}: {error}"));
-            // Only a session that never came to exist starts its provider.
-            let repeated = std::mem::take(&mut world.effects);
-            world.admit("checker").unwrap();
-            world.connect("checker").unwrap();
-            world.pump().unwrap();
-            if !effects.is_empty() {
-                assert_eq!(
-                    [repeated, std::mem::take(&mut world.effects)].concat(),
-                    [],
-                    "{context}"
-                );
-            }
-            let checker = &world.clients["checker"];
-            let state = checker.replica.state();
-            let head = checker.replica.cursor().unwrap().sequence;
-            for event in &seen {
-                assert!(
-                    event.cursor.sequence < head,
-                    "{context}: a published event is gone"
-                );
-                assert_eq!(event.session, *world.host.session(), "{context}");
-                if let Some(stored) = checker.events().iter().find(|e| e.cursor == event.cursor) {
-                    assert_eq!(*stored, event, "{context}: a published event changed");
-                }
-            }
-            for effect in &effects {
-                let Task::Dispatch(id, ..) = effect else {
-                    continue;
-                };
-                let on_items = state.items.iter().filter_map(|item| item.dispatch.as_ref());
-                let decisions = state.requests.iter().filter_map(|r| r.decision.as_ref());
-                let known = on_items.chain(decisions.filter_map(|d| d.dispatch.as_ref()));
-                let found = known.into_iter().find(|dispatch| dispatch.id == *id);
-                let status = found.map(|dispatch| dispatch.status);
-                assert_eq!(status, Some(DispatchStatus::Unresolved), "{context}");
-            }
-            // Two opposite answers were sent. One at most was ever accepted.
-            assert!(state.requests.len() <= 1);
-        }
-    }
-    assert!(dispatched > 0);
 }

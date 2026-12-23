@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{StandIn, Task, actor, made_from};
+use super::{actor, made_from};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -11,9 +11,10 @@ use tokio::time::timeout;
 use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, HostAuth, Key};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
-use zrig_core::{Replica, Sync};
-use zrig_host::host::{Host, Ids, Input, Limits};
+use zrig_core::{Replica, Session, Signal, Sync, Task};
+use zrig_host::host::{Host, Ids, Input, Limits, stored_events};
 use zrig_host::listen::LOCAL_DEVICE;
+use zrig_host::logic::Run;
 use zrig_host::serve::Server;
 use zrig_proto::*;
 use zrig_store::FsDisk;
@@ -184,8 +185,10 @@ pub fn random_ids() -> Ids {
 }
 
 pub struct Running {
-    pub server: Server<Vec<EventBody>>,
+    pub server: Server<Run>,
     pub session: SessionId,
+    /// The run that the provider's signals are about.
+    run: u64,
     directory: PathBuf,
     pub effects: std::sync::mpsc::Receiver<Task>,
 }
@@ -204,9 +207,21 @@ pub async fn start_with(
     effects: std::sync::mpsc::Receiver<Task>,
     on_effect: impl FnMut(Task) + Send + 'static,
 ) -> Running {
-    let disk = FsDisk::open(directory).unwrap();
-    let mut host: Host<StandIn, _> =
-        Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+    start_limited(directory, loopback, effects, on_effect, Limits::default()).await
+}
+
+pub async fn start_limited(
+    directory: &Path,
+    loopback: bool,
+    effects: std::sync::mpsc::Receiver<Task>,
+    on_effect: impl FnMut(Task) + Send + 'static,
+    limits: Limits,
+) -> Running {
+    let mut disk = FsDisk::open(directory).unwrap();
+    let events = stored_events(&mut disk).unwrap_or_default();
+    let starts = events.iter().filter(|event| event.kind == "run.starting");
+    let run = starts.count() as u64 + 1;
+    let mut host: Host<Session, _> = Host::open(disk, random_ids(), limits, 1000).unwrap();
     if !host.knows(&actor("phone")) {
         let admit = Input::Admit {
             actor: actor("phone"),
@@ -217,6 +232,10 @@ pub async fn start_with(
         host.input(1000, admit).unwrap();
         host.commit().unwrap();
     }
+    let label = "Fake provider".to_owned();
+    host.input(1000, Input::Provider(Run::Start { label }))
+        .unwrap();
+    host.commit().unwrap();
     let session = host.session().clone();
     let server = Server::start(host, directory, loopback, on_effect)
         .await
@@ -224,14 +243,19 @@ pub async fn start_with(
     Running {
         server,
         session,
+        run,
         directory: directory.to_owned(),
         effects,
     }
 }
 
 impl Running {
-    pub fn provider(&self, events: Vec<EventBody>) {
-        assert!(self.server.inputs().send(Input::Provider(events)));
+    pub fn provider(&self, signals: Vec<Signal>) {
+        for signal in signals {
+            let run = self.run;
+            let signal = Run::Signal { run, signal };
+            assert!(self.server.inputs().send(Input::Provider(signal)));
+        }
     }
 
     /// A client of the same user on this machine.

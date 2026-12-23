@@ -12,6 +12,7 @@ use std::time::Duration;
 use plain::{Silent, Words};
 
 use support::running::{Remote, random_ids};
+use support::within;
 use tokio::time::{Instant, sleep, timeout};
 use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
@@ -27,6 +28,10 @@ use zrig_store::FsDisk;
 
 const SOON: Duration = Duration::from_secs(20);
 
+/// How long a provider takes to start. Its run is ready before that, and on a slow
+/// machine this shows. A test must not depend on the order.
+const LATE: Duration = Duration::from_millis(300);
+
 /// Not a test of its own. The others start copies of this program as the provider.
 #[test]
 #[ignore = "helper process"]
@@ -38,6 +43,7 @@ fn a_provider() {
         let mut file = file.create(true).append(true).open(&heard).unwrap();
         file.write_all(format!("{text}\n").as_bytes()).unwrap();
     };
+    std::thread::sleep(LATE);
     note("start");
     let endless = || -> ! {
         loop {
@@ -46,6 +52,21 @@ fn a_provider() {
     };
     match does.as_str() {
         "hang" => endless(),
+        "environment" => {
+            // Cargo sets the first one for every test. The second one was named.
+            for name in ["CARGO_MANIFEST_DIR", "PATH"] {
+                let has = std::env::var_os(name).is_some();
+                note(&format!("{name} {has}"));
+            }
+        }
+        // More than a pipe holds, and then it is gone.
+        "burst" => {
+            let text = format!("{}the end\n", "x".repeat(BURST));
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(text.as_bytes()).unwrap();
+            stdout.flush().unwrap();
+            std::process::exit(0);
+        }
         "flood" => {
             std::thread::spawn(|| {
                 let line = "x".repeat(1_000);
@@ -72,6 +93,30 @@ fn a_provider() {
             std::thread::sleep(HELD);
             std::process::exit(0);
         }
+        // Leaves once its child is there. The child then has the last word.
+        #[cfg(unix)]
+        "leaver" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let parent = std::process::id().to_string();
+            child.args(HELPER).env("ZRIG_TEST_DOES", "left");
+            child.env("ZRIG_TEST_PARENT", parent).spawn().unwrap();
+            while !std::fs::read_to_string(&heard).unwrap().contains("ready") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::process::exit(0);
+        }
+        #[cfg(unix)]
+        "left" => {
+            note("ready");
+            let parent = std::env::var("ZRIG_TEST_PARENT").unwrap();
+            while std::os::unix::process::parent_id().to_string() == parent {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Time for the host to see the exit. It waits a second for the rest.
+            std::thread::sleep(Duration::from_millis(100));
+            println!("the end");
+            std::process::exit(0);
+        }
         "beat" => loop {
             note("beat");
             std::thread::sleep(Duration::from_millis(20));
@@ -93,8 +138,12 @@ fn a_provider() {
 
 /// Much longer than a stop may take.
 const HELD: Duration = Duration::from_secs(40);
+const BURST: usize = 200_000;
 
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
+
+/// Closes its input, says so, and goes on.
+const DEAF: &str = "exec 0<&-; export ZRIG_TEST_DOES=hold; exec \"$0\" \"$@\"";
 
 struct Plain {
     does: &'static str,
@@ -106,11 +155,23 @@ impl Provider for Plain {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
+    fn needs_callback(&self) -> bool {
+        self.does == "callback"
+    }
     fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
         let heard = self.heard.to_str().unwrap().to_owned();
+        let args = match self.does {
+            // For a shell, because Rust cannot close its input without unsafe code.
+            "deaf" => {
+                let this = std::env::current_exe().unwrap();
+                let shell = ["-c", DEAF, this.to_str().unwrap()];
+                shell.into_iter().chain(HELPER).map(Into::into).collect()
+            }
+            _ => HELPER.map(Into::into).to_vec(),
+        };
         Some(LaunchSpec {
             program: self.program.clone().into(),
-            args: HELPER.map(Into::into).to_vec(),
+            args,
             cwd: open.cwd.clone(),
             pass_env: ["PATH", "SystemRoot"].map(Into::into).to_vec(),
             set_env: vec![
@@ -165,6 +226,10 @@ impl Test {
             limits: match does {
                 "hang" | "parent" | "holder" | "stuck" => run::Limits {
                     news: 300,
+                    exit: 300,
+                    ..Default::default()
+                },
+                "deaf" => run::Limits {
                     exit: 300,
                     ..Default::default()
                 },
@@ -371,15 +436,23 @@ async fn a_provider_that_cannot_start_is_reported() {
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.
-#[tokio::test]
-async fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
-    let test = Test::start("stuck").await;
-    let mut view = test.view();
-    view.until("a run", |replica, _| is_ready(replica.state(), 1))
-        .await;
-    let (state, _) = test.stop().await;
-    // Nobody could say how it ended. The next start of the host does.
-    assert!(is_ready(&state, 1));
+#[test]
+fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
+    // A stop that blocks its own thread would also block a limit in the runtime.
+    within(Duration::from_secs(40), || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.unwrap().block_on(async {
+            let test = Test::start("stuck").await;
+            let mut view = test.view();
+            view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                .await;
+            let (state, _) = test.stop().await;
+            // Nobody could say how it ended. The next start of the host does.
+            assert!(is_ready(&state, 1));
+        });
+    });
 }
 
 /// It has the provider's output pipe. On Windows it outlives the provider.
@@ -398,11 +471,101 @@ async fn a_child_of_the_provider_does_not_keep_the_host_from_stopping() {
     assert!(has_ended(&state, 1));
 }
 
+/// Its adapter needs something that this host does not have.
+#[tokio::test]
+async fn a_provider_that_calls_back_is_refused() {
+    let test = Test::start("callback").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let (state, heard) = test.stop().await;
+    let run = state.run.unwrap();
+    assert_eq!(run.reason, Some(RunEnd::NotStarted));
+    assert!(run.detail.unwrap().contains("calls back"));
+    assert_eq!(heard, [""; 0]);
+}
+
+/// The host's environment can hold secrets that are not meant for a provider.
+/// Part of RIG-PLAT-002.
+#[tokio::test]
+async fn a_provider_gets_only_the_variables_that_its_adapter_names() {
+    let secret = std::env::var_os("CARGO_MANIFEST_DIR");
+    assert!(secret.is_some(), "run this with cargo");
+    let test = Test::start("environment").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let (_, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "CARGO_MANIFEST_DIR false", "PATH true"]);
+}
+
+/// The host sees the exit first, and then what a child of the provider still says.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_that_comes_after_the_exit_is_kept() {
+    let test = Test::start("leaver").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let (state, _) = test.stop().await;
+    assert!(says(&state, "the end"), "{:?}", state.items);
+}
+
+#[tokio::test]
+async fn the_last_words_of_a_provider_are_kept() {
+    let test = Test::start("burst").await;
+    let mut view = test.view();
+    for run in 1..=5 {
+        view.until("its end", |replica, _| has_ended(replica.state(), run))
+            .await;
+        test.hosted.start_run();
+    }
+    let (state, _) = test.stop().await;
+    let text: String = state.items.iter().map(|item| item.text.as_str()).collect();
+    assert!(text.matches("the end").count() >= 5);
+    assert!(text.matches('x').count() >= 5 * BURST);
+}
+
+/// It never takes the message, and it goes on until it is stopped. RIG-CMD-004.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_message_that_cannot_be_written_never_counts_as_sent() {
+    let test = Test::start_as("deaf", "/bin/sh".into()).await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let deaf = timeout(SOON, async {
+        while test.heard().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    deaf.await.expect("it has closed its input");
+    view.submit("c1", "hello");
+    view.until("the end", |replica, _| {
+        let state = replica.state();
+        let status = sent(state).first().map(|sent| sent.1);
+        assert_ne!(status, Some(DispatchStatus::Sent));
+        has_ended(state, 1)
+    })
+    .await;
+    let (state, _) = test.stop().await;
+    let unresolved = DispatchStatus::Unresolved;
+    assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Killed {
+    Stopped,
+    Dropped,
+    AfterABug,
+}
+
 /// A killed provider takes its children with it.
 #[cfg(unix)]
 #[tokio::test]
 async fn nothing_of_a_killed_provider_goes_on() {
-    for dropped in [false, true] {
+    for how in [Killed::Stopped, Killed::Dropped, Killed::AfterABug] {
         let test = Test::start("parent").await;
         let beats = |heard: Vec<String>| heard.iter().filter(|line| *line == "beat").count();
         let started = timeout(SOON, async {
@@ -411,12 +574,29 @@ async fn nothing_of_a_killed_provider_goes_on() {
             }
         });
         started.await.expect("the child has started");
-        let Test { root, hosted, .. } = test;
-        if dropped {
-            drop(hosted);
-        } else {
-            timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+        if how == Killed::AfterABug {
+            let mut view = test.view();
+            view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                .await;
+            view.submit("c1", plain::BUG);
+            view.until("the end", |replica, _| has_ended(replica.state(), 1))
+                .await;
+            let state = view.replica.as_ref().unwrap().state();
+            assert_eq!(state.run.as_ref().unwrap().reason, Some(RunEnd::Lost));
         }
+        let Test { root, hosted, .. } = test;
+        let _running = match how {
+            Killed::Stopped => {
+                timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+                None
+            }
+            Killed::Dropped => {
+                drop(hosted);
+                None
+            }
+            // The host itself goes on.
+            Killed::AfterABug => Some(hosted),
+        };
         let count = || {
             let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
             heard.lines().filter(|line| *line == "beat").count()
@@ -430,6 +610,8 @@ async fn nothing_of_a_killed_provider_goes_on() {
                 }
             }
         });
-        quiet.await.expect("the child is gone");
+        quiet
+            .await
+            .unwrap_or_else(|_| panic!("the child goes on: {how:?}"));
     }
 }

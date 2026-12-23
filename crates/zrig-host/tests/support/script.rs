@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::Duration;
 
-use super::{Task, ready};
+use super::stand_in::{Task, ready};
 use zrig_host::host::Input;
 use zrig_host::serve::Inputs;
 use zrig_proto::*;
