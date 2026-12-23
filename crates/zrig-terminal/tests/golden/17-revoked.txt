@@ -1,7 +1,7 @@
-zrig · revoked · working · ‹Fake provider›
+zrig · revoked · was working · ‹Fake provider›
 ! REVOKED: this client's access was removed. Nothing can be
-  sent.
-! Interrupt requested, not acknowledged; the turn has not
+  sent. This is the last state received.
+! Interrupt requested, not acknowledged; the turn had not
   ended.
   Earlier attempts: 1 refused, 0 unresolved.
 │ Clean the build directory.

@@ -126,7 +126,7 @@ request 1: the provider closed the request; that does not show
 > you can now: nothing
 === 17-revoked
 ! REVOKED: this client's access was removed. Nothing can be
-  sent.
-! Interrupt requested, not acknowledged; the turn has not
+  sent. This is the last state received.
+! Interrupt requested, not acknowledged; the turn had not
   ended.
   Earlier attempts: 1 refused, 0 unresolved.

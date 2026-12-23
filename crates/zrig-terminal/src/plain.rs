@@ -148,7 +148,11 @@ impl Plain {
         let notes: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
         let mut rows = Vec::new();
         if !pending(self.client.state()).is_empty() {
-            let words = "* Detached with a request still waiting.";
+            let words = if *self.client.sync() == Sync::Live {
+                "* Detached with a request still waiting."
+            } else {
+                "* Detached with a request that was still waiting."
+            };
             self.page.say(&mut rows, Style::Chrome, words);
         }
         for note in &notes {
@@ -280,7 +284,11 @@ impl Plain {
                 page.line(
                     &mut rows,
                     Style::Chrome,
-                    &format!("tool [{}] {}", tool_status(state, item), tool_name(item)),
+                    &format!(
+                        "tool [{}] {}",
+                        tool_status(state, item, true),
+                        tool_name(item)
+                    ),
                 );
             }
         } else {
@@ -299,6 +307,8 @@ impl Plain {
         rows
     }
 
+    // What is written here is a record made as things arrive, and cannot be taken
+    // back, so it is in the present tense. The banners say when that ends.
     fn item(&mut self, state: &State, item: &Item, out: &mut Vec<String>) {
         let built_from = Some((item.text.len(), item.outcome));
         let changed = self
@@ -330,7 +340,7 @@ impl Plain {
             }
         }
         // Delivery changes on its own, so it is reported on its own.
-        let dispatch = message_dispatch(item).filter(|_| {
+        let dispatch = message_dispatch(item, true).filter(|_| {
             !item
                 .dispatch
                 .as_ref()
@@ -352,7 +362,7 @@ impl Plain {
     fn request(&mut self, state: &State, request: &Request, out: &mut Vec<String>) {
         let page = self.page;
         let waiting = request.status == RequestStatus::Pending;
-        let receipt = receipt_words(request);
+        let receipt = receipt_words(request, true);
         let known = self.requests.get(&request.id);
         let mut number = known.map_or(0, |k| k.number);
         let mut since = known.and_then(|k| k.since);
@@ -376,16 +386,19 @@ impl Plain {
             page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
             let refused = self.client.unanswerable(request);
             let run = state.run.as_ref();
-            rows.extend(request_rows(page, request, run, refused.as_ref(), ""));
+            let refused = refused.as_ref();
+            rows.extend(request_rows(page, request, run, refused, "", true));
             if waiting {
                 self.how_to_answer(request, number, &mut rows);
             } else {
-                rows.extend(resolution_rows(page, state, self.client.actor(), request));
+                let actor = self.client.actor();
+                rows.extend(resolution_rows(page, state, actor, request, true));
             }
         } else if let Some(k) = known {
             if k.status != request.status {
                 page.say(&mut rows, Style::Chrome, &format!("request {number}:"));
-                rows.extend(resolution_rows(page, state, self.client.actor(), request));
+                let actor = self.client.actor();
+                rows.extend(resolution_rows(page, state, actor, request, true));
             } else if !waiting && k.receipt != receipt {
                 page.say(
                     &mut rows,

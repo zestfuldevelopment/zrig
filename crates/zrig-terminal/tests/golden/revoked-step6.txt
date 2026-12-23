@@ -1,7 +1,7 @@
-zrig · revoked · idle · ‹Fake provider›
-! REVOKED: this client's access was removed. Nothing can be sent.
+zrig · revoked · was idle · ‹Fake provider›
+! REVOKED: this client's access was removed. Nothing can be sent. This
+   is the last state received.
 ! It is not known who decides approvals in this run.
-
 
 
 

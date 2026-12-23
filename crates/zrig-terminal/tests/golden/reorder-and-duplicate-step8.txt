@@ -1,4 +1,4 @@
-zrig · missing events · idle
+zrig · missing events · was idle
 ! GAP: events are missing. Actions are off until they arrive.
 
 

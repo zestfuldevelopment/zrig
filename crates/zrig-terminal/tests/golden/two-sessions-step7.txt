@@ -1,4 +1,4 @@
-zrig · missing events · idle · ‹Two›
+zrig · missing events · was idle · ‹Two›
 ! GAP: events are missing. Actions are off until they arrive.
 notice:
 │ In two
