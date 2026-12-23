@@ -49,6 +49,7 @@ pub fn actor(name: &str) -> ActorId {
 }
 
 /// A client: a connection and the replica that survives it.
+#[derive(Clone)]
 pub struct Client {
     pub conn: ConnId,
     pub actor: ActorId,
@@ -101,6 +102,8 @@ pub struct World<D: Disk, L: Logic = Session> {
     pub host: Host<L, D>,
     pub clients: BTreeMap<&'static str, Client>,
     pub effects: Vec<L::Effect>,
+    /// Every command that was sent, and by whom.
+    pub commands: Vec<(&'static str, Command)>,
     /// The run that the provider's signals are about.
     pub run: u64,
     next_conn: u64,
@@ -136,6 +139,7 @@ impl<D: Disk, L: Logic> World<D, L> {
             host,
             clients: BTreeMap::new(),
             effects: Vec::new(),
+            commands: Vec::new(),
             run: 1,
             next_conn: 0,
         })
@@ -193,7 +197,11 @@ impl<D: Disk, L: Logic> World<D, L> {
     }
 
     pub fn send(&mut self, name: &str, frame: &ClientFrame) -> Result<(), HostError> {
-        let conn = self.clients[name].conn;
+        let (&name, client) = self.clients.get_key_value(name).unwrap();
+        let conn = client.conn;
+        if let ClientFrame::Command(command) = frame {
+            self.commands.push((name, command.clone()));
+        }
         self.input(Input::Frame {
             conn,
             body: serde_json::to_vec(frame).unwrap(),
@@ -205,9 +213,17 @@ impl<D: Disk, L: Logic> World<D, L> {
         made_from(&client.replica, &client.actor, id, body)
     }
 
-    /// Commits, then delivers everything to every client that reads.
+    /// Commits, and delivers everything to every client that reads. It also asks
+    /// for frames and effects before the commit and after one that failed. A host
+    /// that gives out something too early is then noticed by what was received.
     pub fn pump(&mut self) -> Result<(), HostError> {
-        self.host.commit()?;
+        self.deliver();
+        let committed = self.host.commit();
+        self.deliver();
+        committed
+    }
+
+    fn deliver(&mut self) {
         while let Some(effect) = self.host.next_effect() {
             self.effects.push(effect);
         }
@@ -228,7 +244,6 @@ impl<D: Disk, L: Logic> World<D, L> {
                 client.frames.push(frame);
             }
         }
-        Ok(())
     }
 
     /// Every connected client that reads shows exactly what the host has.
