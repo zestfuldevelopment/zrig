@@ -1,0 +1,65 @@
+{
+  "comment": "Synthetic keys. Proof = HMAC-SHA256(key, label 00 device_id 00 client_nonce host_nonce endpoint). A port is two big-endian bytes, a pipe name is UTF-8. Labels: zrig-host-v0, zrig-client-v0.",
+  "cases": [
+    {
+      "name": "loopback",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "device_id": "phone-1",
+      "client_nonce": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "host_nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "endpoint": {
+        "port": 49152
+      },
+      "host_proof": "66daaafdefab039d0a2d02a522bcdd9da0aa666c0a2fc96da83f908a45c983fd",
+      "client_proof": "2176e085121843eeb6b78771bdb147717f3a30e64681a219b5fe018a658cc738"
+    },
+    {
+      "name": "same exchange on another port",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "device_id": "phone-1",
+      "client_nonce": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "host_nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "endpoint": {
+        "port": 49153
+      },
+      "host_proof": "6f17d6f0d9d2a9f8ab211f36999434674d142e1464d1a0066510f70c2fb98d4e",
+      "client_proof": "58417336bfb44a25372e8e854226c1e5851bb1a9935c139c900d30a76359419b"
+    },
+    {
+      "name": "low port, high byte zero",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "device_id": "phone-1",
+      "client_nonce": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "host_nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "endpoint": {
+        "port": 80
+      },
+      "host_proof": "d0ac4548afd772f13c0340000202e12c0ebd7ce7e3afb048d0546ace135b0686",
+      "client_proof": "46cab339fc31420638d981e765ab4d6f17b2b96465870b0bf70994f2adb5f2fc"
+    },
+    {
+      "name": "another device",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "device_id": "phone-2",
+      "client_nonce": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "host_nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "endpoint": {
+        "port": 49152
+      },
+      "host_proof": "403dac4380338af60cc3f2b0f17e8051abae3254f367c73a2fcd7e206b222227",
+      "client_proof": "33911e1f6cd211e24fc03c0a9a0fe65daa50665a8138bdcc65bb9b0b0fad430b"
+    },
+    {
+      "name": "windows pipe",
+      "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "device_id": "local",
+      "client_nonce": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "host_nonce": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+      "endpoint": {
+        "pipe": "\\\\.\\pipe\\zrig-example"
+      },
+      "host_proof": "b667c0c978eea065f34de944fcfbaf883f51ff5555637b97d0c9e767dd064e7b",
+      "client_proof": "069c07eca4beba4989080cec5ea0da34ddaf1d205ac8ff8376e36f380e50e745"
+    }
+  ]
+}
