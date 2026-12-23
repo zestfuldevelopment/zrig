@@ -1033,6 +1033,7 @@ name = "zrig-terminal"
 version = "0.0.0"
 dependencies = [
  "crossterm",
+ "portable-pty",
  "serde_json",
  "unicode-general-category",
  "unicode-segmentation",
