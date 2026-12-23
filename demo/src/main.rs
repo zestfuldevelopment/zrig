@@ -1,29 +1,47 @@
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 use zrig_demo::redeliver::{Log, Shown};
-use zrig_demo::steps::{LINKED, Outcome, STEPS, Step, exit_code};
+use zrig_demo::stage::{PROVIDER, Stage, play_the_provider};
+use zrig_demo::steps::{FIRST, How, LINKED, Outcome, RUN, Step, exit_code};
 
-const USAGE: &str = "usage: zrig-demo run [--json] [--slow]
+const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
+       zrig-demo run [--json] [--slow]
        zrig-demo linked [--json] [--slow]
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
+/// Said first by every command that runs a step, so that its output is never
+/// taken for a real provider's or a real view's.
+const NOTICE: &str = "The provider is scripted and runs nothing: no AI takes part. \
+                      The terminal and the phone are simulated clients, with no screen.";
 /// How long a person gets to read what the next step shows.
 const PAUSE: Duration = Duration::from_secs(3);
+/// How long the scripted provider waits before each thing it does.
+const PACE: Duration = Duration::from_millis(150);
+/// The same, for somebody watching.
+const SLOW_PACE: Duration = Duration::from_millis(1500);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [which @ ("run" | "linked"), flags @ ..]
+        [which @ ("first" | "run" | "linked"), flags @ ..]
             if flags.iter().all(|f| ["--json", "--slow"].contains(f)) =>
         {
-            let linked = [LINKED];
-            let steps = if *which == "run" { STEPS } else { &linked };
+            let steps = match *which {
+                "first" => FIRST,
+                "run" => RUN,
+                _ => LINKED,
+            };
             run(steps, flags.contains(&"--json"), flags.contains(&"--slow"))
         }
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
+        // The host starts this program again as its provider.
+        [PROVIDER, record, pace, late] => provider(record, pace, late),
+        // What the adapter adds when it resumes a session.
+        [PROVIDER, record, pace, late, "--resume", _] => provider(record, pace, late),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(64)
@@ -31,8 +49,37 @@ fn main() -> ExitCode {
     }
 }
 
+fn provider(record: &str, pace: &str, late: &str) -> ExitCode {
+    let millis = |text: &str| {
+        text.parse::<u64>()
+            .map_err(|_| "not a number of milliseconds".to_owned())
+    };
+    let played = millis(late).and_then(|late| {
+        std::thread::sleep(Duration::from_millis(late));
+        play_the_provider(PathBuf::from(record), millis(pace)?)
+    });
+    match played {
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
+    let pace = if slow { SLOW_PACE } else { PACE };
+    // Opened by the first step that runs, and kept for the rest.
+    let mut stage = None;
+    let mut failed = false;
     let mut outcomes = Vec::new();
+    if steps.iter().any(|step| matches!(step.how, How::Runs(_))) {
+        if as_json {
+            println!("{}", json!({"notice": NOTICE}));
+        } else {
+            println!("{NOTICE}");
+        }
+    }
     for (number, step) in steps.iter().enumerate() {
         let number = number + 1;
         if !as_json {
@@ -41,15 +88,24 @@ fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
         if slow {
             std::thread::sleep(PAUSE);
         }
-        let outcome = (step.run)();
-        if as_json {
-            let record = json!({"step": number, "rows": step.rows, "shows": step.shows,
-                "result": outcome.word(), "observed": outcome.observed()});
-            println!("{record}");
-        } else {
-            println!("    {}: {}", outcome.word(), outcome.observed());
-        }
+        let outcome = match step.how {
+            How::Waits(what) => Outcome::Blocked(what.into()),
+            How::Runs(_) if failed => Outcome::Blocked("an earlier step was not met".into()),
+            How::Runs(act) => match on_stage(&mut stage, pace, act) {
+                Ok(observed) => Outcome::Met(observed),
+                Err(why) => {
+                    failed = true;
+                    Outcome::NotMet(why)
+                }
+            },
+        };
+        report(number, step, &outcome, as_json);
         outcomes.push(outcome);
+    }
+    // A host that does not stop cleanly is a failure too.
+    if let Some(Err(why)) = stage.as_mut().map(Stage::close) {
+        eprintln!("{why}");
+        outcomes.push(Outcome::NotMet(why));
     }
     let count = |word: &str| outcomes.iter().filter(|o| o.word() == word).count();
     if !as_json {
@@ -57,6 +113,28 @@ fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
         println!("{met} met, {not} not met, {blocked} blocked");
     }
     ExitCode::from(exit_code(&outcomes))
+}
+
+fn on_stage(
+    stage: &mut Option<Stage>,
+    pace: Duration,
+    act: fn(&mut Stage) -> Result<String, String>,
+) -> Result<String, String> {
+    if stage.is_none() {
+        let program = std::env::current_exe().map_err(|error| error.to_string())?;
+        *stage = Some(Stage::open(&program, pace)?);
+    }
+    act(stage.as_mut().ok_or("no stage")?)
+}
+
+fn report(number: usize, step: &Step, outcome: &Outcome, as_json: bool) {
+    if as_json {
+        let record = json!({"step": number, "rows": step.rows, "shows": step.shows,
+            "result": outcome.word(), "observed": outcome.observed()});
+        println!("{record}");
+    } else {
+        println!("    {}: {}", outcome.word(), outcome.observed());
+    }
 }
 
 /// `log` holds a JSON object whose `events` are one session's, from the first.

@@ -30,6 +30,17 @@ cargo test --workspace --locked
 
 It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries, a simulator and a `zrig` command: `zrig attach <session directory>` follows and answers a session host running on this computer, and `cargo run --locked -p zrig-cli -- demo` runs a simulated session. No provider can be run yet. It installs nothing.
 
+## The first demonstration
+
+A terminal and a phone, both simulated, share one session. The phone leaves while a command runs, comes back, gets what it missed and approves the next command. The host is the real one; the provider follows a script and runs nothing. It takes a few seconds, shows nothing on a screen, and is not yet the whole of the first milestone.
+
+```sh
+cargo install --locked --path demo --root target/demo
+target/demo/bin/zrig-demo first --json
+```
+
+It worked if the second command exits with status 0 and prints a line that says what is simulated, then three lines that each say `"result":"met"`. [`demo/`](demo/README.md) has the other commands.
+
 ## Review the design
 
 | Document | What to look for |

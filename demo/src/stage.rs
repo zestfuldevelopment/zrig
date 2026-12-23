@@ -1,0 +1,376 @@
+//! A running host with the scripted provider, two clients, and the first
+//! demonstration on them. The host, the session logic, the bridge and the
+//! transports are the real ones; only the provider follows a script.
+
+use crate::redeliver::Log;
+use crate::view::View;
+use serde_json::Value;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zrig_bridge::Bridge;
+use zrig_client::auth::Key;
+use zrig_client::connect::Target;
+use zrig_core::proto::{
+    ActorId, Answer, Ask, CommandBody, CommandKind, Decide, Effect, Item, ItemOutcome, Operation,
+    RunStatus, State, Submit, TurnOutcome,
+};
+use zrig_core::{Session, Sync};
+use zrig_host::demo::{Scripted, plan, play};
+use zrig_host::host::{Host, Ids, Input, Limits};
+use zrig_host::process::{Hosted, Setup};
+use zrig_host::run;
+use zrig_provider::{ApprovalPosture, OpenSession};
+use zrig_store::FsDisk;
+
+/// The argument that makes this program the scripted provider.
+pub const PROVIDER: &str = "play-the-provider";
+/// The device that stands for the phone.
+const PHONE: &str = "phone";
+/// How long the provider's record may take to say what it should.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// The actor of a client on the host's own machine.
+const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
+
+/// Plays the script on standard input and output, and returns the exit code.
+pub fn play_the_provider(record: PathBuf, pace_ms: u64) -> Result<i32, String> {
+    play(plan(Duration::from_millis(pace_ms)), Some(record)).map_err(|error| error.to_string())
+}
+
+pub struct Stage {
+    runtime: tokio::runtime::Runtime,
+    hosted: Option<Hosted>,
+    terminal: View,
+    phone: Option<View>,
+    phone_target: Target,
+    /// The provider's own count of what reached it.
+    record: PathBuf,
+    /// The session and the provider's record go when the stage does.
+    _root: tempfile::TempDir,
+}
+
+impl Stage {
+    /// Starts the host and its provider, and two clients. `program` is this
+    /// program, which the host starts again as the provider.
+    pub fn open(program: &Path, pace: Duration) -> Result<Self, String> {
+        Self::open_late(program, pace, Duration::ZERO)
+    }
+
+    /// The same, with a provider that takes `late` before it does anything.
+    pub fn open_late(program: &Path, pace: Duration, late: Duration) -> Result<Self, String> {
+        let said = |error: &dyn std::fmt::Display| error.to_string();
+        let root = tempfile::tempdir().map_err(|e| said(&e))?;
+        let directory = root.path().join("s");
+        let record = root.path().join("provider.txt");
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = since.map_err(|e| said(&e))?.as_millis();
+        let now = u64::try_from(now).map_err(|e| said(&e))?;
+        let ids = Ids::new(|| {
+            let random = zrig_host::listen::random().expect("the system has random numbers");
+            random.0[..16].try_into().expect("16 bytes")
+        });
+        let disk = FsDisk::open(&directory).map_err(|e| said(&e))?;
+        let mut host: Host<Session, _> = Host::open(disk, ids, Limits::default(), now)
+            .map_err(|error| format!("the host does not open: {error:?}"))?;
+        let phone = actor(PHONE)?;
+        let key = Key(zrig_host::listen::random().map_err(|e| said(&e))?);
+        let admit = Input::Admit {
+            actor: phone.clone(),
+            label: "Phone".into(),
+            can: vec![CommandKind::Submit, CommandKind::Decide],
+            key: Some(key),
+        };
+        host.input(now, admit)
+            .map_err(|error| format!("the phone is not admitted: {error:?}"))?;
+        host.commit()
+            .map_err(|error| format!("the host does not commit: {error:?}"))?;
+        let session = host.session().clone();
+        let setup = Setup {
+            provider: Scripted {
+                program: program.to_owned(),
+                args: vec![
+                    PROVIDER.into(),
+                    record.clone().into(),
+                    pace.as_millis().to_string().into(),
+                    late.as_millis().to_string().into(),
+                ],
+                env: vec![],
+                confirms: true,
+            },
+            bridge: Bridge::new,
+            open: OpenSession {
+                cwd: root.path().to_owned(),
+                resume: None,
+                approvals: ApprovalPosture::AskFirst,
+                trusted_workspace: false,
+            },
+            label: "Scripted provider".into(),
+            limits: run::Limits::default(),
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| said(&e))?;
+        let hosted = runtime
+            .block_on(Hosted::start(host, &directory, true, setup))
+            .map_err(|e| said(&e))?;
+        let port = hosted.server().port().ok_or("no loopback listener")?;
+        let phone_target = Target::Loopback {
+            port,
+            device: phone.clone(),
+            key,
+        };
+        let local = Target::local(&directory).map_err(|e| said(&e))?;
+        let terminal = View::attach(local, actor(TERMINAL)?, session.clone())?;
+        let phone = View::attach(phone_target.clone(), phone, session)?;
+        Ok(Self {
+            runtime,
+            hosted: Some(hosted),
+            terminal,
+            phone: Some(phone),
+            phone_target,
+            record,
+            _root: root,
+        })
+    }
+
+    /// Both clients see a provider that is ready, and it was started once.
+    pub fn attach(&mut self) -> Result<String, String> {
+        let phone = self.phone.as_mut().ok_or("no phone")?;
+        for view in [&mut self.terminal, phone] {
+            view.until("a provider that is ready", |replica| {
+                let run = replica.state().run.as_ref();
+                *replica.sync() == Sync::Live
+                    && run.is_some_and(|run| run.status == RunStatus::Ready)
+            })?;
+        }
+        let sessions = |view: &View| {
+            let mut ids: Vec<Value> = view
+                .had
+                .events
+                .iter()
+                .map(|e| e["session"].clone())
+                .collect();
+            ids.dedup();
+            ids
+        };
+        let (desk, mobile) = (
+            sessions(&self.terminal),
+            sessions(self.phone.as_ref().ok_or("no phone")?),
+        );
+        if desk.len() != 1 || desk != mobile {
+            return Err(format!("sessions seen: {desk:?} and {mobile:?}"));
+        }
+        self.expect_record("started", 1)?;
+        Ok("both are live on one session; the scripted provider counts one start".into())
+    }
+
+    /// The phone leaves while a command runs, and comes back.
+    pub fn leave_and_return(&mut self) -> Result<String, String> {
+        let message = CommandBody::Submit(Submit {
+            text: "Please install it.".into(),
+        });
+        self.terminal.send("demo-message", message)?;
+        let mut phone = self.phone.take().ok_or("no phone")?;
+        phone.until("a running command", |replica| {
+            command(replica.state(), "make test").is_some_and(|item| item.outcome.is_none())
+        })?;
+        let had = phone.leave();
+        let left_at = had.replica.cursor().map_or(0, |cursor| cursor.sequence);
+        let before = had.events.len();
+        // The command ends and the next one is asked for while it is away.
+        self.terminal
+            .until("a request", |replica| !replica.state().requests.is_empty())?;
+        let head = self.terminal.cursor();
+        if head <= left_at {
+            return Err("nothing happened while the phone was away".into());
+        }
+        let mut phone = View::resume(self.phone_target.clone(), actor(PHONE)?, had)?;
+        phone.until("what it missed", |replica| {
+            *replica.sync() == Sync::Live
+                && replica
+                    .cursor()
+                    .is_some_and(|cursor| cursor.sequence >= head)
+        })?;
+        let sequences: Vec<u64> = phone
+            .had
+            .events
+            .iter()
+            .filter_map(|event| event["cursor"]["sequence"].as_u64())
+            .collect();
+        let each_once: Vec<u64> = (1..=sequences.len() as u64).collect();
+        if sequences != each_once || phone.had.snapshots != 0 {
+            return Err(format!(
+                "over both connections it got events {sequences:?} and {} snapshots",
+                phone.had.snapshots
+            ));
+        }
+        let missed = phone.had.events.len() - before;
+        let observed = format!(
+            "it left at event {left_at} with `make test` running, and on return got the {missed} \
+             events from {} on, each once and in order, with no snapshot",
+            left_at + 1
+        );
+        self.phone = Some(phone);
+        Ok(observed)
+    }
+
+    /// The phone approves the request, and the terminal sees what came of it.
+    pub fn answer(&mut self) -> Result<String, String> {
+        let phone = self.phone.as_mut().ok_or("no phone")?;
+        phone.until("an open request", |replica| {
+            *replica.sync() == Sync::Live && !replica.state().requests.is_empty()
+        })?;
+        phone.send("demo-answer", allow(phone.state())?)?;
+        let done = |state: &State| {
+            let turn = state.turns.last();
+            turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Completed))
+        };
+        for view in [&mut self.terminal, phone] {
+            view.until("the end of the turn", |replica| done(replica.state()))?;
+        }
+        let head = self.terminal.cursor().max(phone.cursor());
+        for view in [&mut self.terminal, phone] {
+            view.until("the same place", |replica| {
+                replica
+                    .cursor()
+                    .is_some_and(|cursor| cursor.sequence >= head)
+            })?;
+        }
+        let (desk, mobile) = (self.terminal.state(), phone.state());
+        if desk != mobile {
+            return Err("the two hold different state".into());
+        }
+        let by = desk.requests.first().and_then(|r| r.decision.as_ref());
+        if by.map(|decision| decision.by.as_str()) != Some(PHONE) {
+            return Err(format!("decided by {by:?}"));
+        }
+        let outcome = command(desk, "make install").and_then(|item| item.outcome);
+        if outcome != Some(ItemOutcome::Completed) {
+            return Err(format!("`make install` ended as {outcome:?}"));
+        }
+        self.expect_record("started", 1)?;
+        // The message and the answer.
+        self.expect_record("received ", 2)?;
+        self.expect_record("ran make install", 1)?;
+        Ok(format!(
+            "`make install` completed once; both hold the same state at event {head}; the scripted \
+             provider counts one start, one message and one answer"
+        ))
+    }
+
+    /// The matrix row's own log, then the log the phone was sent.
+    pub fn redeliver(&mut self) -> Result<String, String> {
+        let row = include_str!("../../fixtures/protocol/v0/reorder-and-duplicate.json");
+        let row: Value = serde_json::from_str(row).map_err(|error| error.to_string())?;
+        let events = row["events"].as_array().ok_or("no events")?.clone();
+        let row = Log::new(events, "act_phone")?.redeliver()?;
+        if row.row != Some([1, 1, 1, 3]) {
+            return Err(format!("the row's own log gave {:?}", row.row));
+        }
+        let phone = self.phone.as_ref().ok_or("no phone")?;
+        let recorded = Log::new(phone.had.events.clone(), PHONE)?.redeliver()?;
+        let also = if recorded.row == Some([1, 1, 1, 3]) {
+            " and on what the phone was sent"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "events 1, 3, 3, 2 gave cursors 1, 1, 1, 3 on the row's fixture{also}; the {} events \
+             the phone was sent gave the same state in {} shuffled orders",
+            recorded.events, recorded.shuffles
+        ))
+    }
+
+    /// Stops the provider and the host.
+    pub fn close(&mut self) -> Result<(), String> {
+        self.phone = None;
+        let Some(hosted) = self.hosted.take() else {
+            return Ok(());
+        };
+        let stop = async { tokio::time::timeout(Duration::from_secs(20), hosted.stop()).await };
+        match self.runtime.block_on(stop) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(format!("the host failed: {error:?}")),
+            Err(_) => Err("the host did not stop".into()),
+        }
+    }
+
+    fn expect_record(&self, what: &str, count: usize) -> Result<(), String> {
+        expect_record(&self.record, what, count, PATIENCE)
+    }
+}
+
+/// The provider's record must hold `count` lines that start with `what`. It is
+/// written by another process, which the host does not wait for, so this waits
+/// for as many, and then takes no other number.
+fn expect_record(record: &Path, what: &str, count: usize, within: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + within;
+    loop {
+        let text = match std::fs::read_to_string(record) {
+            Ok(text) => text,
+            // The provider has not written its first line.
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        let found = text.lines().filter(|line| line.starts_with(what)).count();
+        if found == count {
+            return Ok(());
+        }
+        if found > count || Instant::now() >= deadline {
+            return Err(format!(
+                "the provider counts {found} lines of `{what}`, not {count}: {text:?}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn actor(name: &str) -> Result<ActorId, String> {
+    ActorId::new(name).map_err(|error| format!("{error:?}"))
+}
+
+fn command<'a>(state: &'a State, wanted: &str) -> Option<&'a Item> {
+    state.items.iter().find(|item| {
+        matches!(&item.operation, Some(Operation::Command { command, .. }) if command == wanted)
+    })
+}
+
+/// The answer that allows the first request.
+fn allow(state: &State) -> Result<CommandBody, String> {
+    let request = state.requests.first().ok_or("no request")?;
+    let Ask::Approval { options, .. } = &request.ask else {
+        return Err("the request is not an approval".into());
+    };
+    let option = options.iter().find(|option| option.effect == Effect::Allow);
+    Ok(CommandBody::Decide(Decide {
+        request: request.id.clone(),
+        revision: request.revision,
+        digest: request.digest.clone(),
+        answer: Answer::Option {
+            option: option.ok_or("nothing allows it")?.id.clone(),
+        },
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expect_record;
+    use std::time::Duration;
+
+    #[test]
+    fn rig_ses_001_no_other_count_of_the_provider_is_taken() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let record = directory.path().join("provider.txt");
+        let wait = Duration::from_millis(50);
+        let one = || expect_record(&record, "started", 1, wait);
+        assert!(one().is_err(), "no record");
+        std::fs::write(&record, "received a\n").expect("written");
+        assert!(one().is_err(), "no start");
+        std::fs::write(&record, "started\n").expect("written");
+        assert_eq!(one(), Ok(()));
+        std::fs::write(&record, "started\nstarted\n").expect("written");
+        assert!(one().is_err(), "two starts");
+    }
+}
