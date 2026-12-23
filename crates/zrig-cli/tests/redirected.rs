@@ -194,6 +194,20 @@ fn a_phone_is_told_how_to_reach_the_running_host() {
 }
 
 #[test]
+fn zrig_says_that_no_ai_takes_part() {
+    let home = Home::new("scripted");
+    let mut child = home.zrig(&[]).stderr(Stdio::piped()).spawn().unwrap();
+    // One line only: on Windows the host may hold this pipe open too. The
+    // reader is kept, because `zrig` writes here once more as it leaves.
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    said.read_line(&mut first).unwrap();
+    assert!(first.contains("scripted. No AI takes part"), "{first}");
+    writeln!(child.stdin.take().unwrap(), "detach").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn a_closed_reader_is_not_an_error() {
     let home = Home::new("closed");
     let mut child = home.zrig(&[]).spawn().unwrap();

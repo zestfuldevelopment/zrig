@@ -78,6 +78,8 @@ fn main() -> ExitCode {
 fn go(force_plain: bool) -> io::Result<()> {
     let directory = background::directory()?;
     background::start(&directory)?;
+    // Said in words, because what the script shows looks like real work.
+    eprintln!("zrig: the provider is scripted. No AI takes part, and nothing is run.");
     attach(&directory, force_plain)?;
     // To standard error, so that redirected output holds only the session.
     eprintln!("zrig: the session goes on. `zrig` returns to it; `zrig stop` ends its host.");

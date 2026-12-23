@@ -15,6 +15,8 @@
 | `zrig phone` | Prints the path of the file a phone reads |
 | `zrig attach <session directory>` | Attaches to a host that something else runs |
 
+`zrig` says on standard error that the provider is scripted, and the status line names it, so nobody takes what the script shows for real work.
+
 `zrig` starts itself again in the background as the host (`zrig_host::demo::serve`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. It always starts one and lets a second one end on finding the directory in use, which also takes over after a host that was killed. The session is in `$XDG_STATE_HOME/zrig/scripted`, or `~/.local/state/zrig/scripted`, and on Windows in `%LOCALAPPDATA%\zrig\scripted`. Beside it are `scripted.log`, the errors of the last host, and `scripted.provider.txt`, the scripted provider's own count. `zrig stop` creates `scripted.stop`; the host removes it and ends itself. While it runs, `scripted.phone.json`, readable by the user only, holds the loopback port, the device name `phone`, its key and the session ID, on one line, for a phone on the same computer or its simulator. The line at the top of the screen names the provider of the run.
 
 ## State and actions
