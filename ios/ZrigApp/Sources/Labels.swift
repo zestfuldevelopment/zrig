@@ -17,6 +17,19 @@ extension Checkpoint {
         }
     }
 
+    /// Whether the screen shows how things stand, and not only how they stood
+    /// when this phone last heard.
+    var isCurrent: Bool { sync == .live }
+
+    /// Said once over the whole screen when nothing more is arriving.
+    var lastKnownNote: String? {
+        let received = state.run != nil || !state.items.isEmpty || !state.requests.isEmpty
+        guard case .closed(let reason) = sync, received else { return nil }
+        let note = "What you see here is the last this phone received."
+        // Any other closing is followed by another attempt, without being asked.
+        return reason.isFinal ? note : "\(note) It is updated when the connection returns."
+    }
+
     func actorName(_ id: ActorID) -> String {
         state.actors.first { $0.id == id }?.label.text ?? id.text
     }
@@ -70,7 +83,10 @@ extension Checkpoint {
         case .acknowledged:
             // Before the turn has ended a tool may yet start.
             turn.outcome != nil && !state.toolsMayRun(in: turn.id)
-                ? "Interrupt acknowledged" : "Interrupt acknowledged. Tools may still be running."
+                ? "Interrupt acknowledged"
+                : isCurrent
+                    ? "Interrupt acknowledged. Tools may still be running."
+                    : "Interrupt acknowledged. Tools might still have been running."
         case .refused: "Interrupt refused"
         case .unresolved: "Interrupt unresolved"
         }
@@ -87,9 +103,9 @@ extension CommandProblem {
 }
 
 extension DispatchState {
-    var deliveryLabel: String {
+    func deliveryLabel(current: Bool) -> String {
         switch status {
-        case .pending: "Waiting to reach the provider"
+        case .pending: current ? "Waiting to reach the provider" : "Was waiting to reach the provider"
         case .sent: "Sent to the provider, not confirmed"
         case .closed: "The provider closed the request. It may not have used the answer."
         case .acknowledged: "Provider received it"

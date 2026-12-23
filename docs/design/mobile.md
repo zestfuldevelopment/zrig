@@ -73,6 +73,11 @@ has verified, except that an unknown device is told `unauthorized` before it. A
 peer that cannot prove it holds the key is sent no proof and cannot mark the
 device revoked.
 
+While the connection is not live, the screen shows nothing as going on:
+"Running" reads "Was running", and a pending approval is no longer headed as
+needed. Once it is closed, one line says that this is the last the phone
+received (RIG-REN-001, RIG-AUTH-002).
+
 The client answers `ping` and sends none of its own. It gives up on a silent
 connection after 45 seconds only once the host has pinged, because a host that does not ping is silent when nothing
 happens.

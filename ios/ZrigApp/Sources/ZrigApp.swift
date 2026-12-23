@@ -68,6 +68,12 @@ struct ZrigApp: App {
         if arguments.contains("--sample-unsettled") {
             return SampleSession(unsettled: true)
         }
+        if arguments.contains("--sample-disconnected-idle") {
+            return SampleSession(idle: true, disconnected: true)
+        }
+        if arguments.contains("--sample-disconnected") {
+            return SampleSession(disconnected: true)
+        }
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)
         }

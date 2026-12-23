@@ -756,7 +756,11 @@ impl App {
                 _ => None,
             });
             let hint = if self.client.awaiting_decision(&request.id) {
-                "Answer sent; waiting for the host.".to_string()
+                if *self.client.sync() == Sync::Live {
+                    "Answer sent; waiting for the host.".to_string()
+                } else {
+                    "Answer sent; the host had not replied.".to_string()
+                }
             } else if !decidable {
                 match unanswerable.as_ref().or(why) {
                     Some(reason) => format!("Answering is off: {}.", reason_words(reason)),

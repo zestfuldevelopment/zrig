@@ -62,6 +62,7 @@ An approval is hard to take back, so it takes deliberate input.
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - A request whose turn was interrupted or is over offers no choices, and the view says why.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.
+- While the state is not live, nothing is said to be going on (RIG-REN-001): "running" reads "was running", "approval needed" reads "approval request", and so on, in the words the phone uses where it has them. A closed connection says that this is the last state received, once anything was. Redirected output is append-only, so what it wrote earlier stays; the banners it writes when the state stops being live are in the past tense.
 - Losing a decision race shows the committed answer and who gave it.
 
 ## What became of things

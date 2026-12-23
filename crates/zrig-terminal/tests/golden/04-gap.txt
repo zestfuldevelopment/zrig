@@ -1,10 +1,10 @@
-zrig · missing events · waiting for an answer · ‹Fake provider›
+zrig · missing events · was waiting for an answer · ‹Fake provi…
 ! GAP: events are missing. Actions are off until they arrive.
 you:
 │ Clean the build directory.
 assistant:
 │ I will remove it.
-approval needed:
+approval request:
 the provider's reason:
 │ The command deletes files
 command:

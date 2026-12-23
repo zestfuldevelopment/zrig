@@ -163,6 +163,17 @@ pub(crate) fn pending(state: &State) -> Vec<&Request> {
         .collect()
 }
 
+/// `now` while the connection is live, and `then` once what is shown is only
+/// what was last received: nothing may then be said to be going on.
+fn tense(current: bool, now: &'static str, then: &'static str) -> &'static str {
+    if current { now } else { then }
+}
+
+/// Whether there is anything from the session to show.
+fn received(state: &State) -> bool {
+    state.run.is_some() || !state.items.is_empty() || !state.requests.is_empty()
+}
+
 pub(crate) fn status_line(
     page: Page,
     state: &State,
@@ -190,14 +201,25 @@ pub(crate) fn status_line(
         } => "revoked",
         Sync::Closed { .. } => "disconnected",
     };
+    let current = *sync == Sync::Live;
     let doing = if !pending(state).is_empty() {
-        "waiting for an answer"
+        Some(tense(
+            current,
+            "waiting for an answer",
+            "was waiting for an answer",
+        ))
     } else if state.turns.iter().any(|t| t.outcome.is_none()) {
-        "working"
+        Some(tense(current, "working", "was working"))
+    } else if current {
+        Some("idle")
     } else {
-        "idle"
+        // Nothing has been heard of a session that no event arrived from.
+        cursor.map(|_| "was idle")
     };
-    let mut words = format!("zrig · {link} · {doing}");
+    let mut words = format!("zrig · {link}");
+    if let Some(doing) = doing {
+        words.push_str(&format!(" · {doing}"));
+    }
     // Ahead of the names, which may be long enough to cut off what follows.
     if details {
         let at = cursor.map_or(0, |c| c.sequence);
@@ -215,7 +237,7 @@ pub(crate) fn status_line(
     out.remove(0)
 }
 
-fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
+fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     let words = match sync {
         Sync::Live => return,
         Sync::CatchingUp { .. } => "! CATCHING UP: newer state has not arrived. Actions are off.",
@@ -247,21 +269,40 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
             CloseReason::Other(_) => "! CLOSED by the host, and not reconnecting.",
         },
     };
-    page.say(out, Style::Alert, words);
+    // The one for a dropped connection says it itself.
+    let last = matches!(sync, Sync::Closed { reason } if *reason != CloseReason::Disconnected);
+    if last && received {
+        let words = format!("{words} This is the last state received.");
+        page.say(out, Style::Alert, &words);
+    } else {
+        page.say(out, Style::Alert, words);
+    }
 }
 
 /// The state of the provider run and of the latest turn, where it is not the
 /// normal course of things.
-fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
+fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
     if let Some(run) = &state.run {
         match run.status {
             RunStatus::Ready => {}
-            RunStatus::Starting => page.say(out, Style::Alert, "! The provider is starting."),
+            RunStatus::Starting => {
+                let words = tense(
+                    current,
+                    "! The provider is starting.",
+                    "! The provider was starting.",
+                );
+                page.say(out, Style::Alert, words);
+            }
             RunStatus::Ended => {
                 let how = match (&run.reason, run.exit_code) {
                     (Some(RunEnd::Exited), Some(code)) => format!("exited with code {code}"),
                     (Some(RunEnd::Exited), None) => "exited".to_string(),
-                    (Some(RunEnd::Lost), _) => "was lost; it may still be running".to_string(),
+                    (Some(RunEnd::Lost), _) => tense(
+                        current,
+                        "was lost; it may still be running",
+                        "was lost; it might still have been running",
+                    )
+                    .to_string(),
                     (Some(RunEnd::NotStarted), _) => "could not be started".to_string(),
                     _ => "ended".to_string(),
                 };
@@ -315,10 +356,12 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
         return;
     };
     let after = match turn.outcome {
-        None => "the turn has not ended",
-        Some(TurnOutcome::Interrupted) if may_run(state, &turn.id) => {
-            "the turn was interrupted; tools may still be running"
-        }
+        None => tense(current, "the turn has not ended", "the turn had not ended"),
+        Some(TurnOutcome::Interrupted) if may_run(state, &turn.id) => tense(
+            current,
+            "the turn was interrupted; tools may still be running",
+            "the turn was interrupted; tools might still have been running",
+        ),
         Some(TurnOutcome::Interrupted) => "the turn was interrupted",
         Some(TurnOutcome::Completed) => "the turn completed anyway",
         Some(TurnOutcome::Failed) => "the turn failed",
@@ -443,8 +486,8 @@ pub(crate) fn unsupported_rows(page: Page, out: &mut Vec<Row>, event: &Unsupport
 /// events are listed separately, by [`unsupported_rows`].
 pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
     let mut out = Vec::new();
-    sync_banner(page, &mut out, sync);
-    run_banners(page, &mut out, state);
+    sync_banner(page, &mut out, sync, received(state));
+    run_banners(page, &mut out, state, *sync == Sync::Live);
     unresolved_banner(page, &mut out, state);
     out
 }
@@ -542,10 +585,11 @@ pub(crate) fn request_rows(
     run: Option<&Run>,
     refused: Option<&Reason>,
     known: &str,
+    current: bool,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let kind = match (&request.ask, request.status) {
-        (Ask::Approval { .. }, RequestStatus::Pending) => "approval needed",
+        (Ask::Approval { .. }, RequestStatus::Pending) if current => "approval needed",
         (Ask::Approval { .. }, _) => "approval request",
         (Ask::Question { .. }, _) => "question",
     };
@@ -702,10 +746,18 @@ pub(crate) fn option_rows(
     }
 }
 
-fn dispatch_words(dispatch: Option<&Dispatch>) -> &'static str {
+fn dispatch_words(dispatch: Option<&Dispatch>, current: bool) -> &'static str {
     match dispatch.map(|d| d.status) {
-        None => "not yet handed to the provider",
-        Some(DispatchStatus::Pending) => "the provider has not confirmed it",
+        None => tense(
+            current,
+            "not yet handed to the provider",
+            "had not been handed to the provider",
+        ),
+        Some(DispatchStatus::Pending) => tense(
+            current,
+            "the provider has not confirmed it",
+            "the provider had not confirmed it",
+        ),
         Some(DispatchStatus::Sent) => "sent; the provider does not confirm receipt",
         Some(DispatchStatus::Closed) => {
             "the provider closed the request; that does not show it used the answer"
@@ -718,8 +770,9 @@ fn dispatch_words(dispatch: Option<&Dispatch>) -> &'static str {
     }
 }
 
-pub(crate) fn receipt_words(request: &Request) -> &'static str {
-    dispatch_words(request.decision.as_ref().and_then(|d| d.dispatch.as_ref()))
+pub(crate) fn receipt_words(request: &Request, current: bool) -> &'static str {
+    let dispatch = request.decision.as_ref().and_then(|d| d.dispatch.as_ref());
+    dispatch_words(dispatch, current)
 }
 
 /// The committed answer to a request, behind the gutter.
@@ -751,6 +804,7 @@ pub(crate) fn resolution_rows(
     state: &State,
     me: Option<&ActorId>,
     request: &Request,
+    current: bool,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     match request.status {
@@ -767,7 +821,7 @@ pub(crate) fn resolution_rows(
                 page.say(
                     &mut out,
                     Style::Chrome,
-                    &format!("  {}", receipt_words(request)),
+                    &format!("  {}", receipt_words(request, current)),
                 );
             }
         }
@@ -804,7 +858,7 @@ pub(crate) fn resolution_rows(
 }
 
 /// Whether a tool is running, in our words.
-pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
+pub(crate) fn tool_status(state: &State, item: &Item, current: bool) -> &'static str {
     match item.outcome {
         None => {
             let turn_over = item.turn.as_ref().is_some_and(|id| {
@@ -819,10 +873,20 @@ pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
                 .iter()
                 .find(|r| r.status == RequestStatus::Pending && r.item.as_ref() == Some(&item.id));
             match held.map(|r| &r.ask) {
-                _ if turn_over => "still running, turn ended",
-                Some(Ask::Approval { .. }) => "waiting for approval",
-                Some(Ask::Question { .. }) => "waiting for an answer",
-                None => "running",
+                _ if turn_over => tense(
+                    current,
+                    "still running, turn ended",
+                    "was still running, turn ended",
+                ),
+                Some(Ask::Approval { .. }) => {
+                    tense(current, "waiting for approval", "was waiting for approval")
+                }
+                Some(Ask::Question { .. }) => tense(
+                    current,
+                    "waiting for an answer",
+                    "was waiting for an answer",
+                ),
+                None => tense(current, "running", "was running"),
             }
         }
         Some(ItemOutcome::Completed) => "completed",
@@ -859,10 +923,14 @@ pub(crate) fn item_heading(state: &State, me: Option<&ActorId>, item: &Item) -> 
 }
 
 /// What happened to a message on its way to the provider, where that matters.
-pub(crate) fn message_dispatch(item: &Item) -> Option<&'static str> {
+pub(crate) fn message_dispatch(item: &Item, current: bool) -> Option<&'static str> {
     match item.dispatch.as_ref()?.status {
         DispatchStatus::Acknowledged => None,
-        DispatchStatus::Pending => Some("the provider has not confirmed this message"),
+        DispatchStatus::Pending => Some(tense(
+            current,
+            "the provider has not confirmed this message",
+            "the provider had not confirmed this message",
+        )),
         DispatchStatus::Sent => Some("sent; the provider does not confirm receipt"),
         DispatchStatus::Closed => Some("closed by the provider; receipt is not confirmed"),
         DispatchStatus::Refused => Some("THE PROVIDER REFUSED THIS MESSAGE"),
@@ -876,6 +944,7 @@ fn item_rows(
     me: Option<&ActorId>,
     item: &Item,
     details: bool,
+    current: bool,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let empty = |l: &[String]| l.iter().all(String::is_empty);
@@ -889,7 +958,7 @@ fn item_rows(
             Style::Chrome,
             &format!(
                 "tool [{}{exit}] {}",
-                tool_status(state, item),
+                tool_status(state, item, current),
                 tool_name(item)
             ),
         );
@@ -932,7 +1001,7 @@ fn item_rows(
     }
 
     let more = match item.outcome {
-        None => " (streaming)",
+        None => tense(current, " (streaming)", " (was streaming)"),
         Some(ItemOutcome::Completed) => "",
         Some(ItemOutcome::Failed) => " (failed)",
         Some(ItemOutcome::Declined) => " (declined)",
@@ -957,7 +1026,7 @@ fn item_rows(
     } else {
         page.quote(&mut out, "", &lines, true);
     }
-    if let Some(words) = message_dispatch(item) {
+    if let Some(words) = message_dispatch(item, current) {
         page.say(&mut out, Style::Chrome, &format!("  ({words})"));
     }
     out
@@ -990,9 +1059,12 @@ pub(crate) fn transcript(
     let mut rows = Vec::new();
     let mut at = None;
     let (state, me) = (client.state(), client.actor());
+    let current = *client.sync() == Sync::Live;
     for entry in timeline(state) {
         match entry {
-            Entry::Item(item) => rows.extend(item_rows(page, state, me, item, details)),
+            Entry::Item(item) => {
+                rows.extend(item_rows(page, state, me, item, details, current));
+            }
             Entry::Request(request) => {
                 let start = rows.len();
                 let refused = client.unanswerable(request);
@@ -1001,11 +1073,12 @@ pub(crate) fn transcript(
                 if details {
                     known.push_str(&identity(request));
                 }
-                rows.extend(request_rows(page, request, run, refused.as_ref(), &known));
+                let refused = refused.as_ref();
+                rows.extend(request_rows(page, request, run, refused, &known, current));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }
-                rows.extend(resolution_rows(page, state, me, request));
+                rows.extend(resolution_rows(page, state, me, request, current));
             }
         }
     }

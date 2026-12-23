@@ -9,6 +9,8 @@ final class SampleShellTests: XCTestCase {
 
         let allow = app.buttons["option-r1-allow"]
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        // Nothing to say about what was last received while it is all arriving.
+        XCTAssertFalse(app.staticTexts["last-known"].exists)
         // The approval-like message adds no buttons beyond the typed request's two.
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'option-'"))
         XCTAssertEqual(options.count, 2)
@@ -223,7 +225,43 @@ final class SampleShellTests: XCTestCase {
         XCTAssertFalse(app.buttons["send"].isEnabled)
         // Nothing helps after a revocation.
         XCTAssertFalse(app.buttons["retry"].exists)
+        assertLastKnown(app, "What you see here is the last this phone received.")
         attach(app, named: "sample-revoked")
+    }
+
+    @MainActor
+    func testDisconnectedViewSaysWhatItLastHeard() {
+        let app = launch("--sample-disconnected")
+
+        XCTAssertTrue(app.staticTexts["connection"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["connection"].label, "Disconnected")
+        assertLastKnown(
+            app, "What you see here is the last this phone received. It is updated when the connection returns.")
+        XCTAssertEqual(app.staticTexts["sending"].label, "The host had not answered your message.")
+        attach(app, named: "sample-disconnected")
+    }
+
+    /// A provider's run is something received, with no item or request yet.
+    @MainActor
+    func testDisconnectedViewWithOnlyARunSaysItIsLastKnown() {
+        let app = launch("--sample-disconnected-idle")
+
+        XCTAssertTrue(app.staticTexts["last-known"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["provider"].label, "Sample provider")
+    }
+
+    /// Said once, and nothing is shown as still going on.
+    @MainActor
+    private func assertLastKnown(_ app: XCUIApplication, _ note: String) {
+        XCTAssertTrue(app.staticTexts["last-known"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["last-known"].label, note)
+        func shown(_ predicate: String) -> Bool {
+            app.descendants(matching: .any).matching(NSPredicate(format: predicate)).firstMatch.exists
+        }
+        XCTAssertTrue(shown("label CONTAINS 'Was running'"), app.debugDescription)
+        XCTAssertFalse(shown("label == 'Running' OR label CONTAINS ', Running'"), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Approval"].exists)
+        XCTAssertFalse(app.staticTexts["Approval needed"].exists)
     }
 
     /// A loaded CI simulator now and then loses a synthesized tap. This taps
