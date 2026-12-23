@@ -902,9 +902,11 @@ dependencies = [
  "tokio",
  "uuid",
  "vt100",
+ "zrig-cli",
  "zrig-client",
  "zrig-core",
  "zrig-host",
+ "zrig-store",
  "zrig-terminal",
 ]
 
@@ -1033,10 +1035,12 @@ name = "zrig-terminal"
 version = "0.0.0"
 dependencies = [
  "crossterm",
+ "portable-pty",
  "serde_json",
  "unicode-general-category",
  "unicode-segmentation",
  "unicode-width",
  "vt100",
  "zrig-core",
+ "zrig-terminal",
 ]

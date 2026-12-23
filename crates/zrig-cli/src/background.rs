@@ -12,11 +12,14 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_host::demo;
+use zrig_store::{FsDisk, StoreError};
 
 /// The argument that makes `zrig` the host itself.
 pub const SERVE: &str = "--serve-scripted";
 
-const PACE: Duration = Duration::from_millis(1000);
+/// How long the scripted provider waits before each step: long enough for a
+/// person to put a phone away in the middle of a turn.
+const PACE: Duration = Duration::from_millis(3000);
 /// How long a host may take to appear or to go.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(50);
@@ -50,20 +53,29 @@ fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
 }
 
-/// What a phone needs to reach the running host. It holds the phone's key.
+/// What a phone needs to reach the running host. It holds the phone's key, so
+/// it lies in the session directory, which only this user can open.
 fn phone_file(directory: &Path) -> PathBuf {
-    directory.with_added_extension("phone.json")
+    directory.join("phone.json")
+}
+
+/// Whether a host runs in `directory`. A killed one leaves its files behind,
+/// but not its hold on the session.
+fn running(directory: &Path) -> bool {
+    // Asked only of a directory that a host has written to: opening makes one.
+    directory.join("endpoint.json").exists()
+        && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
 }
 
 /// Where a phone finds the host of `directory`, if one has said so.
 pub fn phone(directory: &Path) -> Option<PathBuf> {
     let file = phone_file(directory);
-    (directory.join("endpoint.json").exists() && file.exists()).then_some(file)
+    (file.exists() && running(directory)).then_some(file)
 }
 
 /// Written whole, and for this user only.
 fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
-    let new = directory.with_added_extension("phone.new");
+    let new = directory.join("phone.new");
     let _ = fs::remove_file(&new);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -129,11 +141,25 @@ fn apart(command: &mut Command) {
     }
 }
 
+/// [`PACE`], unless a test build is told another.
+fn pace() -> Duration {
+    #[cfg(feature = "fast-script")]
+    if let Some(ms) = env::var("ZRIG_TEST_PACE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    PACE
+}
+
 /// The host itself, in the process that [`start`] made.
 pub fn serve(directory: &Path) -> ExitCode {
     let stop = stop_file(directory);
+    // Where an earlier build put the key, with less to protect it.
+    let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     let (ask, asked) = oneshot::channel::<()>();
-    let served = demo::serve_until(directory, PACE, asked, |phone| {
+    let served = demo::serve_until(directory, pace(), asked, |phone| {
         let line = serde_json::to_vec(phone).expect("it has only plain values");
         if let Err(error) = tell_the_phone(directory, &line) {
             eprintln!("a phone cannot be told where the session is: {error}");
@@ -164,17 +190,17 @@ pub fn serve(directory: &Path) -> ExitCode {
 
 /// Asks the host of `directory` to stop, and waits until it has.
 pub fn stop(directory: &Path) -> io::Result<bool> {
-    let endpoint = directory.join("endpoint.json");
-    if !endpoint.exists() {
+    if !running(directory) {
         return Ok(false);
     }
+    let endpoint = directory.join("endpoint.json");
     let stop = stop_file(directory);
     File::create(&stop)?;
     let until = Instant::now() + PATIENCE;
     // The request is taken by removing it.
     while stop.exists() {
         if Instant::now() > until {
-            // Nobody is there: a killed host left its files behind.
+            // The host did not look, so do not leave the request lying.
             fs::remove_file(&stop)?;
             return Ok(false);
         }
@@ -186,4 +212,15 @@ pub fn stop(directory: &Path) -> io::Result<bool> {
     }
     let _ = fs::remove_file(phone_file(directory));
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rig_ses_002_the_script_leaves_a_person_time_to_leave() {
+        // Nothing sets the test's pace here.
+        assert_eq!(pace(), Duration::from_secs(3));
+    }
 }

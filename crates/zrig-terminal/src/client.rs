@@ -198,7 +198,18 @@ impl Client {
             }
             _ => None,
         };
+        #[cfg(feature = "dump")]
+        let (before, snapshot) = (
+            self.cursor().cloned(),
+            matches!(frame, HostFrame::Snapshot(_)),
+        );
         let delivery = self.replica.receive(frame);
+        #[cfg(feature = "dump")]
+        if let Some(viewer) = &self.actor
+            && (snapshot || self.replica.checkpoint(viewer).cursor != before)
+        {
+            crate::dump::write(&self.replica, self.session(), viewer);
+        }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
             if !confirmed {

@@ -11,6 +11,12 @@ publish.workspace = true
 name = "zrig"
 path = "src/main.rs"
 
+[features]
+# Test-only: lets `ZRIG_DUMP` write session content to disk.
+dump = ["zrig-terminal/dump"]
+# Test-only: lets `ZRIG_TEST_PACE_MS` set the pace of the scripted provider.
+fast-script = []
+
 [dependencies]
 crossterm = "0.29"
 serde_json = "1"
@@ -19,6 +25,7 @@ uuid = { version = "1", features = ["v4"] }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
 zrig-host = { path = "../zrig-host", features = ["demo"] }
+zrig-store = { path = "../zrig-store" }
 zrig-terminal = { path = "../zrig-terminal" }
 
 [lints]
@@ -27,3 +34,5 @@ workspace = true
 [dev-dependencies]
 portable-pty = "0.9"
 vt100 = "0.18"
+# The tests run the script faster than a person wants to see it.
+zrig-cli = { path = ".", features = ["fast-script"] }

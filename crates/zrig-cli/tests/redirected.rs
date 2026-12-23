@@ -9,6 +9,8 @@ use std::time::Duration;
 
 /// Longer than a request must have been shown before an answer is taken.
 const READING: Duration = Duration::from_millis(900);
+/// The script's pace here, which the waits below are made for.
+const PACE_MS: &str = "1000";
 
 /// A home of its own, whose host is stopped when the test ends.
 struct Home(PathBuf);
@@ -30,6 +32,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
         command
             .args(args)
+            .env("ZRIG_TEST_PACE_MS", PACE_MS)
             .env("XDG_STATE_HOME", &self.0)
             .env("LOCALAPPDATA", &self.0)
             .stdin(Stdio::piped())
@@ -187,10 +190,44 @@ fn a_phone_is_told_how_to_reach_the_running_host() {
         let mode = fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
+    // Windows has no modes: the access list must name the owner and no other.
+    #[cfg(windows)]
+    {
+        let listed = Command::new("icacls").arg(&file).output().unwrap();
+        let text = String::from_utf8_lossy(&listed.stdout);
+        // Past the harness's capture, so that the job's log shows the list.
+        let shown = text.replace(&*file.to_string_lossy(), "phone.json");
+        writeln!(std::io::stderr(), "icacls: {}", shown.trim()).unwrap();
+        assert_eq!(text.matches(":(").count(), 1, "{text}");
+        assert!(text.contains("OWNER RIGHTS"), "{text}");
+    }
     run.detach();
     home.stop();
     assert!(!file.exists());
     assert!(!ask().status.success());
+}
+
+#[test]
+fn what_a_killed_host_left_is_not_taken_for_a_running_one() {
+    let home = Home::new("killed");
+    let mut run = Run::start(&home);
+    run.until("you can now: say");
+    let directory = home.0.join("zrig/scripted");
+    let left: Vec<_> = ["endpoint.json", "phone.json"]
+        .into_iter()
+        .map(|name| directory.join(name))
+        .map(|path| (fs::read(&path).unwrap(), path))
+        .collect();
+    run.detach();
+    home.stop();
+    for (bytes, path) in left {
+        fs::write(path, bytes).unwrap();
+    }
+
+    let asked = home.zrig(&["phone"]).output().unwrap();
+    assert!(!asked.status.success());
+    assert!(asked.stdout.is_empty());
+    assert!(home.stop().contains("no host is running"));
 }
 
 #[test]
