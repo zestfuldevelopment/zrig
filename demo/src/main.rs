@@ -4,11 +4,11 @@ use std::process::ExitCode;
 use std::time::Duration;
 use zrig_demo::redeliver::{Log, Shown};
 use zrig_demo::stage::{Stage, is_provider, play_the_provider};
-use zrig_demo::steps::{FIRST, How, LINKED, Outcome, RUN, Step, exit_code};
+use zrig_demo::steps::{FIRST, How, Outcome, RUN, Step, exit_code};
 
 const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
        zrig-demo run [--json] [--slow]
-       zrig-demo linked [--json] [--slow]
+       zrig-demo linked [--json]
        zrig-demo revoke [--json]
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
@@ -29,18 +29,16 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        [which @ ("first" | "run" | "linked"), flags @ ..]
+        [which @ ("first" | "run"), flags @ ..]
             if flags.iter().all(|f| ["--json", "--slow"].contains(f)) =>
         {
-            let steps = match *which {
-                "first" => FIRST,
-                "run" => RUN,
-                _ => LINKED,
-            };
+            let steps = if *which == "first" { FIRST } else { RUN };
             run(steps, flags.contains(&"--json"), flags.contains(&"--slow"))
         }
         ["revoke"] => by_hand(false),
         ["revoke", "--json"] => by_hand(true),
+        ["linked"] => linked(false),
+        ["linked", "--json"] => linked(true),
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
         // The host starts this program again as its provider.
@@ -155,6 +153,25 @@ fn by_hand(as_json: bool) -> ExitCode {
         });
     match done {
         Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// M0's linked run, which a person drives and judges. It exits 2 when the host
+/// ran to its end, as for a step that is not judged, and 1 on a failure.
+fn linked(as_json: bool) -> ExitCode {
+    let done = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|program| Stage::open_linked(&program, HAND_PACE))
+        .and_then(|mut stage| {
+            let input = &mut std::io::stdin().lock();
+            stage.linked(as_json, input, &mut std::io::stdout())
+        });
+    match done {
+        Ok(()) => ExitCode::from(2),
         Err(why) => {
             eprintln!("{why}");
             ExitCode::from(1)

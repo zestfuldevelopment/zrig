@@ -48,6 +48,8 @@ const ENDING_PROVIDER: &str = "play-a-provider-that-ends-its-turn";
 const UNHEEDING_PROVIDER: &str = "play-an-unheeding-provider";
 /// One whose turn only talks, and runs a command meanwhile.
 const TALKING_PROVIDER: &str = "play-a-provider-that-only-talks";
+/// One whose turns ask for an approval and put a question in turn.
+const LINKED_PROVIDER: &str = "play-the-linked-provider";
 
 /// Whether an argument of this program makes it a scripted provider.
 pub fn is_provider(word: &str) -> bool {
@@ -58,6 +60,7 @@ pub fn is_provider(word: &str) -> bool {
         || word == ENDING_PROVIDER
         || word == UNHEEDING_PROVIDER
         || word == TALKING_PROVIDER
+        || word == LINKED_PROVIDER
         || word.starts_with(SLOW_PROVIDER)
 }
 /// The device that stands for the phone.
@@ -83,6 +86,8 @@ pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i3
     }
     let plan = if word == PROVIDER {
         script::plan(pace)
+    } else if word == LINKED_PROVIDER {
+        script::linked(pace)
     } else if word == TALKING_PROVIDER {
         script::talking(pace)
     } else if asks {
@@ -161,6 +166,12 @@ impl Stage {
     pub fn open_by_hand(program: &Path, pace: Duration) -> Result<Self, String> {
         let limits = run::Limits::default();
         Self::open_with(program, PLAIN_PROVIDER, pace, Duration::ZERO, limits)
+    }
+
+    /// The stage of M0's linked run.
+    pub fn open_linked(program: &Path, pace: Duration) -> Result<Self, String> {
+        let limits = run::Limits::default();
+        Self::open_with(program, LINKED_PROVIDER, pace, Duration::ZERO, limits)
     }
 
     /// The stage of a session whose provider acknowledges an interrupt late or
