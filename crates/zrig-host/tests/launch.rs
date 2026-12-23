@@ -176,15 +176,18 @@ fn a_program_in_the_project_is_never_the_provider() {
     program(Path::new(&real), PROVIDER, "provider", Some(INNER));
     program(Path::new(&tools), INNER, "inner", None);
     let (real, tools, other) = (real.as_str(), tools.as_str(), other.as_str());
+    let inside = project.join("bin");
+    let inside = inside.to_str().unwrap();
 
     // The search goes on after what it skips, and so does the provider's own.
-    let found: [&[&str]; 6] = [
+    let found: [&[&str]; 7] = [
         &["", real, tools],
         &[other, "", real, tools],
         &[real, "", tools],
         &[real, tools, ""],
         &[".", real, tools],
         &["bin", "./bin", real, tools],
+        &[tools, inside, real],
     ];
     for path in found {
         let went = host(&project, PROVIDER, path);
@@ -196,7 +199,13 @@ fn a_program_in_the_project_is_never_the_provider() {
         );
     }
 
-    let nowhere: [&[&str]; 4] = [&[""], &[other, ""], &[".", other], &[other, "bin"]];
+    let nowhere: [&[&str]; 5] = [
+        &[""],
+        &[other, ""],
+        &[".", other],
+        &[other, "bin"],
+        &[inside, other],
+    ];
     for path in nowhere {
         let went = host(&project, PROVIDER, path);
         assert_eq!(went.heard, [""; 0], "{path:?}");

@@ -24,9 +24,15 @@ fn tool(folder: &Path) -> PathBuf {
     path
 }
 
-fn folders<P: AsRef<Path>>(path: &[P]) -> Folders {
+fn joined<P: AsRef<Path>>(path: &[P]) -> OsString {
     let path = path.iter().map(|it| it.as_ref().as_os_str());
-    Folders::new(&std::env::join_paths(path).unwrap())
+    std::env::join_paths(path).unwrap()
+}
+
+/// For a project that has none of the folders.
+fn folders<P: AsRef<Path>>(path: &[P]) -> Folders {
+    let project = tempfile::tempdir().unwrap();
+    Folders::new(&joined(path), project.path(), None)
 }
 
 #[test]
@@ -67,9 +73,9 @@ fn a_relative_place_is_refused_and_an_absolute_one_is_taken_as_it_is() {
     assert_eq!(folders.find(whole.as_os_str()), Ok(whole.clone()));
 }
 
-/// The provider looks for programs too, so it must not get what was left out.
+/// The provider looks for programs too.
 #[test]
-fn the_path_that_is_passed_on_has_only_what_was_searched() {
+fn the_path_that_is_passed_on_has_only_absolute_folders() {
     let root = tempfile::tempdir().unwrap();
     let [one, two] = ["one", "two"].map(|name| root.path().join(name));
     let all = folders(&[
@@ -84,7 +90,7 @@ fn the_path_that_is_passed_on_has_only_what_was_searched() {
     assert_eq!(all.path(), Some(left));
     // An empty one would mean the working directory.
     for nothing in ["", ".", "bin"] {
-        assert_eq!(Folders::new(nothing.as_ref()).path(), None::<OsString>);
+        assert_eq!(folders(&[nothing]).path(), None::<OsString>);
     }
 }
 
@@ -98,9 +104,9 @@ fn the_reason_names_every_folder() {
         one.display()
     );
     assert_eq!(missing.unwrap_err().to_string(), expected);
-    let missing = Folders::new("bin".as_ref()).find(NAME.as_ref());
+    let missing = folders(&["bin"]).find(NAME.as_ref());
     let expected = format!(
-        "{NAME} was not found. PATH has no absolute folder. Left out, because not absolute: \"bin\"."
+        "{NAME} was not found. PATH has no folder to search. Left out, because not absolute: \"bin\"."
     );
     assert_eq!(missing.unwrap_err().to_string(), expected);
 }
@@ -125,5 +131,112 @@ fn a_program_is_found_with_its_ending() {
 #[cfg(windows)]
 #[test]
 fn a_folder_without_its_drive_or_root_is_left_out() {
-    assert_eq!(Folders::new(r"C:bin;\bin".as_ref()).path(), None);
+    assert_eq!(folders(&["C:bin", r"\bin"]).path(), None);
+}
+
+/// The project is the whole repository, also from a folder in it or from a submodule.
+/// In a worktree or a submodule, `.git` is a file.
+#[test]
+fn a_folder_in_the_project_is_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let [repository, outside] = ["repository", "outside"].map(|name| root.path().join(name));
+    let [bin, module] = ["bin", "module"].map(|name| repository.join(name));
+    let deep = module.join("src/deep");
+    std::fs::create_dir_all(&deep).unwrap();
+    tool(&bin);
+    let real = tool(&outside);
+    let path = joined(&[&bin, &outside]);
+    let find = |directory: &Path| Folders::new(&path, directory, None).find(NAME.as_ref());
+
+    // Without a repository, only the directory itself is the project.
+    assert_eq!(find(&repository), Ok(real.clone()));
+    assert_eq!(find(&deep), find(&module));
+    assert_ne!(find(&deep), Ok(real.clone()));
+
+    std::fs::write(module.join(".git"), "gitdir: elsewhere").unwrap();
+    std::fs::create_dir(repository.join(".git")).unwrap();
+    for directory in [&repository, &module, &deep] {
+        assert_eq!(find(directory), Ok(real.clone()), "{directory:?}");
+    }
+    // A worktree has only the file.
+    std::fs::remove_dir(repository.join(".git")).unwrap();
+    std::fs::write(repository.join(".git"), "gitdir: elsewhere").unwrap();
+    assert_eq!(find(&deep), Ok(real));
+
+    let inside = Folders::new(&joined(&[&bin]), &deep, None);
+    let reason = inside.find(NAME.as_ref()).unwrap_err().to_string();
+    let project = repository.canonicalize().unwrap();
+    let expected = format!(
+        "{NAME} was not found. PATH has no folder to search. Left out, because it leads into the \
+         project \"{}\": \"{}\". A program there is only started if its absolute path is \
+         configured.",
+        project.display(),
+        bin.display()
+    );
+    assert_eq!(reason, expected);
+    // The provider's tools can be there, and so can a program that somebody has chosen.
+    assert_eq!(inside.path(), Some(joined(&[&bin])));
+    let chosen = tool(&bin);
+    assert_eq!(inside.find(chosen.as_os_str()), Ok(chosen));
+}
+
+/// The user's own programs are often in a folder in the home folder.
+#[test]
+fn a_home_folder_is_not_a_project() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let own = tool(&home.join(".local/bin"));
+    let project = home.join("work/project");
+    let planted = tool(&project.join("bin"));
+    let path = joined(&[planted.parent().unwrap(), own.parent().unwrap()]);
+    let find = |directory: &Path| Folders::new(&path, directory, Some(&home)).find(NAME.as_ref());
+    for git in [false, true] {
+        if git {
+            std::fs::create_dir(home.join(".git")).unwrap();
+        }
+        // In the home folder or above it, everything is the user's own.
+        for directory in [&home, root.path()] {
+            assert_eq!(find(directory), Ok(planted.clone()), "{directory:?}");
+        }
+        // The rest of the home folder is not part of a project in it.
+        assert_eq!(find(&project), Ok(own.clone()), "{git}");
+    }
+}
+
+/// Neither a link to a folder nor one to the program hides where it leads.
+#[cfg(unix)]
+#[test]
+fn a_link_into_the_project_is_followed() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let place = |name: &str| root.path().join(name);
+    let planted = tool(&place("project/bin"));
+    let real = tool(&place("real"));
+    symlink(place("project/bin"), place("folder")).unwrap();
+    std::fs::create_dir(place("links")).unwrap();
+    symlink(&planted, place("links").join(NAME)).unwrap();
+    // The project is reached through a link as well.
+    symlink(place("project"), place("open")).unwrap();
+    let path = joined(&[place("folder"), place("links"), place("real")]);
+    for project in ["project", "open"] {
+        let folders = Folders::new(&path, &place(project), None);
+        assert_eq!(folders.find(NAME.as_ref()), Ok(real.clone()), "{project}");
+    }
+    let path = joined(&[place("links")]);
+    let missing = Folders::new(&path, &place("project"), None).find(NAME.as_ref());
+    let reason = missing.unwrap_err().to_string();
+    assert!(reason.contains("leads into the project"), "{reason}");
+}
+
+/// The same folder in other letters, where the file system takes them as the same.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_folder_in_the_project_is_left_out_in_any_case() {
+    let root = tempfile::tempdir().unwrap();
+    tool(&root.path().join("project/bin"));
+    let path = root.path().join("PROJECT/BIN");
+    assert!(path.is_dir(), "this file system tells the two apart");
+    let project = root.path().join("Project");
+    let folders = Folders::new(path.as_os_str(), &project, None);
+    assert!(folders.find(NAME.as_ref()).is_err());
 }

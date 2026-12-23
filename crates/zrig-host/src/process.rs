@@ -322,15 +322,15 @@ fn launch(provider: &impl Provider, open: &OpenSession) -> Result<Child, String>
     let Some(spec) = provider.launch(open, None) else {
         return Err("This host can only run a provider that has a process.".into());
     };
-    let folders = Folders::from_env();
+    let folders = Folders::from_env(&spec.cwd);
     let found = folders.find(&spec.program);
     let program = found.map_err(|error| format!("Cannot start the provider. {error}"))?;
     let started = spawn(&program, &spec, &folders);
     started.map_err(|error| format!("Cannot start {}: {error}", program.display()))
 }
 
-/// The provider gets the same folders in its `PATH` as the host has searched. It may be
-/// a script whose interpreter is looked up there.
+/// The provider's `PATH` has absolute folders only. It may be a script whose interpreter
+/// is looked up there.
 fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Child> {
     let mut command = Command::new(program);
     let passed = spec.pass_env.iter().filter_map(|name| {
