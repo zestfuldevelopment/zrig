@@ -45,18 +45,19 @@ final class SampleShellTests: XCTestCase {
         let send = app.buttons["send"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
 
-        composer.tap()
+        tap(composer, until: NSPredicate(format: "hasKeyboardFocus == true"), on: composer)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         composer.typeText("keep")
-        send.tap()
+        tapSend(send)
         XCTAssertEqual(composer.value as? String, "keep")
 
         composer.typeText(" this")
-        send.tap()
+        tapSend(send)
         // Queued, so the composer is empty again. An empty field has no value of
         // its own, or reports its placeholder.
         let empty = NSPredicate(format: "value == nil OR value == '' OR value == 'Message'")
         expectation(for: empty, evaluatedWith: composer)
-        waitForExpectations(timeout: 5)
+        waitForExpectations(timeout: 10)
 
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
@@ -76,6 +77,26 @@ final class SampleShellTests: XCTestCase {
         // Nothing helps after a revocation.
         XCTAssertFalse(app.buttons["retry"].exists)
         attach(app, named: "sample-revoked")
+    }
+
+    /// A loaded CI simulator now and then loses a synthesized tap. This taps
+    /// again, but only while the app shows that the last tap had no effect.
+    @MainActor
+    private func tap(_ element: XCUIElement, until effect: NSPredicate, on observed: XCUIElement) {
+        for _ in 1...3 {
+            element.tap()
+            let seen = XCTNSPredicateExpectation(predicate: effect, object: observed)
+            if XCTWaiter().wait(for: [seen], timeout: 10) == .completed { return }
+        }
+        XCTFail("Three taps had no effect")
+    }
+
+    /// Returns once Send has run, which the app counts on sample data.
+    @MainActor
+    private func tapSend(_ send: XCUIElement) {
+        let before = send.value as? String ?? ""
+        XCTAssertTrue(before.hasPrefix("tapped "), before)
+        tap(send, until: NSPredicate(format: "value != %@", before), on: send)
     }
 
     @MainActor

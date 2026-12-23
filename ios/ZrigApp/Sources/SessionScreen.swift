@@ -27,6 +27,10 @@ private enum Entry: Identifiable {
 
 struct SessionScreen: View {
     @Bindable var model: SessionModel
+    #if DEBUG
+        /// For the UI test on sample data: how often Send has run.
+        @State private var sendTaps = 0
+    #endif
 
     private var view: Checkpoint { model.view }
 
@@ -129,9 +133,17 @@ struct SessionScreen: View {
                 TextField("Message", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("composer")
-                Button("Send") { model.submitDraft() }
-                    .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
+                Button("Send") {
+                    #if DEBUG
+                        sendTaps += 1
+                    #endif
+                    model.submitDraft()
+                }
+                .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
                 .accessibilityIdentifier("send")
+                #if DEBUG
+                    .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
+                #endif
                 Button("Stop", role: .destructive) {
                     if let turn = interruptible { model.send(.interrupt(turn)) }
                 }
