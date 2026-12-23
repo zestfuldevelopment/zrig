@@ -92,20 +92,25 @@ final class HostTests: XCTestCase {
         expect(install, "label CONTAINS 'Done'")
         attach(app, named: "host-answered")
         mark("done", hold: true)
+
+        // Another view sends once more, and the phone stops that turn.
+        if let again = environment["ZRIG_STOP"] {
+            XCTAssertTrue(app.staticTexts[again].waitForExistence(timeout: 60), app.debugDescription)
+            let stop = app.buttons["interrupt"]
+            expect(stop, "enabled == true")
+            mark("stopping", hold: true)
+            stop.tap()
+            expect(app.staticTexts["interrupt-status"], "exists == true")
+            expect(stop, "enabled == false")
+            attach(app, named: "host-stopped-at-end")
+            mark("stopped", hold: true)
+        }
     }
 
     /// Skipped while the host does not let this phone interrupt.
     @MainActor
     func testStopEndsTheTurn() throws {
-        let environment = ProcessInfo.processInfo.environment
-        try XCTSkipUnless(Self.names.allSatisfy { environment[$0] != nil }, "no host")
-        let app = XCUIApplication()
-        for name in Self.names { app.launchEnvironment[name] = environment[name] }
-        app.launch()
-        let connection = app.staticTexts["connection"]
-        XCTAssertTrue(connection.waitForExistence(timeout: 15))
-        expect(connection, "label == 'Live'")
-
+        let app = try launch()
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         composer.tap()
         composer.typeText("stop this")
@@ -121,6 +126,45 @@ final class HostTests: XCTestCase {
         XCTAssertTrue(status.waitForExistence(timeout: 15), app.debugDescription)
         expect(stop, "enabled == false")
         attach(app, named: "host-stopped")
+    }
+
+    /// Interrupting while a request is open: it can no longer be answered, the
+    /// card says why, and the command it was about does not read as running.
+    @MainActor
+    func testStopWithARequestOpen() throws {
+        let app = try launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        composer.tap()
+        composer.typeText("ask, then stop")
+        app.buttons["send"].tap()
+        let allow = app.buttons.matching(
+            NSPredicate(format: "identifier BEGINSWITH 'option-' AND label BEGINSWITH[c] 'allow'")
+        ).firstMatch
+        XCTAssertTrue(allow.waitForExistence(timeout: 90), app.debugDescription)
+        let stop = app.buttons["interrupt"]
+        try XCTSkipUnless(stop.isEnabled, "the host does not let this phone interrupt")
+        stop.tap()
+
+        expect(app.staticTexts["interrupt-status"], "exists == true")
+        expect(allow, "exists == false")
+        let why = app.staticTexts.matching(
+            NSPredicate(format: "label == 'Withdrawn without an answer: the turn was interrupted'"))
+        XCTAssertTrue(why.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        attach(app, named: "host-stopped-with-request")
+    }
+
+    /// The app, attached to the host and live. Skips without one.
+    @MainActor
+    private func launch() throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(Self.names.allSatisfy { environment[$0] != nil }, "no host")
+        let app = XCUIApplication()
+        for name in Self.names { app.launchEnvironment[name] = environment[name] }
+        app.launch()
+        let connection = app.staticTexts["connection"]
+        XCTAssertTrue(connection.waitForExistence(timeout: 15))
+        expect(connection, "label == 'Live'")
+        return app
     }
 
     /// Tells whoever is recording how far the test has got, with an empty file in

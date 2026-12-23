@@ -413,24 +413,47 @@ func wireStrings() {
     #expect(CloseReason(rawValue: "\u{212A}") != CloseReason(rawValue: "K"))
 }
 
-@Test("RIG-REN-001: an item waits while a pending request names it")
-func itemWaitsForItsRequest() throws {
+@Test("RIG-REN-001: a tool waits while a pending request names it, until its turn ends")
+func toolStates() throws {
     var replica = try waitingForApproval()
+    func state() throws -> ToolState {
+        replica.state.toolState(try #require(replica.state.items.first { $0.kind == .tool }))
+    }
+    replica.receive(try event(7, kind: "turn.started", body: #"{"turn":"t","run":1}"#))
     replica.receive(
         try event(
-            7, kind: "request.opened",
+            8, kind: "item.added",
+            body: #"{"item":"itm_9","turn":"t","kind":"tool","text":"","operation":{"kind":"command","command":"ls"}}"#))
+    #expect(try state() == .running)
+    replica.receive(
+        try event(
+            9, kind: "request.opened",
             body: #"""
-                {"request":"req_2","revision":1,"item":"itm_9","digest":"d","ask":{"kind":"approval",
+                {"request":"req_2","revision":1,"turn":"t","item":"itm_9","digest":"d","ask":{"kind":"approval",
                 "operation":{"kind":"command","command":"ls"},"access":"no_marker",
                 "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}
                 """#))
-    var state = replica.state
-    let index = try #require(state.requests.firstIndex { $0.item != nil })
-    let item = try #require(state.requests[index].item)
-    #expect(state.pendingAsk(about: item) == state.requests[index].ask)
-    for status in [RequestStatus.decided, .withdrawn] {
-        state.requests[index].status = status
-        #expect(state.pendingAsk(about: item) == nil)
+    #expect(try state() == .waitingForApproval)
+    replica.receive(try event(10, kind: "turn.ended", body: #"{"turn":"t","outcome":"interrupted"}"#))
+    #expect(try state() == .stillRunningTurnEnded)
+    replica.receive(try event(11, kind: "item.ended", body: #"{"item":"itm_9","outcome":"declined"}"#))
+    #expect(try state() == .ended(.declined))
+}
+
+@Test("RIG-CMD-003: a device not let to interrupt is not offered it")
+func interruptNeedsTheRight() throws {
+    for (can, offered) in [(#""submit","decide""#, false), (#""submit","decide","interrupt""#, true)] {
+        var replica = Replica(session: SessionID("ses_1")!)
+        _ = try attach(&replica, head: 5)
+        replica.receive(try event(1, kind: "session.created", body: "{}"))
+        replica.receive(
+            try event(
+                2, kind: "actor.admitted", body: #"{"actor":"act_phone","label":"Phone","can":[\#(can)]}"#))
+        replica.receive(try event(3, kind: "run.starting", body: #"{"run":1,"label":"r"}"#))
+        replica.receive(
+            try event(4, kind: "run.ready", body: #"{"run":1,"capabilities":{"interrupt":"supported"}}"#))
+        replica.receive(try event(5, kind: "turn.started", body: #"{"turn":"t","run":1}"#))
+        #expect(replica.checkpoint(for: phone).controls.actions.contains(.interrupt(TurnID("t")!)) == offered)
     }
 }
 

@@ -95,8 +95,10 @@ release build has no way to reach a host.
   itself, or when nobody knows who approves.
 - A question with a secret answer is shown but cannot be answered here.
 - A command's card shows the whole command. A tool that has not finished reads
-  as waiting while a pending request names it, and as running otherwise. The
-  protocol gives an item no waiting state of its own.
+  as waiting while a pending request names it, as still running once its turn has
+  ended, and as running otherwise. The protocol gives an item no waiting state of
+  its own.
+- A withdrawn request says why.
 
 ## Build and test
 
@@ -133,7 +135,8 @@ To run it beside another view of the session, or to record it, `xcodebuild` take
 these with a `TEST_RUNNER_` prefix: `ZRIG_SENT`, the text of a message that the
 other view sends, so the test types none; `ZRIG_AWAY`, the seconds the app stays
 away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; and
-`ZRIG_PAUSE`, the seconds it holds the screen at a step.
+`ZRIG_PAUSE`, the seconds it holds the screen at a step. `ZRIG_STOP` is the text
+of a second message from the other view, whose turn the test then stops.
 
 ## Watching it
 

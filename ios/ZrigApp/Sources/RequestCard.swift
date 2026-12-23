@@ -119,11 +119,19 @@ struct RequestCard: View {
     }
 
     private var withdrawn: String {
+        // The terminal's words for why.
+        let why: String
         switch request.reason {
-        case .expandsAccess?: "Refused by the host: it would have widened access, or might have"
-        case .notAnswerable?: "Refused by the host: it could not be answered here"
-        default: "Withdrawn before anyone answered"
+        case .expandsAccess?: return "Refused by the host: it would have widened access, or might have"
+        case .notAnswerable?: return "Refused by the host: it could not be answered here"
+        case .interrupted?: why = "the turn was interrupted"
+        case .turnEnded?: why = "the turn ended"
+        case .provider?: why = "the provider closed it"
+        case .runEnded?: why = "the provider run ended"
+        case let other?: why = other.rawValue
+        case nil: why = "no reason given"
         }
+        return "Withdrawn without an answer: \(why)"
     }
 
     private func choice(_ answer: Answer) -> String {

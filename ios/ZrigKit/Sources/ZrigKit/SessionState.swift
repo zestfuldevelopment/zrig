@@ -14,11 +14,27 @@ public struct SessionState: Equatable, Sendable, Codable {
     public init() {}
 }
 
+/// Whether a tool is running, as a view says it.
+public enum ToolState: Equatable, Sendable {
+    case running, waitingForApproval, waitingForAnswer
+    /// Its turn is over and nothing has said that it stopped.
+    case stillRunningTurnEnded
+    case ended(ItemOutcome)
+}
+
 extension SessionState {
-    /// What is being asked about this item and not yet answered. An item has no
-    /// waiting state of its own: a view reads it from the request that names it.
-    public func pendingAsk(about item: ItemID) -> Ask? {
-        requests.first { $0.status == .pending && $0.item == item }?.ask
+    /// The protocol gives an item no waiting state of its own: it is read from a
+    /// pending request that names the item.
+    public func toolState(_ item: Item) -> ToolState {
+        if let outcome = item.outcome { return .ended(outcome) }
+        if let turn = item.turn, turns.contains(where: { $0.id == turn && $0.outcome != nil }) {
+            return .stillRunningTurnEnded
+        }
+        return switch requests.first(where: { $0.status == .pending && $0.item == item.id })?.ask {
+        case .approval?: .waitingForApproval
+        case .question?: .waitingForAnswer
+        case nil: .running
+        }
     }
 }
 

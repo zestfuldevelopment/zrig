@@ -17,6 +17,7 @@ stop_host() {
   local record=$host_work/session.provider.txt
   if [ -n "$host_work" ] && [ -f "$record" ]; then
     echo "the provider's record: $(grep -c '^started' "$record") start(s), $(grep -c '^received' "$record") message(s) or answer(s) received"
+    echo "commands it ran: $(sed -n 's/^ran //p' "$record" | paste -sd, -)"
   fi
   [ -n "$host_work" ] && rm -rf "$host_work"
   return 0

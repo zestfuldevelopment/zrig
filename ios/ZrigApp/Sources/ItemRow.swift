@@ -3,11 +3,12 @@ import ZrigKit
 
 struct ItemRow: View {
     let item: Item
-    let asked: Ask?
+    /// Used only for a tool.
+    let state: ToolState
 
     var body: some View {
         if item.kind == .tool {
-            ToolCard(item: item, asked: asked)
+            ToolCard(item: item, state: state)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: speaker)
@@ -66,7 +67,7 @@ struct OperationView: View {
 
 struct ToolCard: View {
     let item: Item
-    let asked: Ask?
+    let state: ToolState
 
     var body: some View {
         DisclosureGroup {
@@ -116,17 +117,15 @@ struct ToolCard: View {
 
     private var status: String {
         let status =
-            switch item.outcome {
-            case nil:
-                switch asked {
-                case .approval?: "Waiting for approval"
-                case .question?: "Waiting for an answer"
-                case nil: "Running"
-                }
-            case .completed: "Done"
-            case .failed: "Failed"
-            case .declined: "Declined"
-            case .unresolved: "Unresolved"
+            switch state {
+            case .running: "Running"
+            case .waitingForApproval: "Waiting for approval"
+            case .waitingForAnswer: "Waiting for an answer"
+            case .stillRunningTurnEnded: "Still running, turn ended"
+            case .ended(.completed): "Done"
+            case .ended(.failed): "Failed"
+            case .ended(.declined): "Declined"
+            case .ended(.unresolved): "Unresolved"
             }
         return item.exitCode.map { "\(status), exit \($0)" } ?? status
     }
