@@ -193,6 +193,19 @@ pub struct Running {
     pub effects: std::sync::mpsc::Receiver<Task>,
 }
 
+/// The hosts and clients of all tests in a file share one process, and a client takes
+/// several files. A Mac allows a process only 256 unless it asks for more.
+#[cfg(unix)]
+fn allow_more_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    const ENOUGH: u64 = 4096;
+    let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+    if current.is_some_and(|current| current < ENOUGH) {
+        let current = Some(maximum.map_or(ENOUGH, |maximum| maximum.min(ENOUGH)));
+        setrlimit(Resource::Nofile, Rlimit { current, maximum }).unwrap();
+    }
+}
+
 pub async fn start(directory: &Path) -> Running {
     let (tell, effects) = std::sync::mpsc::channel();
     let tell = move |effect| {
@@ -217,6 +230,8 @@ pub async fn start_limited(
     on_effect: impl FnMut(Task) + Send + 'static,
     limits: Limits,
 ) -> Running {
+    #[cfg(unix)]
+    allow_more_files();
     let mut disk = FsDisk::open(directory).unwrap();
     let events = stored_events(&mut disk).unwrap_or_default();
     let starts = events.iter().filter(|event| event.kind == "run.starting");
