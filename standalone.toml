@@ -51,8 +51,8 @@ blocked_in_ci = "not blocked: CI runs it through those tests"
 [[omitted_tests]]
 file = "crates/zrig-host/tests/demo.rs"
 reason = "the_provider is a helper process, not a test of its own"
-runs_on = "every test run: the other test in the file starts it as the provider"
-blocked_in_ci = "not blocked: CI runs it through that test"
+runs_on = "every test run: the other tests in the file start it as the provider"
+blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox.rs"
@@ -95,5 +95,17 @@ file = "ios/ZrigKit/Tests/ZrigKitTests/ReplicaTests.swift"
 reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
 runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"
 blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigApp/UITests/SampleShellTests.swift"
+reason = "UI tests of the iPhone app on sample data; they need Xcode, and the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every pull request and push to main, in an iOS simulator"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
+file = "ios/ZrigApp/UITests/HostTests.swift"
+reason = "UI tests of the iPhone app against a running host; they need Xcode, an iOS simulator and that host"
+runs_on = "only by hand on a Mac, through ios/scripts/host-test.sh. Last run on main 2026-12-23 at 1d76049 with Xcode 27.3 and iOS 26.5: testDisconnectReconnectAndAnswer alone, passed; the rest of the file was not run. The whole file last passed, nothing skipped, 2026-12-23 at 497f754, which is not on main and holds an earlier version of the file, against a host build that no single commit names"
+blocked_in_ci = "CI skips it: \"no host\""
 
 # There is no baseline yet: the demonstration's output is not settled. Tests marked `ignore` in the source are not run; see the entries above.
