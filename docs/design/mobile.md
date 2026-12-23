@@ -120,6 +120,19 @@ missed while the app was away and were replayed once. Without it the test only
 shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet connection
 outlives the host's 45 seconds, by answering its pings.
 
+The test leaves the app during a tool call and checks that the tool's output,
+which arrives in pieces, shows once. `ZRIG_LINE=<file>` in place of `ZRIG_HOST`
+runs it against a host that is already running, from the line the host printed.
+`ZRIG_TESTS=<name>` runs only the tests it names.
+
+## Watching it
+
+`ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
+leaves it for a person to use. It takes `ZRIG_HOST` or `ZRIG_LINE` as the test
+does, and opens the Simulator window. Going to the home screen disconnects the
+phone, and opening the app again reconnects it. Today the only host program is
+`stand_in`, whose session logic is a stand-in and which runs no provider.
+
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement.
 

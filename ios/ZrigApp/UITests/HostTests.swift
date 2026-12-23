@@ -33,8 +33,11 @@ final class HostTests: XCTestCase {
         composer.typeText("install")
         app.buttons["send"].tap()
 
-        // Away while the turn is under way. The message shows that it started.
-        XCTAssertTrue(app.staticTexts["install"].waitForExistence(timeout: 15))
+        // Away during the tool call: its card is up, and it has not finished.
+        let tool = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool-'"))
+            .firstMatch
+        XCTAssertTrue(tool.waitForExistence(timeout: 15))
+        attach(app, named: "host-tool-running")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         Thread.sleep(forTimeInterval: 3)
@@ -61,6 +64,15 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'install'")).count, 1)
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Stand-in request. Nothing is run.'")).count, 1)
         attach(app, named: "host-reconnected")
+
+        // The tool's output arrives in pieces, so one replayed twice would show.
+        tool.tap()
+        let output = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'compiling'"))
+        XCTAssertTrue(output.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(output.count, 1)
+        XCTAssertEqual(
+            output.firstMatch.label.trimmingCharacters(in: .whitespacesAndNewlines), "compiling\nlinking")
+        attach(app, named: "host-tool-output")
         yes.tap()
 
         let decision = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'decision-'")).firstMatch
