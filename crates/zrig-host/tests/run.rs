@@ -225,10 +225,8 @@ fn what_cannot_be_handed_over_is_reported_at_once() {
 
 /// What the item says, as the session would put it together.
 fn shown(acts: Vec<Act>) -> String {
-    let texts = acts.into_iter().filter_map(|act| match act {
-        Act::Report(Signal::ItemStarted { text, .. } | Signal::ItemOutput { text, .. }) => {
-            Some(text)
-        }
+    let texts = acts.into_iter().map(|act| match act {
+        Act::Report(Signal::ItemStarted { text, .. } | Signal::ItemOutput { text, .. }) => text,
         act => panic!("{act:?}"),
     });
     texts.collect()
