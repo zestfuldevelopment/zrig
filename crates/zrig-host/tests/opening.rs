@@ -309,9 +309,11 @@ fn a_held_message_is_sent_once_and_its_time_starts_when_the_provider_opens() {
         call,
     };
     scene.run.task(0, task);
-    assert_eq!(scene.run.wake(), None);
     scene.run.tick(HOUR);
+    // Only that the start takes long, and nothing about the message.
+    assert_eq!(scene.run.next_act(), Some(Act::Report(Signal::Delayed)));
     assert_eq!(scene.run.next_act(), None);
+    assert_eq!(scene.run.wake(), None);
     // It opens, and is given the message. It has all the time that it always has.
     scene.now = HOUR;
     let bytes = zrig_provider::Input::Stdout(scene.process.read(HOUR * 1_000));
@@ -462,4 +464,90 @@ fn a_run_that_ends_while_it_opens_was_never_ready() {
     let events = scene.world.clients["terminal"].events();
     assert!(events.iter().any(|event| event.kind == "run.ended"));
     assert!(events.iter().all(|event| event.kind != "run.ready"));
+}
+
+/// How often the session was told that the start takes long, and when a view shows it.
+fn told(scene: &Scene) -> (usize, bool) {
+    let events = scene.world.clients["terminal"].events();
+    let told = events.iter().filter(|event| event.kind == "run.delayed");
+    (told.count(), scene.state().run.as_ref().unwrap().delayed)
+}
+
+/// RIG-OBS-001: the person sees it after the limit, once, and nothing else happens.
+#[test]
+fn a_provider_that_never_opens_is_shown_as_slow_after_the_limit() {
+    let limit = Limits::default().open;
+    let mut scene = Scene::new(never_opens());
+    assert_eq!(scene.run.wake(), Some(limit), "nothing else wakes the host");
+    scene.wait_until(limit - 1);
+    assert_eq!(told(&scene), (0, false));
+    scene.wait_until(limit);
+    assert_eq!(told(&scene), (1, true));
+    assert_eq!(scene.run.wake(), None, "a time that has passed would spin");
+    scene.wait_until(HOUR);
+    assert_eq!(told(&scene), (1, true));
+    assert_eq!(scene.status(), RunStatus::Starting);
+    assert_eq!(scene.process.exit(), None);
+    assert!(scene.world.effects.is_empty(), "nothing is started again");
+}
+
+/// RIG-OBS-001: also for a view that comes later, from the state.
+#[test]
+fn the_notice_goes_away_when_the_provider_opens_or_ends() {
+    for opens in [true, false] {
+        let limit = Limits::default().open;
+        let mut scene = Scene::new(if opens {
+            opens_after(2 * limit)
+        } else {
+            never_opens()
+        });
+        scene.wait_until(limit);
+        scene.world.admit("phone").unwrap();
+        scene.world.connect("phone").unwrap();
+        scene.world.pump().unwrap();
+        let phone = |scene: &Scene| {
+            let state = scene.world.clients["phone"].replica.state();
+            state.run.as_ref().unwrap().delayed
+        };
+        assert!(phone(&scene));
+        if !opens {
+            scene.run.stop(scene.now);
+        }
+        scene.wait_until(2 * limit);
+        assert_eq!(told(&scene), (1, false));
+        assert!(!phone(&scene));
+        let ready = scene.status() == RunStatus::Ready;
+        assert_eq!(ready, opens);
+        assert_eq!(scene.process.exit().is_some(), !opens);
+    }
+}
+
+/// RIG-OBS-001: no word about a slow start once it is over, however it ended.
+#[test]
+fn nothing_is_said_when_the_limit_passes_after_the_start_is_over() {
+    let limit = Limits::default().open;
+    let mut opened = Scene::new(opens_after(limit - 1));
+    opened.wait_until(limit - 1);
+    assert_eq!(opened.run.wake(), None);
+    opened.wait_until(HOUR);
+    assert_eq!(told(&opened), (0, false));
+
+    // Asked to stop, but it takes until after the limit to exit.
+    let mut slow_to_exit = never_opens();
+    slow_to_exit.exit_after = 2 * SECOND * 1_000;
+    let mut stopped = Scene::new(slow_to_exit);
+    stopped.wait_until(limit - SECOND);
+    stopped.run.stop(stopped.now);
+    stopped.wait_until(HOUR);
+    assert_eq!(told(&stopped), (0, false));
+    assert_eq!(stopped.status(), RunStatus::Ended);
+
+    let mut exited = Scene::new(never_opens());
+    exited.wait_until(SECOND);
+    exited.process.kill(SECOND * 1_000);
+    exited.wait_until(2 * SECOND);
+    assert!(exited.run.has_ended());
+    assert_eq!(exited.run.wake(), None);
+    exited.wait_until(HOUR);
+    assert_eq!(told(&exited), (0, false));
 }
