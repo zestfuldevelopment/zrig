@@ -44,12 +44,21 @@ fn reading_and_starting_a_program_does_not_change_it() {
 #[test]
 fn every_way_to_replace_a_program_is_noticed() {
     type Way = fn(&Path);
-    let ways: [(&str, Way); 5] = [
+    let ways: [(&str, Way); 6] = [
         ("a new version", |path| replace(path, "two, and longer")),
         // Like the script that npm installs, which may say the same in both versions.
         ("a new file with the same text", |path| replace(path, "one")),
-        ("written again in its place", |path| {
+        // The same file as before, so only one thing gives each of these away.
+        ("written over, and only the time differs", |path| {
+            let before = path.metadata().unwrap().modified().unwrap();
+            fs::write(path, "two").unwrap();
+            let later = before + Duration::from_secs(3600);
+            set_times(path, FileTimes::new().set_modified(later));
+        }),
+        ("written over, and only the size differs", |path| {
+            let before = path.metadata().unwrap().modified().unwrap();
             fs::write(path, "two, and longer").unwrap();
+            set_times(path, FileTimes::new().set_modified(before));
         }),
         ("removed", |path| fs::remove_file(path).unwrap()),
         ("moved away", |path| {
