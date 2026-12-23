@@ -1,4 +1,4 @@
-zrig · connected · working · ‹Demo›
+zrig · connected · working · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 you:
 │ Remove the build directory
@@ -6,7 +6,6 @@ assistant:
 │ I will remove it.
 tool [running] command
   │ rm -r build
-  (output lines: 0; Ctrl-O shows details)
 approval request:
 the provider's reason:
 │ The command deletes files
@@ -18,6 +17,7 @@ in directory:
   (allow once)
   │ Allow once
   the provider has not confirmed it
+
 
 
 

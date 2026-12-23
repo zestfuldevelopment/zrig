@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer · ‹Long session›
+zrig · connected · waiting for an answer · ‹Long session› · ‹Fake provi…
 ! It is not known who decides approvals in this run.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! unsupported event ×2 ‹future.note›
@@ -6,7 +6,7 @@ reasoning (cut off):
   (1 lines; Ctrl-O shows them)
 notice:
 │ Part of this session's history was lost.
-tool [running] command
+tool [waiting for approval] command
   │ make install
   (output lines: 1; Ctrl-O shows details)
 approval request:

@@ -1,11 +1,11 @@
-zrig · connected · idle
+zrig · connected · idle · ‹Fake provider›
 ! The provider exited with code -1.
   │ The provider stopped.
-! The turn was lost: what it did last is unknown.
+! The turn was lost: what it did last is unknown. Check what it
+  changed, then send your message again.
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 3. They are not sent again.
-  │ Allow once
   unresolved whether the provider has it; it is not sent again
 approval request:
 command:

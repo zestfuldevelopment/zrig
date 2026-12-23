@@ -1,4 +1,4 @@
-zrig · connected · idle
+zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 assistant (streaming):
 │ abcd

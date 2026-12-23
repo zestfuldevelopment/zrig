@@ -1,4 +1,4 @@
-zrig · connected · working
+zrig · connected · working · ‹Fake provider›
 you:
 │ Clean the build directory.
 assistant (streaming):

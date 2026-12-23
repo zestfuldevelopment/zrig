@@ -1,4 +1,4 @@
-zrig · connected · working
+zrig · connected · working · ‹Fake provider›
 ! Interrupt acknowledged; the turn has not ended.
 you:
 │ Clean the build directory.

@@ -1,4 +1,4 @@
-zrig · connected · working
+zrig · connected · working · ‹Fake provider›
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
 ! Dispatches unresolved: 1. They are not sent again.

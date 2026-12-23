@@ -1,0 +1,189 @@
+//! The host that `zrig` starts by itself, so that a person needs no directory
+//! and no second terminal. It runs the scripted provider: nothing real is run.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use tokio::sync::oneshot;
+use zrig_host::demo;
+
+/// The argument that makes `zrig` the host itself.
+pub const SERVE: &str = "--serve-scripted";
+
+const PACE: Duration = Duration::from_millis(1000);
+/// How long a host may take to appear or to go.
+const PATIENCE: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(50);
+
+/// Where the session of `zrig` is kept, for this user only.
+pub fn directory() -> io::Result<PathBuf> {
+    let set = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    #[cfg(windows)]
+    let state = set("LOCALAPPDATA");
+    #[cfg(not(windows))]
+    let state = set("XDG_STATE_HOME").or_else(|| set("HOME").map(|h| h.join(".local/state")));
+    let state = state.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no home directory to keep a session in",
+        )
+    })?;
+    Ok(state.join("zrig").join("scripted"))
+}
+
+/// The file whose presence asks the host of `directory` to stop.
+fn stop_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("stop")
+}
+
+fn log_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("log")
+}
+
+/// What a phone needs to reach the running host. It holds the phone's key.
+fn phone_file(directory: &Path) -> PathBuf {
+    directory.with_added_extension("phone.json")
+}
+
+/// Where a phone finds the host of `directory`, if one has said so.
+pub fn phone(directory: &Path) -> Option<PathBuf> {
+    let file = phone_file(directory);
+    (directory.join("endpoint.json").exists() && file.exists()).then_some(file)
+}
+
+/// Written whole, and for this user only.
+fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
+    let new = directory.with_added_extension("phone.new");
+    let _ = fs::remove_file(&new);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new)?;
+    file.write_all(line)?;
+    file.write_all(b"\n")?;
+    drop(file);
+    fs::rename(new, phone_file(directory))
+}
+
+/// Starts a host in `directory` unless one runs there, and returns once clients
+/// can find it. It goes on after this process has ended.
+pub fn start(directory: &Path) -> io::Result<()> {
+    let parent = directory.parent().expect("it is below the state directory");
+    private_directory(parent)?;
+    let log = File::create(log_file(directory))?;
+    let mut command = Command::new(env::current_exe()?);
+    command
+        .args([OsString::from(SERVE), directory.into()])
+        .current_dir(parent)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    apart(&mut command);
+    // Always started: a second one finds the directory in use and ends.
+    let mut child: Child = command.spawn()?;
+    let until = Instant::now() + PATIENCE;
+    let endpoint = directory.join("endpoint.json");
+    loop {
+        let ended = child.try_wait()?;
+        if endpoint.exists() {
+            return Ok(());
+        }
+        if ended.is_some_and(|status| !status.success()) || Instant::now() > until {
+            let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
+            let why = said.lines().last().unwrap_or("it did not say why");
+            return Err(io::Error::other(format!("the host did not start: {why}")));
+        }
+        sleep(LOOK);
+    }
+}
+
+fn private_directory(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(directory)
+}
+
+/// Keeps Ctrl-C in the terminal, and closing it, away from the host.
+fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(windows)]
+    {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+        std::os::windows::process::CommandExt::creation_flags(command, flags);
+    }
+}
+
+/// The host itself, in the process that [`start`] made.
+pub fn serve(directory: &Path) -> ExitCode {
+    let stop = stop_file(directory);
+    let (ask, asked) = oneshot::channel::<()>();
+    let served = demo::serve_until(directory, PACE, asked, |phone| {
+        let line = serde_json::to_vec(phone).expect("it has only plain values");
+        if let Err(error) = tell_the_phone(directory, &line) {
+            eprintln!("a phone cannot be told where the session is: {error}");
+        }
+        // Left over from a time when no host was there to take it.
+        let _ = fs::remove_file(&stop);
+        std::thread::spawn(move || {
+            while !stop.exists() {
+                sleep(LOOK);
+            }
+            let _ = fs::remove_file(&stop);
+            let _ = ask.send(());
+        });
+    });
+    match served {
+        Ok(()) => {
+            let _ = fs::remove_file(phone_file(directory));
+            ExitCode::SUCCESS
+        }
+        // Another host has the directory, and the file is its own.
+        Err(demo::Error::InUse) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Asks the host of `directory` to stop, and waits until it has.
+pub fn stop(directory: &Path) -> io::Result<bool> {
+    let endpoint = directory.join("endpoint.json");
+    if !endpoint.exists() {
+        return Ok(false);
+    }
+    let stop = stop_file(directory);
+    File::create(&stop)?;
+    let until = Instant::now() + PATIENCE;
+    // The request is taken by removing it.
+    while stop.exists() {
+        if Instant::now() > until {
+            // Nobody is there: a killed host left its files behind.
+            fs::remove_file(&stop)?;
+            return Ok(false);
+        }
+        sleep(LOOK);
+    }
+    // The host removes this as it goes.
+    while endpoint.exists() && Instant::now() < until {
+        sleep(LOOK);
+    }
+    let _ = fs::remove_file(phone_file(directory));
+    Ok(true)
+}

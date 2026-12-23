@@ -4,7 +4,20 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` does not attach to a session host yet, so the only session is `zrig demo`: a small in-memory host that runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` attaches to a [session host](host.md) on the same computer. The only provider it can start is scripted and runs nothing.
+
+## Starting and attaching
+
+| Command | What it does |
+| --- | --- |
+| `zrig` | Starts the host of your session if none runs, and attaches to it |
+| `zrig stop` | Ends that host. The session is kept |
+| `zrig phone` | Prints the path of the file a phone reads |
+| `zrig attach <session directory>` | Attaches to a host that something else runs |
+
+`zrig` says on standard error that the provider is scripted, and the status line names it, so nobody takes what the script shows for real work.
+
+`zrig` starts itself again in the background as the host (`zrig_host::demo::serve`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. It always starts one and lets a second one end on finding the directory in use, which also takes over after a host that was killed. The session is in `$XDG_STATE_HOME/zrig/scripted`, or `~/.local/state/zrig/scripted`, and on Windows in `%LOCALAPPDATA%\zrig\scripted`. Beside it are `scripted.log`, the errors of the last host, and `scripted.provider.txt`, the scripted provider's own count. `zrig stop` creates `scripted.stop`; the host removes it and ends itself. While it runs, `scripted.phone.json`, readable by the user only, holds the loopback port, the device name `phone`, its key and the session ID, on one line, for a phone on the same computer or its simulator. The line at the top of the screen names the provider of the run.
 
 ## State and actions
 
@@ -39,6 +52,7 @@ An approval is hard to take back, so it takes deliberate input.
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
 - The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
+- A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
@@ -107,7 +121,8 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 
 - After a final close the view offers no way to try again; the command has to be started again.
 - A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
-- The full-screen input loop has no automated test; it is checked by hand.
+- In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
+- On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
 - Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
 - Terminals disagree about some character widths. With wrapping off, an over-wide row loses its end rather than spilling. Operations and scopes are wrapped using the wider measure to avoid this; messages and tool output are not.
@@ -120,3 +135,5 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 ## Tests
 
 `cargo test -p zrig-terminal -p zrig-cli`. Golden files under `tests/golden` record the screen, the offered and blocked actions and the plain output at each checkpoint of the shared fixtures in `fixtures/protocol/v0` and of the unhappy states they do not yet reach; regenerate with `ZRIG_UPDATE_GOLDEN=1` and review the diff.
+
+`crates/zrig-cli/tests/terminal.rs` runs the built command full screen in a pseudo-terminal on Linux and macOS and in ConPTY on Windows, against the real host and the scripted provider: leaving and returning, a resize while choosing, keys that arrive all at once, a stopped host, and on Unix the line settings afterwards.

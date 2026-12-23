@@ -1,115 +1,228 @@
-//! RIG-PLAT-001: the built command over redirected streams, on each host.
+//! RIG-PLAT-001 and RIG-SES-002: the built command over redirected streams, on
+//! each host, with the real session host and the scripted provider.
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 /// Longer than a request must have been shown before an answer is taken.
 const READING: Duration = Duration::from_millis(900);
 
-fn zrig() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
-    command
-        .args(["demo"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    command
+/// A home of its own, whose host is stopped when the test ends.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Self {
+        // Short, because the path of a Unix socket is limited.
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let path = base.join(format!("zt-{}-{name}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn zrig(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
+        command
+            .args(args)
+            .env("XDG_STATE_HOME", &self.0)
+            .env("LOCALAPPDATA", &self.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// What the provider counted.
+    fn provider(&self) -> String {
+        fs::read_to_string(self.0.join("zrig/scripted.provider.txt")).unwrap()
+    }
+
+    fn stop(&self) -> String {
+        let out = self.zrig(&["stop"]).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    }
 }
 
-/// Reads until a line containing `needle`, keeping everything read.
-fn until(out: &mut impl BufRead, seen: &mut String, needle: &str) {
-    loop {
-        let mut line = String::new();
-        assert!(
-            out.read_line(&mut line).unwrap() > 0,
-            "{needle:?} never printed:\n{seen}"
-        );
-        seen.push_str(&line);
-        if line.contains(needle) {
-            return;
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = self.zrig(&["stop"]).stdout(Stdio::null()).status();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One run of `zrig`. It is not read to its end: on Windows the host that it
+/// started holds the pipe open.
+struct Run {
+    child: Child,
+    input: ChildStdin,
+    out: BufReader<ChildStdout>,
+    seen: String,
+}
+
+impl Run {
+    fn start(home: &Home) -> Self {
+        let mut child = home.zrig(&[]).spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            input,
+            out,
+            seen: String::new(),
         }
+    }
+
+    /// Reads until a line containing `needle`, keeping everything read.
+    fn until(&mut self, needle: &str) {
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.out.read_line(&mut line).unwrap() > 0,
+                "{needle:?} never printed:\n{}",
+                self.seen
+            );
+            self.seen.push_str(&line);
+            if line.contains(needle) {
+                return;
+            }
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        writeln!(self.input, "{line}").unwrap();
+    }
+
+    fn detach(mut self) -> String {
+        self.say("detach");
+        assert!(self.child.wait().unwrap().success());
+        self.seen
     }
 }
 
 #[test]
-fn a_redirected_session_can_be_followed_and_answered() {
-    let mut child = zrig().spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut seen = String::new();
+fn a_session_is_left_during_a_tool_call_and_continued() {
+    let home = Home::new("continued");
+    let mut first = Run::start(&home);
+    first.until("you can now: say");
+    first.say("say run the tests");
+    first.until("make test");
+    first.detach();
+    // Long enough for the turn to go on to its request with nobody attached.
+    std::thread::sleep(Duration::from_secs(9));
 
-    until(&mut out, &mut seen, "to answer: answer 1");
-    std::thread::sleep(READING);
-    writeln!(input, "answer 1 1").unwrap();
-    until(&mut out, &mut seen, "to type: text 2");
-    std::thread::sleep(READING);
-    writeln!(input, "text 2 release").unwrap();
-    until(&mut out, &mut seen, "end of the demo");
-    drop(input);
-    for line in out.lines() {
-        seen.push_str(&line.unwrap());
-        seen.push('\n');
+    let mut again = Run::start(&home);
+    again.until("to answer: answer 1");
+    for missed in ["The tests are running.", "Half of them are done."] {
+        assert_eq!(again.seen.matches(missed).count(), 1, "{}", again.seen);
     }
-    assert!(child.wait().unwrap().success());
-
+    std::thread::sleep(READING);
+    again.say("answer 1 1");
+    again.until("That was the last step.");
+    let seen = again.detach();
     assert!(seen.contains("answered by you:"), "{seen}");
-    assert!(seen.contains("│ Approve once"), "{seen}");
-    // The hostile tool output arrived as text.
-    assert!(seen.contains("<U+001B>]52;c;"), "{seen}");
     assert!(
         !seen.chars().any(|c| c.is_control() && c != '\n'),
         "{seen:?}"
     );
+    // One provider, one message, one answer.
+    let counted = home.provider();
+    assert_eq!(counted.matches("started").count(), 1, "{counted}");
+    assert_eq!(counted.matches("received").count(), 2, "{counted}");
 }
 
 #[test]
-fn end_of_input_leaves_a_waiting_request_undecided() {
-    let mut child = zrig().spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"y\nyes\n1\nanswer 1 1\n")
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let seen = String::from_utf8(output.stdout).unwrap();
+fn input_written_in_advance_leaves_a_request_undecided() {
+    let home = Home::new("undecided");
+    let mut run = Run::start(&home);
+    run.until("you can now: say");
+    // The answers are already in the pipe when the request is printed.
+    run.say("say run the tests\ny\nyes\n1\nanswer 1 1");
+    run.until("to answer: answer 1");
+    let seen = run.detach();
     assert!(!seen.contains("answered by"), "{seen}");
-    assert!(seen.contains("still waiting"), "{seen}");
+}
+
+#[test]
+fn stop_ends_the_host_and_keeps_the_session() {
+    let home = Home::new("stopped");
+    assert!(home.stop().contains("no host is running"));
+    let mut run = Run::start(&home);
+    run.until("you can now: say");
+    run.say("say run the tests");
+    run.until("make test");
+    run.detach();
+    assert!(home.stop().contains("stopped"));
+    assert!(home.stop().contains("no host is running"));
+
+    let mut again = Run::start(&home);
+    again.until("run the tests");
+    again.detach();
+}
+
+#[test]
+fn a_phone_is_told_how_to_reach_the_running_host() {
+    let home = Home::new("phone");
+    let ask = || home.zrig(&["phone"]).output().unwrap();
+    assert!(!ask().status.success());
+
+    let mut run = Run::start(&home);
+    run.until("you can now: say");
+    let answer = ask();
+    assert!(answer.status.success());
+    let file = PathBuf::from(String::from_utf8(answer.stdout).unwrap().trim());
+    let told = fs::read_to_string(&file).unwrap();
+    for field in ["\"port\"", "\"device_id\"", "\"key\"", "\"session\""] {
+        assert!(told.contains(field), "no {field}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    run.detach();
+    home.stop();
+    assert!(!file.exists());
+    assert!(!ask().status.success());
+}
+
+#[test]
+fn zrig_says_that_no_ai_takes_part() {
+    let home = Home::new("scripted");
+    let mut child = home.zrig(&[]).stderr(Stdio::piped()).spawn().unwrap();
+    // One line only: on Windows the host may hold this pipe open too. The
+    // reader is kept, because `zrig` writes here once more as it leaves.
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut first = String::new();
+    said.read_line(&mut first).unwrap();
+    assert!(first.contains("scripted. No AI takes part"), "{first}");
+    writeln!(child.stdin.take().unwrap(), "detach").unwrap();
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
 fn a_closed_reader_is_not_an_error() {
-    let mut child = zrig().spawn().unwrap();
+    let home = Home::new("closed");
+    let mut child = home.zrig(&[]).spawn().unwrap();
     drop(child.stdout.take());
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
 }
 
 #[test]
-fn input_written_in_advance_applies_once_there_is_a_state() {
-    let mut child = zrig().spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"interrupt\n")
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let seen = String::from_utf8(output.stdout).unwrap();
-    assert!(seen.contains("Interrupt acknowledged"), "{seen}");
-    // Starting up is not a failure to warn about.
-    assert!(!seen.contains("DISCONNECTED"), "{seen}");
-}
-
-#[test]
 fn attaching_where_no_host_runs_says_so() {
-    let nowhere = std::env::temp_dir().join(format!("zrig-nowhere-{}", std::process::id()));
-    let run = Command::new(env!("CARGO_BIN_EXE_zrig"))
-        .arg("attach")
-        .arg(&nowhere)
-        .stdin(Stdio::null())
+    let home = Home::new("nowhere");
+    let run = home
+        .zrig(&["attach"])
+        .arg(home.0.join("nothing"))
+        .stderr(Stdio::piped())
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(1));

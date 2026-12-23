@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer
+zrig · connected · waiting for an answer · ‹Fake provider›
 approval needed (1 of 5):
 command:
 │ make install

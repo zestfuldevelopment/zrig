@@ -1,4 +1,4 @@
-zrig · revoked · working
+zrig · revoked · working · ‹Fake provider›
 ! REVOKED: this client's access was removed. Nothing can be
   sent.
 ! Interrupt requested, not acknowledged; the turn has not

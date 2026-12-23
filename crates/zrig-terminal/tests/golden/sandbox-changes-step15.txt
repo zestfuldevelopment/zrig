@@ -1,4 +1,4 @@
-zrig · connected · waiting for an answer
+zrig · connected · waiting for an answer · ‹Fake provider›
 ! The provider may approve actions itself, without asking.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 command:

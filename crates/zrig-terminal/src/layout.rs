@@ -198,13 +198,17 @@ pub(crate) fn status_line(
         "idle"
     };
     let mut words = format!("zrig · {link} · {doing}");
-    if let Some(title) = &state.title {
-        words.push_str(&format!(" · {}", text::quoted(title, 32)));
-    }
+    // Ahead of the names, which may be long enough to cut off what follows.
     if details {
         let at = cursor.map_or(0, |c| c.sequence);
         let session = text::quoted(session.as_str(), 48);
         words.push_str(&format!(" · cursor {at} · {session}"));
+    }
+    if let Some(title) = &state.title {
+        words.push_str(&format!(" · {}", text::quoted(title, 32)));
+    }
+    if let Some(run) = &state.run {
+        words.push_str(&format!(" · {}", text::quoted(&run.label, 32)));
     }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);
@@ -238,7 +242,7 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync) {
                 "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
             }
             CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
-            CloseReason::HostStopping => "! CLOSED: the host is stopping.",
+            CloseReason::HostStopping => "! CLOSED: the host is stopping. Trying to reconnect.",
             CloseReason::ProtocolError => "! CLOSED: protocol error.",
             CloseReason::Other(_) => "! CLOSED by the host, and not reconnecting.",
         },
@@ -297,7 +301,8 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
         Some(TurnOutcome::Lost) => page.say(
             out,
             Style::Alert,
-            "! The turn was lost: what it did last is unknown.",
+            "! The turn was lost: what it did last is unknown. Check what it changed, then \
+             send your message again.",
         ),
         _ => {}
     }
@@ -311,7 +316,10 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
     };
     let after = match turn.outcome {
         None => "the turn has not ended",
-        Some(TurnOutcome::Interrupted) => "the turn was interrupted; tools may still be running",
+        Some(TurnOutcome::Interrupted) if may_run(state, &turn.id) => {
+            "the turn was interrupted; tools may still be running"
+        }
+        Some(TurnOutcome::Interrupted) => "the turn was interrupted",
         Some(TurnOutcome::Completed) => "the turn completed anyway",
         Some(TurnOutcome::Failed) => "the turn failed",
         Some(TurnOutcome::Lost) => "the turn was lost",
@@ -344,6 +352,15 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
             ),
         );
     }
+}
+
+/// Whether a tool of this turn started and has not been reported as ended.
+fn may_run(state: &State, turn: &TurnId) -> bool {
+    state.items.iter().any(|item| {
+        item.kind == ItemKind::Tool
+            && item.turn.as_ref() == Some(turn)
+            && matches!(item.outcome, None | Some(ItemOutcome::Unresolved))
+    })
 }
 
 /// Said wherever something could be allowed while nothing confines it.
@@ -796,15 +813,22 @@ pub(crate) fn tool_status(state: &State, item: &Item) -> &'static str {
                     .iter()
                     .any(|t| t.id == *id && t.outcome.is_some())
             });
-            if turn_over {
-                "still running, turn ended"
-            } else {
-                "running"
+            // A request that names this item holds it up.
+            let held = state
+                .requests
+                .iter()
+                .find(|r| r.status == RequestStatus::Pending && r.item.as_ref() == Some(&item.id));
+            match held.map(|r| &r.ask) {
+                _ if turn_over => "still running, turn ended",
+                Some(Ask::Approval { .. }) => "waiting for approval",
+                Some(Ask::Question { .. }) => "waiting for an answer",
+                None => "running",
             }
         }
         Some(ItemOutcome::Completed) => "completed",
         Some(ItemOutcome::Failed) => "failed",
-        Some(ItemOutcome::Declined) => "declined",
+        // It was refused before it ran. The request says by whom, if anyone.
+        Some(ItemOutcome::Declined) => "not run",
         Some(ItemOutcome::Unresolved) => "outcome unresolved",
     }
 }
@@ -898,12 +922,11 @@ fn item_rows(
                     page.say(&mut out, Style::Chrome, &words);
                 }
             }
-            let count = if empty(&output) { 0 } else { output.len() };
-            page.say(
-                &mut out,
-                Style::Chrome,
-                &format!("  (output lines: {count}; Ctrl-O shows details)"),
-            );
+            if !empty(&output) {
+                let count = output.len();
+                let words = format!("  (output lines: {count}; Ctrl-O shows details)");
+                page.say(&mut out, Style::Chrome, &words);
+            }
         }
         return out;
     }
