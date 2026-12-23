@@ -570,7 +570,11 @@ fn an_answer_can_pass_the_end_of_its_turn_or_item_on_the_way() {
         during: vec![(500, During::EndItem)],
         ..ask("make")
     };
-    for (ask, interrupts) in [(outlives, true), (ended, false)] {
+    let turn_ended = Ask {
+        during: vec![(500, During::EndTurn)],
+        ..ask("make")
+    };
+    for (ask, interrupts) in [(outlives, true), (ended, false), (turn_ended, false)] {
         let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask)]), 150);
         if interrupts {
             run.interrupt();
@@ -596,13 +600,23 @@ fn no_answer_is_taken_once_the_turn_or_item_has_ended() {
         during: vec![(500, During::EndItem)],
         ..ask("make")
     };
-    for (ask, interrupts) in [(outlives, true), (ended, false)] {
+    let turn_ended = Ask {
+        during: vec![(500, During::EndTurn)],
+        ..ask("make")
+    };
+    for (ask, interrupts, turn_ends) in [
+        (outlives, true, true),
+        (ended, false, false),
+        (turn_ended, false, true),
+    ] {
         let mut run = Run::play(&FAKE, plan(vec![Act::Ask(ask)]), 1_000);
         if interrupts {
             run.interrupt();
             run.wait(100);
         }
         assert_eq!(run.count(|b| matches!(b, Body::RequestClosed { .. })), 0);
+        let ends = run.count(|b| matches!(b, Body::TurnEnded { .. }));
+        assert_eq!(ends, usize::from(turn_ends));
         let late = run.answer(0, true);
         assert_eq!(run.rejected(&late), Some(Rejection::RequestNotPending));
         // The host can still end it.

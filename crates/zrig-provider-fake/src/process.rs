@@ -89,6 +89,9 @@ pub enum During {
     /// question has no operation, so this does nothing to it.
     Alter(String),
     EndItem,
+    /// Ends the turn as if it were complete, without an interrupt. The request stays
+    /// open until it is answered or cancelled.
+    EndTurn,
     /// Reports that its settings have changed to these.
     Settings(Sandbox, Approver),
     Lose(Capability),
@@ -362,11 +365,12 @@ impl Process {
                     self.done(item, false);
                 }
             }
+            During::EndTurn if active == Some(open.turn) => self.end(false),
             During::Settings(sandbox, approver) => {
                 self.say(&FromProcess::Settings { sandbox, approver });
             }
             During::Lose(capability) => self.say(&FromProcess::Lost { capability }),
-            During::Replace(_) => {}
+            During::Replace(_) | During::EndTurn => {}
         }
     }
 
