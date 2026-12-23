@@ -91,18 +91,30 @@ pub fn play_if_asked() {
 /// none. `ready` runs once clients can attach. The script waits for `pace` before each
 /// step. What the provider counts goes to `<directory>.provider.txt`.
 pub fn serve(directory: &Path, pace: Duration, ready: impl FnOnce(&Phone)) -> Result<(), Error> {
+    serve_until(directory, pace, std::future::pending::<()>(), ready)
+}
+
+/// Like [`serve`], and stops in the same way once `stop` is done. Its result does not
+/// matter, so the receiver of a channel stops the host also when its sender is dropped.
+pub fn serve_until(
+    directory: &Path,
+    pace: Duration,
+    stop: impl Future,
+    ready: impl FnOnce(&Phone),
+) -> Result<(), Error> {
     let disk = match FsDisk::open(directory) {
         Ok(disk) => disk,
         Err(StoreError::InUse(_)) => return Err(Error::InUse),
         Err(error) => return Err(Error::Other(error.into())),
     };
-    serve_from(disk, directory, pace, ready).map_err(|Failure(error)| Error::Other(error))
+    serve_from(disk, directory, pace, stop, ready).map_err(|Failure(error)| Error::Other(error))
 }
 
 fn serve_from(
     disk: FsDisk,
     directory: &Path,
     pace: Duration,
+    stop: impl Future,
     ready: impl FnOnce(&Phone),
 ) -> Result<(), Failure> {
     let now = u64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
@@ -154,7 +166,7 @@ fn serve_from(
         .build()?;
     let failed: Option<HostError> = runtime.block_on(async {
         // Before anyone can know of this host, so that a stop is never missed.
-        let mut stop = std::pin::pin!(asked_to_stop()?);
+        let signal = asked_to_stop()?;
         let mut hosted = Hosted::start(host, &directory, true, setup).await?;
         ready(&Phone {
             port: hosted.server().port(),
@@ -164,7 +176,8 @@ fn serve_from(
         });
         tokio::select! {
             failed = hosted.failed() => return Ok::<_, Failure>(Some(failed)),
-            () = &mut stop => {}
+            () = signal => {}
+            _ = stop => {}
         }
         hosted.stop().await?;
         Ok(None)

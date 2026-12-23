@@ -510,3 +510,20 @@ async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
     let count = |what| counted(root.path(), what);
     assert_eq!((count("started"), count("received ")), (2, 1));
 }
+
+/// `demo::serve_until` starts this program as the provider with arguments that a test
+/// program refuses, so the run ends at once. The host must serve and stop all the same.
+#[test]
+fn a_demo_host_stops_when_it_is_told_to() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("s");
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = demo::serve_until(&directory, PACE, stopped, |phone| {
+        assert!(phone.port.is_some());
+        assert!(directory.join("endpoint.json").exists());
+        stop.send(()).unwrap();
+    });
+    served.unwrap();
+    assert!(!directory.join("endpoint.json").exists());
+    FsDisk::open(&directory).unwrap();
+}
