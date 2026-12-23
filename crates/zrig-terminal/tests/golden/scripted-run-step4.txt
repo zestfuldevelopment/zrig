@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Scripted provider›
+! Interrupt acknowledged; the turn was interrupted.
+│ run the tests
+assistant:
+│ I'll run the tests first.
+tool [completed] command
+  │ make test
+assistant:
+│ The tests are running.
+assistant:
+│ Half of them are done.
+assistant:
+│ The last ones are running.
+tool [completed] command
+  │ make install
+approval request:
+command:
+│ make install
+  answered by you:
+  (allow once)
+  │ allow
+  the provider has it
+assistant:
+│ That was the last step.
+you:
+│ run them again
+assistant:
+│ I'll run the tests first.
+tool [completed] command
+  │ make test
+> _
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---
