@@ -250,6 +250,34 @@ func divergedIsUnknown() async throws {
     #expect(try await second.read() == nil)
 }
 
+@Test("RIG-CMD-001, RIG-EVT-005: an accepted message that a restored log lost is unknown", .timeLimit(.minutes(1)))
+func acceptedThenLostIsUnknown() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+    #expect(await harness.client.send(.submit(text: "hi"), on: live.view))
+    guard case .string(let id) = try await first.expect("command")["id"] else { throw CancellationError() }
+    // Accepted, and the connection is gone before its events arrive.
+    try first.write(#"{"kind":"result","body":{"session":"ses_1","command":"\#(id)","status":"accepted","sequence":6}}"#)
+    first.drop()
+
+    // The log was restored from a copy without it.
+    var second = try await harness.connection()
+    _ = try await second.welcome()
+    try second.attached(head: 5)
+    let again = try await second.nextAttach()
+    #expect(again["after"] == nil)
+    try second.history()
+    // The third attach answered: the second was refused, its head being lower.
+    let reloaded = try await harness.until { $0.attaches == 3 && $0.view.sync == .live }
+    #expect(reloaded.view.state.items.isEmpty)
+    #expect(reloaded.outcomeUnknown)
+    second.drop()
+    #expect(try await second.read() == nil)
+}
+
 @Test("RIG-EVT-001: after a gap the client attaches again from what it applied", .timeLimit(.minutes(1)))
 func gapAttachesAgain() async throws {
     var harness = Harness()
