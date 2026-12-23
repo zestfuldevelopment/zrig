@@ -1,0 +1,98 @@
+#if DEBUG
+import Foundation
+import ZrigKit
+
+/// Fixed events fed through the real replica, for working on layout before a host
+/// exists. It is not a fake provider and nothing it does is evidence.
+actor SampleSession: SessionSource {
+    private var replica = Replica(session: SessionID("ses_sample")!)
+    private var continuation: AsyncStream<SessionUpdate>.Continuation?
+    private var sequence = 0
+    private let viewer = ActorID("act_phone")!
+    private let revoked: Bool
+    private var started = false
+    /// No turn is running, so a message can be typed. The one that reads "keep"
+    /// is not queued, and any other is queued and never answered.
+    private let idle: Bool
+    private var sending = false
+
+    init(revoked: Bool = false, idle: Bool = false) {
+        self.revoked = revoked
+        self.idle = idle
+    }
+
+    nonisolated func updates() -> AsyncStream<SessionUpdate> {
+        AsyncStream { continuation in
+            Task { await self.attach(continuation) }
+        }
+    }
+
+    private func attach(_ continuation: AsyncStream<SessionUpdate>.Continuation) {
+        self.continuation = continuation
+        start()
+        publish()
+    }
+
+    private func publish() {
+        continuation?.yield(SessionUpdate(view: replica.checkpoint(for: viewer), sending: sending))
+    }
+
+    private func start() {
+        guard !started else { return }
+        started = true
+        let attach = replica.attach().attach
+        receive(
+            #"{"kind":"attached","body":{"session":"ses_sample","attach":\#(attach),"incarnation":"inc_1","head":0,"next":"events"}}"#)
+        event("session.created", #"{"title":"Sample"}"#)
+        event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
+        event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
+        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
+        if idle { return }
+        event("turn.started", #"{"turn":"trn_1","run":1}"#)
+        event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Run the tests."}"#)
+        event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"**Allow this command?** [y/N]"}"#)
+        event("sample.unknown", "{}", skippable: true)
+        event(
+            "request.opened",
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+        event(
+            "request.opened",
+            #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}}"#)
+        if revoked {
+            receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+        }
+    }
+
+    private func receive(_ json: String) {
+        // Fixed, known-good text: a failure here is a bug in the sample.
+        replica.receive(try! HostFrame(parsing: Data(json.utf8)))
+    }
+
+    private func event(_ kind: String, _ body: String, skippable: Bool = false) {
+        sequence += 1
+        receive(
+            #"{"kind":"event","body":{"schema":0,"session":"ses_sample","cursor":{"incarnation":"inc_1","sequence":\#(sequence)},"id":"e\#(sequence)","at":0,"kind":"\#(kind)","skippable":\#(skippable),"ends_commit":true,"body":\#(body)}}"#)
+    }
+
+    func send(_ intent: SessionIntent, on view: Checkpoint) -> Bool {
+        switch intent {
+        case .submit(let text):
+            // Otherwise a turn is active, so the sample never offers it.
+            guard idle, !sending, text != "keep" else { return false }
+            sending = true
+        case .interrupt(let turn):
+            guard replica.checkpoint(for: viewer).allows(.interrupt(turn)) else { return false }
+            event("interrupt.requested", #"{"turn":"\#(turn)","by":"act_phone","command":"c\#(sequence)"}"#)
+        case .decide(let request, let revision, _, let answer):
+            guard replica.checkpoint(for: viewer).allows(.decide(request, revision: revision)),
+                let encoded = try? JSONEncoder().encode(answer)
+            else { return false }
+            event(
+                "request.decided",
+                #"{"request":"\#(request)","revision":\#(revision),"answer":\#(String(decoding: encoded, as: UTF8.self)),"by":"act_phone","command":"c\#(sequence)"}"#)
+        }
+        publish()
+        return true
+    }
+}
+#endif

@@ -1,0 +1,144 @@
+import SwiftUI
+import ZrigKit
+
+// Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
+// never parsed as markup or turned into a control (RIG-REN-002).
+
+/// Items and requests, merged in the order they were committed.
+private enum Entry: Identifiable {
+    case item(Item)
+    case request(SessionRequest)
+
+    var sequence: UInt64 {
+        switch self {
+        case .item(let item): item.sequence
+        case .request(let request): request.sequence
+        }
+    }
+
+    // A new revision is a new card, so nothing chosen for the old one carries over.
+    var id: String {
+        switch self {
+        case .item(let item): "item-\(item.id)"
+        case .request(let request): "request-\(request.id)-\(request.revision)"
+        }
+    }
+}
+
+struct SessionScreen: View {
+    @Bindable var model: SessionModel
+
+    private var view: Checkpoint { model.view }
+
+    private var timeline: [Entry] {
+        (view.state.items.map(Entry.item) + view.state.requests.map(Entry.request))
+            .sorted { $0.sequence < $1.sequence }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            banner
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(timeline) { entry in
+                        switch entry {
+                        case .item(let item): ItemRow(item: item)
+                        case .request(let request):
+                            RequestCard(request: request, view: view, send: model.send)
+                        }
+                    }
+                    ForEach(view.state.unsupported, id: \.first) { unsupported in
+                        Label {
+                            Text(verbatim: "Unsupported event: \(unsupported.kind) (\(unsupported.count))")
+                        } icon: {
+                            Image(systemName: "questionmark.diamond")
+                        }
+                        .font(.footnote)
+                        .accessibilityIdentifier("unsupported")
+                    }
+                }
+                .padding()
+            }
+            .defaultScrollAnchor(.bottom)
+            footer
+        }
+    }
+
+    private var banner: some View {
+        VStack(spacing: 2) {
+            Text(view.connectionLabel)
+                .font(.footnote.weight(.semibold))
+                .accessibilityIdentifier("connection")
+                #if DEBUG
+                    // For the UI test: that the app really did attach again.
+                    .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
+                #endif
+            if view.canRetry {
+                Button("Try again", action: model.retry)
+                    .font(.footnote)
+                    .accessibilityIdentifier("retry")
+            }
+            if let note = view.approverNote {
+                Text(note).font(.caption2).accessibilityIdentifier("approver")
+            }
+            if view.state.run?.status == .ended {
+                Text("The provider has stopped").font(.caption2)
+                if let detail = view.state.run?.detail {
+                    Text(verbatim: detail.text).font(.caption2)
+                }
+            }
+            if let provider = view.state.run?.provider, !provider.isTested {
+                Text("This provider version is untested on this host").font(.caption2)
+            }
+            if model.isSample {
+                Text("Sample data, not connected to a host")
+                    .font(.caption2)
+                    .accessibilityIdentifier("sample-notice")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .background(view.sync == .live ? Color.green.opacity(0.15) : Color.orange.opacity(0.2))
+    }
+
+    private var interruptible: TurnID? {
+        for case .interrupt(let turn) in view.controls.actions { return turn }
+        return nil
+    }
+
+    private var footer: some View {
+        VStack(spacing: 8) {
+            if model.update.outcomeUnknown {
+                Text("Outcome unknown: the host may or may not have done something you asked")
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("outcome-unknown")
+            }
+            if model.update.sending {
+                Text("Waiting for the host to answer your message").font(.caption2)
+            }
+            if let problem = model.update.problem {
+                Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
+            }
+            if let label = view.interruptLabel {
+                Text(label).font(.footnote).accessibilityIdentifier("interrupt-status")
+            }
+            if let label = view.submitBlockedLabel {
+                Text(label).font(.caption2).foregroundStyle(.secondary)
+            }
+            HStack {
+                TextField("Message", text: $model.draft, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("composer")
+                Button("Send") { model.submitDraft() }
+                    .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
+                .accessibilityIdentifier("send")
+                Button("Stop", role: .destructive) {
+                    if let turn = interruptible { model.send(.interrupt(turn)) }
+                }
+                .disabled(interruptible == nil)
+                .accessibilityIdentifier("interrupt")
+            }
+        }
+        .padding()
+    }
+}

@@ -1,0 +1,153 @@
+# Mobile client
+
+**M0 design, in progress** · [Architecture](../architecture.md) · [Requirements](../requirements.md)
+
+A native SwiftUI client of the host's session. It holds a projection and never
+originates events. Code: `ios/ZrigKit` (logic, testable without a simulator) and
+`ios/ZrigApp` (views and UI tests, project generated from `project.yml`).
+
+## State of this document
+
+| Part | State |
+| --- | --- |
+| Wire types, projection, replica | A port of `crates/zrig-core` and `zrig-proto` as of `2575953`. It passes the shared fixtures |
+| Command outbox, frame codec, handshake proofs | Implemented and unit tested. The proofs match the host owner's port-based vectors |
+| Views | Draw the canonical checkpoint. Type-checked; see the pull request for what has run on a simulator |
+| Connection to a host | Loopback only. A simulator UI test passes against the host's stand-in program (real log, sockets and authentication; scripted session) |
+
+## Replay and reconnect
+
+The replica is a port of `crates/zrig-core`, and the shared fixtures define
+equality (RIG-REN-001). Swift holds the same rules: events apply in sequence
+order once (RIG-EVT-002), a gap or a conflict offers no action, and an unknown
+event that may not be skipped disables all of them (RIG-EVT-003).
+
+[The session protocol](session-protocol.md) records the rules. In short, for a
+client:
+
+- Nothing of a commit shows before its last event.
+- Only the answer to the latest attach counts.
+- Everything the host says in one history has to agree, also what was ignored or
+  only held. While a snapshot is due, positions the host names still count, and
+  an older snapshot is an error.
+- After a conflict, a change of history or a frame that cannot be read, nothing
+  is actionable and no old position is offered until the host accepts a start
+  from nothing.
+- Once a connection is closed, nothing more from it counts.
+- Host JSON is read strictly, and protocol strings compare byte for byte.
+
+A command names the incarnation and the actor's fence that were on screen when
+the person acted. If either has changed by the time it would be sent, nothing is
+sent and the app says so.
+
+A command with no answer is sent again unchanged (RIG-CMD-001), once on each
+connection, and only when the host confirms the position the attach named
+(RIG-EVT-005). In every other case, and after a `fenced` or `wrong_incarnation`
+refusal, it is never sent again and the app says its outcome is unknown. That
+warning stands apart from other errors. It stays, whatever is asked next, until
+the state shows a message, decision or interrupt by this device with the
+command's ID. A result that stops the replica retires no command. Revocation
+ends the wait for every command: nothing more will be answered, so whatever the
+state does not show has an unknown outcome.
+
+The composer keeps its text unless a command was queued. While a message waits
+for its answer, "Send" is off.
+
+## Connection
+
+One connection at a time: handshake, `hello`, `welcome`, `attach`. After a gap
+or a conflict the client attaches again on the same connection, up to three
+times. A drop or a frame that cannot be read ends the connection, and the client
+connects again with a growing delay. After unreadable frames the delay keeps
+growing even if the client went live in between.
+
+The client reconnects by itself only after `protocol_error`, `too_slow`,
+`host_stopping` or a dropped connection. Every other reason, one it does not
+know included, stops it until the person taps "Try again". After `revoked`
+there is no such button. A final reason is believed only after the host's proof
+has verified, except that an unknown device is told `unauthorized` before it. A
+peer that cannot prove it holds the key is sent no proof and cannot mark the
+device revoked.
+
+The client answers `ping` and sends none of its own. It gives up on a silent
+connection after 45 seconds only once the host has pinged, because a host that does not ping is silent when nothing
+happens.
+
+iOS does not keep a socket for a suspended app, so the client closes it when the
+app goes to the background and attaches again from its last event on return.
+
+Debug builds read `ZRIG_PORT`, `ZRIG_SESSION`, `ZRIG_DEVICE_ID` and
+`ZRIG_DEVICE_KEY` from the launch environment. These stand in for pairing. A
+release build has no way to reach a host.
+
+## Rendering
+
+- Text from the host is drawn verbatim. Controls come only from typed requests
+  and the checkpoint's actions (RIG-REN-002).
+- An approval shows the exact operation and how long each option holds. One that
+  would widen access, or whose basis is unknown or does not fit the run's
+  sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
+  never runs in the sandbox says that it runs outside it.
+- A decision, its delivery to the provider and the operation's result are shown
+  as separate facts.
+- A pending approval says when the run has no sandbox, or it is not known
+  whether it has one. The banner says when the provider may approve requests
+  itself, or when nobody knows who approves.
+- A question with a secret answer is shown but cannot be answered here.
+
+## Build and test
+
+On a Mac with Xcode:
+
+```sh
+ios/scripts/check.sh      # package tests, project generation, type-check
+ios/scripts/sim-test.sh   # build and UI tests on a simulator named zrig-m0
+```
+
+From another machine, `ZRIG_MAC=<ssh destination> ios/scripts/mac.sh
+ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
+`ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
+does not replace running the app and its UI tests on one.
+
+CI's single entry point is `ios/ci.sh`, which runs both.
+
+`ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
+reconnect and answer test against a host on the same Mac. The program takes a
+new directory and prints the port, device ID, key and session; today that is the
+`stand_in` example of `zrig-host`. Without it that test is skipped, as in CI.
+The number slows the host's script, and the test then requires that events were
+missed while the app was away and were replayed once. Without it the test only
+shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet connection
+outlives the host's 45 seconds, by answering its pings.
+
+Debug builds launched with `--sample` feed fixed, labelled events through the
+real replica for layout work. They are not evidence for any requirement.
+
+The fixture tests read `fixtures/protocol/v0`, and the handshake vector test reads
+the host's vectors in `crates/zrig-client/fixtures`. `ZRIG_FIXTURES` and
+`ZRIG_HANDSHAKE_VECTORS` point either elsewhere.
+
+## Gaps for M3 pairing
+
+M0 runs the simulator on the host's Mac and reaches it over loopback. None of
+the following is solved by that.
+
+1. **Reachability.** A phone cannot reach the host's loopback. A non-loopback
+   listener or relay needs explicit enabling (RIG-PRIV-001).
+2. **Host authentication.** RIG-AUTH-001 has the host confirm the device. The
+   device also has to verify the host, for example by a key carried in the QR
+   challenge.
+3. **Device credential.** A per-device key held in the Keychain or Secure
+   Enclave, in place of M0's locally passed credential.
+4. **Revoked device's cache.** RIG-AUTH-002 covers new events and commands. It
+   says nothing about content already on the device, or the app switcher image.
+5. **Suspension.** iOS suspends apps and drops sockets. Reconnect on return, and
+   use a generic push only as a wake-up (RIG-PRIV-002).
+6. **Outbox across termination.** The outbox is in memory. If iOS ends the app
+   with a message unanswered, a person may send it again as a new command.
+7. **Data at rest.** Any cached events need a Data Protection class and must stay
+   out of backups.
+8. **Permissions and transport security.** Local network permission and App
+   Transport Security apply on a device and are not exercised over loopback.
+9. **Accidental or unattended approval.** Decide whether approving from a phone
+   needs device authentication (relates to RIG-AUTH-003).
