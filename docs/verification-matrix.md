@@ -123,6 +123,10 @@ The simulated rows for RIG-CMD-003 and RIG-AUTH-002 exercise the fake session on
 | [RIG-PRIV-006](requirements.md#rig-priv-006) | Provider switch | Switch to a forbidden fake provider, and start a child session with it. Require zero bytes of the session to reach it. After one permitted switch, require a later one to ask again. | Pending |
 | [RIG-PLAT-006](requirements.md#rig-plat-006) | Program finder | Configure the path of a fake explorer, then remove the setting and put the program on `PATH`. Require it to be found each time. Work in a repository that holds programs of the same name, reachable through an empty `PATH` entry, a relative one and the repository's settings. Require that none of them runs and that the search goes on. Require that nothing runs before the user turns the integration on or uses it. Require the record of the work to hold the path, SHA-256 and version of the program that ran, or "unknown" if it gives no version. | Pending |
 
+### Definitions for RIG-PLAT-006
+
+- **Another product** means zexplore and zcage here. Model providers have [RIG-PLAT-002](requirements.md#rig-plat-002) and [RIG-PLAT-003](requirements.md#rig-plat-003).
+
 ## ZH-M5
 
 | Requirement | Component | Verification method and expected result | Evidence |
