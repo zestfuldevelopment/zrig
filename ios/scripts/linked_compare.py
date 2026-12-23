@@ -112,8 +112,8 @@ def compare(which, record, seen, screens):
                   "the phone at %s showed %s, at all steps %s, before its step at %s"
                   % (point, here or "nothing", sorted(set(ever)) or "nothing", early or "no point"))
         if which == "A" and number == 1:
-            # The host was paused while both answered. A late answer can come
-            # at A3 too, so only what followed the screen at A3 counts.
+            # The host was paused while both answered. Only a refusal that came
+            # between the screens at A3 and at A4 is of one of those answers.
             at_a3, at_a4 = cursor("A3"), cursor("A4")
             late = [who for event, who in re.findall(
                 r"^  event (\d+): a command of the (phone|terminal) turned down, already_decided$", record, re.M)

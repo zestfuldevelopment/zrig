@@ -32,8 +32,10 @@ final class LinkedRunTests: XCTestCase {
 
         mark("A3-ready")
         wait(for: "go-A3")
-        tapIfThere(deny)
+        // The terminal answers, and the card closes here too. Nothing is tapped:
+        // a card that goes while XCUITest looks at it fails the test.
         decisions(app, 1)
+        expect(deny, "exists == false")
         seen(app, "A3")
 
         wait(for: "go-A4")
