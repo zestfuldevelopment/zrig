@@ -159,7 +159,7 @@ All of them use the real session logic. A stand-in remains for what the real one
 | A revoked device's queue is dropped | Checked in `next_frame`, for every frame | The same, and `a_revoked_client_is_told_and_does_not_come_back` in `tests/serve.rs` |
 | Snapshot, replay and live delivery join without loss | They are one cursor | `snapshot_replay_and_live_delivery_join_without_loss` |
 | Each session has its own cursor, and an event ID is used once (RIG-EVT-001) | The host counts the events of one session. Event IDs have a random part that is new at every start. | `rig_evt_001_two_sessions_written_in_turn_have_their_own_cursors` in `tests/session.rs` |
-| A client that stops reading stays in its limit, holds nobody up and converges later (RIG-EVT-006) | See above | `rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later` in `tests/session.rs`. Over sockets, in `tests/serve.rs`: `a_client_that_does_not_read_holds_nobody_up`, `a_client_that_reads_again_gets_a_snapshot_and_converges` |
+| A client that stops reading stays in its limit, holds nobody up and converges later (RIG-EVT-006) | See above | `rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later` in `tests/session.rs`, with small limits. With the limits above: `rig_evt_006_the_default_limit_of_10_000_events_is_reached_and_not_exceeded` and `rig_evt_006_the_default_limit_of_32_mib_is_reached_and_not_exceeded`. Over sockets, in `tests/serve.rs`: `a_client_that_does_not_read_holds_nobody_up`, `a_client_that_reads_again_gets_a_snapshot_and_converges` |
 | Other limits in bytes and in number | See above | `history_and_log_are_limited_by_size_too`, `a_client_that_ignores_its_answers_is_not_read_from`. In `tests/serve.rs`: `strangers_who_say_nothing_do_not_keep_a_local_client_out`, `a_device_cannot_open_connections_without_limit`, `a_provider_that_is_faster_than_the_host_is_slowed_down` |
 | Events of one commit are delivered as a unit | One input makes one record, whose last event has the mark. No position inside a commit is continued. The client holds events until the mark. | `a_commit_is_marked_on_its_last_event_only`, `no_position_inside_a_commit_is_continued`, `a_commit_that_is_too_long_for_clients_does_not_stop_them` |
 | Secrets and rejected content stay out of the log, debug output and other clients | **Partly met.** Keys are never in an event or in debug output, and the host's debug output has no session content. `command.recorded` has a digest in place of the content. The digest is keyed, because a short command could be guessed from a plain hash, and no client gets the key. The host makes the key, keeps it in the first record and in its snapshots, and computes the digest itself. Requests with secret questions cannot be answered. | `a_device_key_survives_restart_and_revocation_and_is_never_sent`, `debug_output_has_no_session_content`, `a_rejected_command_leaves_no_content`, `the_digest_of_a_command_has_a_key_that_no_client_sees` |
@@ -174,6 +174,17 @@ The log and the snapshots are in the session directory, together with `sock` and
 ## Local transport
 
 A default start opens no TCP socket. Local clients use a Unix socket or a Windows named pipe. A loopback listener on 127.0.0.1, for the iPhone simulator, needs an explicit flag. There is no option for any other address.
+
+`tests/privacy.rs` checks this for a whole run with a provider process, two views, a command and a decision (RIG-PRIV-001). The host, its views and the provider are watched from before the host opens the session until it has stopped. A connection planted in the host or in the provider makes the check fail.
+
+| Where | What is watched | What that misses |
+| --- | --- | --- |
+| Every system, in every test run | The open internet sockets of both processes, listed again and again. macOS uses `lsof`, Windows `netstat`. | A connection that opens and closes between two lists |
+| Linux, in a CI step of its own | Every system call of every thread, for new sockets, binds, connects and addresses that something is sent to | A socket that another program hands over |
+
+A process has one tracer at most, so the second way fails where the whole build is traced. `standalone.toml` names the four tests that are left out there.
+
+The provider is the scripted one. This says nothing about what a real provider connects to.
 
 ### Frames
 

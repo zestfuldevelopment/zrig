@@ -3,15 +3,15 @@
 ```sh
 cargo run -p zrig-demo -- first        # the first demonstration; add --slow to read along
 cargo run -p zrig-demo -- run          # the M0 run without a screen
-cargo run -p zrig-demo -- linked       # with a terminal and the iPhone app, on a Mac
+cargo run -p zrig-demo -- linked       # for a terminal and the iPhone app, on a Mac
 cargo run -p zrig-demo -- revoke       # by hand: join, then revoke the phone
 ```
 
 The host, the session logic, the bridge and the two transports are the real ones. The provider follows a script and runs nothing. The terminal and the phone are simulated clients. A command that runs a step says so before the first one. A command exits 0 only when every step of it ran and was met, 1 when one was not met, and 2 when one is blocked.
 
 - `first`: two clients attach, the phone leaves during a tool call, returns and gets each missed event once, and approves; both end with the same state. **It is not M0.**
-- `run`: **it cannot show M0 yet.** Five of its steps are not written and are reported as blocked, so it exits 2.
-- `linked`: blocked until a terminal and the iOS app can take part. This command does not run yet. To try the two together by hand, follow [See it on a Mac, with the iPhone simulator](../README.md#see-it-on-a-mac-with-the-iphone-simulator).
+- `run`: the twelve steps of M0's demonstration, each with the matrix rows it bears on. It exits 0 when all are met. **That alone is not M0's evidence:** the provider is scripted, the clients are simulated and draw no screen, and every row stays Pending until its evidence is recorded and reviewed.
+- `linked`: the host of M0's [linked run](../docs/verification-matrix.md#zh-m0), which a person drives with `zrig attach` and the iPhone app. It hosts, revokes the phone at Enter, and at the second Enter prints from the session's log who answered and interrupted what. It judges nothing and exits 2: the person who watched does that.
 
 ## Revoke the phone by hand
 

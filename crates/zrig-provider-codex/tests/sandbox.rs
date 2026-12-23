@@ -17,8 +17,9 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+#[cfg(not(target_os = "macos"))]
+use std::io::Read;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,14 +32,15 @@ use zrig_provider::{ApprovalPosture, Body, Input, OpenSession, Output, Provider,
 use zrig_provider_codex::TESTED_HOST;
 use zrig_provider_codex::TESTED_VERSION;
 
+#[path = "support/stand_in.rs"]
+mod stand_in;
+
 use Outcome::{Ran, Refused, Stopped};
 use Who::{Child as InChild, Main};
+use stand_in::{Answer, command, leaving, text};
 
 /// Longer than any single step took in testing. A stuck step fails the test.
 const STEP: Duration = Duration::from_secs(60);
-
-/// What the model says in answer to one request: some output items.
-type Answer = Vec<Value>;
 
 /// Which agent made a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -206,73 +208,6 @@ impl Script {
 const SPAWN: &str = "spawn";
 const WAIT: &str = "wait";
 
-fn text(text: &str) -> Value {
-    json!({"type": "message", "role": "assistant", "id": "msg_1",
-        "content": [{"type": "output_text", "text": text}]})
-}
-
-/// Serves `POST /v1/responses` on this computer until the process ends.
-fn stand_in(script: Arc<Mutex<Script>>) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("local port");
-    let port = listener.local_addr().expect("address").port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let script = Arc::clone(&script);
-            std::thread::spawn(move || {
-                // Codex closes connections it no longer needs.
-                let _ = respond(stream, &script);
-            });
-        }
-    });
-    port
-}
-
-fn respond(stream: TcpStream, script: &Mutex<Script>) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut first = String::new();
-    reader.read_line(&mut first)?;
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 || line == "\r\n" {
-            break;
-        }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse().unwrap_or(0);
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    let mut stream = stream;
-    if !first.starts_with("POST /v1/responses ") {
-        return stream.write_all(
-            b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        );
-    }
-    let request = serde_json::from_slice(&body).expect("JSON request");
-    let items = script.lock().expect("script").answer(&request);
-    let usage = json!({"input_tokens": 1, "input_tokens_details": null, "output_tokens": 1,
-        "output_tokens_details": null, "total_tokens": 2});
-    let mut events = vec![json!({"type": "response.created", "response": {"id": "r"}})];
-    events.extend(items.iter().enumerate().map(
-        |(index, item)| json!({"type": "response.output_item.done", "output_index": index, "item": item}),
-    ));
-    events.push(json!({"type": "response.completed", "response": {"id": "r", "usage": usage}}));
-    let mut data = String::new();
-    for event in events {
-        let kind = event["type"].as_str().expect("type");
-        data += &format!("event: {kind}\ndata: {event}\n\n");
-    }
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\
-         connection: close\r\n\r\n{data}",
-        data.len()
-    )
-}
-
 /// One App Server process.
 struct Codex {
     child: Child,
@@ -425,13 +360,9 @@ impl Case {
             fs::create_dir_all(dir).expect("a new directory");
         }
         let script = Arc::new(Mutex::new(Script::default()));
-        let port = stand_in(Arc::clone(&script));
-        let config = format!(
-            "model = \"gpt-6.3-astra\"\nmodel_provider = \"standin\"\n\
-             [model_providers.standin]\nname = \"stand-in\"\n\
-             base_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n\
-             request_max_retries = 0\nstream_max_retries = 0\n"
-        );
+        let asked = Arc::clone(&script);
+        let answer = move |request: &Value| asked.lock().expect("script").answer(request);
+        let config = stand_in::config(stand_in::serve(answer).expect("local port"));
         // On Windows Codex gives a read-only sandbox unless one is chosen. This one
         // needs no administrator.
         let windows = "[windows]\nsandbox = \"unelevated\"\n";
@@ -559,19 +490,6 @@ impl Case {
 
 /// Stands for the ID of any command that JavaScript started.
 const CODE: &str = "code";
-
-fn command(id: &str, command: &str) -> Value {
-    let arguments = json!({"cmd": command}).to_string();
-    json!({"type": "function_call", "call_id": id, "name": "exec_command",
-        "arguments": arguments})
-}
-
-/// The same call, but it asks to leave the sandbox and gives no reason.
-fn leaving(id: &str, command: &str) -> Value {
-    let arguments = json!({"cmd": command, "sandbox_permissions": "require_escalated"});
-    json!({"type": "function_call", "call_id": id, "name": "exec_command",
-        "arguments": arguments.to_string()})
-}
 
 /// JavaScript that starts both commands at once. The second asks to leave.
 fn from_code(inside: &str, outside: &str) -> Value {

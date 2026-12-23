@@ -43,6 +43,7 @@ final class SampleShellTests: XCTestCase {
     /// never answered.
     @MainActor
     func testTextThatWasNotQueuedStaysInTheComposer() {
+        warmUpKeyboard()
         let app = launch("--sample-idle")
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         let send = app.buttons["send"]
@@ -75,6 +76,7 @@ final class SampleShellTests: XCTestCase {
 
     @MainActor
     func testTheMessageBoxCorrectsNothingTyped() {
+        warmUpKeyboard()
         let app = launch("--sample-idle")
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
@@ -90,6 +92,7 @@ final class SampleShellTests: XCTestCase {
 
     @MainActor
     func testAnAnswerFieldCorrectsNothingTyped() {
+        warmUpKeyboard()
         let app = launch("--sample-vanishing")
         let field = app.textFields["Other answer"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -107,6 +110,7 @@ final class SampleShellTests: XCTestCase {
     /// is being typed.
     @MainActor
     func testTypingKeepsEveryLetterWhileTheSessionGoesOn() {
+        warmUpKeyboard()
         let app = launch("--sample-streaming")
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         let stream = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Streaming'")).firstMatch
@@ -151,6 +155,7 @@ final class SampleShellTests: XCTestCase {
     /// is not tapped again, and fails the same check as above.
     @MainActor
     func testSendThatDoesNothingFails() {
+        warmUpKeyboard()
         let app = launch("--sample-idle", "--sample-dead-send")
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         let send = app.buttons["send"]
@@ -170,6 +175,7 @@ final class SampleShellTests: XCTestCase {
     /// after that goes nowhere: not into the message box, and not to the host.
     @MainActor
     func testTypingStopsWhenItsQuestionIsWithdrawn() {
+        warmUpKeyboard()
         let app = launch("--sample-vanishing")
 
         let field = app.textFields["Other answer"]
@@ -279,6 +285,59 @@ final class SampleShellTests: XCTestCase {
         XCTFail("Three taps did not arrive")
     }
 
+    /// Whether the keyboard has answered, once that has been asked.
+    @MainActor
+    private static var keyboardReady: Bool?
+
+    /// The keyboard of a freshly booted simulator can stand still for a minute at
+    /// its first key, and again at the first turn to the numbers. Once, before
+    /// the first test that types, this waits until the app has had a letter and a
+    /// number from it. A tap that got no answer is made again here, and only
+    /// here: nothing that a test types afterwards is tried twice.
+    @MainActor
+    private func warmUpKeyboard() {
+        if Self.keyboardReady == true { return }
+        // Without a keyboard the test stops here, and says that rather than
+        // something about its text.
+        let goOn = continueAfterFailure
+        continueAfterFailure = false
+        defer { continueAfterFailure = goOn }
+        let notReady = "the simulator's keyboard isn't ready"
+        // One wait for all: a second would only take as long again.
+        if Self.keyboardReady == false { XCTFail(notReady) }
+        Self.keyboardReady = false
+
+        let start = Date()
+        let app = XCUIApplication()
+        app.launchArguments = ["--sample-idle"]
+        app.launch()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        // The number is on the keyboard's other page.
+        for sign in ["a", "1"] {
+            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", sign)).firstMatch
+            let asked = #" asks \d+,\d+ \["# + sign + #"\]"#
+            while !(app.staticTexts["sample-notice"].exists
+                && history(app).range(of: asked, options: .regularExpression) != nil)
+            {
+                guard Date().timeIntervalSince(start) < 120 else {
+                    print("ZRIG-KEYBOARD: \(notReady): no \(sign) reached the app in 120 s")
+                    XCTFail(notReady)
+                    return
+                }
+                if !app.keyboards.firstMatch.exists {
+                    if composer.exists { composer.tap() }
+                } else if key.exists {
+                    key.tap()
+                } else if app.keys["more"].firstMatch.exists {
+                    app.keys["more"].firstMatch.tap()
+                }
+                Thread.sleep(forTimeInterval: 3)
+            }
+        }
+        Self.keyboardReady = true
+        print("ZRIG-KEYBOARD-READY: after \(Int(Date().timeIntervalSince(start))) s")
+    }
+
     /// A field has had its tap once it has the keyboard.
     @MainActor
     private func focus(_ field: XCUIElement, in app: XCUIApplication) {
@@ -295,12 +354,22 @@ final class SampleShellTests: XCTestCase {
             // The space bar's label is a space. Either case, should the keyboard
             // show capitals.
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
-            // A letter may be slow to show, so it is waited for before the page
-            // is turned. Another sign that is not there is on the other page.
-            let there = character.isLetter || character == " " ? key.waitForExistence(timeout: 5) : key.exists
+            // The keyboard can fall seconds behind, so a key that should come is
+            // waited for long. A letter is on the other page only if the numbers
+            // are up; another sign that is not there is there.
+            let numbers = app.keys["1"].firstMatch.exists
+            let there = character.isLetter || character == " "
+                ? key.waitForExistence(timeout: numbers ? 5 : 30) : key.exists
             if !there { app.keys["more"].firstMatch.tap() }
-            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
+            XCTAssertTrue(key.waitForExistence(timeout: 30), "No key for \"\(character)\"")
             key.tap()
+            // A space on the numbers page brings the letters back, not always at
+            // once. A sign looked for before then is found there, and is gone
+            // before it can be tapped.
+            if character == " " {
+                let letter = app.keys.matching(NSPredicate(format: "label ==[c] 'e'")).firstMatch
+                XCTAssertTrue(letter.waitForExistence(timeout: 30), "The letters did not come back")
+            }
         }
     }
 

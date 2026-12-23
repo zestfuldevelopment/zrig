@@ -57,8 +57,6 @@ pub fn exit_code(outcomes: &[Outcome]) -> u8 {
     }
 }
 
-const NOT_WRITTEN: How = How::Waits("not written yet");
-
 const ATTACH: Step = Step {
     shows: "A terminal and a phone attach: one provider start, one session",
     rows: &["RIG-SES-001"],
@@ -89,7 +87,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "Text that looks like an approval gives neither view a control",
         rows: &["RIG-REN-002"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::lookalike),
     },
     SENDER_AWAY,
     ANSWER,
@@ -101,7 +99,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "A decision whose reply is lost is sent again, and reaches the provider once",
         rows: &["RIG-CMD-001"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::lost_reply),
     },
     Step {
         shows: "Opposite decisions on one approval: one result, which both see",
@@ -116,17 +114,17 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "Interrupt, acknowledged late, never, after the turn: both views agree",
         rows: &["RIG-CMD-003"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::interrupt),
     },
     Step {
         shows: "A turn end, an interrupt and a provider exit, before and after a decision",
         rows: &["RIG-CMD-006"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::endings),
     },
     Step {
         shows: "The host restarts, and a command sent again gets its first result",
         rows: &["RIG-CMD-005"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::restarted),
     },
     Step {
         shows: "The phone is revoked and gets nothing more, while the desk carries on",
@@ -135,16 +133,9 @@ pub const RUN: &[Step] = &[
     },
 ];
 
-/// Has its own command, so that the run without it never stands for it.
-pub const LINKED: &[Step] = &[Step {
-    shows: "A terminal and the iPhone app on one session, one of them leaving and returning",
-    rows: &["RIG-SES-001", "RIG-REN-001"],
-    how: How::Waits("needs a terminal on a real host (ZRIG-36) and the iPhone steps (ZRIG-37)"),
-}];
-
 #[cfg(test)]
 mod tests {
-    use super::{How, LINKED, Outcome, RUN, exit_code};
+    use super::{How, Outcome, RUN, exit_code};
 
     #[test]
     fn rig_plat_001_nothing_passes_by_being_skipped() {
@@ -156,9 +147,7 @@ mod tests {
         assert_eq!(exit_code(&[met.clone(), blocked.clone()]), 2);
         assert_eq!(exit_code(&[blocked, not.clone()]), 1);
         assert_eq!(exit_code(&[not, met]), 1);
-        // While a step of a command waits, the command cannot exit 0.
-        for steps in [RUN, LINKED] {
-            assert!(steps.iter().any(|step| matches!(step.how, How::Waits(_))));
-        }
+        // Every step of `run` is run.
+        assert!(RUN.iter().all(|step| matches!(step.how, How::Runs(_))));
     }
 }

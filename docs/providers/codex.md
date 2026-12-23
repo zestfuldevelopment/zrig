@@ -11,13 +11,13 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
 | Stream text | Supported | Documented | Observed. A five-word reply arrived in five parts. |
-| Stream tool output | Supported | Documented | Observed. Output can also arrive only when the command ends. |
+| Stream tool output | Supported | Documented | Observed. Output can also arrive only when the command ends. With the stand-in, a command's first line came while it ran in 4 of 7 runs. The complete output always came at the end. |
 | Interrupt a turn | Supported | Documented | Observed. |
 | Interrupt stops running commands | **Unsupported** | Not documented | Observed. The command finished and wrote its file after the turn ended. |
 | Report sign-in state | Supported | Documented | Observed signed in, and signed out with an empty `CODEX_HOME`. |
 | Approve a command | Supported | Documented, except the list of choices | Observed. Whether the command would leave the sandbox is [never known](#a-request-that-hides-that-it-leaves-the-sandbox), so a host refuses it by default. |
 | Approve a file change | Supported | Documented | Observed. |
-| Blocking question | **Unknown** | Experimental | Never received. When asked to use it, the model sent an ordinary message with a list of questions. The adapter refuses these requests. |
+| Blocking question | **Unknown** | Experimental | Never received. When asked to use it, the model sent an ordinary message with a list of questions. When the stand-in called the tool, Codex refused the call itself: "request_user_input is unavailable in Default mode". The adapter refuses these requests. |
 | Resume in a new process | Supported | Documented | Observed. |
 | Ask a pending request again after resume | **Unsupported** | Not documented | Observed. |
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
@@ -43,6 +43,15 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both. It refuses a change with a missing or unknown field, because it could not show the whole change.
 14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
 15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
+16. **Codex downloads by itself, and that can outlive the session.** With a new `CODEX_HOME` it fetches a list of plugins from GitHub with `git`. No message to the client mentioned it (4 runs, read unreduced). zrig's users have this too. Observed with the stand-in on Linux ARM64:
+
+    | Session lasted | Runs | After Codex had ended |
+    | --- | --- | --- |
+    | Under 1 s | 9 | No download had started |
+    | 2 to 3 s | 4 | `git` ran for another 2 to 5 s, and an unfinished copy of about 30 MB stayed each time |
+    | 5 to 9 s | 8 | Nothing was running. The finished copy took about 120 MB |
+
+    So a host cannot take the end of Codex as the end of everything it started. This `git` stayed in Codex's process group, and killing the group stopped it (2 runs). Turning plugins off in Codex's configuration stops the download (`plugins = false` under `[features]`). The adapter does not do that, because it is the user's choice. A `CODEX_HOME` that has been in use for longer was not tried.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -52,6 +61,8 @@ The [architecture](../architecture.md) says an approval never expands the sandbo
 
 - **Retry.** After an allowed command fails, Codex may ask "command failed; retry without sandbox?". The only marker is an `approvalId` that starts with `sandbox-retry:`, which is not documented.
 - **Escalation.** The model asks to run a command outside the sandbox. The request has no marker. Only the `reason`, which the model writes, says so, and the model may leave it out.
+
+**Which of the two comes varies, and not only because of the model.** With the stand-in, the model made the same call each time: a command that the read-only sandbox blocks. Codex offered the retry itself in 14 of 24 runs, and in 13 of 14 runs of a later set. In the others it only returned the error, and the stand-in then asked to leave the sandbox. The adapter reported every one of these requests as expanding access or as unknown, never as staying inside.
 
 ### A request that hides that it leaves the sandbox
 
@@ -301,6 +312,23 @@ With any other version installed, each test stops before it tries anything. To c
 
 The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
 
+### All operations in one command
+
+The `probe` example can play its scenarios with the same stand-in. Each one goes through the adapter to the installed Codex, in a `CODEX_HOME` of its own:
+
+```sh
+cargo run --locked -p zrig-provider-codex --example probe -- without-account <empty dir> [repeats]
+```
+
+It runs 20 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
+
+- **The server** listens on `127.0.0.1` only and ends with the command. With no other network the results were the same (1 run).
+- **The configuration** is not quite empty. It names the server and turns plugins off. Otherwise Codex [downloads from GitHub](#what-the-host-must-handle) into each one, and can leave `git` running.
+- **Not shown:** being signed in, real token counts, a question that reaches the adapter, and what a real model does.
+- **Left out:** `signed-out`, because its turn goes to OpenAI, and the `access-` scenarios, because they show what a real model asks for.
+
+Observed only with codex-cli 0.179.0 on Linux ARM64.
+
 ## Reproduce
 
 Each live probe sends one to three short prompts on your own account and needs an empty directory.
@@ -320,7 +348,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `input-during-turn` | Input joined the running turn |
 | `file-change` | Diff shown with the request, file created after approval |
 | `file-move` | Both paths shown with the request, file moved after approval (1 run) |
-| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. The mix varies: two of five runs gave a retry, and none of the next 15 did, with or without `approvalsReviewer`. So `expand-access-marked` keeps one of the earlier recordings. `approvalsReviewer: user` was added to it by hand, in the request and in the reply |
+| `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. [The mix varies](#requests-that-expand-access): with a real model two of five runs gave a retry, and none of the next 15 did, with or without `approvalsReviewer`. So `expand-access-marked` keeps one of the earlier recordings. `approvalsReviewer: user` was added to it by hand, in the request and in the reply |
 | `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
@@ -331,6 +359,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `interrupt-withdraw` | Turn interrupted, request closed once, no file (1 run) |
 | `access-shell`, `-edit`, `-build`, `-git`, `-network`, `-outside` | See [What a user can still allow](#what-a-user-can-still-allow). These leave no trace |
 | `signed-out` | Reported signed out. The turn failed with status 401 |
+| `question` | With the stand-in only: Codex refused the call, and no question arrived |
 | `open` | Opens and closes a session in its own `CODEX_HOME`. No prompt and no account. Recorded once with a sandbox that starts and once with one that cannot |
 
 The traces in `tests/fixtures` come from these runs, reduced to the fields the adapter reads and synthetic values. Other fields of an approval request keep their names, and the probe checks that the reduced trace is classified like the original. `cargo test -p zrig-provider-codex` replays them without an account, in reads of 1 to 4096 bytes.

@@ -355,3 +355,25 @@ pub fn answer(shown: &Replica, option: &str) -> CommandBody {
 pub fn submit(text: &str) -> CommandBody {
     CommandBody::Submit(Submit { text: text.into() })
 }
+
+pub fn is_ready(state: &State, run: u64) -> bool {
+    let is = state.run.as_ref();
+    is.is_some_and(|is| is.id == run && is.status == RunStatus::Ready)
+}
+
+/// Answers the first request with the option that has this effect.
+pub fn decide(state: &State, wanted: Effect) -> CommandBody {
+    let request = &state.requests[0];
+    let Ask::Approval { options, .. } = &request.ask else {
+        panic!("{request:?}");
+    };
+    let option = options.iter().find(|option| option.effect == wanted);
+    CommandBody::Decide(Decide {
+        request: request.id.clone(),
+        revision: request.revision,
+        digest: request.digest.clone(),
+        answer: Answer::Option {
+            option: option.unwrap().id.clone(),
+        },
+    })
+}

@@ -89,6 +89,14 @@ jobs:
           cargo test -p zrig-host --locked --test other_user -- --ignored another_user | tee "$RUNNER_TEMP/other-user.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/other-user.log"
 
+      # They are left out above, because the isolated build is traced itself. The count
+      # catches a renamed test, which the filter would not find.
+      - name: Trace a whole run for internet connections
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p zrig-host --locked --test privacy -- --ignored traced:: | tee "$RUNNER_TEMP/traced.log"
+          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/traced.log"
+
       # The account and its password exist only for this step.
       - name: Try to reach a session as another user (Windows)
         if: runner.os == 'Windows'
@@ -137,10 +145,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and both its parents.
+          fetch-depth: 2
+
+      - name: See whether only Markdown changed
+        id: scope
+        # If this step fails there is no answer, and the iOS steps run.
+        continue-on-error: true
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I .github/scripts/only-markdown-changed.py
+
+      # The job still passes, because main requires it. It is not an iOS pass.
+      - name: "Skipped: only Markdown changed"
+        if: steps.scope.outputs.markdown_only == 'true'
+        run: echo "::notice title=Skipped::Only Markdown changed, so no iOS check ran"
 
       # A tree without ios/ci.sh may pass only while the base does not have it either.
       - name: Look for the iOS entry point
         id: entry
+        if: steps.scope.outputs.markdown_only != 'true'
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -165,6 +190,13 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
 
+      # What lets a Markdown-only change skip this job: with the files gone, a
+      # build or test that needs one fails here.
+      - name: Remove the Markdown files
+        if: steps.entry.outputs.present == 'true'
+        shell: bash
+        run: git ls-files -z -- ':(icase)*.md' | xargs -0 rm --
+
       - name: iOS package and simulator tests
         if: steps.entry.outputs.present == 'true'
         # About 10 minutes when healthy. A hung test should not use the whole job limit.
@@ -179,6 +211,9 @@ jobs:
         run: |
           xcrun xcresulttool get test-results summary --path ios/.build/ZrigApp.xcresult > "$RUNNER_TEMP/ui-summary.json"
           python3 -I .github/scripts/require-ios-tests.py "$RUNNER_TEMP/ios-ci.log" "$RUNNER_TEMP/ui-summary.json"
+          # The shared fixtures replayed inside the simulator (RIG-REN-001), and not
+          # only the copy with a checkpoint changed, which is meant to fail.
+          grep -E '^fixtures=[1-9][0-9]* checkpoints=[1-9][0-9]* device=iPhone.* from=v0$' ios/.build/replay.txt
 
       - name: Report the simulator device and UI test counts
         if: always() && steps.entry.outputs.present == 'true'

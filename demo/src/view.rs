@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_core::Replica;
 use zrig_core::proto::{
-    ActorId, ClientFrame, Command, CommandBody, CommandId, HostFrame, Outcome, SessionId, State,
+    ActorId, ClientFrame, Command, CommandBody, CommandId, CommandResult, HostFrame, Outcome,
+    SessionId, State,
 };
 
 /// How long anything that is waited for may take.
@@ -25,6 +26,10 @@ pub struct Left {
     contested: BTreeSet<CommandId>,
     /// What became of those, until the step has asked.
     answers: Vec<(CommandId, Option<Outcome>)>,
+    /// The commands that the replica had sent again.
+    pub resent: Vec<CommandId>,
+    /// Every answer to a command that was read.
+    pub replies: Vec<CommandResult>,
 }
 
 pub struct View {
@@ -43,6 +48,8 @@ impl View {
             snapshots: 0,
             contested: BTreeSet::new(),
             answers: Vec::new(),
+            resent: Vec::new(),
+            replies: Vec::new(),
         };
         Self::resume(target, actor, had)
     }
@@ -82,6 +89,18 @@ impl View {
 
     pub fn state(&self) -> &State {
         self.had.replica.state()
+    }
+
+    pub fn had_replica(&self) -> &Replica {
+        &self.had.replica
+    }
+
+    /// Takes what the host sends until it has been quiet for `quiet`.
+    pub fn drain(&mut self, quiet: Duration) -> Result<(), String> {
+        while let Ok(incoming) = self.incoming.recv_timeout(quiet) {
+            self.take(incoming)?;
+        }
+        Ok(())
     }
 
     /// The sequence of the last event applied.
@@ -138,6 +157,18 @@ impl View {
                 return Ok(answers.remove(at).1);
             }
             self.next(deadline, "an answer to its command")?;
+        }
+    }
+
+    /// The host's answer to this command, from any connection.
+    pub fn reply(&mut self, command: &Command) -> Result<CommandResult, String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let mut replies = self.had.replies.iter();
+            if let Some(reply) = replies.find(|reply| reply.command == command.id) {
+                return Ok(reply.clone());
+            }
+            self.next(deadline, "a reply to its command")?;
         }
     }
 
@@ -221,11 +252,13 @@ impl View {
                 self.had.events.push(event);
             }
             HostFrame::Snapshot(_) => self.had.snapshots += 1,
+            HostFrame::Result(result) => self.had.replies.push(result.clone()),
             _ => {}
         }
         self.had.replica.receive(frame);
         // Only after a lost connection, and only what the replica names.
         for command in self.had.replica.resend() {
+            self.had.resent.push(command.id.clone());
             self.transmit(command)?;
         }
         self.heard()
