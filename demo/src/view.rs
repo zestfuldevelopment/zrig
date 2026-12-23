@@ -2,12 +2,13 @@
 //! every event it was sent.
 
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_core::Replica;
 use zrig_core::proto::{
-    ActorId, ClientFrame, CommandBody, CommandId, HostFrame, Outcome, SessionId, State,
+    ActorId, ClientFrame, Command, CommandBody, CommandId, HostFrame, Outcome, SessionId, State,
 };
 
 /// How long anything that is waited for may take.
@@ -20,10 +21,15 @@ pub struct Left {
     pub events: Vec<Value>,
     /// How often it was sent a whole copy of the state instead.
     pub snapshots: usize,
+    /// Commands that a step asks about, which may be turned down.
+    contested: BTreeSet<CommandId>,
+    /// What became of those, until the step has asked.
+    answers: Vec<(CommandId, Option<Outcome>)>,
 }
 
 pub struct View {
-    connection: Connection,
+    /// None while it is disconnected.
+    connection: Option<Connection>,
     incoming: Receiver<Incoming>,
     actor: ActorId,
     pub had: Left,
@@ -35,33 +41,43 @@ impl View {
             replica: Replica::new(session),
             events: Vec::new(),
             snapshots: 0,
+            contested: BTreeSet::new(),
+            answers: Vec::new(),
         };
         Self::resume(target, actor, had)
     }
 
     /// Comes back with what it had.
     pub fn resume(target: Target, actor: ActorId, had: Left) -> Result<Self, String> {
-        let (deliver, incoming) = channel();
-        let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok())
-            .map_err(|error| format!("no connection: {error}"))?;
-        Ok(Self {
-            connection,
+        let (_, incoming) = channel();
+        let mut view = Self {
+            connection: None,
             incoming,
             actor,
             had,
-        })
+        };
+        view.reconnect(target)?;
+        Ok(view)
+    }
+
+    /// Drops the connection, and keeps what it has.
+    pub fn disconnect(&mut self) {
+        self.connection = None;
+        self.had.replica.disconnected();
+    }
+
+    pub fn reconnect(&mut self, target: Target) -> Result<(), String> {
+        let (deliver, incoming) = channel();
+        let connection = Connection::start(target, move |frame| deliver.send(frame).is_ok())
+            .map_err(|error| format!("no connection: {error}"))?;
+        (self.connection, self.incoming) = (Some(connection), incoming);
+        Ok(())
     }
 
     /// Drops the connection, and returns what it has.
-    pub fn leave(self) -> Left {
-        let Self {
-            connection,
-            mut had,
-            ..
-        } = self;
-        drop(connection);
-        had.replica.disconnected();
-        had
+    pub fn leave(mut self) -> Left {
+        self.disconnect();
+        self.had
     }
 
     pub fn state(&self) -> &State {
@@ -80,26 +96,64 @@ impl View {
     pub fn until(&mut self, what: &str, ready: impl Fn(&Replica) -> bool) -> Result<(), String> {
         let deadline = Instant::now() + PATIENCE;
         while !ready(&self.had.replica) {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let incoming = self
-                .incoming
-                .recv_timeout(wait)
-                .map_err(|_| format!("{} waited in vain for {what}", self.actor.as_str()))?;
-            self.take(incoming)?;
+            self.next(deadline, what)?;
         }
         Ok(())
     }
 
+    /// Takes one thing that the host sent.
+    fn next(&mut self, deadline: Instant, what: &str) -> Result<(), String> {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let incoming = self
+            .incoming
+            .recv_timeout(wait)
+            .map_err(|_| format!("{} waited in vain for {what}", self.actor.as_str()))?;
+        self.take(incoming)
+    }
+
     /// Sends a command made from what the replica shows.
     pub fn send(&mut self, body: CommandBody) -> Result<(), String> {
+        let command = self.command(body)?;
+        self.transmit(command)
+    }
+
+    /// Makes a command from what the replica shows now, to be delivered later or
+    /// not at all. It may be turned down: [`Self::answered`] tells.
+    pub fn prepare(&mut self, body: CommandBody) -> Result<Command, String> {
+        let command = self.command(body)?;
+        self.had.contested.insert(command.id.clone());
+        Ok(command)
+    }
+
+    pub fn deliver(&mut self, command: &Command) -> Result<(), String> {
+        self.transmit(command.clone())
+    }
+
+    /// What became of a prepared command. `None` if nobody knows.
+    pub fn answered(&mut self, command: &Command) -> Result<Option<Outcome>, String> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let answers = &mut self.had.answers;
+            if let Some(at) = answers.iter().position(|(id, _)| *id == command.id) {
+                return Ok(answers.remove(at).1);
+            }
+            self.next(deadline, "an answer to its command")?;
+        }
+    }
+
+    fn command(&mut self, body: CommandBody) -> Result<Command, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let id = CommandId::new(id).map_err(|error| format!("{error:?}"))?;
-        let command = self
-            .had
+        self.had
             .replica
             .command(&self.actor, id, body)
-            .ok_or("the replica is not live, or the actor has no access")?;
+            .ok_or_else(|| "the replica is not live, or the actor has no access".into())
+    }
+
+    fn transmit(&mut self, command: Command) -> Result<(), String> {
         self.connection
+            .as_ref()
+            .ok_or("disconnected")?
             .send(&ClientFrame::Command(command))
             .map_err(|error| format!("not sent: {error}"))
     }
@@ -107,10 +161,16 @@ impl View {
     /// Fails with one line for each command that was not accepted.
     fn heard(&mut self) -> Result<(), String> {
         let who = self.actor.as_str();
-        let lines: Vec<String> = self
-            .had
-            .replica
-            .settled()
+        let mut settled = self.had.replica.settled();
+        settled.retain(|settled| {
+            let asked = self.had.contested.remove(&settled.command.id);
+            if asked {
+                let answer = (settled.command.id.clone(), settled.outcome.clone());
+                self.had.answers.push(answer);
+            }
+            !asked
+        });
+        let lines: Vec<String> = settled
             .into_iter()
             .filter_map(|settled| {
                 let what = match settled.command.body {
@@ -151,6 +211,8 @@ impl View {
             HostFrame::Welcome(_) => {
                 let attach = self.had.replica.attach();
                 self.connection
+                    .as_ref()
+                    .ok_or("disconnected")?
                     .send(&ClientFrame::Attach(attach))
                     .map_err(|error| format!("not attached: {error}"))?;
             }
@@ -164,9 +226,7 @@ impl View {
         self.had.replica.receive(frame);
         // Only after a lost connection, and only what the replica names.
         for command in self.had.replica.resend() {
-            self.connection
-                .send(&ClientFrame::Command(command))
-                .map_err(|error| format!("not sent again: {error}"))?;
+            self.transmit(command)?;
         }
         self.heard()
     }

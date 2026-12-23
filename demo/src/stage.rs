@@ -2,8 +2,11 @@
 //! demonstration on them. The host, the session logic, the bridge and the
 //! transports are the real ones; only the provider follows a script.
 
+mod conflict;
+
 use crate::redeliver::Log;
-use crate::view::View;
+use crate::script;
+use crate::view::{Left, View};
 use serde_json::Value;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -12,11 +15,11 @@ use zrig_bridge::Bridge;
 use zrig_client::auth::Key;
 use zrig_client::connect::Target;
 use zrig_core::proto::{
-    ActorId, Answer, Ask, CommandBody, CommandKind, Decide, Effect, Item, ItemOutcome, Operation,
-    RunStatus, State, Submit, TurnOutcome,
+    ActorId, CommandBody, CommandKind, Decide, Item, ItemOutcome, Operation, Request,
+    RequestStatus, RunStatus, State, Submit, TurnOutcome,
 };
 use zrig_core::{Session, Sync};
-use zrig_host::demo::{Scripted, plan, play};
+use zrig_host::demo::{Scripted, play};
 use zrig_host::host::{Host, Ids, Input, Limits};
 use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
@@ -34,19 +37,31 @@ const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 
 /// Plays the script on standard input and output, and returns the exit code.
 pub fn play_the_provider(record: PathBuf, pace_ms: u64) -> Result<i32, String> {
-    play(plan(Duration::from_millis(pace_ms)), Some(record)).map_err(|error| error.to_string())
+    let plan = script::plan(Duration::from_millis(pace_ms));
+    play(plan, Some(record)).map_err(|error| error.to_string())
 }
 
 pub struct Stage {
     runtime: tokio::runtime::Runtime,
     hosted: Option<Hosted>,
     terminal: View,
+    terminal_target: Target,
     phone: Option<View>,
     phone_target: Target,
+    sent: Sent,
     /// The provider's own count of what reached it.
     record: PathBuf,
     /// The session and the provider's record go when the stage does.
     _root: tempfile::TempDir,
+}
+
+/// What the provider has to have counted so far.
+#[derive(Default)]
+struct Sent {
+    messages: usize,
+    answers: usize,
+    /// Answers that allowed `make install`.
+    runs: usize,
 }
 
 impl Stage {
@@ -122,14 +137,16 @@ impl Stage {
             key,
         };
         let local = Target::local(&directory).map_err(|e| said(&e))?;
-        let terminal = View::attach(local, actor(TERMINAL)?, session.clone())?;
+        let terminal = View::attach(local.clone(), actor(TERMINAL)?, session.clone())?;
         let phone = View::attach(phone_target.clone(), phone, session)?;
         Ok(Self {
             runtime,
             hosted: Some(hosted),
             terminal,
+            terminal_target: local,
             phone: Some(phone),
             phone_target,
+            sent: Sent::default(),
             record,
             _root: root,
         })
@@ -168,24 +185,69 @@ impl Stage {
 
     /// The phone leaves while a command runs, and comes back.
     pub fn leave_and_return(&mut self) -> Result<String, String> {
-        let message = CommandBody::Submit(Submit {
-            text: "Please install it.".into(),
-        });
-        self.terminal.send(message)?;
+        self.ask_for_work()?;
         let mut phone = self.phone.take().ok_or("no phone")?;
-        phone.until("a running command", |replica| {
-            command(replica.state(), "make test").is_some_and(|item| item.outcome.is_none())
-        })?;
+        phone.until("a running command", |replica| running(replica.state()))?;
         let had = phone.leave();
         let left_at = had.replica.cursor().map_or(0, |cursor| cursor.sequence);
         let before = had.events.len();
         // The command ends and the next one is asked for while it is away.
         self.terminal
-            .until("a request", |replica| !replica.state().requests.is_empty())?;
+            .until("a request", |replica| pending(replica.state()).is_some())?;
+        let (phone, missed) = self.come_back(had, left_at)?;
+        self.phone = Some(phone);
+        Ok(format!(
+            "it left at event {left_at} with `make test` running, and on return got the {missed} \
+             of {} events that it had not had, from {} on, each once and in order, with no snapshot",
+            before + missed,
+            left_at + 1
+        ))
+    }
+
+    /// The client that sent the message leaves during the tool call, and the
+    /// other one completes it.
+    pub fn sender_leaves(&mut self) -> Result<String, String> {
+        let mut phone = self.phone.take().ok_or("no phone")?;
+        phone.until("a session that takes a message", |replica| {
+            *replica.sync() == Sync::Live
+        })?;
+        phone.send(message())?;
+        self.sent.messages += 1;
+        phone.until("a running command", |replica| running(replica.state()))?;
+        let had = phone.leave();
+        let left_at = had.replica.cursor().map_or(0, |cursor| cursor.sequence);
+        self.terminal
+            .until("a request", |replica| pending(replica.state()).is_some())?;
+        let request = pending(self.terminal.state()).ok_or("no request")?;
+        let allow = decide(request, conflict::allowed(request, true)?);
+        self.terminal.send(allow)?;
+        self.sent.answers += 1;
+        self.sent.runs += 1;
+        self.terminal
+            .until("the end of the turn", |replica| done(replica.state()))?;
+        let (phone, missed) = self.come_back(had, left_at)?;
+        if phone.state() != self.terminal.state() {
+            return Err("the two hold different state".into());
+        }
+        self.installed(self.terminal.state(), TERMINAL)?;
+        self.phone = Some(phone);
+        self.counted()?;
+        Ok(format!(
+            "the phone sent the message and left at event {left_at} with `make test` running; the \
+             terminal approved and the turn completed; the phone returned to the same state and got \
+             the {missed} events from {} on, each once and in order, with no snapshot",
+            left_at + 1
+        ))
+    }
+
+    /// Reconnects the phone, which must get what it missed, and every event
+    /// once. Returns it, and how many events it missed.
+    fn come_back(&mut self, had: Left, left_at: u64) -> Result<(View, usize), String> {
         let head = self.terminal.cursor();
         if head <= left_at {
             return Err("nothing happened while the phone was away".into());
         }
+        let before = had.events.len();
         let mut phone = View::resume(self.phone_target.clone(), actor(PHONE)?, had)?;
         phone.until("what it missed", |replica| {
             *replica.sync() == Sync::Live
@@ -207,26 +269,53 @@ impl Stage {
             ));
         }
         let missed = phone.had.events.len() - before;
-        let observed = format!(
-            "it left at event {left_at} with `make test` running, and on return got the {missed} \
-             events from {} on, each once and in order, with no snapshot",
-            left_at + 1
-        );
-        self.phone = Some(phone);
-        Ok(observed)
+        Ok((phone, missed))
     }
 
-    /// The phone approves the request, and the terminal sees what came of it.
+    /// The phone approves a request, and the terminal sees what came of it.
     pub fn answer(&mut self) -> Result<String, String> {
+        if pending(self.terminal.state()).is_none() {
+            self.ask_for_work()?;
+        }
         let phone = self.phone.as_mut().ok_or("no phone")?;
         phone.until("an open request", |replica| {
-            *replica.sync() == Sync::Live && !replica.state().requests.is_empty()
+            *replica.sync() == Sync::Live && pending(replica.state()).is_some()
         })?;
-        phone.send(allow(phone.state())?)?;
-        let done = |state: &State| {
-            let turn = state.turns.last();
-            turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Completed))
+        let request = pending(phone.state()).ok_or("no request")?;
+        let allow = decide(request, conflict::allowed(request, true)?);
+        phone.send(allow)?;
+        self.sent.answers += 1;
+        self.sent.runs += 1;
+        let head = self.finished()?;
+        self.installed(self.terminal.state(), PHONE)?;
+        self.counted()?;
+        let number = |count, what: &str| match count {
+            1 => format!("one {what}"),
+            _ => format!("{count} {what}s"),
         };
+        Ok(format!(
+            "`make install` completed once; both hold the same state at event {head}; the scripted \
+             provider counts one start, {} and {}",
+            number(self.sent.messages, "message"),
+            number(self.sent.answers, "answer")
+        ))
+    }
+
+    /// The terminal sends a message, which starts a turn.
+    fn ask_for_work(&mut self) -> Result<(), String> {
+        self.terminal
+            .until("a session that takes a message", |replica| {
+                *replica.sync() == Sync::Live
+            })?;
+        self.terminal.send(message())?;
+        self.sent.messages += 1;
+        Ok(())
+    }
+
+    /// Waits until both see the turn completed, and compares what they hold.
+    /// Returns the event that both are at.
+    fn finished(&mut self) -> Result<u64, String> {
+        let phone = self.phone.as_mut().ok_or("no phone")?;
         for view in [&mut self.terminal, phone] {
             view.until("the end of the turn", |replica| done(replica.state()))?;
         }
@@ -244,26 +333,23 @@ impl Stage {
                 return Err("a replica still holds a command".into());
             }
         }
-        let (desk, mobile) = (self.terminal.state(), phone.state());
-        if desk != mobile {
+        if self.terminal.state() != phone.state() {
             return Err("the two hold different state".into());
         }
-        let by = desk.requests.first().and_then(|r| r.decision.as_ref());
-        if by.map(|decision| decision.by.as_str()) != Some(PHONE) {
-            return Err(format!("decided by {by:?}"));
+        Ok(head)
+    }
+
+    /// The last request was decided by `by`, and its command completed.
+    fn installed(&self, state: &State, by: &str) -> Result<(), String> {
+        let decided = state.requests.last().and_then(|r| r.decision.as_ref());
+        if decided.map(|decision| decision.by.as_str()) != Some(by) {
+            return Err(format!("decided by {decided:?}"));
         }
-        let outcome = command(desk, "make install").and_then(|item| item.outcome);
+        let outcome = command(state, "make install").and_then(|item| item.outcome);
         if outcome != Some(ItemOutcome::Completed) {
             return Err(format!("`make install` ended as {outcome:?}"));
         }
-        self.expect_record("started", 1)?;
-        // The message and the answer.
-        self.expect_record("received ", 2)?;
-        self.expect_record("ran make install", 1)?;
-        Ok(format!(
-            "`make install` completed once; both hold the same state at event {head}; the scripted \
-             provider counts one start, one message and one answer"
-        ))
+        Ok(())
     }
 
     /// The matrix row's own log, then the log the phone was sent.
@@ -289,7 +375,8 @@ impl Stage {
         ))
     }
 
-    /// Stops the provider and the host.
+    /// Stops the provider and the host, and counts the provider's record once
+    /// more, when nothing can be added to it.
     pub fn close(&mut self) -> Result<(), String> {
         self.phone = None;
         let Some(hosted) = self.hosted.take() else {
@@ -297,10 +384,27 @@ impl Stage {
         };
         let stop = async { tokio::time::timeout(Duration::from_secs(20), hosted.stop()).await };
         match self.runtime.block_on(stop) {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(())) => self.count(Duration::ZERO),
             Ok(Err(error)) => Err(format!("the host failed: {error:?}")),
             Err(_) => Err("the host did not stop".into()),
         }
+    }
+
+    /// Waits for the provider to have counted what was sent, and no more.
+    fn counted(&self) -> Result<(), String> {
+        self.count(PATIENCE)
+    }
+
+    fn count(&self, within: Duration) -> Result<(), String> {
+        let received = self.sent.messages + self.sent.answers;
+        for (what, count) in [
+            ("started", 1),
+            ("received ", received),
+            ("ran make install", self.sent.runs),
+        ] {
+            expect_record(&self.record, what, count, within)?;
+        }
+        Ok(())
     }
 
     fn expect_record(&self, what: &str, count: usize) -> Result<(), String> {
@@ -337,27 +441,42 @@ fn actor(name: &str) -> Result<ActorId, String> {
     ActorId::new(name).map_err(|error| format!("{error:?}"))
 }
 
+/// The last item that runs `wanted`.
 fn command<'a>(state: &'a State, wanted: &str) -> Option<&'a Item> {
-    state.items.iter().find(|item| {
+    state.items.iter().rev().find(|item| {
         matches!(&item.operation, Some(Operation::Command { command, .. }) if command == wanted)
     })
 }
 
-/// The answer that allows the first request.
-fn allow(state: &State) -> Result<CommandBody, String> {
-    let request = state.requests.first().ok_or("no request")?;
-    let Ask::Approval { options, .. } = &request.ask else {
-        return Err("the request is not an approval".into());
-    };
-    let option = options.iter().find(|option| option.effect == Effect::Allow);
-    Ok(CommandBody::Decide(Decide {
+fn message() -> CommandBody {
+    CommandBody::Submit(Submit {
+        text: "Please install it.".into(),
+    })
+}
+
+fn running(state: &State) -> bool {
+    command(state, "make test").is_some_and(|item| item.outcome.is_none())
+}
+
+/// Whether the turn that asked last has completed.
+fn done(state: &State) -> bool {
+    let turn = state.turns.last();
+    turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Completed))
+}
+
+/// The request that waits for an answer.
+fn pending(state: &State) -> Option<&Request> {
+    let mut requests = state.requests.iter();
+    requests.find(|request| request.status == RequestStatus::Pending)
+}
+
+fn decide(request: &Request, answer: zrig_core::proto::Answer) -> CommandBody {
+    CommandBody::Decide(Decide {
         request: request.id.clone(),
         revision: request.revision,
         digest: request.digest.clone(),
-        answer: Answer::Option {
-            option: option.ok_or("nothing allows it")?.id.clone(),
-        },
-    }))
+        answer,
+    })
 }
 
 #[cfg(test)]
