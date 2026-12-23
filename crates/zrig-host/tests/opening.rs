@@ -14,14 +14,16 @@ use common::MemDisk;
 use plain::{Holding, Silent, event, session_ready};
 use support::{World, submit};
 use zrig_bridge::Bridge;
-use zrig_core::{Call, Session, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Task};
 use zrig_host::host::{self, Input};
 use zrig_host::logic;
 use zrig_host::run::{Act, Limits, Run, Seen};
-use zrig_proto::{Dispatch, DispatchId, DispatchStatus, Outcome, Reason, RunEnd, RunStatus, State};
+use zrig_proto::{
+    Answer, Dispatch, DispatchId, DispatchStatus, Outcome, Reason, RunEnd, RunStatus, State,
+};
 use zrig_provider::{
-    ApprovalPosture, Approver, Body, Capability, OpenSession, Output, Provider, RunId, Sandbox,
-    Support,
+    ApprovalPosture, Approver, Ask, Body, Capability, OpenSession, Output, Provider, Request,
+    RunId, Sandbox, Support,
 };
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
@@ -538,4 +540,65 @@ fn nothing_is_said_when_the_limit_passes_after_the_start_is_over() {
     assert_eq!(exited.run.wake(), None);
     exited.wait_until(HOUR);
     assert_eq!(told(&exited), (0, false));
+}
+
+/// RIG-CMD-003, RIG-CMD-004: after an early turn a person can answer and interrupt. The
+/// adapter keeps neither until the session opens, so the time for news starts at once.
+/// Here the provider has stopped reading, so nothing that it is told arrives.
+#[test]
+fn an_answer_or_an_interrupt_does_not_wait_for_the_session() {
+    let answer = Call::Answer {
+        request: Asked {
+            name: Name(0),
+            version: 1,
+        },
+        answer: Answer::Answers { answers: vec![] },
+    };
+    let interrupt = Call::Interrupt { turn: Name(0) };
+    for call in [answer, interrupt] {
+        for opens in [true, false] {
+            let context = format!("{call:?}, open: {opens}");
+            let connection = Silent {
+                waits: true,
+                ..Silent::default()
+            };
+            let script = connection.next.clone();
+            let bridge = Bridge::new(RunId(1), &connection.record);
+            let mut run = Run::start(Box::new(connection), bridge, Limits::default(), 0);
+            if opens {
+                script.borrow_mut().push(session_ready());
+            }
+            let turn = || "t1".into();
+            script.borrow_mut().extend([
+                event(Body::TurnStarted { turn: turn() }),
+                event(Body::RequestOpened(Request {
+                    id: "q".into(),
+                    turn: Some(turn()),
+                    item: None,
+                    reason: None,
+                    ask: Ask::Question { fields: vec![] },
+                })),
+            ]);
+            run.seen(SECOND, some_input());
+            while run.next_act().is_some() {}
+
+            let dispatch = DispatchId::new("d1").unwrap();
+            let task = Task::Dispatch {
+                run: 1,
+                dispatch: dispatch.clone(),
+                call: call.clone(),
+            };
+            run.task(SECOND, task);
+            let handed_over: Vec<_> = std::iter::from_fn(|| run.next_act()).collect();
+            assert!(matches!(handed_over[..], [Act::Write(_)]), "{context}");
+            assert!(!run.is_holding(), "{context}");
+            let late = SECOND + Limits::default().news;
+            assert_eq!(run.wake(), Some(late), "{context}");
+            run.tick(late);
+            let Some(Act::Report(Signal::Dispatch { status, .. })) = run.next_act() else {
+                panic!("nobody is told: {context}");
+            };
+            assert_eq!(status, DispatchStatus::Unresolved, "{context}");
+        }
+    }
 }
