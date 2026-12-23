@@ -13,6 +13,7 @@ use zrig_proto::{DispatchId, DispatchStatus};
 use zrig_provider::*;
 
 const LIMITS: Limits = Limits {
+    open: 100,
     news: 100,
     exit: 50,
     item: 20,
