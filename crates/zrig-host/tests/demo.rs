@@ -6,8 +6,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use support::actor;
 use support::running::{KEY, Remote, Seen, random_ids};
+use support::{actor, within};
 use tokio::time::{sleep, timeout};
 use zrig_bridge::Bridge;
 use zrig_client::connect::Target;
@@ -602,25 +602,27 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
 /// A phone keeps what it was given, so the next start in the directory must fit it.
 #[test]
 fn a_demo_host_stops_when_it_is_told_to_and_starts_again_as_the_same() {
-    let root = tempfile::tempdir().unwrap();
-    let directory = root.path().join("s");
-    let serve = || {
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let mut told = None;
-        let served = demo::serve_until(&directory, PACE, stopped, |phone| {
-            assert!(phone.port.is_some());
-            let Ok(Target::Directory { session, .. }) = Target::local(&directory) else {
-                panic!("a local client finds the session");
-            };
-            assert_eq!(phone.session, session);
-            told = Some((phone.device_id.clone(), phone.key.0.0, session));
-            stop.send(()).unwrap();
-        });
-        served.unwrap();
-        assert!(!directory.join("endpoint.json").exists());
-        told.unwrap()
-    };
-    let first = serve();
-    assert!(serve() == first, "another key, device or session");
-    FsDisk::open(&directory).unwrap();
+    within(Duration::from_secs(40), || {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("s");
+        let serve = || {
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let mut told = None;
+            let served = demo::serve_until(&directory, PACE, stopped, |phone| {
+                assert!(phone.port.is_some());
+                let Ok(Target::Directory { session, .. }) = Target::local(&directory) else {
+                    panic!("a local client finds the session");
+                };
+                assert_eq!(phone.session, session);
+                told = Some((phone.device_id.clone(), phone.key.0.0, session));
+                stop.send(()).unwrap();
+            });
+            served.unwrap();
+            assert!(!directory.join("endpoint.json").exists());
+            told.unwrap()
+        };
+        let first = serve();
+        assert!(serve() == first, "another key, device or session");
+        FsDisk::open(&directory).unwrap();
+    });
 }

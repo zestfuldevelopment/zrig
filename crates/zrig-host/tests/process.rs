@@ -12,6 +12,7 @@ use std::time::Duration;
 use plain::{Silent, Words};
 
 use support::running::{Remote, random_ids};
+use support::within;
 use tokio::time::{Instant, sleep, timeout};
 use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
@@ -431,15 +432,23 @@ async fn a_provider_that_cannot_start_is_reported() {
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.
-#[tokio::test]
-async fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
-    let test = Test::start("stuck").await;
-    let mut view = test.view();
-    view.until("a run", |replica, _| is_ready(replica.state(), 1))
-        .await;
-    let (state, _) = test.stop().await;
-    // Nobody could say how it ended. The next start of the host does.
-    assert!(is_ready(&state, 1));
+#[test]
+fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
+    // A stop that blocks its own thread would also block a limit in the runtime.
+    within(Duration::from_secs(40), || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.unwrap().block_on(async {
+            let test = Test::start("stuck").await;
+            let mut view = test.view();
+            view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                .await;
+            let (state, _) = test.stop().await;
+            // Nobody could say how it ended. The next start of the host does.
+            assert!(is_ready(&state, 1));
+        });
+    });
 }
 
 /// It has the provider's output pipe. On Windows it outlives the provider.

@@ -8,12 +8,29 @@ pub mod script;
 pub mod stand_in;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use zrig_core::{Asked, Delivery, Name, Replica, Session, Signal, Sync};
 use zrig_host::host::{ConnId, Host, HostError, Ids, Input, Limits, Logic};
 use zrig_host::logic::Run;
 use zrig_proto::*;
 use zrig_store::Disk;
+
+/// Fails if `test` takes longer than this. Without it, a test that waits for ever is
+/// noticed only when CI gives up.
+pub fn within(limit: Duration, test: impl FnOnce() + Send + 'static) {
+    let (tell, done) = std::sync::mpsc::channel();
+    let running = std::thread::spawn(move || {
+        test();
+        let _ = tell.send(());
+    });
+    let waited = done.recv_timeout(limit);
+    let too_long = waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+    assert!(!too_long, "still running after {limit:?}");
+    if let Err(panic) = running.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
 
 /// Predictable identifiers that differ between seeds.
 pub fn ids(seed: u64) -> Ids {
@@ -195,7 +212,12 @@ impl<D: Disk, L: Logic> World<D, L> {
             self.effects.push(effect);
         }
         for client in self.clients.values_mut().filter(|client| !client.stalled) {
+            let had = client.frames.len();
             while let Some(body) = self.host.next_frame(client.conn) {
+                assert!(
+                    client.frames.len() < had + 20_000,
+                    "it gets frames for ever"
+                );
                 let frame: HostFrame = serde_json::from_slice(&body).unwrap();
                 // A revoked replica takes nothing more, not even another `closed`.
                 let reason = CloseReason::Revoked;
