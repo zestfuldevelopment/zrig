@@ -322,7 +322,13 @@ jobs:
               entry["stderr_sha256"] = sha256(done.stderr)
               out = done.stdout.decode(errors="replace")
               err = done.stderr.decode(errors="replace")
-              entry.update(exit=done.returncode, output_tail=(out + err)[-3000:])
+              # An end of each: cargo names failed tests on stdout, and stderr alone can fill one tail.
+              entry.update(exit=done.returncode, output_tail=out[-3000:] + err[-3000:])
+              if done.returncode:  # the log keeps all of it
+                  text = f"--- {argv} exited {done.returncode}\n{scrub(out)}\n{scrub(err)}\n"
+                  sys.stdout.flush()  # bytes: a Windows console encoding cannot take every character
+                  sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+                  sys.stdout.buffer.flush()
               return (done.returncode, out, err, done.stdout), program
 
           def strict_json(data):  # one JSON value in UTF-8: no NaN, no Infinity
