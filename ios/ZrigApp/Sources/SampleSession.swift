@@ -10,6 +10,8 @@ actor SampleSession: SessionSource {
     private var sequence = 0
     private let viewer = ActorID("act_phone")!
     private let revoked: Bool
+    /// The connection is gone, with a tool still running as far as this phone heard.
+    private let disconnected: Bool
     private var started = false
     /// No turn is running, so a message can be typed. The one that reads "keep"
     /// is not queued, and any other is queued and never answered.
@@ -28,10 +30,11 @@ actor SampleSession: SessionSource {
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
-        unsettled: Bool = false
+        unsettled: Bool = false, disconnected: Bool = false
     ) {
         self.unsettled = unsettled
         self.revoked = revoked
+        self.disconnected = disconnected
         self.idle = idle
         self.vanishing = vanishing
         self.streaming = streaming
@@ -99,8 +102,16 @@ actor SampleSession: SessionSource {
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)
+        if revoked || disconnected {
+            event(
+                "item.added",
+                #"{"item":"t1","turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"cargo build"}}"#)
+        }
         if revoked {
             receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+        }
+        if disconnected {
+            replica.disconnected()
         }
     }
 

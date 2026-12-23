@@ -52,7 +52,8 @@ struct SessionScreen: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(timeline) { entry in
                         switch entry {
-                        case .item(let item): ItemRow(item: item, state: view.state.toolState(item))
+                        case .item(let item):
+                            ItemRow(item: item, state: view.state.toolState(item), current: view.isCurrent)
                         case .request(let request):
                             RequestCard(request: request, view: view, send: model.send)
                         }
@@ -89,6 +90,13 @@ struct SessionScreen: View {
                     // For the UI test: that the app really did attach again.
                     .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
                 #endif
+            if let note = view.lastKnownNote {
+                Text(note)
+                    .font(.caption2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                    .accessibilityIdentifier("last-known")
+            }
             if view.canRetry {
                 Button("Try again", action: model.retry)
                     .font(.footnote)

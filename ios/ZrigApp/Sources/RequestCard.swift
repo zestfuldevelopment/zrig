@@ -12,6 +12,9 @@ struct RequestCard: View {
         view.allows(.decide(request.id, revision: request.revision))
     }
 
+    /// Open now, as far as anyone here can know.
+    private var awaited: Bool { request.status == .pending && view.isCurrent }
+
     private func decide(_ answer: Answer) {
         send(.decide(request.id, revision: request.revision, digest: request.digest, answer: answer))
     }
@@ -20,7 +23,7 @@ struct RequestCard: View {
         VStack(alignment: .leading, spacing: 8) {
             switch request.ask {
             case .approval(let approval):
-                header(request.status == .pending ? "Approval needed" : "Approval")
+                header(awaited ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
                     Text(verbatim: reason.text)
                 }
@@ -56,7 +59,7 @@ struct RequestCard: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(request.status == .pending ? .orange : .gray))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(awaited ? .orange : .gray))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request-\(request.id)")
     }
@@ -109,7 +112,7 @@ struct RequestCard: View {
                 Text(verbatim: "\(choice(decision.answer)), chosen by \(view.actorName(decision.by))")
                     .accessibilityIdentifier("decision-\(request.id)")
                 if let dispatch = decision.dispatch {
-                    Text(dispatch.deliveryLabel).foregroundStyle(.secondary)
+                    Text(dispatch.deliveryLabel(current: view.isCurrent)).foregroundStyle(.secondary)
                 }
             }
             .font(.footnote)

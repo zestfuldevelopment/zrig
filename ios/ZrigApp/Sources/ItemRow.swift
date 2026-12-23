@@ -5,10 +5,12 @@ struct ItemRow: View {
     let item: Item
     /// Used only for a tool.
     let state: ToolState
+    /// Whether this is how things stand. If not, nothing is said to be going on.
+    let current: Bool
 
     var body: some View {
         if item.kind == .tool {
-            ToolCard(item: item, state: state)
+            ToolCard(item: item, state: state, current: current)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: speaker)
@@ -17,7 +19,7 @@ struct ItemRow: View {
                 Text(verbatim: item.text.text)
                     .foregroundStyle(item.kind == .reasoning ? .secondary : .primary)
                 if let dispatch = item.dispatch, dispatch.status != .acknowledged {
-                    Text(dispatch.deliveryLabel).font(.caption2)
+                    Text(dispatch.deliveryLabel(current: current)).font(.caption2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -68,6 +70,7 @@ struct OperationView: View {
 struct ToolCard: View {
     let item: Item
     let state: ToolState
+    let current: Bool
 
     var body: some View {
         DisclosureGroup {
@@ -118,10 +121,11 @@ struct ToolCard: View {
     private var status: String {
         let status =
             switch state {
-            case .running: "Running"
-            case .waitingForApproval: "Waiting for approval"
-            case .waitingForAnswer: "Waiting for an answer"
-            case .stillRunningTurnEnded: "Still running, turn ended"
+            case .running: current ? "Running" : "Was running"
+            case .waitingForApproval: current ? "Waiting for approval" : "Was waiting for approval"
+            case .waitingForAnswer: current ? "Waiting for an answer" : "Was waiting for an answer"
+            case .stillRunningTurnEnded:
+                current ? "Still running, turn ended" : "Was still running, turn ended"
             case .ended(.completed): "Done"
             case .ended(.failed): "Failed"
             // Refused before it ran. The request says by whom, if by anyone.
