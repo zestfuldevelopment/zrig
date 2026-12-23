@@ -29,6 +29,13 @@ use crate::{listen, run};
 
 const PROVIDER: &str = "--play-the-provider";
 
+/// What the phone may do.
+pub const PHONE_CAN: [CommandKind; 3] = [
+    CommandKind::Submit,
+    CommandKind::Decide,
+    CommandKind::Interrupt,
+];
+
 /// What a phone needs to connect to `127.0.0.1`. It has the key, so only the user may
 /// read it.
 #[derive(Debug, Serialize)]
@@ -113,7 +120,7 @@ fn serve_from(
             let admit = host::Input::Admit {
                 actor: phone.clone(),
                 label: "Phone".into(),
-                can: vec![CommandKind::Submit, CommandKind::Decide],
+                can: PHONE_CAN.to_vec(),
                 key: Some(key),
             };
             host.input(now, admit)?;

@@ -50,7 +50,7 @@ async fn start<B: run::Bridge>(
         let admit = Input::Admit {
             actor: actor("phone"),
             label: "Phone".into(),
-            can: vec![CommandKind::Submit, CommandKind::Decide],
+            can: demo::PHONE_CAN.to_vec(),
             key: Some(KEY),
         };
         host.input(1000, admit).unwrap();
@@ -216,6 +216,51 @@ async fn a_phone_leaves_during_a_command_and_answers_after_it_has_come_back() {
         let ran = usize::from(effect == Effect::Allow);
         assert_eq!(count("ran make install"), ran);
     }
+}
+
+/// RIG-CMD-003, for a provider that confirms the interrupt.
+#[tokio::test]
+async fn the_phone_interrupts_a_running_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let (hosted, session) = start(root.path(), true, Bridge::new).await;
+    let loopback = Target::Loopback {
+        port: hosted.server().port().unwrap(),
+        device: actor("phone"),
+        key: KEY,
+    };
+    let local = Target::local(&root.path().join("s")).unwrap();
+    let mut terminal = Remote::attach(local, session.clone());
+    let mut phone = Remote::attach(loopback, session);
+    terminal
+        .until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    terminal.submit("c1", "Please install it.");
+    phone
+        .until("a running command", |replica, _| {
+            item(replica.state(), "make test").is_some()
+        })
+        .await;
+    let state = phone.replica.as_ref().unwrap().state();
+    let turn = state.turns[0].id.clone();
+    let interrupt = phone.command("c2", CommandBody::Interrupt(Interrupt { turn }));
+    phone.commands.send(interrupt).unwrap();
+    for view in [&mut terminal, &mut phone] {
+        view.until("the end of the turn", |replica, _| {
+            let turn = replica.state().turns.first();
+            turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Interrupted))
+        })
+        .await;
+        // The rest of the script is not played.
+        let state = view.replica.as_ref().unwrap().state();
+        assert!(state.requests.is_empty());
+        assert!(item(state, "make install").is_none());
+    }
+    timeout(Duration::from_secs(20), hosted.stop())
+        .await
+        .unwrap()
+        .unwrap();
+    let count = |what| counted(root.path(), what);
+    assert_eq!((count("received "), count("ran make install")), (2, 0));
 }
 
 /// Hands over the first dispatches of a run and loses all later ones, like a host that
