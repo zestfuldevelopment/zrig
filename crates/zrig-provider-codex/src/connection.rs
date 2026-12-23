@@ -32,6 +32,9 @@ const IGNORED: &[&str] = &[
     "turn/moderationMetadata",
 ];
 
+/// The ID of the sandbox check. Other requests are numbered.
+const SANDBOX_CHECK: &str = "sandbox-check";
+
 /// A request this adapter sent and the provider has not answered.
 enum Sent {
     Initialize,
@@ -79,6 +82,11 @@ pub(crate) struct CodexConnection {
     /// The approval policy and sandbox Codex says are in force.
     policy: Option<String>,
     sandbox: Option<String>,
+    /// The sandbox check has been sent, and whether the session was resumed. The
+    /// session is not ready until the check is answered.
+    checking: Option<bool>,
+    /// A command started in the sandbox when the session opened.
+    sandbox_starts: bool,
     /// Everything Codex reported that decides what is asked and what is allowed.
     settings: [Value; 4],
     /// The version and host are the ones that were probed.
@@ -168,7 +176,7 @@ impl Connection for CodexConnection {
             self.close(&mut sink);
             return sink.emit(Body::OpSent { op });
         }
-        let Some(thread) = self.thread.clone() else {
+        let Some(thread) = self.thread.clone().filter(|_| self.checking.is_none()) else {
             return match operation {
                 Operation::Submit { text } => self.held.push((op, text)),
                 _ => sink.reject(op, Rejection::NotReady, "the session is not open yet"),
@@ -242,6 +250,8 @@ impl CodexConnection {
             thread: None,
             policy: None,
             sandbox: None,
+            checking: None,
+            sandbox_starts: false,
             settings: Default::default(),
             probed: false,
             turns: Vec::new(),
@@ -310,6 +320,12 @@ impl CodexConnection {
         ) {
             (Some(method), Some(id)) => self.server_request(sink, method, id, params),
             (Some(method), None) => self.notification(sink, method, params),
+            (None, Some(id)) if self.checking.is_some() && *id == json!(SANDBOX_CHECK) => {
+                let resumed = self.checking.take() == Some(true);
+                if !self.closing {
+                    self.checked(sink, resumed, message);
+                }
+            }
             (None, Some(id)) => {
                 let Some(sent) = id.as_u64().and_then(|id| self.sent.remove(&id)) else {
                     return sink.malformed(format!("reply to a request that is not open: {id}"));
@@ -394,31 +410,23 @@ impl CodexConnection {
                     if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
-                            message: "Codex did not agree to ask before running commands, so \
-                                      the session was closed."
-                                .into(),
+                            message: self.refusal().into(),
                         });
                         return self.close(sink);
                     }
                     self.thread = Some(thread.to_owned());
-                    sink.emit(Body::SessionReady {
-                        session: Some(ProviderSessionId(thread.to_owned())),
-                        resumed,
-                        provider_version: self.version.clone(),
-                        sandbox: self.sandbox_state(),
-                        approver: self.approver(),
-                    });
-                    if self.sandbox_state() == Sandbox::Active {
-                        sink.emit(Body::Notice {
-                            level: Level::Info,
-                            message: "Your own Codex rules and hooks can let commands run outside \
-                                      the sandbox without asking. zrig does not check whether you \
-                                      have any that do."
-                                .into(),
-                        });
-                    }
-                    for (op, text) in std::mem::take(&mut self.held) {
-                        self.submit(sink, thread, op, &text);
+                    if self.can_check_sandbox() {
+                        self.checking = Some(resumed);
+                        sink.write(
+                            &json!({"id": SANDBOX_CHECK, "method": "command/exec", "params": {
+                                "command": ["true"],
+                                "cwd": self.open.cwd.to_string_lossy(),
+                                "sandboxPolicy": result["sandbox"],
+                                "timeoutMs": 3_000,
+                            }}),
+                        );
+                    } else {
+                        self.ready(sink, resumed);
                     }
                 }
                 None => sink.malformed("thread reply without an ID"),
@@ -428,6 +436,79 @@ impl CodexConnection {
                 turn: text(result, "/turn/id").map(TurnId::from),
             }),
             Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
+        }
+    }
+
+    /// Why a session that should ask first cannot open with what Codex reported.
+    fn refusal(&self) -> &'static str {
+        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
+        if !asks || self.sandbox.as_deref() != Some("readOnly") {
+            return "Codex did not agree to ask before running commands, so the session was closed.";
+        }
+        // Codex does this on Windows until a sandbox is chosen in its settings.
+        if self.host.starts_with("windows") {
+            "Codex offers only a read-only sandbox on this computer, so the session was closed. \
+             First choose a Windows sandbox in Codex's settings. OpenAI describes the choices: \
+             https://learn.chatgpt.com/docs/windows/windows-sandbox"
+        } else {
+            "Codex offered only a read-only sandbox, so the session was closed. zrig asked for one \
+             that can write in the workspace."
+        }
+    }
+
+    /// Whether a harmless command can show that the sandbox starts. Only probed on
+    /// Linux.
+    fn can_check_sandbox(&self) -> bool {
+        matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"))
+            && self.host.starts_with("linux")
+    }
+
+    /// Codex reports a sandbox even where it cannot start. Its own warning only says
+    /// that `bwrap` is missing, whether or not commands run.
+    fn checked(&mut self, sink: &mut Sink, resumed: bool, message: &Value) {
+        let exit = message.pointer("/result/exitCode").and_then(Value::as_i64);
+        self.sandbox_starts = exit == Some(0);
+        self.ready(sink, resumed);
+        let message = match exit {
+            Some(0) => return,
+            // The time ran out.
+            Some(124) | None => {
+                "zrig could not check whether Codex's sandbox starts on this computer. Commands \
+                 may fail. You can still talk to Codex."
+            }
+            Some(_) => {
+                "Codex cannot run commands on this computer, because its sandbox does not start. You \
+                 can still talk to Codex. To set the sandbox up, follow OpenAI's steps: \
+                 https://learn.chatgpt.com/docs/sandboxing"
+            }
+        };
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: message.into(),
+        });
+    }
+
+    fn ready(&mut self, sink: &mut Sink, resumed: bool) {
+        let Some(thread) = self.thread.clone() else {
+            return;
+        };
+        sink.emit(Body::SessionReady {
+            session: Some(ProviderSessionId(thread.clone())),
+            resumed,
+            provider_version: self.version.clone(),
+            sandbox: self.sandbox_state(),
+            approver: self.approver(),
+        });
+        if self.sandbox_state() == Sandbox::Active {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message: "Your own Codex rules and hooks can let commands run outside the sandbox \
+                          without asking. zrig does not check whether you have any that do."
+                    .into(),
+            });
+        }
+        for (op, text) in std::mem::take(&mut self.held) {
+            self.submit(sink, &thread, op, &text);
         }
     }
 
@@ -654,7 +735,9 @@ impl CodexConnection {
         };
         let asks_first = self.policy.as_deref() == Some("untrusted");
         match &self.version {
-            Some(version) if self.probed && asks_first && plain && inside => {
+            Some(version)
+                if self.sandbox_state() == Sandbox::Active && asks_first && plain && inside =>
+            {
                 Access::Within(Basis::ProbedCase(Probed {
                     provider_version: version.clone(),
                     host: self.host.clone(),
@@ -664,11 +747,13 @@ impl CodexConnection {
         }
     }
 
-    /// Codex names the sandbox, and probes showed that these two hold. The setting
-    /// without one was never probed, so it is unknown.
+    /// Codex names the sandbox, probes showed that these two hold, and a command
+    /// started in it. The setting without one was never probed, so it is unknown.
     fn sandbox_state(&self) -> Sandbox {
         match self.sandbox.as_deref() {
-            Some("workspaceWrite" | "readOnly") if self.probed => Sandbox::Active,
+            Some("workspaceWrite" | "readOnly") if self.probed && self.sandbox_starts => {
+                Sandbox::Active
+            }
             _ => Sandbox::Unknown,
         }
     }
@@ -945,7 +1030,7 @@ impl CodexConnection {
         let resumable = self
             .thread
             .clone()
-            .filter(|_| self.stored)
+            .filter(|_| self.stored && self.checking.is_none())
             .map(ProviderSessionId);
         sink.emit(Body::RunEnded { exit, resumable });
     }

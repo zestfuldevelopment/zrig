@@ -32,6 +32,19 @@ Every header and record carries a CRC-32 and the log's incarnation. A record als
 
 **Telling a torn tail from a loss.** After each sync, the store notes the synced index in `mark` and syncs that too, before `append` returns. Damage at or below it is a loss, also after a power cut. The first open makes `mark` durable before anything can be appended, so a damaged tail without a readable `mark` is a loss as well. An intact batch after the damage also proves a loss, because a batch is written only after the one before it was synced.
 
+**What the second sync costs.** Noting the index means two syncs for each commit instead of one. This is the time in ms from the arrival of a record until `append` has returned:
+
+| Load | One sync: median / p95 / p99 | Two syncs: median / p95 / p99 |
+| --- | --- | --- |
+| Single commits, one after the other | 3.18 / 3.58 / 3.79 | 4.20 / 4.70 / 5.01 |
+| 30 records per second | 3.43 / 4.03 / 4.52 | 4.47 / 5.19 / 5.67 |
+| 100 records per second | 3.24 / 3.78 / 4.03 | 4.26 / 4.90 / 5.21 |
+| 300 records per second | 3.24 / 3.84 / 5.78 | 6.24 / 8.33 / 8.95 |
+
+The second sync adds about 1 ms, and 3 ms at 300 records per second, where records start to wait for the commit before them. The store still keeps up there. Single commits took up to 31 ms with two syncs and 21 ms with one.
+
+This was measured on 23 December 2026 at 059129c80234f8a2b6dc92ae2caadef2f5dc4871, on one Linux ARM64 machine with 20 cores, ext4 and an NVMe drive, with records of 600 bytes. Each number is the median of five rounds. The machine was not idle: its load average was 2.4 to 2.9, and other jobs built, tested and once wrote 128 MB to the disk during these rounds. The medians of the five rounds are at most 0.4 ms apart, so the difference between one and two syncs is clear. The p99 and the longest times are less certain. Other drives and file systems, macOS and Windows have not been measured.
+
 ## Crash table
 
 | Crash | On disk | Clients saw | Recovery |

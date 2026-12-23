@@ -40,15 +40,19 @@ A command names the incarnation and the actor's fence that were on screen when
 the person acted. If either has changed by the time it would be sent, nothing is
 sent and the app says so.
 
-A command with no answer is sent again unchanged (RIG-CMD-001), once on each
-connection, and only when the host confirms the position the attach named
-(RIG-EVT-005). In every other case, and after a `fenced` or `wrong_incarnation`
-refusal, it is never sent again and the app says its outcome is unknown. That
-warning stands apart from other errors. It stays, whatever is asked next, until
-the state shows a message, decision or interrupt by this device with the
-command's ID. A result that stops the replica retires no command. Revocation
-ends the wait for every command: nothing more will be answered, so whatever the
-state does not show has an unknown outcome.
+The replica keeps each command until it knows what became of it, by the rules
+of [Unanswered commands](session-protocol.md#unanswered-commands), which the
+shared fixtures check (RIG-CMD-001, RIG-EVT-005). A command with no answer is
+sent again unchanged, once after a lost connection, and only when the host
+confirms the position the attach named.
+
+Each command that did not succeed gets a notice in the terminal's words:
+"Unknown outcome: your message ‹…›. Check before you do it again.", "Refused,
+nothing happened" with the reason, or "Rejected" with the reason. A rejected
+message is named too, because the box is empty by then; unlike the terminal, the
+app does not put its text back. Unknown outcomes come first, two notices show at
+a time, and each stays until the person dismisses it. The app asks VoiceOver to
+announce one when it appears; nobody has listened to that yet.
 
 The composer keeps its text unless a command was queued. While a message waits
 for its answer, "Send" is off.
@@ -88,10 +92,9 @@ release build has no way to reach a host.
   phone can tell which provider is behind the session, such as a scripted one.
 - A message of only white space cannot be sent, as in the terminal.
 - Text typed for an agent, in the message box or an answer field, is not
-  corrected or capitalized. Known limit: iOS still turns straight quotes into
-  curly ones and two hyphens into a dash, since SwiftUI has no setting against
-  it. A person can stop that by turning off Smart Punctuation (Settings,
-  General, Keyboard).
+  corrected or capitalized, straight quotes and hyphens stay as typed, and no
+  spaces are added around what is pasted. SwiftUI has no setting for quotes and
+  dashes, so both fields are UIKit's.
 - An approval shows the exact operation and how long each option holds. One that
   would widen access, or whose basis is unknown or does not fit the run's
   sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
@@ -191,8 +194,9 @@ the following is solved by that.
    says nothing about content already on the device, or the app switcher image.
 5. **Suspension.** iOS suspends apps and drops sockets. Reconnect on return, and
    use a generic push only as a wake-up (RIG-PRIV-002).
-6. **Outbox across termination.** The outbox is in memory. If iOS ends the app
-   with a message unanswered, a person may send it again as a new command.
+6. **Outbox across termination.** The outbox and its notices are in memory. If
+   iOS ends the app with a message unanswered, nobody is told what became of it,
+   and a person may send it again as a new command.
 7. **Data at rest.** Any cached events need a Data Protection class and must stay
    out of backups.
 8. **Permissions and transport security.** Local network permission and App

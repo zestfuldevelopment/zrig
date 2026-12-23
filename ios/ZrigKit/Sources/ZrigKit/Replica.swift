@@ -150,6 +150,7 @@ public struct Replica: Sendable {
     }
 
     public private(set) var sync = SyncStatus.closed(.disconnected)
+    private var outbox = Outbox()
 
     public init(session: SessionID) {
         self.session = session
@@ -232,15 +233,47 @@ public struct Replica: Sendable {
         return state.controls { _ in reason }
     }
 
-    /// A new command that `actor` makes from what the replica shows. A retry
-    /// sends the same command again and does not come here. Nil unless the
-    /// replica is live and the actor has access.
-    public func command(for actor: ActorID, id: CommandID, body: CommandBody) -> Command? {
+    /// A new command that `actor` makes from what the replica shows, for the
+    /// client to send. Nil unless the replica is live and the actor has access.
+    ///
+    /// An ID is for one command, so take a new random one each time. Nil also if
+    /// this replica has used it before, or the actor has as far as the state
+    /// shows.
+    ///
+    /// The replica keeps it until it knows what became of it. After every call
+    /// that takes something from the host, see `resend` and `settled`.
+    public mutating func command(for actor: ActorID, id: CommandID, body: CommandBody) -> Command? {
         guard sync == .live, let cursor,
-            let actor = state.actors.first(where: { $0.id == actor && !$0.revoked })
+            let known = state.actors.first(where: { $0.id == actor && !$0.revoked })
         else { return nil }
-        return Command(
-            session: session, incarnation: cursor.incarnation, fence: actor.fence, id: id, body: body)
+        let command = Command(
+            session: session, incarnation: cursor.incarnation, fence: known.fence, id: id, body: body)
+        return outbox.add(command, by: actor, in: state) ? command : nil
+    }
+
+    /// The commands whose outcome is still to come, the oldest first.
+    public var unsettled: [Command] { outbox.unsettled }
+
+    /// The commands to send again on this connection, once. There are some only
+    /// after a lost connection, and only if the host still has the receipts that
+    /// stop a second dispatch.
+    public mutating func resend() -> [Command] {
+        // An attach on this connection has to be answered. If the host did not
+        // confirm the position, that has left every command in doubt.
+        incarnation == nil ? [] : outbox.resend()
+    }
+
+    /// What became of commands since the last call. They are kept until someone
+    /// asks.
+    public mutating func settled() -> [Settled] {
+        outbox.settled()
+    }
+
+    /// Takes back a command that never left the client, for example because it
+    /// is too large to send.
+    @discardableResult
+    public mutating func forget(_ id: CommandID) -> Command? {
+        outbox.forget(id)
     }
 
     public func checkpoint(for actor: ActorID) -> Checkpoint {
@@ -279,6 +312,9 @@ public struct Replica: Sendable {
             } else {
                 sync = .live
             }
+        }
+        if case .events = phase {
+            outbox.compare(state, applied: applied, isAll: sync == .live)
         }
     }
 
@@ -338,6 +374,8 @@ public struct Replica: Sendable {
     }
 
     private mutating func close(_ reason: CloseReason) {
+        outbox.disconnected()
+        if reason.isFinal { outbox.giveUp() }
         phase = .closed(reason)
         asked = nil
     }
@@ -385,6 +423,7 @@ public struct Replica: Sendable {
             replace(Cursor(incarnation: attached.incarnation, sequence: 0), SessionState())
         }
         try end(at: attached.head, with: nil)
+        if !confirmed { outbox.doubt() }
         return .attached(confirmed: confirmed)
     }
 
@@ -395,13 +434,18 @@ public struct Replica: Sendable {
         if incarnation == nil { return }
         var refused = false
         if case .refused = result.outcome { refused = true }
-        guard let sequence = result.sequence else {
-            if refused { return }
+        let known: UInt64
+        if let sequence = result.sequence, !refused {
+            try end(at: sequence, with: nil)
+            try expect(sequence)
+            known = sequence
+        } else if result.sequence == nil && refused {
+            // It names no event. So whatever the host had said before has to be here.
+            known = head
+        } else {
             throw .invalid
         }
-        if refused { throw .invalid }
-        try end(at: sequence, with: nil)
-        try expect(sequence)
+        outbox.answered(result.command, at: known, result.outcome)
     }
 
     private mutating func receive(_ snapshot: Snapshot) throws(ResyncReason) -> Delivery {

@@ -67,9 +67,9 @@ final class SampleShellTests: XCTestCase {
     }
 
     /// What a person sends to an agent is what they typed. iOS turns this typo and
-    /// this command into "the last " when it may correct them. Quotes and dashes
-    /// are not here: iOS still changes them (docs/design/mobile.md).
-    private static let asTyped = "teh ls "
+    /// this command into "the last " when it may correct them, and the hyphens and
+    /// quotes into a dash and curly quotes unless each is turned off.
+    private static let asTyped = #"teh ls -- "a""#
 
     @MainActor
     func testTheMessageBoxCorrectsNothingTyped() {
@@ -80,6 +80,10 @@ final class SampleShellTests: XCTestCase {
         focus(composer, in: app)
         tapKeys(Self.asTyped, in: app)
         assertHolds(composer, Self.asTyped)
+        // What a failure would print: what the keyboard asked for, and the draft.
+        let record = history(app)
+        XCTAssertTrue(record.contains(" focus true") && record.contains(" asks 0,0 [t]"), record)
+        XCTAssertTrue(record.contains(" draft[teh]"), record)
     }
 
     @MainActor
@@ -91,6 +95,10 @@ final class SampleShellTests: XCTestCase {
         focus(field, in: app)
         tapKeys(Self.asTyped, in: app)
         assertHolds(field, Self.asTyped)
+        let record = history(app)
+        XCTAssertTrue(
+            record.contains(" answer focus true") && record.contains(" answer asks 0,0 [t]"), record)
+        XCTAssertTrue(record.contains(" answer holds[teh]"), record)
     }
 
     /// Updates keep arriving in a real session. None may take a letter from what
@@ -109,6 +117,32 @@ final class SampleShellTests: XCTestCase {
         composer.typeText(message)
         XCTAssertGreaterThan(stream.label.count, before, "Nothing arrived while typing")
         assertHolds(composer, message)
+    }
+
+    /// The wait that the typing tests rest on, on made-up text: what is still
+    /// arriving gets its time and is reported as late, and a letter that never
+    /// arrives fails.
+    @MainActor
+    func testTheWaitForTextAllowsLateTextAndFailsALostLetter() {
+        // A letter every half second, so longer in all than may pass without one.
+        let start = Date()
+        var reports: [String] = []
+        assertReads("teh ls", quiet: 1, limit: 10, report: { reports.append($0) }) {
+            String("teh ls".prefix(Int(Date().timeIntervalSince(start) / 0.5)))
+        }
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), 2.5)
+        XCTAssertTrue(reports.count == 1 && reports[0].hasPrefix("ZRIG-LATE-TEXT:"), "\(reports)")
+
+        XCTExpectFailure("The e never arrives") {
+            assertReads("teh ls", quiet: 1, limit: 10) { "th ls" }
+        }
+        var reads = 0
+        XCTExpectFailure("It never stops changing, so the limit ends the wait") {
+            assertReads("teh ls", quiet: 1, limit: 2) {
+                reads += 1
+                return String(reads)
+            }
+        }
     }
 
     /// Tapping again must not hide a fault: a Send that arrives and does nothing
@@ -154,6 +188,29 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-withdrawn-while-typing")
     }
 
+    /// RIG-CMD-001: a command that was refused, and one of which nobody knows,
+    /// are said in plain words and stay until the person dismisses them.
+    @MainActor
+    func testWhatDidNotSucceedIsSaidUntilDismissed() {
+        let app = launch("--sample-unsettled")
+        let unknown = app.staticTexts["notice-unknown"]
+        let refused = app.staticTexts["notice"]
+        XCTAssertTrue(unknown.waitForExistence(timeout: 10))
+        // The label is what VoiceOver reads.
+        XCTAssertEqual(
+            unknown.label, "Unknown outcome: your message ‹Deploy the branch›.\nCheck before you do it again.")
+        XCTAssertEqual(
+            refused.label,
+            "Refused, nothing happened: your message ‹Run the tests›.\nReason: the host has too much queued.")
+        // The unknown one comes first, although the other is newer.
+        XCTAssertLessThan(unknown.frame.minY, refused.frame.minY)
+        attach(app, named: "sample-unsettled")
+
+        tap(app.buttons["dismiss-unknown"], until: NSPredicate(format: "exists == false"))
+        XCTAssertFalse(unknown.exists)
+        XCTAssertTrue(refused.exists)
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")
@@ -191,31 +248,46 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     }
 
-    /// Types letters and spaces by tapping the keys on screen. Only then does the
-    /// keyboard correct what is typed: `typeText` passes that by.
+    /// Types by tapping the keys on screen, turning to the numbers and back as
+    /// needed. Only then does the keyboard correct what is typed: `typeText`
+    /// passes that by.
     @MainActor
     private func tapKeys(_ text: String, in app: XCUIApplication) {
         for character in text {
             // The space bar's label is a space. Either case, should the keyboard
             // show capitals.
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
+            // A letter may be slow to show, so it is waited for before the page
+            // is turned. Another sign that is not there is on the other page.
+            let there = character.isLetter || character == " " ? key.waitForExistence(timeout: 5) : key.exists
+            if !there { app.keys["more"].firstMatch.tap() }
             XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
             key.tap()
         }
     }
 
-    /// Waits up to 10 s for the field to hold exactly `text`, and types nothing
-    /// again. This tells late letters from lost ones: late ones arrive, and are
-    /// reported; lost ones leave a value that has stopped changing.
+    /// Waits for the field to hold exactly `text`, and types nothing again.
     @MainActor
     private func assertHolds(_ field: XCUIElement, _ text: String) {
+        assertReads(text) { field.value as? String ?? "" }
+    }
+
+    /// Reads until the value is exactly `text`. It gives up once the value has
+    /// not changed for `quiet` seconds, or after `limit` seconds in all. This
+    /// tells late letters from lost ones: late ones arrive, and are reported;
+    /// lost ones leave a value that has stopped changing.
+    @MainActor
+    private func assertReads(
+        _ text: String, quiet: TimeInterval = 10, limit: TimeInterval = 60,
+        report: (String) -> Void = { print($0) }, from read: () -> String
+    ) {
         let start = Date()
-        let first = field.value as? String ?? ""
+        let first = read()
         var value = first
         var changed = start
-        while value != text, Date().timeIntervalSince(start) < 10 {
+        while value != text, Date().timeIntervalSince(changed) < quiet, Date().timeIntervalSince(start) < limit {
             Thread.sleep(forTimeInterval: 0.25)
-            let now = field.value as? String ?? ""
+            let now = read()
             if now != value {
                 value = now
                 changed = Date()
@@ -223,10 +295,12 @@ final class SampleShellTests: XCTestCase {
         }
         if value != text {
             let still = Int(Date().timeIntervalSince(changed))
-            XCTFail("The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s.")
+            let waited = Int(Date().timeIntervalSince(start))
+            XCTFail(
+                "The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s, waited \(waited) s.")
         } else if first != text {
             let late = String(format: "%.1f", Date().timeIntervalSince(start))
-            print("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
+            report("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
         }
     }
 

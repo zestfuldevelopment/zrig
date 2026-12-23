@@ -508,16 +508,20 @@ func accessFitsSandbox(access: String, sandbox: String?, counts: Bool) throws {
 func commandNamesTheFence() throws {
     var replica = try waitingForApproval()
     let body = CommandBody.submit(Submit(text: "go"))
-    let id = CommandID("cmd_1")!
-    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e2"))
+    // A new ID each time: none is good for a second command (RIG-CMD-001).
+    func fence(of id: String) -> EventID? {
+        replica.command(for: phone, id: CommandID(id)!, body: body)?.fence
+    }
+    #expect(fence(of: "cmd_1") == EventID("e2"))
     replica.receive(try event(7, kind: "actor.fenced", body: #"{"actor":"act_phone"}"#))
-    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e7"))
+    #expect(fence(of: "cmd_1") == nil)
+    #expect(fence(of: "cmd_2") == EventID("e7"))
     // New rights leave the fence as it is.
     replica.receive(
         try event(8, kind: "actor.admitted", body: #"{"actor":"act_phone","label":"Phone","can":["submit"]}"#))
-    #expect(replica.command(for: phone, id: id, body: body)?.fence == EventID("e7"))
+    #expect(fence(of: "cmd_3") == EventID("e7"))
     replica.disconnected()
-    #expect(replica.command(for: phone, id: id, body: body) == nil)
+    #expect(fence(of: "cmd_4") == nil)
 }
 
 @Test("RIG-EVT-002: what is kept to compare later frames with has a limit")

@@ -18,6 +18,11 @@ const USED: &[(&str, &str, &[&str])] = &[
     ("ClientRequest", "account/read", &[]),
     (
         "ClientRequest",
+        "command/exec",
+        &["command", "cwd", "sandboxPolicy", "timeoutMs"],
+    ),
+    (
+        "ClientRequest",
         "thread/start",
         &["cwd", "config", "sandbox", "approvalsReviewer"],
     ),

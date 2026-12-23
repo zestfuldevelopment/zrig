@@ -35,7 +35,6 @@ public actor SessionClient: SessionSource {
     private let silence: Duration
 
     private var replica: Replica
-    private var outbox = Outbox()
     private var actor: ActorID?
     private var problem: CommandProblem?
     private var transport: (any Transport)?
@@ -48,8 +47,7 @@ public actor SessionClient: SessionSource {
     private var active = true
     private var woken: AsyncStream<Void>.Continuation?
     private var retryAsked = false
-    /// Commands whose outcome is unknown, until the state shows them.
-    private var doubtful: [Command] = []
+    private var notices: [Settled] = []
     private var open: (any Transport)?
     private var attaches = 0
     private var behind: UInt64 = 0
@@ -76,30 +74,15 @@ public actor SessionClient: SessionSource {
     }
 
     private func publish() {
-        // Nothing follows a revocation, so what is unanswered stays unanswered.
-        // Anything the state does not show may or may not have run.
-        if isRevoked {
-            let left = outbox.abandon(replica.session)
-            doubt(left.filter { command in actor.map { !replica.state.shows(command.id, by: $0) } ?? true })
-        }
-        // A message, a decision or an interrupt of ours with the command's ID
-        // shows that it was accepted after all.
-        if replica.sync == .live, let actor {
-            doubtful.removeAll { replica.state.shows($0.id, by: actor) }
-        }
+        notices += replica.settled().filter { $0.outcome != .accepted }
         let view =
             actor.map { replica.checkpoint(for: $0) }
             ?? Checkpoint(cursor: replica.cursor, sync: replica.sync, state: replica.state)
-        let sending = outbox.pending.contains { $0.body.target == CommandBody.submitTarget }
+        let sending = replica.unsettled.contains { $0.body.target == CommandBody.submitTarget }
         continuation?.yield(
             SessionUpdate(
-                view: view, problem: problem, outcomeUnknown: !doubtful.isEmpty, sending: sending,
+                view: view, problem: problem, notices: notices, sending: sending,
                 attaches: attaches, behind: behind))
-    }
-
-    /// These are never sent again, and nobody knows whether they ran.
-    private func doubt(_ commands: [Command]) {
-        doubtful += commands
     }
 
     /// Closed for a reason that only a person may try past.
@@ -244,8 +227,6 @@ public actor SessionClient: SessionSource {
 
         // The number of the attach that has no answer yet.
         var asked = try await attach(over: transport)
-        // Unanswered commands go again once on each connection.
-        var resent = false
         self.transport = transport
         // Set once the host has pinged, which shows that it keeps the connection
         // busy. Until it does, silence proves nothing.
@@ -261,8 +242,6 @@ public actor SessionClient: SessionSource {
             } catch let error where !(error is CancellationError || error is NWError) {
                 // Bytes that are no frame, or a frame that is not the contract's.
                 replica.unreadable()
-                // It may have said that the log went back.
-                doubt(outbox.abandon(replica.session))
                 unread = true
                 unreadable += 1
                 publish()
@@ -281,36 +260,13 @@ public actor SessionClient: SessionSource {
                 }
             }
             let applied = replica.cursor?.sequence ?? 0
-            let delivery = replica.receive(frame)
-            var resend: [Command] = []
-            switch frame {
-            case .attached(let attached) where attached.session == replica.session && attached.attach == asked:
+            replica.receive(frame)
+            if case .attached(let attached) = frame, attached.session == replica.session, attached.attach == asked {
                 asked = nil
                 watchdog.cancel()
                 attaches += 1
                 behind = attached.head > applied ? attached.head - applied : 0
-                guard case .attached(let confirmed) = delivery else { break }
-                let pending = outbox.attached(attached, confirmed: confirmed)
-                doubt(pending.unknown)
-                if !resent { resend = pending.resend }
-                resent = true
-            // A result that stops the replica cannot be believed. Its command
-            // stays in the outbox and is given up below, outcome unknown.
-            case .result(let result) where delivery != .stopped:
-                if let command = outbox.resolve(result) {
-                    switch result.outcome {
-                    case .accepted: break
-                    case .rejected(let reason): problem = .rejected(reason)
-                    // An earlier copy may have run before the log went back.
-                    case .refused(.fenced), .refused(.wrongIncarnation): doubt([command])
-                    case .refused(let reason): problem = .refused(reason)
-                    }
-                }
-            default:
-                break
             }
-            // What the host no longer continues from, it may not have kept.
-            if case .resync = replica.sync { doubt(outbox.abandon(replica.session)) }
             publish()
             // While an attach is unanswered the replica may still show why the
             // last connection closed, so the frame is what says this one is over.
@@ -327,7 +283,7 @@ public actor SessionClient: SessionSource {
                 publish()
             case .closed, .catchingUp: break
             }
-            for command in resend {
+            for command in replica.resend() {
                 try await write(ClientFrame.command(command), to: transport)
             }
         }
@@ -371,19 +327,19 @@ public actor SessionClient: SessionSource {
         }
         // The view still offers an action until its event arrives. Asking twice
         // while the first is unanswered sends one command.
-        guard !outbox.pending.contains(where: { $0.body.target == body.target }),
+        guard !replica.unsettled.contains(where: { $0.body.target == body.target }),
             let command = replica.command(
                 for: actor, id: CommandID("cmd_\(UUID().uuidString.lowercased())")!, body: body)
         else { return false }
         problem = nil
         if let encoded = try? JSONEncoder().encode(ClientFrame.command(command)), encoded.count > FrameLimit.toHost {
+            replica.forget(command.id)
             problem = .tooLarge
             publish()
             return false
         }
-        outbox.add(command)
         publish()
-        // If this fails, the command is pending and goes again after attaching.
+        // If this fails, the command is unsettled and goes again after attaching.
         try? await write(ClientFrame.command(command), to: transport)
         return true
     }

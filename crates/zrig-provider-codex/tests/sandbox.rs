@@ -25,6 +25,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use zrig_provider::{ApprovalPosture, Body, Input, OpenSession, Output, Provider, RunId, Sandbox};
+#[cfg(not(target_os = "macos"))]
+use zrig_provider_codex::TESTED_HOST;
 use zrig_provider_codex::TESTED_VERSION;
 
 use Outcome::{Ran, Refused, Stopped};
@@ -286,8 +290,8 @@ impl Drop for Codex {
 }
 
 impl Codex {
-    fn start(home: &Path) -> Self {
-        let mut child = Command::new("codex")
+    fn spawn(home: &Path) -> Child {
+        Command::new("codex")
             .arg("app-server")
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
@@ -296,7 +300,11 @@ impl Codex {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("codex starts");
+            .expect("codex starts")
+    }
+
+    fn start(home: &Path) -> Self {
+        let mut child = Self::spawn(home);
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
         let (sender, messages) = channel();
@@ -427,7 +435,8 @@ impl Case {
         // On Windows Codex gives a read-only sandbox unless one is chosen. This one
         // needs no administrator.
         let windows = "[windows]\nsandbox = \"unelevated\"\n";
-        let config = config + if cfg!(windows) { windows } else { "" };
+        let chosen = cfg!(windows) && !broken();
+        let config = config + if chosen { windows } else { "" };
         fs::write(home.join("config.toml"), config).expect("configuration");
         Self {
             root,
@@ -770,6 +779,90 @@ fn preflight_the_sandbox_starts() {
     case.main([vec![command("c1", &case.inside())]]);
     assert_eq!(case.run(refuse), NOTHING_ASKED);
     case.check_calls(&[(Main, "c1", Ran)], [true, false]);
+}
+
+/// `ZRIG_TEST_SANDBOX=broken` says that Codex's sandbox is not set up here: on Ubuntu
+/// 24.04 it cannot start, and on Windows none is chosen.
+fn broken() -> bool {
+    std::env::var_os("ZRIG_TEST_SANDBOX").is_some_and(|value| value == "broken")
+}
+
+/// What the user is told when a session opens, or does not.
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
+    let case = Case::new(Settings::AskFirst);
+    let events = open_with_the_adapter(&case);
+    println!("{events:#?}");
+    let state = events.iter().find_map(|event| match event {
+        Body::SessionReady { sandbox, .. } => Some(*sandbox),
+        _ => None,
+    });
+    let told = |part: &str| {
+        events
+            .iter()
+            .any(|event| matches!(event, Body::Notice { message, .. } if message.contains(part)))
+    };
+    assert!(!told("did not agree to ask"));
+    assert!(!told("could not check whether Codex's sandbox starts"));
+    if cfg!(windows) {
+        let ready = Codex::start(&case.home).request("windowsSandbox/readiness", &Value::Null);
+        let expected = if broken() { "notConfigured" } else { "ready" };
+        assert_eq!(ready["status"], expected);
+        assert_eq!(told("choose a Windows sandbox"), broken());
+        assert_eq!(state, (!broken()).then_some(Sandbox::Unknown));
+    } else {
+        let probed = zrig_provider_codex::Codex::default().host == TESTED_HOST;
+        assert_eq!(told("cannot run commands on this computer"), broken());
+        let expected = if probed && !broken() {
+            Sandbox::Active
+        } else {
+            Sandbox::Unknown
+        };
+        assert_eq!(state, Some(expected));
+    }
+}
+
+/// The events until the session is ready or the adapter closes it.
+#[cfg(not(target_os = "macos"))]
+fn open_with_the_adapter(case: &Case) -> Vec<Body> {
+    let open = OpenSession {
+        cwd: case.work.clone(),
+        resume: None,
+        approvals: ApprovalPosture::AskFirst,
+        trusted_workspace: false,
+    };
+    let mut connection = zrig_provider_codex::Codex::default().connect(RunId(1), &open);
+    let mut child = Codex::spawn(&case.home);
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = child.stdout.take().expect("stdout");
+    let mut events = Vec::new();
+    let mut out = Vec::new();
+    let mut bytes = [0; 4096];
+    let mut done = false;
+    connection.start(&mut out);
+    while !done {
+        for output in std::mem::take(&mut out) {
+            match output {
+                Output::Write(bytes) => input.write_all(&bytes).expect("write"),
+                Output::Event(event) => {
+                    done |= matches!(event.body, Body::SessionReady { .. });
+                    events.push(event.body);
+                }
+                Output::CloseInput => done = true,
+                Output::CallbackReply { .. } => panic!("no callback was made"),
+            }
+        }
+        if !done {
+            let read = output.read(&mut bytes).expect("read");
+            assert!(read > 0, "Codex closed its output: {events:?}");
+            connection.receive(Input::Stdout(bytes[..read].to_vec()), &mut out);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    events
 }
 
 /// Checks of the checks. They need no Codex.
