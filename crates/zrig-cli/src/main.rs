@@ -116,14 +116,7 @@ fn run(session: &mut dyn Session, id: SessionId, force_plain: bool) -> io::Resul
     if !force_plain && zrig_terminal::can_be_interactive() {
         return zrig_terminal::interactive(session, id, command_id);
     }
-    // Wrap to the window if there is one; a file gets a fixed width.
-    // Asked only of a terminal: with none, the question is answered by running
-    // `tput`.
-    let window = io::stdout().is_terminal().then(crossterm::terminal::size);
-    let width = match window {
-        Some(Ok((columns, _))) => columns,
-        _ => 80,
-    };
+    let width = width(io::stdout().is_terminal(), crossterm::terminal::size);
     zrig_terminal::plain(
         session,
         id,
@@ -134,4 +127,26 @@ fn run(session: &mut dyn Session, id: SessionId, force_plain: bool) -> io::Resul
         None,
         command_id,
     )
+}
+
+/// The width that redirected output wraps to: the window's if there is one, and
+/// a fixed one for a file. The window is asked only when there is one: with no
+/// terminal at all, asking runs `tput`.
+fn width(terminal: bool, size: impl FnOnce() -> io::Result<(u16, u16)>) -> u16 {
+    match terminal.then(size) {
+        Some(Ok((columns, _))) => columns,
+        _ => 80,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rig_plat_001_no_window_is_asked_for_its_size_without_a_terminal() {
+        assert_eq!(width(false, || panic!("asked")), 80);
+        assert_eq!(width(true, || Ok((120, 40))), 120);
+        assert_eq!(width(true, || Err(io::ErrorKind::Other.into())), 80);
+    }
 }

@@ -71,11 +71,7 @@ struct Run {
 
 impl Run {
     fn start(home: &Home) -> Self {
-        Self::of(home.zrig(&[]))
-    }
-
-    fn of(mut command: Command) -> Self {
-        let mut child = command.spawn().unwrap();
+        let mut child = home.zrig(&[]).spawn().unwrap();
         let input = child.stdin.take().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         Self {
@@ -270,43 +266,4 @@ fn attaching_where_no_host_runs_says_so() {
     let said = String::from_utf8_lossy(&run.stderr);
     assert!(said.contains("no session host is running there"), "{said}");
     assert!(run.stdout.is_empty());
-}
-
-/// RIG-PLAT-001: redirected `zrig` has no window to ask the size of, so it
-/// runs no `tput` to ask. In a session of its own it has no terminal at all,
-/// as under a service.
-#[cfg(unix)]
-#[test]
-fn redirected_zrig_starts_no_tput() {
-    use std::os::unix::fs::PermissionsExt;
-    const ALONE: &str = "POSIX::setsid() or die 'setsid'; \
-        open(my $tty, '<', '/dev/tty') and die 'there is a terminal'; \
-        exec @ARGV or die 'exec'";
-
-    let home = Home::new("tput");
-    let bin = home.0.join("bin");
-    let ran = home.0.join("tput-ran");
-    fs::create_dir_all(&bin).unwrap();
-    let tput = bin.join("tput");
-    let script = format!("#!/bin/sh\n: > '{}'\necho 80\n", ran.display());
-    fs::write(&tput, script).unwrap();
-    fs::set_permissions(&tput, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let plain = home.zrig(&[]);
-    let mut alone = Command::new("perl");
-    alone
-        .args(["-MPOSIX", "-e", ALONE])
-        .arg(plain.get_program())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for (name, value) in plain.get_envs() {
-        alone.env(name, value.expect("each is set"));
-    }
-    alone.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-
-    let mut run = Run::of(alone);
-    run.until("you can now: say");
-    run.detach();
-    assert!(!ran.exists(), "tput was run");
 }

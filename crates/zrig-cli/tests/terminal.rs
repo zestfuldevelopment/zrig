@@ -150,15 +150,15 @@ fn a_stopped_host_is_shown_and_found_again() {
 fn leaving_puts_the_line_settings_back() {
     let home = Home::new("tty");
     let mut shell = CommandBuilder::new("sh");
-    shell.args(["-c", "\"$0\" && stty -a", env!("CARGO_BIN_EXE_zrig")]);
+    // The shell stays, so that the terminal is still in use when it is read.
+    let stay = "\"$0\" && echo left && read line";
+    shell.args(["-c", stay, env!("CARGO_BIN_EXE_zrig")]);
     let mut terminal = Terminal::run(zrig_command(&home, shell), 200, 50);
     terminal.until("> _");
+    assert_ne!(terminal.settings(), terminal.fresh);
     terminal.keys(CTRL_Q);
+    terminal.until("left");
+    assert_eq!(terminal.settings(), terminal.fresh);
+    terminal.keys("\r");
     terminal.wait();
-    let settings = terminal.until("icanon");
-    let off: Vec<&str> = settings
-        .split_whitespace()
-        .filter(|word| ["-icanon", "-echo", "-isig", "-opost"].contains(word))
-        .collect();
-    assert!(off.is_empty(), "{off:?}:\n{settings}");
 }
