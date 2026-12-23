@@ -60,7 +60,9 @@ final class SampleShellTests: XCTestCase {
         waitForExpectations(timeout: 10)
 
         // The keyboard went away with the queued message.
-        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        tap(composer, until: NSPredicate(format: "hasKeyboardFocus == true"), on: composer)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
         XCTAssertEqual(composer.value as? String, "next")
@@ -73,14 +75,15 @@ final class SampleShellTests: XCTestCase {
         let app = launch("--sample-vanishing")
 
         let field = app.textFields["Other answer"]
-        XCTAssertTrue(field.waitForExistence(timeout: 8))
-        field.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        tap(field, until: NSPredicate(format: "hasKeyboardFocus == true"), on: field)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         field.typeText("1")
-        XCTAssertEqual(app.keyboards.count, 1)
-        XCTAssertTrue(field.waitForNonExistence(timeout: 20))
+        XCTAssertEqual(field.value as? String, "1")
+        tap(app.buttons["sample-withdraw"], until: NSPredicate(format: "exists == false"), on: field)
 
         // No field takes the keys: the keyboard left with the one that had them.
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertEqual(composer.value(forKey: "hasKeyboardFocus") as? Bool, false)
         let value = composer.value as? String

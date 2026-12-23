@@ -15,8 +15,9 @@ actor SampleSession: SessionSource {
     /// is not queued, and any other is queued and never answered.
     private let idle: Bool
     private var sending = false
-    /// The question takes a typed answer and is withdrawn a while after it opens.
+    /// The question takes a typed answer, and can be withdrawn while it is typed.
     private let vanishing: Bool
+    private var withdrawn = false
 
     init(revoked: Bool = false, idle: Bool = false, vanishing: Bool = false) {
         self.revoked = revoked
@@ -34,15 +35,12 @@ actor SampleSession: SessionSource {
         self.continuation = continuation
         start()
         publish()
-        if vanishing {
-            Task {
-                try? await Task.sleep(for: .seconds(12))
-                self.withdrawQuestion()
-            }
-        }
     }
 
-    private func withdrawQuestion() {
+    /// As a host would, at a time the test chooses.
+    func withdrawQuestion() {
+        guard !withdrawn else { return }
+        withdrawn = true
         event("request.withdrawn", #"{"request":"r2","revision":1,"reason":"interrupted"}"#)
         publish()
     }
