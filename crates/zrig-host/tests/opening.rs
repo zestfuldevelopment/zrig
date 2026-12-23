@@ -6,9 +6,12 @@
 #[path = "../../zrig-store/tests/common/mod.rs"]
 #[allow(dead_code)]
 mod common;
+#[path = "support/plain.rs"]
+mod plain;
 mod support;
 
 use common::MemDisk;
+use plain::{Silent, event};
 use support::{World, submit};
 use zrig_bridge::Bridge;
 use zrig_core::{Call, Session, Signal, Task};
@@ -16,7 +19,10 @@ use zrig_host::host::{self, Input};
 use zrig_host::logic;
 use zrig_host::run::{Act, Limits, Run, Seen};
 use zrig_proto::{Dispatch, DispatchId, DispatchStatus, Outcome, Reason, RunEnd, RunStatus, State};
-use zrig_provider::{ApprovalPosture, Approver, OpenSession, Provider, RunId, Sandbox};
+use zrig_provider::{
+    ApprovalPosture, Approver, Body, Capability, CapabilityRecord, Connection, OpId, OpenSession,
+    Operation, Output, Provider, RunId, Sandbox, Support,
+};
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
 use zrig_provider_fake::process::{NEVER, Plan, Process, Step};
@@ -76,6 +82,8 @@ struct Scene {
     world: World<MemDisk, Session>,
     run: Run<Bridge>,
     process: Process,
+    /// Everything that was handed to the program.
+    written: Vec<Vec<u8>>,
     /// In milliseconds since the program was started.
     now: u64,
     /// Whether its exit was passed on.
@@ -84,6 +92,10 @@ struct Scene {
 
 impl Scene {
     fn new(plan: Plan) -> Self {
+        Self::with(plan, started())
+    }
+
+    fn with(plan: Plan, run: Run<Bridge>) -> Self {
         let mut world = World::open_with(MemDisk::default(), 1, host::Limits::default()).unwrap();
         world.admit("terminal").unwrap();
         world.connect("terminal").unwrap();
@@ -94,7 +106,8 @@ impl Scene {
         let spec = FAKE.launch(&open_session(), None).unwrap();
         let mut scene = Self {
             world,
-            run: started(),
+            run,
+            written: vec![],
             process: Process::launch(plan, &spec, 0),
             now: 0,
             exited: false,
@@ -121,6 +134,7 @@ impl Scene {
             match act {
                 Act::Write(bytes) => {
                     self.process.write(micros, &bytes);
+                    self.written.push(bytes);
                     self.run.seen(self.now, Seen::Written);
                 }
                 Act::CloseInput => self.process.close_input(micros),
@@ -193,7 +207,7 @@ impl Scene {
     /// was never given.
     fn check(&self) {
         let status = self.dispatch().map(|dispatch| dispatch.status);
-        if self.process.received().is_empty() {
+        if self.written.is_empty() {
             assert!(
                 matches!(
                     status,
@@ -308,6 +322,109 @@ fn a_held_message_is_sent_once_and_its_time_starts_when_the_provider_opens() {
         "{acts:?}"
     );
     assert_eq!(scene.run.wake(), Some(HOUR + Limits::default().news));
+}
+
+/// An adapter that keeps every early message, and hands all of them over when the
+/// session opens. That is at the first `SessionReady` in its script.
+struct Holding {
+    inner: Silent,
+    open: bool,
+    held: Vec<(OpId, Operation)>,
+}
+
+impl Holding {
+    fn new(inner: Silent) -> Box<Self> {
+        let (open, held) = (false, vec![]);
+        Box::new(Self { inner, open, held })
+    }
+}
+
+impl Connection for Holding {
+    fn run(&self) -> RunId {
+        self.inner.run()
+    }
+    fn capabilities(&self) -> &CapabilityRecord {
+        self.inner.capabilities()
+    }
+    fn start(&mut self, _: &mut Vec<Output>) {}
+    fn opening(&self) -> bool {
+        !self.open
+    }
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        if !self.open && matches!(operation, Operation::Submit { .. }) {
+            self.held.push((op, operation));
+        } else {
+            self.inner.operate(op, operation, out);
+        }
+    }
+    fn receive(&mut self, input: zrig_provider::Input, out: &mut Vec<Output>) {
+        self.inner.receive(input, out);
+        let opens = |output: &Output| matches!(output, Output::Event(event) if matches!(event.body, Body::SessionReady { .. }));
+        if !self.open && out.iter().any(opens) {
+            self.open = true;
+            for (op, operation) in std::mem::take(&mut self.held) {
+                self.inner.operate(op, operation, out);
+            }
+        }
+    }
+}
+
+fn session_ready() -> Output {
+    event(Body::SessionReady {
+        session: None,
+        resumed: false,
+        provider_version: None,
+        sandbox: Sandbox::Active,
+        approver: Approver::User,
+    })
+}
+
+fn some_input() -> Seen {
+    Seen::Input(zrig_provider::Input::Stdout(b"x".to_vec()))
+}
+
+/// RIG-CMD-004, RIG-CMD-001: someone who sees nothing happen sends the message again.
+/// The provider opens after that and must not get both.
+#[test]
+fn a_message_that_is_sent_again_while_the_provider_opens_arrives_once() {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let bridge = Bridge::new(RunId(1), &connection.record);
+    let run = Run::start(Holding::new(connection), bridge, Limits::default(), 0);
+    let mut scene = Scene::with(never_opens(), run);
+    scene.say("m1");
+    scene.wait_until(31 * SECOND);
+    scene.say("m2");
+    scene.wait_until(40 * SECOND);
+    script.borrow_mut().push(session_ready());
+    scene.run.seen(scene.now, some_input());
+    scene.settle();
+    assert_eq!(scene.status(), RunStatus::Ready);
+    // Both were refused, so the person knows to send it now.
+    scene.say("m3");
+    assert_eq!(scene.written.len(), 1, "{:?}", scene.written);
+}
+
+/// RIG-SES-001: the bridge makes a `Ready` of anything that changes what it knows.
+#[test]
+fn what_an_adapter_says_before_the_session_is_open_does_not_make_the_run_ready() {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let bridge = Bridge::new(RunId(1), &connection.record);
+    let mut run = Run::start(Holding::new(connection), bridge, Limits::default(), 0);
+    let support = [(Capability::Interrupt, Support::Unsupported)].into();
+    script
+        .borrow_mut()
+        .push(event(Body::CapabilitiesChanged { support }));
+    run.seen(1, some_input());
+    assert_eq!(run.next_act(), None);
+    script.borrow_mut().push(session_ready());
+    run.seen(2, some_input());
+    let act = run.next_act();
+    assert!(
+        matches!(act, Some(Act::Report(Signal::Ready { .. }))),
+        "{act:?}"
+    );
 }
 
 /// RIG-SES-001: an adapter that cannot do what was asked closes the input itself.

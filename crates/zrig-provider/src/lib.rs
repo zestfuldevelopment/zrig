@@ -177,7 +177,7 @@ pub trait Connection {
     fn start(&mut self, out: &mut Vec<Output>);
 
     /// Whether the provider still owes an answer before the session is open. The
-    /// host asks after [`start`](Self::start) and later. True until
+    /// host asks once, after [`start`](Self::start). True until
     /// [`Body::SessionReady`], and false once the adapter gives up or the run ends.
     /// Always false for a provider that says nothing before its first message, since
     /// waiting for it would never end.
