@@ -316,18 +316,21 @@ final class SampleShellTests: XCTestCase {
             // The space bar's label is a space. Either case, should the keyboard
             // show capitals.
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
-            // A letter may be slow to show, so it is waited for before the page
-            // is turned. Another sign that is not there is on the other page.
-            let there = character.isLetter || character == " " ? key.waitForExistence(timeout: 5) : key.exists
+            // The keyboard can fall seconds behind, so a key that should come is
+            // waited for long. A letter is on the other page only if the numbers
+            // are up; another sign that is not there is there.
+            let numbers = app.keys["1"].firstMatch.exists
+            let there = character.isLetter || character == " "
+                ? key.waitForExistence(timeout: numbers ? 5 : 30) : key.exists
             if !there { app.keys["more"].firstMatch.tap() }
-            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
+            XCTAssertTrue(key.waitForExistence(timeout: 30), "No key for \"\(character)\"")
             key.tap()
             // A space on the numbers page brings the letters back, not always at
             // once. A sign looked for before then is found there, and is gone
             // before it can be tapped.
             if character == " " {
                 let letter = app.keys.matching(NSPredicate(format: "label ==[c] 'e'")).firstMatch
-                XCTAssertTrue(letter.waitForExistence(timeout: 10), "The letters did not come back")
+                XCTAssertTrue(letter.waitForExistence(timeout: 30), "The letters did not come back")
             }
         }
     }
