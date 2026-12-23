@@ -807,7 +807,6 @@ fn turns_and_items_arrive_one_to_one() {
         (TurnEnd::Completed, TurnOutcome::Completed, None),
         (TurnEnd::Interrupted, TurnOutcome::Interrupted, None),
         (failed, TurnOutcome::Failed, Some("Broken".to_owned())),
-        (TurnEnd::Lost, TurnOutcome::Lost, None),
     ] {
         let turn = turn.clone();
         assert_eq!(
@@ -819,6 +818,12 @@ fn turns_and_items_arrive_one_to_one() {
             }
         );
     }
+    let end = TurnEnd::Lost;
+    assert_eq!(
+        test.event(Body::TurnEnded { turn, end }),
+        [],
+        "the end of the run says it"
+    );
 }
 
 /// RIG-CMD-004: sent, taken, refused and unknown stay apart.

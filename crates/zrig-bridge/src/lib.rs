@@ -183,7 +183,9 @@ impl Bridge {
                     TurnEnd::Completed => (proto::TurnOutcome::Completed, None),
                     TurnEnd::Interrupted => (proto::TurnOutcome::Interrupted, None),
                     TurnEnd::Failed { message } => (proto::TurnOutcome::Failed, Some(message)),
-                    TurnEnd::Lost => (proto::TurnOutcome::Lost, None),
+                    // The end of the run says this of every turn that still goes on. If the
+                    // turn ended before, an answer that was sent would not be in doubt.
+                    TurnEnd::Lost => return Vec::new(),
                 };
                 Signal::TurnEnded {
                     turn: self.turns.number(turn),

@@ -1,12 +1,15 @@
 //! Whole runs on the scripted provider.
 
+use std::collections::BTreeSet;
+
 use zrig_core::proto::*;
-use zrig_provider::{Approver, Sandbox};
+use zrig_provider::{Approver, Capability, Sandbox};
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{About, Act, Ask as Asks, AskItem, Plan, Step};
+use zrig_provider_fake::process::{About, Act, Ask as Asks, AskItem, During, Plan, Step};
 
-use crate::chain::{Chain, choose, say};
+use crate::chain::Chain;
+use crate::link::{Host, choose, decide, say};
 
 const FAKE: Fake = Fake {
     confirms: true,
@@ -72,7 +75,7 @@ fn a_session_runs_from_the_first_message_to_the_end_of_the_run() {
     );
 
     chain.until("a request", |host| !host.pending().is_empty());
-    let [request] = chain.host.pending()[..] else {
+    let [request] = chain.host().pending()[..] else {
         panic!("one request at a time");
     };
     let Ask::Approval {
@@ -99,7 +102,7 @@ fn a_session_runs_from_the_first_message_to_the_end_of_the_run() {
         host.view.turns[0].outcome.is_some()
     });
     assert_eq!(chain.process.effects(), ["ls", "make install"]);
-    let view = &chain.host.view;
+    let view = &chain.host().view;
     assert_eq!(view.turns[0].outcome, Some(TurnOutcome::Completed));
     assert_eq!(view.requests[0].status, RequestStatus::Decided);
 
@@ -111,20 +114,22 @@ fn a_session_runs_from_the_first_message_to_the_end_of_the_run() {
                 && matches!(&item.operation, Some(Operation::Command { command, .. }) if command == "sleep 60")
         })
     });
-    let turn = chain.host.view.turns[1].id.clone();
+    let turn = chain.host().view.turns[1].id.clone();
     let stop = CommandBody::Interrupt(Interrupt { turn });
     assert_eq!(chain.send("laptop", stop), Outcome::Accepted);
     chain.until("the interrupted turn", |host| {
         host.view.turns[1].outcome == Some(TurnOutcome::Interrupted)
     });
 
+    chain.link.check();
     chain.shut_down();
-    let run = chain.host.view.run.as_ref().unwrap();
+    chain.link.check();
+    let run = chain.host().view.run.as_ref().unwrap();
     assert_eq!(run.status, RunStatus::Ended);
 
     // RIG-CMD-001: each command reached the provider once, under the ID of its dispatch.
     let dispatches = chain
-        .host
+        .host()
         .log
         .iter()
         .filter_map(|event| match event.decode().unwrap() {
@@ -134,4 +139,280 @@ fn a_session_runs_from_the_first_message_to_the_end_of_the_run() {
     let dispatches: Vec<String> = dispatches.collect();
     assert_eq!(chain.process.received(), dispatches);
     assert_eq!(dispatches.len(), 4);
+}
+
+/// Everything that the scripted provider can do in a turn. What it runs after someone
+/// has allowed it begins with `asked`.
+fn acts() -> Vec<Act> {
+    let during = |what: During| Asks {
+        during: vec![(150, what)],
+        ..asks("asked")
+    };
+    let settings = |sandbox, approver| during(During::Settings(sandbox, approver));
+    let asked = [
+        asks("asked"),
+        Asks {
+            about: About::File,
+            ..asks("asked")
+        },
+        Asks {
+            about: About::Question,
+            ..asks("asked")
+        },
+        Asks {
+            expands: Some(true),
+            ..asks("asked")
+        },
+        Asks {
+            expands: None,
+            ..asks("asked")
+        },
+        Asks {
+            item: AskItem::None,
+            ..asks("asked")
+        },
+        Asks {
+            item: AskItem::Ended,
+            ..asks("asked")
+        },
+        Asks {
+            outlives: Some(400),
+            ..asks("asked")
+        },
+        Asks {
+            again: Some("asked again".into()),
+            ..asks("asked")
+        },
+        during(During::Replace("asked instead".into())),
+        Asks {
+            during: vec![
+                (150, During::Replace("asked instead".into())),
+                (250, During::Replace("asked last".into())),
+            ],
+            ..asks("asked")
+        },
+        during(During::Alter("asked else".into())),
+        during(During::EndItem),
+        settings(Sandbox::Inactive, Approver::User),
+        settings(Sandbox::Unknown, Approver::Unknown),
+        during(During::Lose(Capability::CommandApproval)),
+        during(During::Lose(Capability::Interrupt)),
+    ];
+    let mut acts: Vec<Act> = asked.into_iter().map(Act::Ask).collect();
+    acts.extend([
+        Act::Text("Hello.".into()),
+        runs("ls", 30),
+        runs("sleep 1", 250),
+        Act::Used(10),
+        Act::Lose(Capability::Question),
+        Act::RepeatLast,
+        Act::Garbage(b"{".to_vec()),
+        Act::Exit(3),
+    ]);
+    acts
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Does {
+    Allow,
+    Deny,
+    Interrupt,
+    Say,
+    Exit,
+    Crash,
+}
+
+/// The command of someone who does this, if the view offers it.
+fn wants(host: &Host, does: Does) -> Option<CommandBody> {
+    let effect = match does {
+        Does::Allow => Effect::Allow,
+        Does::Deny => Effect::Deny,
+        Does::Say => return Some(say("And that")),
+        Does::Interrupt => {
+            let mut turns = host.view.turns.iter().rev();
+            let turn = turns.find(|turn| turn.outcome.is_none())?.id.clone();
+            return Some(CommandBody::Interrupt(Interrupt { turn }));
+        }
+        Does::Exit | Does::Crash => return None,
+    };
+    let request = *host.pending().first()?;
+    Some(match &request.ask {
+        Ask::Approval { .. } => choose(request, effect),
+        Ask::Question { questions } => {
+            let answers = questions.iter().map(|question| QuestionAnswer {
+                question: question.id.clone(),
+                values: vec!["Yes".into()],
+            });
+            let answers = answers.collect();
+            decide(request, Answer::Answers { answers })
+        }
+    })
+}
+
+/// Lets the provider take one step after another. Before step `at`, something happens,
+/// and the session has not heard the last `behind` steps then. After that, others allow
+/// what they can until the provider only waits.
+fn act((fake, plan): (Fake, Plan), does: Does, at: u32, behind: u32) -> Chain {
+    let mut chain = Chain::start(fake, plan);
+    chain.send("phone", say("Go"));
+    for step in 0..=at {
+        if step + behind == at {
+            chain.link.slow = true;
+        }
+        if step < at {
+            chain.next();
+        }
+    }
+    match (does, wants(chain.host(), does)) {
+        (Does::Exit, _) => chain.shut_down(),
+        (Does::Crash, _) => chain.crash(),
+        (_, Some(body)) => {
+            chain.send("phone", body);
+        }
+        (_, None) => {}
+    }
+    chain.arrive();
+    loop {
+        while let Some(body) = wants(chain.host(), Does::Allow) {
+            chain.send("laptop", body);
+        }
+        if !chain.next() {
+            return chain;
+        }
+    }
+}
+
+/// What the provider does in the turn: each thing before and after a request. With
+/// `ZRIG_PAIRS` set, every pair of things.
+fn turns() -> Vec<Vec<Act>> {
+    let pairs = std::env::var_os("ZRIG_PAIRS").is_some();
+    let others = match pairs {
+        true => acts(),
+        false => vec![Act::Ask(asks("asked"))],
+    };
+    let mut turns = Vec::new();
+    for other in &others {
+        for act in acts() {
+            turns.push(vec![act.clone(), other.clone()]);
+            if !pairs {
+                turns.push(vec![other.clone(), act]);
+            }
+        }
+    }
+    turns
+}
+
+/// One that confirms everything, one that confirms nothing and has no sandbox, and one
+/// that nobody knows much about, with receipts that say nothing.
+fn providers(turn: &[Act]) -> [(Fake, Plan); 3] {
+    let plan = || plan(vec![turn.to_vec(), vec![Act::Text("Done.".into())]]);
+    let silent = Fake {
+        confirms: false,
+        ..FAKE
+    };
+    let open = Plan {
+        confirms: false,
+        sandbox: Sandbox::Inactive,
+        session: None,
+        ..plan()
+    };
+    let unclear = Plan {
+        blank_receipt: Some(2),
+        sandbox: Sandbox::Unknown,
+        approver: Approver::Unknown,
+        on_interrupt: OnInterrupt::Ignore,
+        ..plan()
+    };
+    [(FAKE, plan()), (silent, open), (FAKE, unclear)]
+}
+
+/// RIG-AUTH-003, RIG-CMD-001, RIG-CMD-004, RIG-CMD-006: whatever the provider does,
+/// whenever this happens, and however far the session is behind then.
+fn at_any_moment(does: Does) {
+    let mut ran = BTreeSet::new();
+    let mut statuses = BTreeSet::new();
+    let mut count = 0;
+    for provider in turns().iter().flat_map(|turn| providers(turn)) {
+        for at in 0..5 {
+            for behind in [0, 2].into_iter().filter(|behind| *behind <= at) {
+                println!("{provider:?}: {does:?} at {at}, {behind} behind");
+                let mut chain = act(provider.clone(), does, at, behind);
+                chain.link.check();
+                chain.shut_down();
+                chain.link.check();
+                allowed(&chain, &mut ran);
+                for event in &chain.host().log {
+                    if let EventBody::DispatchUpdated(e) = event.decode().unwrap() {
+                        statuses.insert(format!("{:?}", e.status));
+                    }
+                }
+                count += 1;
+            }
+        }
+    }
+    println!("{does:?} {count} runs, {ran:?}, {statuses:?}");
+}
+
+#[test]
+fn someone_allows_a_request_at_any_moment() {
+    at_any_moment(Does::Allow);
+}
+
+#[test]
+fn someone_denies_a_request_at_any_moment() {
+    at_any_moment(Does::Deny);
+}
+
+#[test]
+fn someone_interrupts_at_any_moment() {
+    at_any_moment(Does::Interrupt);
+}
+
+#[test]
+fn someone_sends_a_message_at_any_moment() {
+    at_any_moment(Does::Say);
+}
+
+#[test]
+fn the_provider_is_shut_down_at_any_moment() {
+    at_any_moment(Does::Exit);
+}
+
+#[test]
+fn the_provider_dies_at_any_moment() {
+    at_any_moment(Does::Crash);
+}
+
+/// What the provider ran is what a person had allowed, in the words that they saw, and
+/// it got each thing once.
+fn allowed(chain: &Chain, seen: &mut BTreeSet<String>) {
+    let requests = chain.host().view.requests.iter();
+    let allowed = requests.filter_map(|request| {
+        let Ask::Approval {
+            operation, options, ..
+        } = &request.ask
+        else {
+            return None;
+        };
+        let Answer::Option { option } = &request.decision.as_ref()?.answer else {
+            return None;
+        };
+        let chosen = options.iter().find(|o| o.id == *option)?;
+        let command = match operation {
+            Operation::Command { command, .. } => command.clone(),
+            Operation::FileChange { changes } => changes[0].path.clone(),
+            other => panic!("{other:?}"),
+        };
+        (chosen.effect == Effect::Allow).then_some(command)
+    });
+    let mut allowed: Vec<_> = allowed.collect();
+    let asked = chain.process.effects().iter();
+    for effect in asked.filter(|effect| effect.starts_with("asked")) {
+        let index = allowed.iter().position(|allowed| allowed == effect);
+        allowed.remove(index.unwrap_or_else(|| panic!("nobody has allowed {effect}")));
+        seen.insert(effect.clone());
+    }
+    let received = chain.process.received();
+    let once: BTreeSet<_> = received.iter().collect();
+    assert_eq!(once.len(), received.len());
 }
