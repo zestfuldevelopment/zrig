@@ -59,7 +59,7 @@ impl Host {
             apply(&mut self.view, &event);
             self.log.push(event);
         }
-        // Whoever sees a request can answer it, and whoever sees a turn can stop it.
+        // In a run that is not ready, nobody could answer a request or stop a turn.
         let going_on = self.view.turns.iter().any(|turn| turn.outcome.is_none());
         if going_on || !self.pending().is_empty() {
             let run = self.view.run.as_ref();
