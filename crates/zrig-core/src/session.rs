@@ -171,9 +171,10 @@ pub enum Call {
 /// A request in the version that a task is about.
 ///
 /// The provider may have changed it since. What was meant for one version must never
-/// reach another, or a person would allow something that they have not seen. So compare
-/// `digest` with that of the last `ask` under this name. If they differ, leave the
-/// task out, and report an answer as refused.
+/// reach another, or a person would allow something that they have not seen. So hand
+/// the task over only while the provider still asks this: the request is open, and the
+/// last `ask` under its name has this `digest`. Otherwise leave the task out, and
+/// report an answer as refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub name: Name,
