@@ -89,7 +89,7 @@ impl View {
     }
 
     /// Sends a command made from what the replica shows.
-    pub fn send(&self, id: &str, body: CommandBody) -> Result<(), String> {
+    pub fn send(&mut self, id: &str, body: CommandBody) -> Result<(), String> {
         let id = CommandId::new(id).map_err(|error| format!("{error:?}"))?;
         let command = self
             .had
