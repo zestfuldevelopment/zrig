@@ -56,7 +56,9 @@ enum Script {
     StaysBusy,
 }
 
-/// Starts the host in a directory, which can have a session already.
+/// Starts the host in a directory, which can have a session already. Waits for the
+/// provider's own note that it has started: the run is ready before that, and a test
+/// that ends the run at once would otherwise kill the provider before it can count.
 async fn start<B: run::Bridge>(
     root: &Path,
     script: Script,
@@ -104,7 +106,14 @@ async fn start<B: run::Bridge>(
         label: "Scripted provider".into(),
         limits: run::Limits::default(),
     };
+    let before = counted(root, "started");
     let hosted = Hosted::start(host, &directory, true, setup).await.unwrap();
+    let started = timeout(Duration::from_secs(10), async {
+        while counted(root, "started") == before {
+            sleep(Duration::from_millis(5)).await;
+        }
+    });
+    started.await.expect("the provider has started");
     (hosted, session)
 }
 
@@ -579,7 +588,7 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
         let run = stored(root.path()).await.run.unwrap();
         assert_eq!((run.id, run.status), (1, RunStatus::Ended), "{bug:?}");
         assert_eq!(run.reason, Some(RunEnd::Lost), "{bug:?}");
-        assert_eq!(counted(root.path(), "started"), 1);
+        assert_eq!(counted(root.path(), "started"), 1, "{bug:?}");
     }
 }
 
