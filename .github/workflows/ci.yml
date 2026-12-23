@@ -211,6 +211,9 @@ jobs:
         run: |
           xcrun xcresulttool get test-results summary --path ios/.build/ZrigApp.xcresult > "$RUNNER_TEMP/ui-summary.json"
           python3 -I .github/scripts/require-ios-tests.py "$RUNNER_TEMP/ios-ci.log" "$RUNNER_TEMP/ui-summary.json"
+          # The shared fixtures replayed inside the simulator (RIG-REN-001), and not
+          # only the copy with a checkpoint changed, which is meant to fail.
+          grep -E '^fixtures=[1-9][0-9]* checkpoints=[1-9][0-9]* device=iPhone.* from=v0$' ios/.build/replay.txt
 
       - name: Report the simulator device and UI test counts
         if: always() && steps.entry.outputs.present == 'true'
