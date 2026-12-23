@@ -102,7 +102,7 @@ The command also checks three things that aren't operations, all as expected: a 
 | Met | yes |
 | Outcome | Pending |
 | Reviewer | |
-| Limits | The local server asks for the commands. Not shown: when a real model asks. Linux ARM64 only |
+| Limits | The local server asks for the commands. Not shown: when a real model asks. Linux ARM64 only. The adapter never reports a shell command as staying within the sandbox (Access is Unknown or Expands), so a zrig host refuses every shell command by default; here the probe, playing the host, allowed an Unknown request itself. The user's own Codex rules or hooks can [let commands out unasked](../providers/codex.md#the-users-own-rules-and-hooks-let-commands-out-unasked). The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only: on another version or host every entry is Unknown and no request is reported as within. |
 
 ## RIG-PRV-001: Approving a file change (Codex)
 
@@ -117,7 +117,7 @@ The command also checks three things that aren't operations, all as expected: a 
 | Met | yes |
 | Outcome | Pending |
 | Reviewer | |
-| Limits | The local server asks for the changes. Linux ARM64 only |
+| Limits | The local server asks for the changes. Linux ARM64 only. The adapter's record holds for codex-cli 0.179.0 on Linux ARM64 only: on another version or host every entry is Unknown and no request is reported as within. |
 
 ## RIG-PRV-001: A blocking question from the model (Codex)
 
