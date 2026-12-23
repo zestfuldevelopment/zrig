@@ -1,8 +1,11 @@
 //! Runs the provider's process for a host.
 
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -142,9 +145,28 @@ async fn provide<P, B, F>(
 {
     while let Some(Order::Task(task)) = orders.recv().await {
         // Any other task is for a run that has ended, which settled it.
-        if let Task::StartRun { run } = task
-            && !provide_run(&mut setup, run, &mut orders, &inputs).await
-        {
+        let Task::StartRun { run } = task else {
+            continue;
+        };
+        let can_go_on = {
+            let mut provided = pin!(provide_run(&mut setup, run, &mut orders, &inputs));
+            // A bug in an adapter must not leave a run that never ends.
+            std::future::poll_fn(|cx| {
+                let polled = catch_unwind(AssertUnwindSafe(|| provided.as_mut().poll(cx)));
+                polled.map_or(Poll::Ready(None), |polled| polled.map(Some))
+            })
+            .await
+        };
+        // The process has been stopped by now.
+        let can_go_on = can_go_on.unwrap_or_else(|| {
+            let signal = Signal::Ended {
+                reason: RunEnd::Lost,
+                exit_code: None,
+                detail: Some("zrig had an internal error, so the provider was stopped.".into()),
+            };
+            inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
+        });
+        if !can_go_on {
             return;
         }
     }
@@ -167,7 +189,7 @@ where
         inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
     };
     let mut child = match launch(&setup.provider, &setup.open) {
-        Ok(child) => child,
+        Ok(child) => Provided(child),
         Err(detail) => {
             return report(Signal::Ended {
                 reason: RunEnd::NotStarted,
@@ -176,8 +198,8 @@ where
             });
         }
     };
-    let stdin = child.stdin.take().expect("it is piped");
-    let mut stdout = child.stdout.take().expect("it is piped");
+    let stdin = child.0.stdin.take().expect("it is piped");
+    let mut stdout = child.0.stdout.take().expect("it is piped");
     let (to_write, writes) = mpsc::unbounded_channel();
     let (tell, mut written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, writes, tell));
@@ -200,11 +222,11 @@ where
                 Act::CloseInput => drop(to_write.send(None)),
                 // Only a provider with a callback gets here, and none is started.
                 Act::Reply { .. } => {}
-                Act::Kill => kill(&mut child),
+                Act::Kill => kill(&mut child.0),
                 Act::Report(signal) => {
                     if !report(signal) {
                         // The host has stopped, so nobody can steer it any more.
-                        kill(&mut child);
+                        kill(&mut child.0);
                         return false;
                     }
                 }
@@ -231,7 +253,7 @@ where
                 }
                 None => {
                     // The host is gone without a word, and nobody can steer it.
-                    kill(&mut child);
+                    kill(&mut child.0);
                     return false;
                 }
             },
@@ -248,7 +270,7 @@ where
                     run.seen(now(), Seen::Input(Input::Stdout(bytes)));
                 }
             },
-            status = child.wait(), if exit.is_none() => {
+            status = child.0.wait(), if exit.is_none() => {
                 exit = Some(Exit { code: status.ok().and_then(|status: ExitStatus| status.code()) });
                 give_up = Some(Instant::now() + LAST_OUTPUT);
             }
@@ -257,7 +279,7 @@ where
                 give_up = None;
                 reading = false;
                 if exit.is_none() {
-                    kill(&mut child);
+                    kill(&mut child.0);
                 }
             }
         }
@@ -305,7 +327,16 @@ fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
     command.spawn()
 }
 
-/// On Windows, processes that it started go on.
+/// Stops the process when nobody drives it any more.
+struct Provided(Child);
+
+impl Drop for Provided {
+    fn drop(&mut self) {
+        kill(&mut self.0);
+    }
+}
+
+/// Does nothing once its exit was seen. On Windows, processes that it started go on.
 fn kill(child: &mut Child) {
     #[cfg(unix)]
     if let Some(group) = child

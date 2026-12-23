@@ -407,3 +407,58 @@ fn a_second_host_in_a_directory_is_refused() {
     let second = demo::serve(&directory, PACE, |_| panic!("it serves"));
     assert!(matches!(second, Err(demo::Error::InUse)), "{second:?}");
 }
+
+/// Has a bug that shows with the first message.
+struct Panics(Bridge, bool);
+
+impl run::Bridge for Panics {
+    fn started(&mut self) -> Vec<Signal> {
+        self.0.started()
+    }
+    fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal> {
+        self.0.event(event, record)
+    }
+    fn task(&mut self, task: Task) -> (Option<(OpId, Does)>, Vec<Signal>) {
+        assert!(!self.1, "a planted bug");
+        self.0.task(task)
+    }
+    fn shutdown(&mut self) -> (OpId, Does) {
+        self.0.shutdown()
+    }
+}
+
+#[tokio::test]
+async fn a_bug_in_an_adapter_ends_the_run_and_the_next_one_works() {
+    let root = tempfile::tempdir().unwrap();
+    let (hosted, session) = start(root.path(), true, |run, record| {
+        Panics(Bridge::new(run, record), run.0 == 1)
+    })
+    .await;
+    let mut view = Remote::attach(Target::local(&root.path().join("s")).unwrap(), session);
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    view.submit("c1", "Hello.");
+    view.until("its end", |replica, _| {
+        let run = replica.state().run.as_ref();
+        run.is_some_and(|run| run.id == 1 && run.status == RunStatus::Ended)
+    })
+    .await;
+    let state = view.replica.as_ref().unwrap().state();
+    assert_eq!(dispatches(state), [DispatchStatus::Unresolved]);
+    let run = state.run.as_ref().unwrap();
+    assert_eq!(run.reason, Some(RunEnd::Lost));
+    let detail = run.detail.as_ref().unwrap();
+    assert!(detail.contains("internal error"), "{detail}");
+
+    hosted.start_run();
+    view.until("the next run", |replica, _| is_ready(replica.state(), 2))
+        .await;
+    view.submit("c2", "Hello again.");
+    view.until("a running command", |replica, _| {
+        item(replica.state(), "make test").is_some()
+    })
+    .await;
+    hosted.stop().await.unwrap();
+    let count = |what| counted(root.path(), what);
+    assert_eq!((count("started"), count("received ")), (2, 1));
+}
