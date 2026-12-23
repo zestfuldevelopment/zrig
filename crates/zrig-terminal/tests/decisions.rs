@@ -841,6 +841,53 @@ fn rig_cmd_001_a_passing_close_is_followed_by_a_resend() {
     }
 }
 
+/// The host called the message accepted, its events were lost on the way, and the
+/// host came back from an older log. Nobody knows whether it was run.
+#[test]
+fn rig_evt_005_an_accepted_message_that_the_log_lost_is_unknown() {
+    let lost = |command: &ClientFrame| {
+        let mut frame = result(command, Outcome::Accepted);
+        let HostFrame::Result(accepted) = &mut frame else {
+            unreachable!()
+        };
+        accepted.sequence = Some(23);
+        frame
+    };
+    let back = [welcome(), on(2, attached(20, Next::Diverged))];
+    let message = "\u{2039}hi\u{203a}";
+
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('h'), Key::Char('i'), Key::Enter]);
+    app.receive(lost(&out[0]));
+    app.disconnected();
+    for frame in back.clone() {
+        app.receive(frame);
+    }
+    assert!(app.receive(on(2, snapshot(20, ready()))).send.is_empty());
+    let screen = shown(&mut app, person.now);
+    assert!(screen.contains("Unknown outcome"), "{screen}");
+    assert!(screen.contains(message), "{screen}");
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(ready()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(command) = printer.line("say hi", now) else {
+        panic!("not sent");
+    };
+    print(&mut printer, lost(&command), now);
+    printer.disconnected();
+    let mut rows = Vec::new();
+    for frame in back.into_iter().chain([on(2, snapshot(20, ready()))]) {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    let rows = rows.join("\n");
+    assert!(rows.contains("Unknown outcome"), "{rows}");
+    assert!(rows.contains(message), "{rows}");
+}
+
 /// A command that will never be settled must not look as if it were under way.
 #[test]
 fn rig_cmd_001_what_is_never_settled_is_called_unknown() {
