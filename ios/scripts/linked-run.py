@@ -221,15 +221,20 @@ def compare(record, seen):
                   what + ", after the revocation: not answered by or shown to the phone",
                   "the phone showed %r" % phone)
         else:
-            check(phone is not None and phone.startswith(answer + ", chosen by ")
-                  and phone.endswith("chosen by Phone") == (device == "phone"),
+            by = {"phone": "Phone", "terminal": "This computer"}[device]
+            check(phone == answer + ", chosen by " + by,
                   what + ", as the phone shows it", "the phone showed %r" % phone)
         if which == "A":
             screen = screens.get(("A3", "A4", "A6-end")[min(number, 2)], "")
             blocks = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", screen, re.M)
             name, rows = blocks[-1] if blocks else ("nothing", "")
-            check((name == "you") == (device == "terminal") and bool(blocks)
-                  and "\u2502 " + answer in [row.strip() for row in rows.split("\n")],
+            # The screen has 24 rows, so earlier answers scroll away and cannot be
+            # counted. What is last has to be new since the answer before.
+            earlier = screens.get(("A3", "A4")[number - 1], "") if number else ""
+            before = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", earlier, re.M)
+            check(name == {"phone": "\u2039Phone\u203a", "terminal": "you"}[device]
+                  and [row.strip() for row in rows.split("\n") if row.strip().startswith("\u2502")] == ["\u2502 " + answer]
+                  and blocks[-1:] != before[-1:],
                   what + ", as the terminal shows it",
                   "the terminal showed: answered by %s, %s" % (name, [row.strip() for row in rows.split("\n") if row.strip()]))
 
@@ -246,12 +251,25 @@ def compare(record, seen):
     later = [int(n) for n in re.findall(r"^  event (\d+): a command of the phone", record, re.M)
              if revoked and int(n) > int(revoked.group(1))]
     check(not later, "no command of the phone is in the record after its revocation", said(r"^  event .*$"))
-    point = "A6" if which == "A" else "B6"
-    after = [line for line in seen if line.startswith("ZRIG-SEEN " + point)]
-    check(any("connection: Access revoked" in line for line in after)
-          and not any(line.endswith("enabled: true") for line in after),
-          "the phone showed Access revoked, with Send and Stop off",
-          had(after, "connection"), had(after, "button"))
+    def at(point):
+        start = "ZRIG-SEEN %s: " % point
+        return [line[len(start):] for line in seen if line.startswith(start)]
+
+    def cards(point):
+        return [line for line in at(point) if line.startswith(("decision-", "tool-"))]
+
+    for point in ("A6", "A6-later", "A6-again") if which == "A" else ("B6",):
+        lines = at(point)
+        check("connection: Access revoked" in lines and "button send enabled: false" in lines
+              and "button interrupt enabled: false" in lines and not any(l.endswith("enabled: true") for l in lines),
+              "%s: the phone showed Access revoked, with Send and Stop off" % point,
+              "the phone: %s" % ([line for line in lines if line.startswith(("connection", "button"))] or "nothing"))
+    if which == "A":
+        check(cards("A6-later") == cards("A6") and cards("A6"),
+              "the phone kept what it had and gained nothing while the terminal worked on",
+              "at A6: %s" % cards("A6"), "later: %s" % cards("A6-later"))
+        check(at("A6-again") and not cards("A6-again"), "started again, the phone showed nothing of the session",
+              "the phone: %s" % cards("A6-again"))
     counts = re.search(r"counts (\d+) start\(s\) and (\d+) message", record)
     wanted = ("1", "8" if which == "A" else "6")
     check(counts and counts.groups() == wanted,
@@ -376,7 +394,6 @@ print("to be looked at: the phone's pictures in %s/phone-%s" % (out, which))
 if which == "A":
     print("to be looked at: the terminal's screens, %s/terminal-*.txt" % out)
     print("to be looked at: A2, the phone caught up to the same messages, tool results and card as the terminal")
-    print("to be looked at: A6, the phone keeps what it had and gains nothing while the terminal works on")
 else:
     print("to be looked at: B2, the phone caught up and shows the approval card")
 sys.exit(1 if status else 0)
