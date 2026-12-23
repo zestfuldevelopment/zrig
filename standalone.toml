@@ -73,6 +73,12 @@ runs_on = "codex.yml, started by hand, with codex-cli 0.179.0. Last passed 2026-
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
+file = "ios/ZrigApp/UITests/LinkedRunTests.swift"
+reason = "the phone's side of M0's linked run: it needs a host and a driver, and is skipped without them"
+runs_on = "a Mac, with python3 -I ios/scripts/linked-run.py; not in CI"
+blocked_in_ci = "the run is a person's sitting at the evidence revision; in CI the ios job builds the file and skips its tests"
+
+[[omitted_tests]]
 file = "ios/ZrigKit/Tests/ZrigKitTests/ClientTests.swift"
 reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
 runs_on = "the ios job in ci.yml, on every pull request and push to main: swift test on macOS"

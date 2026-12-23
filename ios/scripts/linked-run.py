@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""The host and the terminal of M0's linked run, and the start of the phone's side.
+
+    python3 -I ios/scripts/linked-run.py A|B <simulator ID> <output folder>
+
+A has a terminal and the iPhone app on one session, B the app alone. It builds
+what it needs from this checkout, drives the steps that LinkedRunTests.swift
+waits for, and leaves in the output folder, which should be outside the
+checkout: window 1's output, the terminal's screen at each point, the phone's
+log and its pictures. At the end of a pass it compares the host's record, as
+window 1 sums it up, with the text each view showed: for every request which
+answer won and from which device, the interrupt, that nothing the phone sent
+after it was revoked is there, and the provider's counts. It lists what it could
+not compare as "to be looked at".
+
+It exits non-zero when a step could not be taken (the phone's test fails, either
+side never shows what the next step needs, or the host does not end with the
+session's log summed up) and when the comparison finds a difference. The device
+key is passed to the test in its environment. However the run ends, it is taken
+out of the phone's log and Xcode's test logs under derived are removed. The
+result folder, pass-*.xcresult, is part of the evidence and is kept: it can hold
+the key, so it stays on the Mac. The key is good only for this run's host: both
+passes end by revoking the phone (at A6 and B6), and the host removes its
+session's folder when it stops. If that folder is left, the script says so.
+"""
+import codecs, fcntl, importlib.util, json, os, pty, re, select, signal, struct, subprocess, sys, termios, threading, time
+
+if len(sys.argv) != 4 or sys.argv[1] not in ("A", "B"):
+    sys.exit(__doc__)
+which, udid, out = sys.argv[1], sys.argv[2], os.path.abspath(sys.argv[3])
+ios = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+checkout = os.path.dirname(ios)
+os.makedirs(out, exist_ok=True)
+# Loaded by its path, since -I leaves this folder off the search path. Nothing is
+# written beside it: the record needs the checkout clean.
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("linked_compare", ios + "/scripts/linked_compare.py")
+linked_compare = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(linked_compare)
+linked_compare.end_by_exception()
+build = ["-project", ios + "/ZrigApp/ZrigApp.xcodeproj", "-scheme", "ZrigApp",
+         "-destination", "id=" + udid, "-derivedDataPath", out + "/derived", "-jobs", "4"]
+
+def make(name, command, where):
+    with open(os.path.join(out, name), "w") as log:
+        if subprocess.run(command, cwd=where, stdout=log, stderr=subprocess.STDOUT).returncode:
+            sys.exit("%s failed, see %s" % (" ".join(command[:2]), name))
+
+make("cargo.log", ["cargo", "build", "--locked", "-j", "4", "-p", "zrig-cli", "-p", "zrig-demo"], checkout)
+xcodegen = subprocess.run([ios + "/scripts/bootstrap.sh"], cwd=ios, check=True,
+                          stdout=subprocess.PIPE, universal_newlines=True).stdout.split()[-1]
+make("xcodegen.log", [xcodegen, "generate", "--spec", "ZrigApp/project.yml"], ios)
+make("build.log", ["xcodebuild", "build-for-testing"] + build, ios)
+
+WIDTH, HEIGHT = 80, 24
+class Screen:
+    """Enough of a terminal for the sequences zrig and cargo write."""
+
+    def __init__(self):
+        self.rows = [[" "] * WIDTH for _ in range(HEIGHT)]
+        self.x = self.y = 0
+        self.pending = ""
+        self.decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+
+    def feed(self, data):
+        text, i = self.pending + self.decode(data), 0
+        while i < len(text):
+            c = text[i]
+            if c == "\x1b":
+                m = re.compile(r"\x1b\[([0-9;?<>=]*)([@-~])").match(text, i)
+                if not m:
+                    if len(text) - i > 1 and text[i + 1] != "[":
+                        i += 2
+                        continue
+                    break
+                args, final, i = m.group(1), m.group(2), m.end()
+                if args[:1] in ("?", "<", ">", "="):
+                    continue
+                n = [int(a or 0) for a in args.split(";")]
+                if final == "H":
+                    self.y = min(max(n[0], 1), HEIGHT) - 1
+                    self.x = max(n[1] if len(n) > 1 else 1, 1) - 1
+                elif final == "K" and n[0] == 2:
+                    self.rows[self.y] = [" "] * WIDTH
+                elif final == "J":
+                    start = 0 if n[0] == 2 else self.y
+                    for y in range(start, HEIGHT):
+                        self.rows[y] = [" "] * WIDTH
+                continue
+            if c == "\r":
+                self.x = 0
+            elif c == "\n":
+                if self.y == HEIGHT - 1:
+                    self.rows = self.rows[1:] + [[" "] * WIDTH]
+                else:
+                    self.y += 1
+            elif c >= " " and self.x < WIDTH:
+                self.rows[self.y][self.x] = c
+                self.x += 1
+            i += 1
+        self.pending = text[i:]
+
+    def text(self):
+        return "\n".join("".join(r).rstrip() for r in self.rows).rstrip()
+
+marks = os.path.join(out, "marks-" + which)
+os.makedirs(marks)
+window1 = open(os.path.join(out, "window1-%s.txt" % which), "w")
+said = []
+
+host = subprocess.Popen([checkout + "/target/debug/zrig-demo", "linked", "--json"],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True,
+                        # So that Ctrl-C does not end it before it has revoked the phone.
+                        start_new_session=True)
+
+def listen():
+    for line in host.stdout:
+        said.append(line)
+        window1.write(line)
+        window1.flush()
+
+first = host.stdout.readline()
+window1.write(first)
+# A daemon: if the driver ends early it must not wait here, since the host stops
+# only once the driver's end of its input is gone.
+listener = threading.Thread(target=listen, daemon=True)
+listener.start()
+place = json.loads(first)
+with open(place["phone_line"]) as f:
+    phone = json.load(f)
+
+def enter():
+    host.stdin.write("\n")
+    host.stdin.flush()
+
+class Terminal:
+    def __init__(self, session):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.environ["TERM"] = "xterm-256color"
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", HEIGHT, WIDTH, 0, 0))
+            program = checkout + "/target/debug/zrig"
+            os.execv(program, [program, "attach", session])
+        self.screen = Screen()
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if select.select([self.fd], [], [], 0.05)[0]:
+                try:
+                    self.screen.feed(os.read(self.fd, 65536))
+                except OSError:
+                    time.sleep(0.05)
+
+    def key(self, data, seconds=0.5):
+        os.write(self.fd, data)
+        self.pump(seconds)
+
+terminal = Terminal(place["session_folder"]) if which == "A" else None
+
+def pump(seconds):
+    if terminal:
+        terminal.pump(seconds)
+    else:
+        time.sleep(seconds)
+
+def shows(text, seconds=120):
+    end = time.time() + seconds
+    while text not in terminal.screen.text():
+        if time.time() > end:
+            raise RuntimeError("the terminal never showed: " + text)
+        pump(0.2)
+
+def reached(name, seconds=180):
+    end = time.time() + seconds
+    while not os.path.exists(os.path.join(marks, name)):
+        if time.time() > end or test.poll() is not None:
+            raise RuntimeError("the phone never reached " + name)
+        pump(0.1)
+
+def go(name):
+    open(os.path.join(marks, name), "w").close()
+
+screens = {}
+
+def picture(point):
+    screens[point] = terminal.screen.text()
+    with open(os.path.join(out, "terminal-%s.txt" % point), "w") as f:
+        f.write(screens[point] + "\n")
+
+env = dict(os.environ, TEST_RUNNER_ZRIG_LINKED=marks)
+for name, field in [("PORT", "port"), ("SESSION", "session"), ("DEVICE_ID", "device_id"), ("DEVICE_KEY", "key")]:
+    env["TEST_RUNNER_ZRIG_" + name] = str(phone[field])
+log = open(os.path.join(out, "phone-%s.log" % which), "w")
+test = subprocess.Popen(
+    ["xcodebuild", "test-without-building"] + build + ["-resultBundlePath", out + "/pass-%s.xcresult" % which,
+     "-only-testing:ZrigAppUITests/LinkedRunTests/testPass" + which],
+    env=env, stdout=log, stderr=subprocess.STDOUT)
+
+def pass_a():
+    reached("A1", 600)
+    terminal.key(b"\x0f", 1)
+    shows("zrig \u00b7 connected \u00b7 idle")
+    picture("A1")
+    go("go-A2")
+    reached("A2-gone")
+    shows("Press Tab to answer")
+    go("go-A2-back")
+    reached("A2")
+    picture("A2")
+    reached("A3-ready")
+    terminal.key(b"\t", 0.5)
+    terminal.key(b"1", 0.3)
+    go("go-A3")
+    terminal.key(b"\r", 1)
+    reached("A3")
+    pump(2)  # The phone may have seen the answer before the terminal drew it.
+    picture("A3")
+    go("go-A4")
+    shows("Press Tab to answer")
+    terminal.key(b"\t", 0.5)
+    terminal.key(b"1", 0.5)
+    terminal.key(b"9090", 0.5)
+    reached("A4-ready")
+    # Both answers are entered and neither is sent. With the host paused, both
+    # wait in their connections and neither view can hear of the other. Each
+    # side gives up after 45 s of silence and the host pings every 15 s, so it
+    # has to go on within 30 s.
+    host.send_signal(signal.SIGSTOP)
+    try:
+        go("go-A4-now")
+        reached("A4-tapped", seconds=20)
+        terminal.key(b"\r", 1)
+    finally:
+        host.send_signal(signal.SIGCONT)
+    reached("A4")
+    pump(2)  # The phone may have seen the answer before the terminal drew it.
+    picture("A4")
+    go("go-A5")
+    reached("A5")
+    pump(3)
+    picture("A5")
+    enter()
+    pump(2)
+    go("go-A6")
+    reached("A6")
+    picture("A6")
+    terminal.key(b"\x1b", 0.5)
+    terminal.key(b"four", 0.3)
+    terminal.key(b"\r", 0.3)
+    shows("Press Tab to answer")
+    terminal.key(b"\t", 0.5)
+    terminal.key(b"1", 0.5)
+    terminal.key(b"yes", 0.5)
+    terminal.key(b"\r", 1)
+    pump(3)
+    picture("A6-end")
+    go("go-A6-end")
+    reached("A6-again")
+
+def pass_b():
+    reached("B6-ready", 900)
+    enter()
+    pump(2)
+    go("go-B6")
+    reached("B6")
+
+def stop_test():
+    if test.poll() is None:
+        test.kill()
+        test.wait()
+    log.close()
+
+status = 1
+path = os.path.join(out, "phone-%s.log" % which)
+# However the run ends: the test is stopped, the key is taken out of its log,
+# which others may read, and Xcode's test logs are removed.
+with linked_compare.key_kept_out(str(phone["key"]), path, out + "/derived/Logs/Test",
+                                 out + "/pass-%s.xcresult" % which, stop_test):
+    try:
+        pass_a() if which == "A" else pass_b()
+        status = test.wait(timeout=300)
+        print("phone's test ended with", status)
+    except RuntimeError as why:
+        print(why)
+    finally:
+        # Revokes, or stops, whichever is still to come, and then the input ends.
+        try:
+            enter()
+            time.sleep(1)
+            host.stdin.close()
+        except BrokenPipeError:
+            pass
+        try:
+            print("host ended with", host.wait(timeout=20))
+        except subprocess.TimeoutExpired:
+            host.kill()
+            print("host did not stop and was killed")
+        listener.join(timeout=5)
+        # The host removes its session's folder as it stops. One that was killed
+        # leaves it, and the phone may still be admitted there.
+        folder = os.path.dirname(place["session_folder"])
+        if os.path.exists(folder):
+            print("%s is still there, with the session and the phone's key: delete it" % folder)
+        # A linked run ends with the session's log summed up, and judges nothing: 2.
+        if host.returncode != 2 or "From the session's log:" not in "".join(said):
+            print("the host did not end with the session's log summed up")
+            status = 1
+        if terminal:
+            try:
+                os.kill(terminal.pid, 15)
+            except ProcessLookupError:
+                pass
+seen = []
+with open(path) as f:
+    for line in f:
+        if line.startswith("ZRIG-SEEN"):
+            seen.append(line.rstrip())
+        if line.startswith("ZRIG-SEEN") or "error: -[" in line:
+            print(line.rstrip()[:300])
+subprocess.run(["xcrun", "xcresulttool", "export", "attachments", "--path", out + "/pass-%s.xcresult" % which,
+                "--output-path", out + "/phone-%s" % which], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open(os.path.join(out, "window1-%s.txt" % which)) as f:
+    for words in linked_compare.compare(which, f.read(), seen, screens):
+        print("DIFFERS: " + words)
+        status = 1
+print("to be looked at: the phone's pictures in %s/phone-%s" % (out, which))
+if which == "A":
+    print("to be looked at: the terminal's screens, %s/terminal-*.txt" % out)
+    print("to be looked at: A2, the phone caught up to the same messages, tool results and card as the terminal")
+else:
+    print("to be looked at: B2, the phone caught up and shows the approval card")
+sys.exit(1 if status else 0)

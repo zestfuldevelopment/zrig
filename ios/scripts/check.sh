@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Every iOS check that needs no simulator. Run on macOS with Xcode.
-#   1. package tests  2. generate the project  3. type-check the app and UI tests
+#   1. the linked run's comparison  2. package tests  3. generate the project
+#   4. type-check the app and UI tests
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=${ZRIG_BUILD:-$PWD/.build}
@@ -13,6 +14,8 @@ for variable in ZRIG_FIXTURES ZRIG_HANDSHAKE_VECTORS; do
     export "$variable=$(cd "$(dirname "$path")" && pwd)/$(basename "$path")"
   fi
 done
+
+python3 -I scripts/linked_compare_test.py
 
 swift test --package-path ZrigKit --scratch-path "$build/zrigkit" --jobs 6
 

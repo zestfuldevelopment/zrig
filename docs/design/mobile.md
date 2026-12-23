@@ -172,6 +172,16 @@ away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; an
 of a second message from the other view, whose turn the test stops while its
 request is open.
 
+On a Mac, `python3 -I ios/scripts/linked-run.py A|B <simulator ID> <output folder>`
+drives M0's linked run: `zrig-demo linked`, a terminal (A only) and the app, step
+by step. It compares the host's record with what each view showed and lists what
+is left for a person to look at. At A4 it pauses the host while both views
+answer, and the pass fails unless the host took one answer and turned down the
+other. `check.sh` tries that comparison on made-up records
+(`linked_compare_test.py`, which needs no Mac). When it ends, the phone's key is
+taken out of its log and Xcode's test logs are removed. `pass-*.xcresult` can
+hold the key and stays on the Mac.
+
 ## Watching it
 
 `ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
