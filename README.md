@@ -4,7 +4,7 @@
 
 A single host will connect to a provider and keep terminal and mobile views in sync. If both devices answer the same question, the first valid response wins and both views show the result.
 
-> **Design stage.** This repository contains specifications and acceptance criteria. There is no runnable release yet. Provider compatibility and mobile pairing are design targets.
+> **Design stage.** This repository contains specifications, acceptance criteria and early libraries. There is no runnable release yet. Provider compatibility and mobile pairing are design targets.
 
 ## Proposed usage
 
@@ -12,6 +12,23 @@ A single host will connect to a provider and keep terminal and mobile views in s
 zrig --provider codex
 zrig pair
 ```
+
+## Build and test
+
+You need [rustup](https://rustup.rs), Git and a C toolchain. You need no account and no other repository.
+
+```sh
+git clone https://github.com/zestfuldevelopment/zrig.git
+cd zrig
+rustup toolchain install
+cargo fetch --locked
+cargo build --workspace --locked
+cargo test --workspace --locked
+```
+
+`rustup toolchain install` installs the version named in `rust-toolchain.toml`. Everything that needs the network is in the first four commands.
+
+It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries and a simulator. It installs no `zrig` program.
 
 ## Review the design
 
