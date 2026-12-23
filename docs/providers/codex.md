@@ -176,7 +176,7 @@ codex app-server generate-json-schema --out <dir>
 
 ## OpenAI's terms
 
-**Decided by John on 2026-12-22.** M1 goes ahead on the user's own signed-in Codex, with zrig as a free, local, open-source tool. No paid or hosted product includes the Codex support until OpenAI answers the open questions below.
+**Decided by John on 2026-12-22.** M1 goes ahead on the user's own signed-in Codex, with zrig as a free, local, open-source tool. zrig's Codex support is for local, open-source use. It isn't offered for commercial or hosted use.
 
 The rest of this section records OpenAI's text, read on 2026-12-22, and does not interpret it.
 

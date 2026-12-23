@@ -6,4 +6,33 @@ For a behaviour change, describe the use case, identify the milestone and releva
 
 Keep IDs stable. When changing an obligation materially, allocate a new ID, retain the old entry with a successor link and update both documents in the same pull request. Report unknown or unsupported results explicitly.
 
+## Development
+
+| Crate | Purpose | Area |
+| --- | --- | --- |
+| [`zrig-proto`](crates/zrig-proto) | Session protocol types, with no I/O | protocol |
+| [`zrig-core`](crates/zrig-core) | Deterministic session logic | protocol |
+| [`zrig-store`](crates/zrig-store) | Durable log and snapshots for one session | host |
+| [`zrig-host`](crates/zrig-host) | The session host | host |
+| [`zrig-client`](crates/zrig-client) | Client side of the local transport, and the wire format both sides share | host |
+| [`zrig-provider`](crates/zrig-provider) | The interface between the session host and a provider | providers |
+| [`zrig-provider-codex`](crates/zrig-provider-codex) | Drives Codex through its App Server | providers |
+| [`zrig-provider-claude`](crates/zrig-provider-claude) | Drives Claude Code through its command line | providers |
+| [`zrig-provider-fake`](crates/zrig-provider-fake) | Scripted provider for simulated sessions | reliability |
+| [`zrig-sim`](crates/zrig-sim) | Fault-injection simulator, so far against a stand-in host | reliability |
+
+A pull request that adds a crate adds its row here. CI fails if a directory under `crates/` has none.
+
+With [rustup](https://rustup.rs) installed, `rustup toolchain install` in the checkout installs the pinned toolchain. To build:
+
+```sh
+cargo build --workspace --locked
+```
+
+The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). There is no command to run zrig itself yet: the crates are libraries, apart from the simulator and provider probes. The simulator runs with `cargo run --release --locked -p zrig-sim`.
+
+The reasons for the main design choices are in [docs/decisions](docs/decisions/README.md).
+
+## License
+
 Contributions are accepted under the [Apache License 2.0](LICENSE).
