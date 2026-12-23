@@ -42,7 +42,11 @@
 name: standalone
 
 on:
+  # On a pull request, only when this file or the declaration changes. Never make
+  # these jobs required checks: with this filter, a required job would stay
+  # pending on every other pull request.
   pull_request:
+    paths: [".github/workflows/standalone.yml", "standalone.toml"]
   push:
     branches: [main]
   workflow_dispatch:
