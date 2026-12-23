@@ -57,9 +57,9 @@ pub struct Name(pub u64);
 /// What a provider run reports, in the terms of the protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signal {
-    /// The host has waited long enough for [`Signal::Ready`] to tell people about it.
-    /// The provider may still get there. Nothing follows from this once it has, so a
-    /// timer that runs out at the same moment does no harm.
+    /// The host's time for the start is over, and there was no [`Signal::Ready`] yet. The
+    /// provider may still get there. If it already has, nothing follows from this, so a
+    /// timer that runs out at that moment does no harm.
     Delayed,
     /// The host can hand the run a message. Send it as soon as that is so, because
     /// some providers say nothing until they get one. Send it again when anything in
