@@ -51,7 +51,10 @@ private func text(_ value: JSONValue?) throws -> String {
 @Test(
     "RIG-REN-001, RIG-EVT-001/002/003: every shared checkpoint matches")
 func everyCheckpointMatches() throws {
-    for fixture in try load() {
+    let fixtures = try load()
+    // Comparisons of a replica's checkpoint, over all fixtures.
+    var checkpoints = 0
+    for fixture in fixtures {
         var log: [String: JSONValue] = [:]
         for event in fixture.events { log[try text(event["id"])] = event }
         #expect(log.count == fixture.events.count, "\(fixture.name): event IDs")
@@ -146,13 +149,16 @@ func everyCheckpointMatches() throws {
             case "status":
                 #expect(try checkpoint(value, ["cursor", "sync", "actions"], at) == value, "\(at)")
                 checks += 1
+                checkpoints += 1
             case "controls":
                 #expect(try checkpoint(value, ["actions", "blocked"], at) == value, "\(at)")
                 checks += 1
+                checkpoints += 1
             case "expect":
                 let all: Set = ["cursor", "sync", "state", "actions", "blocked"]
                 #expect(try checkpoint(value, all, at) == value, "\(at)")
                 checks += 1
+                checkpoints += 1
             case "offered":
                 let session = try #require(value["session"], "\(at)").decode(SessionID.self)
                 let id = try #require(value["request"], "\(at)").decode(RequestID.self)
@@ -193,6 +199,22 @@ func everyCheckpointMatches() throws {
         }
         #expect(checks > 0, "\(fixture.name) checks nothing")
     }
+    try report(fixtures: fixtures.count, checkpoints: checkpoints)
+}
+
+/// Says how much was compared and where, in the file that ZRIG_REPLAY_REPORT
+/// names. ios/scripts/sim-replay.sh asks for it, to know that this ran at all and
+/// that it ran in a simulator, which is the only place where these are set.
+private func report(fixtures: Int, checkpoints: Int) throws {
+    let environment = ProcessInfo.processInfo.environment
+    guard let path = environment["ZRIG_REPLAY_REPORT"], !path.isEmpty else { return }
+    let line = [
+        "fixtures=\(fixtures)", "checkpoints=\(checkpoints)",
+        "device=\(environment["SIMULATOR_MODEL_IDENTIFIER"] ?? "none")",
+        "ios=\(environment["SIMULATOR_RUNTIME_VERSION"] ?? "none")",
+        "from=\(directory?.lastPathComponent ?? "none")",
+    ].joined(separator: " ")
+    try (line + "\n").write(toFile: path, atomically: true, encoding: .utf8)
 }
 
 private struct LogKey: Hashable {
