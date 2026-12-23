@@ -15,10 +15,14 @@ actor SampleSession: SessionSource {
     /// is not queued, and any other is queued and never answered.
     private let idle: Bool
     private var sending = false
+    /// The question takes a typed answer, and can be withdrawn while it is typed.
+    private let vanishing: Bool
+    private var withdrawn = false
 
-    init(revoked: Bool = false, idle: Bool = false) {
+    init(revoked: Bool = false, idle: Bool = false, vanishing: Bool = false) {
         self.revoked = revoked
         self.idle = idle
+        self.vanishing = vanishing
     }
 
     nonisolated func updates() -> AsyncStream<SessionUpdate> {
@@ -30,6 +34,14 @@ actor SampleSession: SessionSource {
     private func attach(_ continuation: AsyncStream<SessionUpdate>.Continuation) {
         self.continuation = continuation
         start()
+        publish()
+    }
+
+    /// As a host would, at a time the test chooses.
+    func withdrawQuestion() {
+        guard !withdrawn else { return }
+        withdrawn = true
+        event("request.withdrawn", #"{"request":"r2","revision":1,"reason":"interrupted"}"#)
         publish()
     }
 
@@ -57,7 +69,7 @@ actor SampleSession: SessionSource {
             #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
-            #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}}"#)
+            #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)
         if revoked {
             receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
         }

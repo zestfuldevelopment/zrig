@@ -1,35 +1,23 @@
 #!/usr/bin/env bash
 # Build the app and run its UI tests on a simulator named zrig-m0, which this
-# script creates if needed, boots, and shuts down. It touches no other device.
+# script creates if needed, boots, and shuts down. It touches no other device,
+# and does not start while that one is running.
 # Screenshots and the result bundle are left in $ZRIG_BUILD (default ios/.build).
+# ZRIG_TESTS runs only the tests it names, such as ZrigAppUITests/HostTests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=${ZRIG_BUILD:-$PWD/.build}
-name=zrig-m0
 mkdir -p "$build"
 
 xcodegen=$(scripts/bootstrap.sh)
 "$xcodegen" generate --spec ZrigApp/project.yml
 
-udid=$(xcrun simctl list devices available -j | python3 -I -c '
-import json, sys
-devices = json.load(sys.stdin)["devices"]
-print(next((d["udid"] for ds in devices.values() for d in ds if d["name"] == sys.argv[1]), ""))
-' "$name")
+udid=$(scripts/simulator.sh)
 
-if [ -z "$udid" ]; then
-  # Newest installed iOS runtime, and an iPhone it supports.
-  choice=$(xcrun simctl list runtimes -j | python3 -I -c '
-import json, sys
-runtimes = [r for r in json.load(sys.stdin)["runtimes"]
-            if r.get("isAvailable") and r["identifier"].split(".")[-1].startswith("iOS-")]
-runtime = max(runtimes, key=lambda r: [int(p) for p in r["version"].split(".")])
-phones = [t for t in runtime["supportedDeviceTypes"] if t.get("productFamily") == "iPhone"]
-phone = next((t for t in phones if t["name"] == "iPhone 17"), phones[-1])
-print(phone["identifier"], runtime["identifier"])
-')
-  read -r type runtime <<<"$choice"
-  udid=$(xcrun simctl create "$name" "$type" "$runtime")
+# Testing would take over the app a person may be using, and then shut it down.
+if xcrun simctl list devices booted | grep -qF "$udid"; then
+  echo "zrig-m0 is already running. If nobody is using it: xcrun simctl shutdown $udid" >&2
+  exit 1
 fi
 
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
@@ -38,9 +26,20 @@ xcrun simctl bootstatus "$udid" -b
 result=$build/ZrigApp.xcresult
 rm -rf "$result" "$build/screenshots"
 status=0
+log=$build/ui-test.log
 xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
-  -resultBundlePath "$result" -jobs 6 || status=$?
+  -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
+
+# Taps the simulator lost and a test made again. Said where people will see it,
+# so that it is noticed if it becomes frequent.
+lost=$(grep '^ZRIG-LOST-TAP:' "$log" || true)
+if [ -n "$lost" ]; then
+  printf '%s\n' "$lost"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '### UI test taps that did not arrive\n\n```\n%s\n```\n' "$lost" >>"$GITHUB_STEP_SUMMARY"
+  fi
+fi
 if [ -d "$result" ]; then
   xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots" || true
 fi

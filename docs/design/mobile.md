@@ -84,6 +84,8 @@ release build has no way to reach a host.
 
 - Text from the host is drawn verbatim. Controls come only from typed requests
   and the checkpoint's actions (RIG-REN-002).
+- The banner shows the run's label as the host sends it, so that whoever holds the
+  phone can tell which provider is behind the session, such as a scripted one.
 - An approval shows the exact operation and how long each option holds. One that
   would widen access, or whose basis is unknown or does not fit the run's
   sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
@@ -94,6 +96,15 @@ release build has no way to reach a host.
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
 - A question with a secret answer is shown but cannot be answered here.
+- A command's card shows the whole command. A tool that has not finished reads
+  as waiting while a pending request names it, as still running once its turn has
+  ended, and as running otherwise. The protocol gives an item no waiting state of
+  its own.
+- A withdrawn request says why. Typing into its answer field stops with it, and
+  nothing typed moves to the message box.
+- A declined tool reads "Not run": it was refused before it ran, and the request
+  says by whom, if by anyone. An acknowledged interrupt warns that tools may
+  still be running until the turn has ended with none open or unresolved.
 
 ## Build and test
 
@@ -109,16 +120,47 @@ ios/scripts/check.sh`. XcodeGen is fetched at a pinned version and checksum into
 `ios/.tools`; nothing is installed globally. `check.sh` needs no simulator and
 does not replace running the app and its UI tests on one.
 
-CI's single entry point is `ios/ci.sh`, which runs both.
+CI's single entry point is `ios/ci.sh`, which runs both and then
+`ios/scripts/release-check.sh`: a release build holds none of the hooks the UI
+tests use.
+
+A loaded CI simulator sometimes loses a synthesized tap: nothing gets the focus,
+or the button's action does not run. The sample tests tap again, twice at most,
+and only while the app shows that the tap never arrived, by the field's focus or
+by a count of taps that a debug build keeps on sample data. A tap that arrives and
+does nothing fails the test, and one test plants such a Send to show that. Every
+tap made again is printed and listed in the CI job summary.
 
 `ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a
-new directory and prints the port, device ID, key and session; today that is the
-`stand_in` example of `zrig-host`. Without it that test is skipped, as in CI.
+new directory and prints the port, device ID, key and session. The test expects the
+`demo` example of `zrig-host`: the real session logic with a scripted provider.
+Without it that test is skipped, as in CI.
 The number slows the host's script, and the test then requires that events were
 missed while the app was away and were replayed once. Without it the test only
 shows that the app attaches again. `ZRIG_IDLE=60` also checks that a quiet connection
 outlives the host's 45 seconds, by answering its pings.
+
+The test leaves the app during a tool call and checks that each message of the
+turn shows once after the replay. `ZRIG_LINE=<file>` in place of `ZRIG_HOST`
+runs it against a host that is already running, from the line the host printed.
+`ZRIG_TESTS=<name>` runs only the tests it names.
+
+To run it beside another view of the session, or to record it, `xcodebuild` takes
+these with a `TEST_RUNNER_` prefix: `ZRIG_SENT`, the text of a message that the
+other view sends, so the test types none; `ZRIG_AWAY`, the seconds the app stays
+away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; and
+`ZRIG_PAUSE`, the seconds it holds the screen at a step. `ZRIG_STOP` is the text
+of a second message from the other view, whose turn the test stops while its
+request is open.
+
+## Watching it
+
+`ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
+leaves it for a person to use. It takes `ZRIG_HOST` or `ZRIG_LINE` as the test
+does, and opens a window with the phone in it. Going to the home screen disconnects the
+phone, and opening the app again reconnects it. Neither host program,
+`stand_in` or `demo`, runs a real provider.
 
 Debug builds launched with `--sample` feed fixed, labelled events through the
 real replica for layout work. They are not evidence for any requirement.

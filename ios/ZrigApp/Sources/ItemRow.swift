@@ -3,10 +3,12 @@ import ZrigKit
 
 struct ItemRow: View {
     let item: Item
+    /// Used only for a tool.
+    let state: ToolState
 
     var body: some View {
         if item.kind == .tool {
-            ToolCard(item: item)
+            ToolCard(item: item, state: state)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: speaker)
@@ -65,12 +67,19 @@ struct OperationView: View {
 
 struct ToolCard: View {
     let item: Item
+    let state: ToolState
 
     var body: some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
-                if let operation = item.operation {
-                    OperationView(operation: operation)
+                switch item.operation {
+                case .command(_, let directory):
+                    // The command itself is on the card already.
+                    if let directory {
+                        Text(verbatim: "in \(directory)").font(.system(.footnote, design: .monospaced))
+                    }
+                case let operation?: OperationView(operation: operation)
+                case nil: EmptyView()
                 }
                 if !item.text.text.isEmpty {
                     Divider()
@@ -81,7 +90,13 @@ struct ToolCard: View {
             }
         } label: {
             HStack {
-                Text(title).font(.subheadline.weight(.semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    // All of it: a shortened command can hide what matters.
+                    if case .command(let command, _) = item.operation {
+                        Text(verbatim: command.text).font(.system(.footnote, design: .monospaced))
+                    }
+                }
                 Spacer()
                 Text(status).font(.caption).foregroundStyle(.secondary)
             }
@@ -102,12 +117,16 @@ struct ToolCard: View {
 
     private var status: String {
         let status =
-            switch item.outcome {
-            case nil: "Running"
-            case .completed: "Done"
-            case .failed: "Failed"
-            case .declined: "Declined"
-            case .unresolved: "Unresolved"
+            switch state {
+            case .running: "Running"
+            case .waitingForApproval: "Waiting for approval"
+            case .waitingForAnswer: "Waiting for an answer"
+            case .stillRunningTurnEnded: "Still running, turn ended"
+            case .ended(.completed): "Done"
+            case .ended(.failed): "Failed"
+            // Refused before it ran. The request says by whom, if by anyone.
+            case .ended(.declined): "Not run"
+            case .ended(.unresolved): "Unresolved"
             }
         return item.exitCode.map { "\(status), exit \($0)" } ?? status
     }

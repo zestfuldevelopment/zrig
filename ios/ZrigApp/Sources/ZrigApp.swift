@@ -5,6 +5,10 @@ import ZrigKit
 struct ZrigApp: App {
     @State private var model = ZrigApp.model()
     @Environment(\.scenePhase) private var phase
+    #if DEBUG
+        private static let vanishing = SampleSession(vanishing: true)
+        @State private var withdrawTaps = 0
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +18,19 @@ struct ZrigApp: App {
                     // `inactive` is a passing state, such as a notification pulled down.
                     if phase != .inactive { model.setActive(phase == .active) }
                 }
+                #if DEBUG
+                    // For the UI test: the question goes away when it asks.
+                    .overlay(alignment: .topLeading) {
+                        if ProcessInfo.processInfo.arguments.contains("--sample-vanishing") {
+                            Button("Withdraw") {
+                                withdrawTaps += 1
+                                Task { await Self.vanishing.withdrawQuestion() }
+                            }
+                            .accessibilityIdentifier("sample-withdraw")
+                            .accessibilityValue("tapped \(withdrawTaps)")
+                        }
+                    }
+                #endif
         }
     }
 
@@ -37,6 +54,9 @@ struct ZrigApp: App {
         }
         if arguments.contains("--sample-idle") {
             return SampleSession(idle: true)
+        }
+        if arguments.contains("--sample-vanishing") {
+            return vanishing
         }
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)

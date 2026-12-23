@@ -27,6 +27,11 @@ private enum Entry: Identifiable {
 
 struct SessionScreen: View {
     @Bindable var model: SessionModel
+    @FocusState private var typing: Bool
+    #if DEBUG
+        /// For the UI test on sample data: how often Send has run.
+        @State private var sendTaps = 0
+    #endif
 
     private var view: Checkpoint { model.view }
 
@@ -42,7 +47,7 @@ struct SessionScreen: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(timeline) { entry in
                         switch entry {
-                        case .item(let item): ItemRow(item: item)
+                        case .item(let item): ItemRow(item: item, state: view.state.toolState(item))
                         case .request(let request):
                             RequestCard(request: request, view: view, send: model.send)
                         }
@@ -77,6 +82,14 @@ struct SessionScreen: View {
                 Button("Try again", action: model.retry)
                     .font(.footnote)
                     .accessibilityIdentifier("retry")
+            }
+            // The host's own name for what is behind the session, so that a
+            // scripted provider is not taken for a real one.
+            if let run = view.state.run {
+                Text(verbatim: run.label.text)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("provider")
             }
             if let note = view.approverNote {
                 Text(note).font(.caption2).accessibilityIdentifier("approver")
@@ -128,10 +141,26 @@ struct SessionScreen: View {
             HStack {
                 TextField("Message", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
+                    .focused($typing)
                     .accessibilityIdentifier("composer")
-                Button("Send") { model.submitDraft() }
-                    .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
+                Button("Send") {
+                    #if DEBUG
+                        sendTaps += 1
+                        // For the UI test: a Send that arrives and does nothing.
+                        if model.isSample, ProcessInfo.processInfo.arguments.contains("--sample-dead-send") { return }
+                    #endif
+                    let sending = model.submitDraft()
+                    Task {
+                        await sending.value
+                        // Queued, so make room to read what comes back.
+                        if model.draft.isEmpty { typing = false }
+                    }
+                }
+                .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
                 .accessibilityIdentifier("send")
+                #if DEBUG
+                    .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
+                #endif
                 Button("Stop", role: .destructive) {
                     if let turn = interruptible { model.send(.interrupt(turn)) }
                 }

@@ -12,6 +12,7 @@ final class SampleShellTests: XCTestCase {
         // The approval-like message adds no buttons beyond the typed request's two.
         let options = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'option-'"))
         XCTAssertEqual(options.count, 2)
+        XCTAssertEqual(app.staticTexts["provider"].label, "Sample provider")
         // The sample run does not say who approves, and the app must not guess.
         XCTAssertEqual(app.staticTexts["approver"].label, "It is not known who approves requests")
         attach(app, named: "sample-pending")
@@ -45,22 +46,64 @@ final class SampleShellTests: XCTestCase {
         let send = app.buttons["send"]
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
 
-        composer.tap()
+        focus(composer, in: app)
         composer.typeText("keep")
-        send.tap()
+        tapSend(send)
         XCTAssertEqual(composer.value as? String, "keep")
 
         composer.typeText(" this")
-        send.tap()
-        // Queued, so the composer is empty again. An empty field has no value of
-        // its own, or reports its placeholder.
-        let empty = NSPredicate(format: "value == nil OR value == '' OR value == 'Message'")
-        expectation(for: empty, evaluatedWith: composer)
-        waitForExpectations(timeout: 5)
+        tapSend(send)
+        assertQueued(composer)
 
+        // The keyboard went away with the queued message.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        focus(composer, in: app)
         composer.typeText("next")
         XCTAssertFalse(send.isEnabled)
         XCTAssertEqual(composer.value as? String, "next")
+    }
+
+    /// Tapping again must not hide a fault: a Send that arrives and does nothing
+    /// is not tapped again, and fails the same check as above.
+    @MainActor
+    func testSendThatDoesNothingFails() {
+        let app = launch("--sample-idle", "--sample-dead-send")
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        let send = app.buttons["send"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+
+        focus(composer, in: app)
+        composer.typeText("go")
+        tapSend(send)
+        XCTExpectFailure("The planted Send does nothing, so the message stays") {
+            assertQueued(composer)
+        }
+        XCTAssertEqual(send.value as? String, "tapped 1")
+        XCTAssertEqual(composer.value as? String, "go")
+    }
+
+    /// A question can be withdrawn while its answer is being typed. What is typed
+    /// after that goes nowhere: not into the message box, and not to the host.
+    @MainActor
+    func testTypingStopsWhenItsQuestionIsWithdrawn() {
+        let app = launch("--sample-vanishing")
+
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        focus(field, in: app)
+        field.typeText("1")
+        XCTAssertEqual(field.value as? String, "1")
+        tapCounted(app.buttons["sample-withdraw"])
+        XCTAssertTrue(field.waitForNonExistence(timeout: 10))
+
+        // No field takes the keys: the keyboard left with the one that had them.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertEqual(composer.value(forKey: "hasKeyboardFocus") as? Bool, false)
+        let value = composer.value as? String
+        XCTAssertTrue(value == nil || value == "" || value == "Message", value ?? "")
+        XCTAssertFalse(app.buttons["send"].isEnabled)
+        attach(app, named: "sample-withdrawn-while-typing")
     }
 
     @MainActor
@@ -78,10 +121,56 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-revoked")
     }
 
+    /// A loaded CI simulator now and then loses a synthesized tap. This taps
+    /// again, twice at most, and only while the app shows that the tap never
+    /// arrived. Each lost tap is printed, and sim-test.sh puts it in the job
+    /// summary.
     @MainActor
-    private func launch(_ argument: String) -> XCUIApplication {
+    private func tap(_ element: XCUIElement, until arrived: NSPredicate) {
+        for attempt in 1...3 {
+            element.tap()
+            let seen = XCTNSPredicateExpectation(predicate: arrived, object: element)
+            if XCTWaiter().wait(for: [seen], timeout: 10) == .completed { return }
+            print("ZRIG-LOST-TAP: \(name): tap \(attempt) of 3 on \(element) did not arrive")
+        }
+        XCTFail("Three taps did not arrive")
+    }
+
+    /// A field has had its tap once it has the keyboard.
+    @MainActor
+    private func focus(_ field: XCUIElement, in app: XCUIApplication) {
+        tap(field, until: NSPredicate(format: "hasKeyboardFocus == true"))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// For a button whose taps the app counts on sample data.
+    @MainActor
+    private func tapCounted(_ button: XCUIElement) {
+        let before = button.value as? String ?? ""
+        XCTAssertTrue(before.hasPrefix("tapped "), before)
+        tap(button, until: NSPredicate(format: "value != %@", before))
+    }
+
+    @MainActor
+    private func tapSend(_ send: XCUIElement) {
+        // Send must be ready now: tapping again is not a way to wait for it.
+        XCTAssertTrue(send.isEnabled)
+        tapCounted(send)
+    }
+
+    /// Queued, so the composer is empty again. An empty field has no value of its
+    /// own, or reports its placeholder.
+    @MainActor
+    private func assertQueued(_ composer: XCUIElement) {
+        let empty = NSPredicate(format: "value == nil OR value == '' OR value == 'Message'")
+        let cleared = XCTNSPredicateExpectation(predicate: empty, object: composer)
+        XCTAssertEqual(XCTWaiter().wait(for: [cleared], timeout: 10), .completed, "The message is still in the box")
+    }
+
+    @MainActor
+    private func launch(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = [argument]
+        app.launchArguments = arguments
         app.launch()
         XCTAssertTrue(app.staticTexts["sample-notice"].waitForExistence(timeout: 10))
         return app

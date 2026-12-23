@@ -34,6 +34,7 @@ public struct WithdrawReason: OpenValue {
     public static let notAnswerable = Self(rawValue: "not_answerable")
     public static let turnEnded = Self(rawValue: "turn_ended")
     public static let interrupted = Self(rawValue: "interrupted")
+    public static let provider = Self(rawValue: "provider")
     public static let runEnded = Self(rawValue: "run_ended")
 }
 
