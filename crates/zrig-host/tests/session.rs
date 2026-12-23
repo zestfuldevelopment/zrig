@@ -16,6 +16,7 @@ use zrig_core::{Asked, Call, Name, Session, Signal, Task};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
 use zrig_host::logic::Run;
 use zrig_proto::*;
+use zrig_store::Status;
 
 type Real = World<MemDisk, Session>;
 
@@ -598,6 +599,117 @@ fn everything_published_or_dispatched_survives_every_crash() {
             let commands: Vec<_> = answers.keys().map(String::as_str).collect();
             assert_eq!(commands, ["m1", "no", "stop", "yes"]);
         }
+    }
+}
+
+/// The end of the log is removed, after each of its records in turn. What is gone
+/// had an approval that was dispatched, and access for another device.
+/// RIG-EVT-005, RIG-AUTH-002.
+#[test]
+fn removed_records_are_noticed_and_nothing_from_before_takes_effect() {
+    const LOG: &str = "log-00000000000000000001";
+    let disk = MemDisk::default();
+    let mut first = open(&disk, 1, Limits::default());
+    asking(&mut first).unwrap();
+    let unsent = first.command("phone", "m2", submit("and this"));
+    let allow = answer(&first, "phone", "yes");
+    send(&mut first, "phone", "a1", allow).unwrap();
+    first.pump().unwrap();
+    assert_eq!(outcomes(&first, "phone"), [Outcome::Accepted]);
+    assert_eq!(dispatches(&first), 2);
+    first.admit("tablet").unwrap();
+    first.connect("tablet").unwrap();
+    first.pump().unwrap();
+    let mut old = first.commands.clone();
+    old.push(("phone", unsent));
+    let clients = first.clients.clone();
+    let incarnation = clients["phone"]
+        .replica
+        .cursor()
+        .unwrap()
+        .incarnation
+        .clone();
+    drop(first);
+
+    let records = zrig_store::read(&mut disk.fork()).unwrap().records.len();
+    let whole = disk.files();
+    let &(_, whole) = whole.iter().find(|(name, _)| name == LOG).unwrap();
+    // The last one is only cut where a record ends, so that nothing is damaged.
+    let ends: Vec<usize> = (1..whole)
+        .filter(|&len| {
+            let cut = disk.fork();
+            cut.corrupt(LOG, |content| content.truncate(len));
+            cut.delete("mark");
+            let read = zrig_store::read(&mut cut.fork());
+            read.is_ok_and(|read| read.status == Status::Clean && !read.records.is_empty())
+        })
+        .collect();
+    assert_eq!(ends.len(), records - 1);
+
+    for len in ends {
+        let disk = disk.fork();
+        disk.corrupt(LOG, |content| content.truncate(len));
+        let kept = on_disk(&disk).len() as u64;
+        let mut world = open(&disk, 2, Limits::default());
+        let events = on_disk(&disk);
+        let lost = &events[kept as usize];
+        assert_eq!(lost.kind, "history.lost", "{len}");
+        assert_ne!(lost.cursor.incarnation, incarnation, "{len}");
+
+        // Nobody has access any more, whether it was given before or after the cut.
+        for (&name, client) in &clients {
+            let mut client = client.clone();
+            client.replica.disconnected();
+            world.clients.insert(name, client);
+            world.connect(name).unwrap();
+            world.pump().unwrap();
+            let reason = CloseReason::Unauthorized;
+            let last = world.clients[name].frames.last();
+            assert_eq!(last, Some(&HostFrame::Closed(Closed { reason })), "{len}");
+        }
+        // Those who get it again are told to start over, and show what is left.
+        for name in ["terminal", "phone"] {
+            let mut client = clients[name].clone();
+            client.replica.disconnected();
+            let had = client.frames.len();
+            world.clients.insert(name, client);
+            world.admit(name).unwrap();
+            world.connect(name).unwrap();
+            world.pump().unwrap();
+            let new = &world.clients[name].frames[had..];
+            let next = new.iter().find_map(|frame| match frame {
+                HostFrame::Attached(attached) => Some(attached.next),
+                _ => None,
+            });
+            assert_eq!(next, Some(Next::Diverged), "{len}: {name}");
+            assert!(
+                new.iter()
+                    .any(|frame| matches!(frame, HostFrame::Snapshot(_)))
+            );
+        }
+        world.assert_converged(&["terminal", "phone"]);
+        // Every command from before is refused, also with a provider to take it.
+        start(&mut world).unwrap();
+        let run = world.clients["phone"].replica.state().run.as_ref();
+        let run = run.map_or(1, |run| run.id + 1);
+        signal(&mut world, run, ready()).unwrap();
+        world.pump().unwrap();
+        for (name, command) in &old {
+            let again = ClientFrame::Command(command.clone());
+            world.send(name, &again).unwrap();
+            world.pump().unwrap();
+            let result = answer_to(&world.clients[name], &command.id).unwrap();
+            let reason = Reason::WrongIncarnation;
+            assert_eq!(result.outcome, Outcome::Refused { reason }, "{len}");
+        }
+        assert_eq!(dispatches(&world), 0, "{len}");
+        // A new one works, so it was not the session that refused them.
+        send(&mut world, "phone", "m3", submit("again")).unwrap();
+        world.pump().unwrap();
+        let last = outcomes(&world, "phone").pop();
+        assert_eq!(last, Some(Outcome::Accepted), "{len}");
+        assert_eq!(dispatches(&world), 1, "{len}");
+        world.assert_converged(&["terminal", "phone"]);
     }
 }
 
