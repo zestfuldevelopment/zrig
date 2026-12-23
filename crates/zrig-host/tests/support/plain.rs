@@ -1,0 +1,182 @@
+//! A provider without receipts, and a bridge that knows only what it says.
+#![allow(dead_code)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use zrig_core::{Call, Name, Signal, Task};
+use zrig_host::run::Bridge;
+use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome, RunEnd};
+use zrig_provider::*;
+
+/// Writes what it is told and confirms nothing, like a provider without receipts.
+pub struct Silent {
+    pub record: CapabilityRecord,
+    /// Shows all output as notices.
+    pub loud: bool,
+    /// Never comes back when it is asked to shut down.
+    pub sticks: bool,
+    /// What it does with its next input.
+    pub next: Rc<RefCell<Vec<Output>>>,
+}
+
+impl Default for Silent {
+    fn default() -> Self {
+        let record = CapabilityRecord {
+            adapter: "test".into(),
+            adapter_version: "0".into(),
+            transport: "test".into(),
+            provider_version: "0".into(),
+            host: "test".into(),
+            probed: vec![],
+            entries: Default::default(),
+        };
+        Self {
+            record,
+            loud: false,
+            sticks: false,
+            next: Rc::default(),
+        }
+    }
+}
+
+impl Connection for Silent {
+    fn run(&self) -> RunId {
+        RunId(1)
+    }
+    fn capabilities(&self) -> &CapabilityRecord {
+        &self.record
+    }
+    fn start(&mut self, _: &mut Vec<Output>) {}
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        if operation == Operation::Shutdown {
+            if self.sticks {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            }
+            out.push(Output::CloseInput);
+            return;
+        }
+        let Operation::Submit { text } = operation else {
+            panic!("{operation:?}");
+        };
+        out.push(Output::Write(format!("{op} {text}\n").into_bytes()));
+        out.push(event(Body::OpSent { op }));
+    }
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        out.append(&mut self.next.borrow_mut());
+        match input {
+            Input::Exited(exit) => out.push(event(Body::RunEnded {
+                exit,
+                resumable: None,
+            })),
+            Input::Stdout(bytes) if self.loud => out.push(event(Body::Notice {
+                level: Level::Info,
+                message: String::from_utf8_lossy(&bytes).into_owned(),
+            })),
+            _ => {}
+        }
+    }
+}
+
+pub fn event(body: Body) -> Output {
+    let run = RunId(1);
+    Output::Event(Event { run, body })
+}
+
+/// Knows only what these tests need.
+pub struct Words;
+
+/// There is only one.
+const ITEM: Name = Name(1);
+
+impl Bridge for Words {
+    fn started(&mut self) -> Vec<Signal> {
+        vec![
+            Signal::Ready {
+                capabilities: Default::default(),
+                sandbox: None,
+                approver: None,
+                provider: None,
+            },
+            notice("started"),
+        ]
+    }
+    fn event(&mut self, event: Event, _: &CapabilityRecord) -> Vec<Signal> {
+        let dispatch = |op: OpId, status| {
+            vec![Signal::Dispatch {
+                dispatch: DispatchId::new(op.0).unwrap(),
+                status,
+                detail: None,
+                turn: None,
+            }]
+        };
+        match event.body {
+            Body::OpSent { op } => dispatch(op, DispatchStatus::Sent),
+            Body::OpAcknowledged { op, .. } => dispatch(op, DispatchStatus::Acknowledged),
+            Body::Notice { message, .. } => vec![notice(&message)],
+            Body::ItemStarted { kind, .. } => {
+                let ItemKind::OtherTool { name: text, .. } = kind else {
+                    panic!("{kind:?}");
+                };
+                vec![Signal::ItemStarted {
+                    item: ITEM,
+                    turn: None,
+                    kind: zrig_proto::ItemKind::Tool,
+                    text,
+                    operation: None,
+                }]
+            }
+            Body::ItemOutput { text, .. } => vec![Signal::ItemOutput { item: ITEM, text }],
+            Body::ItemEnded { text, .. } => vec![Signal::ItemEnded {
+                item: ITEM,
+                outcome: ItemOutcome::Completed,
+                text,
+                exit_code: None,
+            }],
+            Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
+            body => panic!("{body:?}"),
+        }
+    }
+    fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
+        match task {
+            Task::Dispatch {
+                dispatch,
+                call: Call::Submit { text },
+                ..
+            } => {
+                let op = OpId(dispatch.as_str().to_owned());
+                (Some((op, Operation::Submit { text })), vec![])
+            }
+            // Something that can no longer be handed over.
+            Task::Dispatch { dispatch, .. } => (None, dispatch_news(dispatch)),
+            task => panic!("{task:?}"),
+        }
+    }
+    fn shutdown(&mut self) -> (OpId, Operation) {
+        ("host-1".into(), Operation::Shutdown)
+    }
+}
+
+pub fn notice(text: &str) -> Signal {
+    let text = text.to_owned();
+    Signal::Notice { text }
+}
+
+pub fn ended(exit_code: Option<i64>) -> Signal {
+    Signal::Ended {
+        reason: RunEnd::Exited,
+        exit_code,
+        detail: None,
+    }
+}
+
+fn dispatch_news(dispatch: DispatchId) -> Vec<Signal> {
+    vec![Signal::Dispatch {
+        dispatch,
+        status: DispatchStatus::Refused,
+        detail: None,
+        turn: None,
+    }]
+}

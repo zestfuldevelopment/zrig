@@ -305,15 +305,26 @@ pub fn made_from(replica: &Replica, actor: &ActorId, id: &str, body: CommandBody
 }
 
 /// Drives a host the way the process does, with every client in one place.
-pub struct World<D: Disk> {
-    pub host: Host<StandIn, D>,
+pub struct World<D: Disk, L: Logic = StandIn> {
+    pub host: Host<L, D>,
     pub clients: BTreeMap<&'static str, Client>,
-    pub effects: Vec<Task>,
+    pub effects: Vec<L::Effect>,
     next_conn: u64,
 }
 
 impl<D: Disk> World<D> {
     pub fn open(disk: D, seed: u64, limits: Limits) -> Result<Self, HostError> {
+        Self::open_with(disk, seed, limits)
+    }
+
+    pub fn provider(&mut self, events: Vec<EventBody>) -> Result<(), HostError> {
+        self.input(Input::Provider(events))
+    }
+}
+
+impl<D: Disk, L: Logic> World<D, L> {
+    /// With any session logic.
+    pub fn open_with(disk: D, seed: u64, limits: Limits) -> Result<Self, HostError> {
         let host = Host::open(disk, ids(seed), limits, 1000)?;
         Ok(Self {
             host,
@@ -323,22 +334,22 @@ impl<D: Disk> World<D> {
         })
     }
 
-    pub fn input(&mut self, input: Input<Vec<EventBody>>) -> Result<(), HostError> {
+    pub fn input(&mut self, input: Input<L::Provider>) -> Result<(), HostError> {
         self.host.input(1000, input)
     }
 
     pub fn admit(&mut self, name: &str) -> Result<(), HostError> {
-        let can = vec![CommandKind::Submit, CommandKind::Decide];
+        let can = vec![
+            CommandKind::Submit,
+            CommandKind::Decide,
+            CommandKind::Interrupt,
+        ];
         self.input(Input::Admit {
             actor: actor(name),
             label: name.into(),
             can,
             key: None,
         })
-    }
-
-    pub fn provider(&mut self, events: Vec<EventBody>) -> Result<(), HostError> {
-        self.input(Input::Provider(events))
     }
 
     /// Connects or reconnects. The replica continues where it was.
@@ -476,6 +487,20 @@ pub fn approval() -> Vec<EventBody> {
 }
 
 pub fn approval_with(access: Option<Access>) -> Vec<EventBody> {
+    vec![
+        RequestOpened {
+            request: RequestId::new("r1").unwrap(),
+            revision: 1,
+            turn: Some(TurnId::new("t1").unwrap()),
+            item: None,
+            ask: ask(access),
+            digest: "d1".into(),
+        }
+        .into(),
+    ]
+}
+
+pub fn ask(access: Option<Access>) -> Ask {
     let option = |id: &str, effect| ApprovalOption {
         id: OptionId::new(id).unwrap(),
         label: id.into(),
@@ -483,7 +508,7 @@ pub fn approval_with(access: Option<Access>) -> Vec<EventBody> {
         scope: Scope::Once,
         ends_turn: false,
     };
-    let ask = Ask::Approval {
+    Ask::Approval {
         operation: Operation::Command {
             command: "make install".into(),
             directory: None,
@@ -494,18 +519,7 @@ pub fn approval_with(access: Option<Access>) -> Vec<EventBody> {
             option("yes", zrig_proto::Effect::Allow),
             option("no", zrig_proto::Effect::Deny),
         ],
-    };
-    vec![
-        RequestOpened {
-            request: RequestId::new("r1").unwrap(),
-            revision: 1,
-            turn: Some(TurnId::new("t1").unwrap()),
-            item: None,
-            ask,
-            digest: "d1".into(),
-        }
-        .into(),
-    ]
+    }
 }
 
 pub fn answer(option: &str) -> CommandBody {

@@ -2,11 +2,18 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::disk::Disk;
 use crate::store::StoreError;
 
 const LOCK: &str = "lock";
+
+/// How long to wait for a lock that is held. On Unix, a process that is just being
+/// started has a copy of every lock of the one that starts it, until it runs its own
+/// program. That took up to about 1.5 ms when it was measured. A busy machine may need
+/// more, and nobody minds a refusal that comes this much later.
+const LOCK_WAIT: Duration = Duration::from_millis(250);
 
 /// A session directory on a local file system, locked for this process.
 ///
@@ -21,7 +28,8 @@ pub struct FsDisk {
 }
 
 impl FsDisk {
-    /// Creates the directory if needed, readable by its owner only, and locks it.
+    /// Creates the directory if needed, readable by its owner only, and locks it. If
+    /// another process has it, this takes a moment to say so.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
         let failed = |op| {
@@ -39,15 +47,22 @@ impl FsDisk {
         )
         .open(dir.join(LOCK))
         .map_err(failed("open the lock in"))?;
-        match lock.try_lock() {
-            Ok(()) => Ok(Self {
-                dir,
-                open: BTreeMap::new(),
-                _lock: lock,
-            }),
-            Err(TryLockError::WouldBlock) => Err(StoreError::InUse(dir)),
-            Err(TryLockError::Error(source)) => Err(failed("lock")(source)),
+        let began = Instant::now();
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(TryLockError::WouldBlock) => return Err(StoreError::InUse(dir)),
+                Err(TryLockError::Error(source)) => return Err(failed("lock")(source)),
+            }
         }
+        Ok(Self {
+            dir,
+            open: BTreeMap::new(),
+            _lock: lock,
+        })
     }
 
     fn handle(&mut self, name: &str, create: bool) -> io::Result<&mut File> {
