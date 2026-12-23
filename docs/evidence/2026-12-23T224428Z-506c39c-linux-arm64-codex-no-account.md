@@ -130,7 +130,7 @@ The command also checks three things that aren't operations, all as expected: a 
 | Expected | Recorded as unknown: no question reaches the adapter |
 | Observed | `question`: sign-in: NotRequired; turn ended: Completed; questions received: 0 (both runs) |
 | Met | yes |
-| Outcome | Passed |
+| Outcome | Passed: the probe ran. The capability stays Unknown. |
 | Reviewer | rig-review |
 | Limits | Codex told the model "request_user_input is unavailable in Default mode" in both runs. Not shown: whether the adapter handles such a question, because none reached it. Linux ARM64 only |
 

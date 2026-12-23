@@ -2,7 +2,7 @@
 
 [Requirements](requirements.md) · [Architecture](architecture.md) · [Milestones](milestones.md)
 
-**61 checks planned for 56 requirements. Results are recorded for ZH-M0 only, at revision `506c39c`.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
+**61 checks planned for 56 requirements. 21 have passed, all in ZH-M0, at revision `506c39c`; the other 40 are Pending.** Components describe proposed implementation responsibilities. Each heading identifies the acceptance milestone.
 
 When recording a result, link the exact implementation revision, component or symbol, test name, environment, input fixture, expected and observed outcome, date and reviewer. Use Passed, Failed, Blocked or Unsupported. Preserve earlier evidence and rerun after relevant changes. Keep sensitive payloads out of reports.
 
@@ -12,10 +12,10 @@ Run ZH-M0 simulated sessions on every host. Record provider, version, terminal o
 
 | Host | CPU | Native execution evidence |
 | --- | --- | --- |
-| Linux | ARM64 | Passed at `506c39c`, rig-review, 2026-12-23: ZH-M0's simulated sessions, [record](evidence/2026-12-23T224335Z-506c39c-linux-arm64.md) |
-| Linux | x86-64 | Passed at `506c39c`, rig-review, 2026-12-23: ZH-M0's simulated sessions, [record](evidence/2026-12-23T224333Z-506c39c-linux-x86_64.md) |
-| macOS | ARM64 | Passed at `506c39c`, rig-review, 2026-12-23: ZH-M0's simulated sessions, [record](evidence/2026-12-23T224358Z-506c39c-macos-arm64.md) |
-| Windows | x86-64 | Passed at `506c39c`, rig-review, 2026-12-23: ZH-M0's simulated sessions, [record](evidence/2026-12-23T224333Z-506c39c-windows-x86_64.md) |
+| Linux | ARM64 | Passed for ZH-M0's simulated sessions at `506c39c`, rig-review, 2026-12-23: [record](evidence/2026-12-23T224335Z-506c39c-linux-arm64.md) |
+| Linux | x86-64 | Passed for ZH-M0's simulated sessions at `506c39c`, rig-review, 2026-12-23: [record](evidence/2026-12-23T224333Z-506c39c-linux-x86_64.md) |
+| macOS | ARM64 | Passed for ZH-M0's simulated sessions at `506c39c`, rig-review, 2026-12-23: [record](evidence/2026-12-23T224358Z-506c39c-macos-arm64.md) |
+| Windows | x86-64 | Passed for ZH-M0's simulated sessions at `506c39c`, rig-review, 2026-12-23: [record](evidence/2026-12-23T224333Z-506c39c-windows-x86_64.md) |
 
 Record results separately for each applicable requirement, release revision, OS version, CPU and configuration. Link the native run, fixture, expected and observed outcomes, date and reviewer. Cross-compilation and emulation are useful build checks. Only native runs count toward host support. A missing runner is Blocked, an untested cell is Pending and an unavailable capability is Unsupported. A successful refusal can pass its own test while the requested capability remains Unsupported. Add a row and repeat the same checks before claiming another target.
 
