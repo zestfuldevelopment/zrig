@@ -325,6 +325,27 @@ fn a_question_is_shown_in_full_and_its_answers_go_to_their_fields() {
         })
     );
 
+    // When the provider asks again, each question has a new ID, so the answer to the old
+    // ones does not fit.
+    let (again, ask) = test.opened(question());
+    let proto::Ask::Question { questions: new } = ask else {
+        panic!("it is a question");
+    };
+    assert!(new.iter().all(|n| questions.iter().all(|q| q.id != n.id)));
+    for (request, asked) in [(asked, &new), (again, &questions)] {
+        let answers = asked.iter().map(|question| proto::QuestionAnswer {
+            question: question.id.clone(),
+            values: vec!["Red".into()],
+        });
+        let answers = answers.collect();
+        let answer = proto::Answer::Answers { answers };
+        let (operation, signals) = test
+            .bridge
+            .task(hands_over(Call::Answer { request, answer }));
+        assert_eq!(operation, None);
+        assert_eq!(signals.len(), 1);
+    }
+
     // The protocol has no place for the reason of a question, so it is said before.
     let mut request = question();
     request.reason = Some("I have to know".into());
@@ -661,6 +682,17 @@ fn what_the_provider_says_about_itself_arrives() {
     // Unknown stays unknown, also when it was known before.
     let (_, sandbox, approver, _) = ready(test.signal(limits(Sandbox::Unknown, Approver::Unknown)));
     assert_eq!((sandbox, approver), (None, None));
+
+    // The record names a version. That does not say that it is the one that runs.
+    let (_, _, _, version) = ready(test.signal(Body::SessionReady {
+        session: None,
+        resumed: false,
+        provider_version: None,
+        sandbox: Sandbox::Unknown,
+        approver: Approver::Unknown,
+    }));
+    assert_eq!(version, None);
+    assert_eq!(test.bridge.session(), None);
 }
 
 /// The session logic looks for some of these names, and views show the others.

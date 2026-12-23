@@ -212,6 +212,8 @@ A request is *pending*, then *decided* or *withdrawn*. Both are final. While it 
 
 `request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
 
+`item` names the tool call that cannot go on without the answer. It is left out if the adapter does not know it. While the request is pending and that item has no outcome, a view shows the item as waiting, not as running.
+
 **An answer reaches only the version that it was given to.** The provider can ask something else while the answer is on its way. The host therefore numbers the versions that the provider asks, and it hands an answer over only while its version is the latest one. It does not compare what they say, because two versions can look alike, for example when a tool is called twice. Each version is a revision, also if it looks like the last.
 
 ### Approvals
