@@ -1,0 +1,757 @@
+//! Translates between one provider adapter and the session logic.
+//!
+//! What an adapter reports becomes a [`Signal`] for the session. What the session wants
+//! done becomes an [`Operation`] for the adapter. There is no I/O here, and nothing is
+//! decided. Above all, the bridge does not judge whether something may be approved: what
+//! an adapter does not know stays unknown, and the session refuses it.
+//!
+//! `docs/design/bridge.md` has the whole mapping in one table.
+//!
+//! Every match names each case, and every struct of an adapter is taken apart by all of
+//! its fields. So whatever is new in `zrig-provider` does not compile here until someone
+//! has said what becomes of it.
+
+#![warn(clippy::wildcard_enum_match_arm)]
+
+use std::collections::BTreeMap;
+use zrig_core::proto::{self, DispatchId, DispatchStatus, OptionId, RunProvider, Tested};
+use zrig_core::{Asked, Call, Name, Signal, Task};
+use zrig_provider::{
+    Access, Answer, Approval, Approver, Ask, Basis, Body, Capability, CapabilityRecord, Choice,
+    ChoiceId, Event, Exit, Field, FileChange, ItemEnd, ItemId, ItemKind, OpId, Operation,
+    ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
+    Subject, Support, TurnEnd, TurnId,
+};
+
+/// The translation for one provider run.
+///
+/// Give it every event of the connection and every task of the session, each as soon as
+/// it is there and in order. It compares a task with the last event that it was given. So
+/// the host may publish the signals later than it gets them.
+#[derive(Clone, Debug)]
+pub struct Bridge {
+    run: RunId,
+    turns: Names<TurnId>,
+    items: Names<ItemId>,
+    requests: BTreeMap<RequestId, Asking>,
+    /// Messages that went to the provider and that it has not repeated yet.
+    submitted: Vec<String>,
+    /// Open user messages of the provider, each with its turn and its text so far.
+    user_messages: BTreeMap<ItemId, (TurnId, String)>,
+    /// What the host has asked for by itself, and the request that it was about.
+    own: BTreeMap<OpId, Option<Asked>>,
+    own_count: u64,
+    capabilities: BTreeMap<String, proto::Support>,
+    sandbox: Option<proto::Sandbox>,
+    approver: Option<proto::Approver>,
+    provider: RunProvider,
+    session: Option<ProviderSessionId>,
+    resumable: Option<ProviderSessionId>,
+}
+
+/// A request of the provider.
+#[derive(Clone, Debug)]
+struct Asking {
+    /// Its latest version.
+    asked: Asked,
+    /// What the answers of the session stand for. `None` once it has closed.
+    answers: Option<Answers>,
+}
+
+#[derive(Clone, Debug)]
+enum Answers {
+    Choices(BTreeMap<OptionId, ChoiceId>),
+    /// The ID of each field, by the ID of its question.
+    Fields(BTreeMap<String, String>),
+}
+
+impl Bridge {
+    /// `record` is what the adapter says about itself before the provider has spoken.
+    pub fn new(run: RunId, record: &CapabilityRecord) -> Self {
+        // Nobody knows yet which version answers. What this adapter never supports is
+        // certain, and the rest is not.
+        let mut capabilities = supports(record.support_by_capability());
+        capabilities.retain(|_, support| *support == proto::Support::Unsupported);
+        Self {
+            run,
+            turns: Names::default(),
+            items: Names::default(),
+            requests: BTreeMap::new(),
+            submitted: Vec::new(),
+            user_messages: BTreeMap::new(),
+            own: BTreeMap::new(),
+            own_count: 0,
+            capabilities,
+            sandbox: None,
+            approver: None,
+            provider: provider(None, record),
+            session: None,
+            resumable: None,
+        }
+    }
+
+    /// The connection has started, so the run takes messages. Some providers say nothing
+    /// before they get one.
+    pub fn started(&self) -> Vec<Signal> {
+        vec![self.ready()]
+    }
+
+    /// The provider's own ID for its session, once it has given one. The log does not
+    /// have it, because it means nothing to a view.
+    pub fn session(&self) -> Option<&ProviderSessionId> {
+        self.session.as_ref()
+    }
+
+    /// What a later run can continue. Known once this run has ended.
+    pub fn resumable(&self) -> Option<&ProviderSessionId> {
+        self.resumable.as_ref()
+    }
+
+    /// `record` is what the connection says about its capabilities now.
+    pub fn event(&mut self, event: Event, record: &CapabilityRecord) -> Vec<Signal> {
+        let Event { run, body } = event;
+        // The end of another run has settled all that it could still say.
+        if run != self.run {
+            return Vec::new();
+        }
+        let signal = match body {
+            Body::SessionReady {
+                session,
+                // The host has asked for that itself.
+                resumed: _,
+                provider_version,
+                sandbox: is,
+                approver: by,
+            } => {
+                self.session = session;
+                self.provider = provider(provider_version, record);
+                self.capabilities = supports(record.support_by_capability());
+                (self.sandbox, self.approver) = (sandbox(is), approver(by));
+                self.ready()
+            }
+            Body::LimitsChanged {
+                sandbox: is,
+                approver: by,
+            } => {
+                (self.sandbox, self.approver) = (sandbox(is), approver(by));
+                self.ready()
+            }
+            Body::CapabilitiesChanged { support } => {
+                self.capabilities = supports(support);
+                self.ready()
+            }
+            Body::SignIn { state } => match state {
+                SignIn::SignedOut => notice("The provider is signed out."),
+                // Nobody has to do anything.
+                SignIn::SignedIn | SignIn::NotRequired | SignIn::Unknown => return Vec::new(),
+            },
+
+            Body::OpAcknowledged { op, turn } => {
+                let turn = turn.map(|turn| self.turns.number(turn));
+                return self.news(&op, DispatchStatus::Acknowledged, None, turn);
+            }
+            Body::OpSent { op } => return self.news(&op, DispatchStatus::Sent, None, None),
+            Body::OpRejected {
+                op,
+                reason,
+                message,
+            } => {
+                if has_seen_to_it(reason) && self.own.remove(&op).is_some() {
+                    return Vec::new();
+                }
+                let why = why(reason, message);
+                return self.news(&op, DispatchStatus::Refused, Some(why), None);
+            }
+            Body::OpUnresolved { op } => {
+                return self.news(&op, DispatchStatus::Unresolved, None, None);
+            }
+
+            Body::TurnStarted { turn } => Signal::TurnStarted {
+                turn: self.turns.number(turn),
+            },
+            Body::TurnEnded { turn, end } => {
+                let (outcome, detail) = match end {
+                    TurnEnd::Completed => (proto::TurnOutcome::Completed, None),
+                    TurnEnd::Interrupted => (proto::TurnOutcome::Interrupted, None),
+                    TurnEnd::Failed { message } => (proto::TurnOutcome::Failed, Some(message)),
+                    TurnEnd::Lost => (proto::TurnOutcome::Lost, None),
+                };
+                Signal::TurnEnded {
+                    turn: self.turns.number(turn),
+                    outcome,
+                    detail,
+                }
+            }
+
+            Body::ItemStarted { turn, item, kind } => {
+                let (kind, operation) = match kind {
+                    // It counts when its text is complete.
+                    ItemKind::UserMessage => {
+                        self.user_messages.insert(item, (turn, String::new()));
+                        return Vec::new();
+                    }
+                    ItemKind::Message => (proto::ItemKind::AgentMessage, None),
+                    ItemKind::Reasoning => (proto::ItemKind::Reasoning, None),
+                    ItemKind::Command { command, cwd } => tool(Subject::Command { command, cwd }),
+                    ItemKind::FileChange { changes } => tool(Subject::FileChange { changes }),
+                    ItemKind::OtherTool { name, input } => tool(Subject::OtherTool { name, input }),
+                };
+                Signal::ItemStarted {
+                    item: self.items.number(item),
+                    turn: Some(self.turns.number(turn)),
+                    kind,
+                    text: String::new(),
+                    operation,
+                }
+            }
+            Body::ItemOutput { item, text } => {
+                if let Some((_, so_far)) = self.user_messages.get_mut(&item) {
+                    so_far.push_str(&text);
+                    return Vec::new();
+                }
+                Signal::ItemOutput {
+                    item: self.items.number(item),
+                    text,
+                }
+            }
+            Body::ItemEnded {
+                item,
+                end,
+                exit_code,
+                text,
+            } => {
+                let outcome = match end {
+                    ItemEnd::Completed => proto::ItemOutcome::Completed,
+                    ItemEnd::Failed => proto::ItemOutcome::Failed,
+                    ItemEnd::Declined => proto::ItemOutcome::Declined,
+                    ItemEnd::Unresolved => proto::ItemOutcome::Unresolved,
+                };
+                if let Some((turn, so_far)) = self.user_messages.remove(&item) {
+                    return self.user_message(turn, item, text.unwrap_or(so_far), outcome);
+                }
+                Signal::ItemEnded {
+                    item: self.items.number(item),
+                    outcome,
+                    text,
+                    exit_code,
+                }
+            }
+
+            Body::RequestOpened(request) => return self.asks(request),
+            Body::RequestClosed { request, close } => {
+                let Some(request) = self.requests.get_mut(&request) else {
+                    return Vec::new();
+                };
+                request.answers = None;
+                let after_answer = match close {
+                    RequestClose::AfterAnswer => true,
+                    RequestClose::WithoutAnswer => false,
+                    // The end of the run closes it for everyone.
+                    RequestClose::RunEnded => return Vec::new(),
+                };
+                Signal::RequestClosed {
+                    request: request.asked.name,
+                    after_answer,
+                }
+            }
+
+            // The protocol has no place for these yet.
+            Body::Usage {
+                turn: _,
+                input_tokens: _,
+                cached_input_tokens: _,
+                output_tokens: _,
+            } => return Vec::new(),
+            Body::Notice { level: _, message } => notice(message),
+            Body::Unrecognized { label } => notice(format!(
+                "The provider sent something that zrig does not know: {label}"
+            )),
+            Body::Malformed { detail } => notice(format!(
+                "The provider sent something that zrig cannot read: {detail}"
+            )),
+
+            Body::RunEnded { exit, resumable } => {
+                let Exit { code } = exit;
+                self.resumable = resumable;
+                for request in self.requests.values_mut() {
+                    request.answers = None;
+                }
+                Signal::Ended {
+                    reason: proto::RunEnd::Exited,
+                    exit_code: code.map(i64::from),
+                    detail: None,
+                }
+            }
+        };
+        vec![signal]
+    }
+
+    /// What the adapter has to do for a task. Without an operation there is nothing to
+    /// do, and the signals say what the session has to hear about that.
+    pub fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
+        let run = match &task {
+            Task::StartRun { run }
+            | Task::Dispatch { run, .. }
+            | Task::Decline { run, .. }
+            | Task::Withdraw { run, .. } => *run,
+        };
+        // RIG-CMD-006: what was meant for another run must not reach this one. The end
+        // of that run has settled it.
+        if run != self.run.0 {
+            return (None, Vec::new());
+        }
+        match task {
+            // The host has started the provider before it made this bridge.
+            Task::StartRun { .. } => (None, Vec::new()),
+            Task::Dispatch { dispatch, call, .. } => match self.call(call) {
+                Ok(operation) => {
+                    let op = OpId(dispatch.as_str().to_owned());
+                    (Some((op, operation)), Vec::new())
+                }
+                Err(reason) => {
+                    let refused = Signal::Dispatch {
+                        dispatch,
+                        status: DispatchStatus::Refused,
+                        detail: Some(why(reason, String::new())),
+                        turn: None,
+                    };
+                    (None, vec![refused])
+                }
+            },
+            Task::Decline {
+                request, option, ..
+            } => {
+                let answer = proto::Answer::Option { option };
+                self.by_itself(request, self.answer(request, answer))
+            }
+            Task::Withdraw { request, .. } => {
+                let open = self.open(request).map(|(id, _)| id.clone());
+                let withdraw = open.map(|request| Operation::Withdraw { request });
+                self.by_itself(request, withdraw)
+            }
+        }
+    }
+
+    /// Asks the provider to exit.
+    pub fn shutdown(&mut self) -> (OpId, Operation) {
+        (self.own_op(None), Operation::Shutdown)
+    }
+
+    fn call(&mut self, call: Call) -> Result<Operation, Rejection> {
+        match call {
+            Call::Submit { text } => {
+                self.submitted.push(text.clone());
+                Ok(Operation::Submit { text })
+            }
+            Call::Answer { request, answer } => {
+                let operation = self.answer(request, answer);
+                operation.ok_or(Rejection::RequestNotPending)
+            }
+            Call::Interrupt { turn } => {
+                let turn = self.turns.id(turn).ok_or(Rejection::TurnNotActive)?;
+                Ok(Operation::Interrupt { turn: turn.clone() })
+            }
+        }
+    }
+
+    /// Ends a request that no person has answered. The log says already that it has
+    /// ended, so there is nothing to report if the provider no longer asks it.
+    fn by_itself(
+        &mut self,
+        request: Asked,
+        operation: Option<Operation>,
+    ) -> (Option<(OpId, Operation)>, Vec<Signal>) {
+        match operation {
+            Some(operation) => (Some((self.own_op(Some(request)), operation)), Vec::new()),
+            None => (None, self.may_wait(request, None)),
+        }
+    }
+
+    /// The log says that a request has ended. If it is still open, the provider may not
+    /// know that, and someone should.
+    fn may_wait(&self, request: Asked, why: Option<String>) -> Vec<Signal> {
+        if self.open(request).is_none() {
+            return Vec::new();
+        }
+        let text = "The provider may still wait for an answer to a request that has ended here.";
+        let why = why.map(|why| format!(" {why}")).unwrap_or_default();
+        vec![notice(format!("{text}{why}"))]
+    }
+
+    /// No ID in the protocol has a colon, so this is never the ID of a dispatch.
+    fn own_op(&mut self, about: Option<Asked>) -> OpId {
+        self.own_count += 1;
+        let op = OpId(format!("host:{}", self.own_count));
+        self.own.insert(op.clone(), about);
+        op
+    }
+
+    /// RIG-AUTH-003: only while the provider still asks exactly this version.
+    fn open(&self, asked: Asked) -> Option<(&RequestId, &Answers)> {
+        let mut requests = self.requests.iter();
+        let (id, request) = requests.find(|(_, request)| request.asked == asked)?;
+        Some((id, request.answers.as_ref()?))
+    }
+
+    fn answer(&self, asked: Asked, answer: proto::Answer) -> Option<Operation> {
+        let (request, answers) = self.open(asked)?;
+        Some(Operation::Answer {
+            request: request.clone(),
+            answer: answers.of(answer)?,
+        })
+    }
+
+    /// What became of an operation.
+    fn news(
+        &mut self,
+        op: &OpId,
+        status: DispatchStatus,
+        detail: Option<String>,
+        turn: Option<Name>,
+    ) -> Vec<Signal> {
+        if let Some(about) = self.own.remove(op) {
+            let failed = matches!(status, DispatchStatus::Refused | DispatchStatus::Unresolved);
+            let request = about.filter(|_| failed);
+            return request.map_or_else(Vec::new, |request| self.may_wait(request, detail));
+        }
+        // Only the host makes operations, so any other ID is that of a dispatch.
+        let Ok(dispatch) = DispatchId::new(op.0.as_str()) else {
+            return Vec::new();
+        };
+        vec![Signal::Dispatch {
+            dispatch,
+            status,
+            detail,
+            turn,
+        }]
+    }
+
+    /// Some providers repeat each message that they get. The session has those already.
+    /// Any other one is news.
+    fn user_message(
+        &mut self,
+        turn: TurnId,
+        item: ItemId,
+        text: String,
+        outcome: proto::ItemOutcome,
+    ) -> Vec<Signal> {
+        let mut submitted = self.submitted.iter();
+        if let Some(index) = submitted.position(|sent| sent.trim() == text.trim()) {
+            self.submitted.remove(index);
+            return Vec::new();
+        }
+        let item = self.items.number(item);
+        let started = Signal::ItemStarted {
+            item,
+            turn: Some(self.turns.number(turn)),
+            kind: proto::ItemKind::UserMessage,
+            text,
+            operation: None,
+        };
+        let ended = Signal::ItemEnded {
+            item,
+            outcome,
+            text: None,
+            exit_code: None,
+        };
+        vec![started, ended]
+    }
+
+    fn asks(&mut self, request: Request) -> Vec<Signal> {
+        let Request {
+            id,
+            turn,
+            item,
+            reason,
+            ask,
+        } = request;
+        let mut signals = Vec::new();
+        // The count goes on after the request has closed. The session relies on that.
+        let known = self.requests.get(&id).map(|known| known.asked);
+        let new = Asked {
+            name: Name(self.requests.len() as u64),
+            version: 1,
+        };
+        let asked = known.map_or(new, |Asked { name, version }| Asked {
+            name,
+            version: version + 1,
+        });
+        let (ask, answers) = match ask {
+            Ask::Approval(approval) => {
+                let Approval {
+                    subject,
+                    access: adds,
+                    choices,
+                } = approval;
+                let mut ids = BTreeMap::new();
+                let options = choices.into_iter().zip(1..).map(|(choice, number)| {
+                    let id = OptionId::new(format!("opt_{}_{number}", asked.version));
+                    let id = id.expect("two numbers fit an ID");
+                    let (choice, option) = option(id.clone(), choice);
+                    ids.insert(id, choice);
+                    option
+                });
+                let ask = proto::Ask::Approval {
+                    options: options.collect(),
+                    operation: operation(subject),
+                    reason,
+                    access: access(&adds),
+                };
+                (ask, Answers::Choices(ids))
+            }
+            Ask::Question { fields } => {
+                // A question has no place for a reason of its own.
+                signals.extend(reason.map(notice));
+                let mut ids = BTreeMap::new();
+                let questions = fields.into_iter().zip(1..).map(|(field, number)| {
+                    let id = format!("q_{}_{number}", asked.version);
+                    let (field, question) = question(id.clone(), field);
+                    ids.insert(id, field);
+                    question
+                });
+                let questions = questions.collect();
+                (proto::Ask::Question { questions }, Answers::Fields(ids))
+            }
+        };
+        let answers = Some(answers);
+        self.requests.insert(id, Asking { asked, answers });
+        signals.push(Signal::RequestOpened {
+            request: asked,
+            turn: turn.map(|turn| self.turns.number(turn)),
+            item: item.map(|item| self.items.number(item)),
+            ask,
+        });
+        signals
+    }
+
+    fn ready(&self) -> Signal {
+        Signal::Ready {
+            capabilities: self.capabilities.clone(),
+            sandbox: self.sandbox.clone(),
+            approver: self.approver.clone(),
+            provider: Some(self.provider.clone()),
+        }
+    }
+}
+
+impl Answers {
+    fn of(&self, answer: proto::Answer) -> Option<Answer> {
+        match (self, answer) {
+            (Self::Choices(choices), proto::Answer::Option { option }) => {
+                Some(Answer::Choice(choices.get(&option)?.clone()))
+            }
+            (Self::Fields(fields), proto::Answer::Answers { answers }) => {
+                let values = answers.into_iter().map(|answer| {
+                    let field = fields.get(&answer.question)?;
+                    Some((field.clone(), answer.values))
+                });
+                Some(Answer::Fields(values.collect::<Option<_>>()?))
+            }
+            (Self::Choices(_), proto::Answer::Answers { .. })
+            | (Self::Fields(_), proto::Answer::Option { .. }) => None,
+        }
+    }
+}
+
+/// Numbers what an adapter names, in the order in which it comes up.
+#[derive(Clone, Debug)]
+struct Names<T>(BTreeMap<T, Name>);
+
+impl<T> Default for Names<T> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<T: Ord> Names<T> {
+    fn number(&mut self, id: T) -> Name {
+        let next = Name(self.0.len() as u64);
+        *self.0.entry(id).or_insert(next)
+    }
+
+    fn id(&self, name: Name) -> Option<&T> {
+        let mut names = self.0.iter();
+        names.find(|(_, number)| **number == name).map(|(id, _)| id)
+    }
+}
+
+fn notice(text: impl Into<String>) -> Signal {
+    Signal::Notice { text: text.into() }
+}
+
+/// The adapter's own words, or else what its reason means.
+fn why(reason: Rejection, message: String) -> String {
+    if !message.is_empty() {
+        return message;
+    }
+    let text = match reason {
+        Rejection::NotReady => "The provider takes nothing at the moment.",
+        Rejection::RequestNotPending => "The provider no longer asks this.",
+        Rejection::InvalidAnswer => "The provider did not offer this answer.",
+        Rejection::TurnNotActive => "This turn is not running.",
+        Rejection::Unsupported => "The provider cannot do this.",
+        Rejection::Provider => "The provider refused.",
+    };
+    text.to_owned()
+}
+
+/// Whether the request that the host wanted to end is no longer the provider's concern.
+/// An adapter ends the open requests itself when a turn is interrupted, and when it is
+/// asked to shut down.
+fn has_seen_to_it(reason: Rejection) -> bool {
+    match reason {
+        Rejection::NotReady | Rejection::RequestNotPending => true,
+        Rejection::InvalidAnswer
+        | Rejection::TurnNotActive
+        | Rejection::Unsupported
+        | Rejection::Provider => false,
+    }
+}
+
+fn provider(version: Option<String>, record: &CapabilityRecord) -> RunProvider {
+    let tested = record.probed.iter().map(|probed| Tested {
+        version: probed.provider_version.clone(),
+        host: probed.host.clone(),
+    });
+    RunProvider {
+        version,
+        host: record.host.clone(),
+        tested: tested.collect(),
+    }
+}
+
+/// Under the names of the protocol. The session logic looks for some of them.
+fn supports(support: BTreeMap<Capability, Support>) -> BTreeMap<String, proto::Support> {
+    let support = support.into_iter().map(|(capability, support)| {
+        let name = match capability {
+            Capability::StreamText => "stream_text",
+            Capability::StreamToolOutput => "stream_tool_output",
+            Capability::Interrupt => "interrupt",
+            Capability::InterruptStopsTools => "interrupt_stops_tools",
+            Capability::SignInState => "sign_in_state",
+            Capability::CommandApproval => "command_approval",
+            Capability::FileChangeApproval => "file_change_approval",
+            Capability::Question => "question",
+            Capability::Resume => "resume",
+            Capability::ResumePendingRequest => "resume_pending_request",
+            Capability::InputDuringTurn => "input_during_turn",
+            Capability::Usage => "usage",
+        };
+        let support = match support {
+            Support::Supported => proto::Support::Supported,
+            Support::Unsupported => proto::Support::Unsupported,
+            Support::Unknown => proto::Support::Unknown,
+        };
+        (name.to_owned(), support)
+    });
+    support.collect()
+}
+
+fn sandbox(sandbox: Sandbox) -> Option<proto::Sandbox> {
+    match sandbox {
+        Sandbox::Active => Some(proto::Sandbox::Active),
+        Sandbox::Inactive => Some(proto::Sandbox::Inactive),
+        Sandbox::Unknown => None,
+    }
+}
+
+fn approver(approver: Approver) -> Option<proto::Approver> {
+    match approver {
+        Approver::User => Some(proto::Approver::User),
+        Approver::Provider => Some(proto::Approver::Provider),
+        Approver::Unknown => None,
+    }
+}
+
+/// RIG-AUTH-003: `None` says that nobody knows, and the session refuses that. The version
+/// and host of a test are in [`RunProvider`].
+fn access(access: &Access) -> Option<proto::Access> {
+    match access {
+        Access::Unknown => None,
+        Access::Expands => Some(proto::Access::Expands),
+        Access::Within(basis) => Some(match basis {
+            Basis::NoSandbox => proto::Access::NoSandbox,
+            Basis::NoMarker(_) => proto::Access::NoMarker,
+            Basis::NeverSandboxed(_) => proto::Access::NeverSandboxed,
+            Basis::ProbedCase(_) => proto::Access::ProbedCase,
+        }),
+    }
+}
+
+fn option(id: OptionId, choice: Choice) -> (ChoiceId, proto::ApprovalOption) {
+    let Choice {
+        id: choice,
+        label,
+        allows,
+        scope,
+        ends_turn,
+    } = choice;
+    let option = proto::ApprovalOption {
+        id,
+        label,
+        effect: if allows {
+            proto::Effect::Allow
+        } else {
+            proto::Effect::Deny
+        },
+        scope: match scope {
+            Scope::Once => proto::Scope::Once,
+            Scope::Session => proto::Scope::Session,
+            Scope::Persistent => proto::Scope::Persistent,
+        },
+        ends_turn,
+    };
+    (choice, option)
+}
+
+fn question(id: String, field: Field) -> (String, proto::Question) {
+    let Field {
+        id: field,
+        prompt,
+        options,
+        allows_other,
+        multiple,
+        secret,
+    } = field;
+    let question = proto::Question {
+        id,
+        prompt,
+        options,
+        free_text: allows_other,
+        multiple,
+        secret,
+    };
+    (field, question)
+}
+
+fn tool(subject: Subject) -> (proto::ItemKind, Option<proto::Operation>) {
+    (proto::ItemKind::Tool, Some(operation(subject)))
+}
+
+fn operation(subject: Subject) -> proto::Operation {
+    match subject {
+        Subject::Command { command, cwd } => proto::Operation::Command {
+            command,
+            directory: cwd,
+        },
+        Subject::FileChange { changes } => proto::Operation::FileChange {
+            changes: changes.into_iter().map(file_change).collect(),
+        },
+        Subject::OtherTool { name, input } => proto::Operation::Tool { name, input },
+    }
+}
+
+fn file_change(from: FileChange) -> proto::FileChange {
+    let FileChange {
+        path,
+        moved_to,
+        change,
+        diff,
+    } = from;
+    proto::FileChange {
+        path,
+        moved_to,
+        change,
+        diff,
+    }
+}

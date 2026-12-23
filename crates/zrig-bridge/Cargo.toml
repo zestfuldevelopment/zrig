@@ -1,0 +1,20 @@
+[package]
+name = "zrig-bridge"
+description = "Translates between provider adapters and the session logic. No I/O, clock or randomness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zrig-core = { path = "../zrig-core" }
+zrig-provider = { path = "../zrig-provider" }
+
+[dev-dependencies]
+serde_json = "1"
+zrig-provider-fake = { path = "../zrig-provider-fake" }
+
+[lints]
+workspace = true
