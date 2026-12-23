@@ -1,0 +1,104 @@
+# Between an adapter and the session logic
+
+**Proposed for ZH-M0** · [Architecture](../architecture.md) · [Session protocol](session-protocol.md) · [Requirements](../requirements.md)
+
+An adapter in `crates/zrig-provider-…` reports what its provider does, in the types of `crates/zrig-provider`. The session logic in `crates/zrig-core` knows only the session protocol. `crates/zrig-bridge` translates between the two, for one run.
+
+**It decides nothing.** What an adapter doesn't know stays unknown, and the session logic refuses it. The bridge has no I/O, clock, threads or random values, and no case for a particular provider (RIG-PRV-001).
+
+**Whatever is new must be given a meaning here.** Every match names each case, and every struct of an adapter is taken apart by all its fields. A new kind of event in `zrig-provider` doesn't compile until someone has said what becomes of it.
+
+## How a host uses it
+
+1. The session logic asks for a run. The host starts the provider and makes a `Bridge` for that run.
+2. `started` gives the first signal. The run then takes messages.
+3. The host gives every event to `event` and every task to `task`, each as soon as it is there and in order.
+4. The signals go to the session logic in the order in which they came back. They may arrive later than they were made.
+5. An operation goes to the adapter. A task without an operation needs nothing from the adapter.
+6. To end the run, the host takes the operation from `shutdown`.
+
+`session` and `resumable` give the provider's own session IDs. They aren't in the log, because they mean nothing to a view.
+
+The host itself reports what no adapter can say: that the provider didn't start, or that the host gave it up.
+
+## What an adapter reports
+
+| Event | What the session logic gets |
+| --- | --- |
+| `SessionReady`, `LimitsChanged`, `CapabilitiesChanged` | `Ready` with everything that is known now. An unknown sandbox or approver is left out. |
+| `SignIn` | A notice if the provider is signed out, otherwise nothing |
+| `OpAcknowledged`, `OpSent`, `OpRejected`, `OpUnresolved` | `Dispatch` as `acknowledged`, `sent`, `refused` or `unresolved`. For an operation of the host itself, see [below](#what-the-host-does-by-itself). |
+| `TurnStarted` | `TurnStarted` |
+| `TurnEnded` | `TurnEnded` with the same outcome. Nothing for `Lost`, because the end of the run says it. |
+| `ItemStarted`, `ItemOutput`, `ItemEnded` | The same, with the operation of a tool. A message of a person is [different](#messages-of-people). |
+| `RequestOpened` | `RequestOpened` with the next [version](#versions-of-a-request). The reason of a question comes first, as a notice. |
+| `RequestClosed` | `RequestClosed`, and whether an answer had been sent. Nothing for `RunEnded`, because the end of the run says it. |
+| `Usage` | Nothing. The protocol has no place for it yet. |
+| `Notice` | A notice. Its level is dropped. |
+| `Unrecognized`, `Malformed` | A notice that says so, with the adapter's text |
+| `RunEnded` | `Ended` with the exit code. Every request is closed. |
+| Any event of another run | Nothing |
+
+**Why the end of a run speaks for its turns and requests.** The session logic marks an answer as `unresolved` if it was only `sent` and its turn was still going on. If the bridge ended that turn first, the answer would look as if nothing were in doubt (RIG-CMD-004).
+
+### Access
+
+This is the part that must not be wrong (RIG-AUTH-003). Only an approval whose `access` gives a basis can be allowed.
+
+| The adapter says | `access` in the protocol |
+| --- | --- |
+| `Unknown` | Left out |
+| `Expands` | `expands` |
+| `Within(NoSandbox)` | `no_sandbox` |
+| `Within(NoMarker)` | `no_marker` |
+| `Within(NeverSandboxed)` | `never_sandboxed` |
+| `Within(ProbedCase)` | `probed_case` |
+
+The version and system of a test are not repeated for each request. `Ready` lists the ones that the adapter was tested on.
+
+## What the session logic wants
+
+| Task | What the adapter gets |
+| --- | --- |
+| `StartRun` | Nothing. The host has started the provider before it made the bridge. |
+| `Dispatch` | `Submit`, `Answer` or `Interrupt`, under the ID of the dispatch |
+| `Decline` | `Answer` with the option that refuses |
+| `Withdraw` | `Withdraw` |
+| Any task for another run | Nothing |
+
+**A dispatch that can't be handed over is `refused`,** and the adapter never sees it. This happens when the provider no longer asks this version of the request, or when the bridge doesn't know the turn.
+
+### Versions of a request
+
+The provider can change a request while someone is reading it, or ask again after it has closed. The bridge numbers these versions from 1 without a gap. It goes on counting after a close.
+
+A task names the version that it is about. The bridge compares it with the latest one before it hands anything over. An answer to an older version, or to a request that has closed, goes nowhere (RIG-CMD-006). The options and questions of each version have IDs of their own, so an old answer can't fit a new version by chance.
+
+### What the host does by itself
+
+The session logic ends some requests without a person, for example when nobody may allow them. The log then shows them as ended. So what becomes of a `Decline` or `Withdraw` isn't news about a command, and the bridge keeps it to itself. The ID of such an operation has a colon, which the ID of a dispatch never has.
+
+There is one exception. If the adapter refuses the operation while the provider still asks, the provider may wait for ever. The session then gets a notice. It gets none when the provider is about to exit, or when a `Withdraw` comes after the adapter has ended the request by itself.
+
+### Messages of people
+
+Some providers repeat each message that they get. The session logic has it already, with the name of the person who sent it. So the bridge waits until such a message is complete. If its text is that of a message that was sent and not yet repeated, it is dropped. Otherwise it is shown as a message without a sender.
+
+## Tests
+
+They are in `crates/zrig-bridge/tests/bridge`, with the real session logic behind the bridge.
+
+| File | What it plays |
+| --- | --- |
+| `single.rs` | Every kind of event, task and access by itself |
+| `recorded.rs` | The recorded runs of every adapter, read without knowing whose they are. Each is played twice in one session, so that the provider's IDs come again. |
+| `fake.rs` | The scripted provider. At any moment, someone answers, interrupts or writes, or the provider exits or dies, while the session logic is up to two steps behind. |
+| `check.rs` | What the log and a view must show after that, worked out without the bridge. The recordings and the scripted provider go through the same checks. |
+
+`ZRIG_PAIRS=1 cargo test -p zrig-bridge` plays every pair of things that the scripted provider can do. That takes about three minutes of processor time.
+
+## Not covered
+
+- **How many tokens were used,** and the level of a notice, are lost here. The protocol has no place for them.
+- **A message that the provider makes up** in exactly the words of one that was sent and never repeated counts as the repetition.
+- **Long texts** are passed on as they are. The host limits its queues and frames.

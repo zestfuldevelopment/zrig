@@ -8,6 +8,7 @@ One host process runs a provider session. A terminal and a phone show it and act
 | --- | --- |
 | `crates/zrig-proto` | The types, and a reader that enforces the wire format |
 | `crates/zrig-core` | The projection, the available actions, the client's replica and the host's session logic |
+| `crates/zrig-bridge` | [What an adapter reports](bridge.md), translated for the session logic, and back |
 | `fixtures/protocol/v0` | Examples for Rust and Swift, with the expected result of each step |
 
 Every entry in the verification matrix stays Pending. Version 0 can still change in incompatible ways until ZH-M0 is accepted.
@@ -210,6 +211,8 @@ In the same state, the host accepts exactly the actions that a view shows as ava
 A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision. What it asks after that is a new request.
 
 `request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+
+`item` names the tool call that cannot go on without the answer. It is left out if the adapter does not know it. While the request is pending and that item has no outcome, a view shows the item as waiting, not as running.
 
 **An answer reaches only the version that it was given to.** The provider can ask something else while the answer is on its way. The host therefore numbers the versions that the provider asks, and it hands an answer over only while its version is the latest one. It does not compare what they say, because two versions can look alike, for example when a tool is called twice. Each version is a revision, also if it looks like the last.
 
@@ -476,7 +479,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
 | A provider is told about each request that nobody can answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same, and approvals that may add access |
 | No command from before a fence or a loss has an effect (RIG-EVT-005) | Session logic | Fences, a lost history and a restored copy |
-| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. The host compares it. The adapter gives each version new IDs. | Every short order with late news. The rest in tests of the host and the adapters. |
+| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. [The bridge](bridge.md#versions-of-a-request) compares it. The adapter gives each version new IDs. | Every short order with late news. Tests of the bridge with answers that cross with a new version. |
 | A new fence is synced before `diverged`, and one actor cannot cause them without limit (RIG-EVT-005) | Host | Host tests |
 | An event ID is never used again (RIG-EVT-005) | Host and store | Host tests that restore an older copy |
 | Effect, receipt and intent are one durable record. Nothing leaves before the sync (RIG-EVT-004, RIG-CMD-004). | Host and store | Host tests with crashes |

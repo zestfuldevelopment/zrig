@@ -12,6 +12,7 @@ Keep IDs stable. When changing an obligation materially, allocate a new ID, reta
 | --- | --- | --- |
 | [`zrig-proto`](crates/zrig-proto) | Session protocol types, with no I/O | protocol |
 | [`zrig-core`](crates/zrig-core) | Deterministic session logic | protocol |
+| [`zrig-bridge`](crates/zrig-bridge) | Translates between a provider adapter and the session logic | protocol |
 | [`zrig-store`](crates/zrig-store) | Durable log and snapshots for one session | host |
 | [`zrig-host`](crates/zrig-host) | The session host | host |
 | [`zrig-client`](crates/zrig-client) | Client side of the local transport, and the wire format both sides share | host |
