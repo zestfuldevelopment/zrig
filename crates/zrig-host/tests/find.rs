@@ -29,10 +29,17 @@ fn joined<P: AsRef<Path>>(path: &[P]) -> OsString {
     std::env::join_paths(path).unwrap()
 }
 
-/// For a project that has none of the folders.
+/// What Git needs to see a repository.
+fn repository_in(folder: &Path) {
+    std::fs::create_dir(folder.join(".git")).unwrap();
+    std::fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+/// For a project that has none of the folders. Every test has a home folder around its
+/// project, so that nothing above it on this computer counts.
 fn folders<P: AsRef<Path>>(path: &[P]) -> Folders {
     let project = tempfile::tempdir().unwrap();
-    Folders::new(&joined(path), project.path(), None)
+    Folders::new(&joined(path), project.path(), project.path().parent())
 }
 
 #[test]
@@ -146,7 +153,8 @@ fn a_folder_in_the_project_is_left_out() {
     tool(&bin);
     let real = tool(&outside);
     let path = joined(&[&bin, &outside]);
-    let find = |directory: &Path| Folders::new(&path, directory, None).find(NAME.as_ref());
+    let find =
+        |directory: &Path| Folders::new(&path, directory, Some(root.path())).find(NAME.as_ref());
 
     // Without a repository, only the directory itself is the project.
     assert_eq!(find(&repository), Ok(real.clone()));
@@ -154,16 +162,16 @@ fn a_folder_in_the_project_is_left_out() {
     assert_ne!(find(&deep), Ok(real.clone()));
 
     std::fs::write(module.join(".git"), "gitdir: elsewhere").unwrap();
-    std::fs::create_dir(repository.join(".git")).unwrap();
+    repository_in(&repository);
     for directory in [&repository, &module, &deep] {
         assert_eq!(find(directory), Ok(real.clone()), "{directory:?}");
     }
     // A worktree has only the file.
-    std::fs::remove_dir(repository.join(".git")).unwrap();
+    std::fs::remove_dir_all(repository.join(".git")).unwrap();
     std::fs::write(repository.join(".git"), "gitdir: elsewhere").unwrap();
     assert_eq!(find(&deep), Ok(real));
 
-    let inside = Folders::new(&joined(&[&bin]), &deep, None);
+    let inside = Folders::new(&joined(&[&bin]), &deep, Some(root.path()));
     let reason = inside.find(NAME.as_ref()).unwrap_err().to_string();
     let project = repository.canonicalize().unwrap();
     let expected = format!(
@@ -180,6 +188,27 @@ fn a_folder_in_the_project_is_left_out() {
     assert_eq!(inside.find(chosen.as_os_str()), Ok(chosen));
 }
 
+/// Something empty with that name does not make everything around it the project.
+#[test]
+fn an_empty_git_folder_or_file_is_not_a_repository() {
+    let root = tempfile::tempdir().unwrap();
+    let around = root.path().join("around");
+    let real = tool(&around.join("bin"));
+    let project = around.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let path = joined(&[real.parent().unwrap()]);
+    let find = || Folders::new(&path, &project, Some(root.path())).find(NAME.as_ref());
+    let git = around.join(".git");
+    std::fs::create_dir(&git).unwrap();
+    assert_eq!(find(), Ok(real.clone()));
+    std::fs::remove_dir(&git).unwrap();
+    std::fs::write(&git, "").unwrap();
+    assert_eq!(find(), Ok(real));
+    std::fs::remove_file(&git).unwrap();
+    repository_in(&around);
+    assert!(find().is_err());
+}
+
 /// The user's own programs are often in a folder in the home folder.
 #[test]
 fn a_home_folder_is_not_a_project() {
@@ -192,7 +221,7 @@ fn a_home_folder_is_not_a_project() {
     let find = |directory: &Path| Folders::new(&path, directory, Some(&home)).find(NAME.as_ref());
     for git in [false, true] {
         if git {
-            std::fs::create_dir(home.join(".git")).unwrap();
+            repository_in(&home);
         }
         // In the home folder or above it, everything is the user's own.
         for directory in [&home, root.path()] {
@@ -219,11 +248,11 @@ fn a_link_into_the_project_is_followed() {
     symlink(place("project"), place("open")).unwrap();
     let path = joined(&[place("folder"), place("links"), place("real")]);
     for project in ["project", "open"] {
-        let folders = Folders::new(&path, &place(project), None);
+        let folders = Folders::new(&path, &place(project), Some(root.path()));
         assert_eq!(folders.find(NAME.as_ref()), Ok(real.clone()), "{project}");
     }
     let path = joined(&[place("links")]);
-    let missing = Folders::new(&path, &place("project"), None).find(NAME.as_ref());
+    let missing = Folders::new(&path, &place("project"), Some(root.path())).find(NAME.as_ref());
     let reason = missing.unwrap_err().to_string();
     assert!(reason.contains("leads into the project"), "{reason}");
 }
@@ -237,6 +266,6 @@ fn a_folder_in_the_project_is_left_out_in_any_case() {
     let path = root.path().join("PROJECT/BIN");
     assert!(path.is_dir(), "this file system tells the two apart");
     let project = root.path().join("Project");
-    let folders = Folders::new(path.as_os_str(), &project, None);
+    let folders = Folders::new(path.as_os_str(), &project, Some(root.path()));
     assert!(folders.find(NAME.as_ref()).is_err());
 }

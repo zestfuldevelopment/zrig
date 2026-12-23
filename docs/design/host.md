@@ -124,7 +124,7 @@ On Unix, the process leads a group of its own, so its children are killed with i
 
 - It searches the folders of its own `PATH` in their order and starts the first match by its whole path. Two kinds of folder are left out:
   - Entries that are empty or relative, because they depend on the working directory, which is the project.
-  - Folders in the project, such as `node_modules/.bin`. The project is the outermost repository around the working directory, or the working directory itself if there is none. Links are followed, for a folder and for the program in it. A folder that has the user's home folder in it never counts as the project, because the user's own programs are there.
+  - Folders in the project, such as `node_modules/.bin`. The project is the outermost repository around the working directory, or the working directory itself if there is none. An empty `.git` does not make a repository. Links are followed, for a folder and for the program in it. A folder that has the user's home folder in it never counts as the project, because the user's own programs are there.
 - An absolute path is taken as it is, also in the project, because somebody has chosen that very file. A relative one, such as `./codex`, is refused.
 - On Windows, a name matches with the endings `.com`, `.exe`, `.bat` and `.cmd`, in the order of `PATHEXT`.
 - If the provider gets `PATH`, it gets the absolute folders only. It is often a script that looks for its interpreter there. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.

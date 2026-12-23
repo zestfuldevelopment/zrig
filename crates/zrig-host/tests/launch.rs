@@ -129,13 +129,16 @@ struct Went {
     ended: String,
 }
 
-/// Runs a host in `project` with these folders in its `PATH`.
+/// Runs a host in `project` with these folders in its `PATH`. The folder around the
+/// project is the home folder, so that nothing above it on this computer counts.
 fn host(project: &Path, program: &str, path: &[&str]) -> Went {
     let root = tempfile::tempdir().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "a_host"])
         .current_dir(project)
         .env("PATH", std::env::join_paths(path).unwrap())
+        .env("HOME", project.parent().unwrap())
+        .env("USERPROFILE", project.parent().unwrap())
         .env("ZRIG_TEST_ROOT", root.path())
         .env("ZRIG_TEST_PROGRAM", program)
         .stdout(Stdio::null())
