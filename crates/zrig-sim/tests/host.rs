@@ -1,5 +1,6 @@
 //! The real host and store under crashes and disk faults, first with stand-in
-//! session logic (RIG-SES-001, RIG-EVT-001, RIG-EVT-002, RIG-EVT-004, RIG-EVT-005),
+//! session logic (RIG-SES-001, RIG-EVT-001, RIG-EVT-002, RIG-EVT-004, RIG-EVT-005,
+//! RIG-EVT-006),
 //! which is evidence about storage and delivery only. Then with the real one
 //! (RIG-CMD-001, RIG-CMD-002, RIG-CMD-004, RIG-CMD-005, RIG-CMD-006, RIG-AUTH-003).
 
@@ -10,10 +11,11 @@ const SEEDS: u64 = 240;
 const REAL_SEEDS: u64 = 150;
 const THREADS: u64 = 4;
 
-const FAULTS: [&str; 25] = [
+const FAULTS: [&str; 27] = [
     "client broke the protocol",
     "client named a position inside a commit",
     "client named an unknown position",
+    "client up to date while another is past its limit",
     "command for another session",
     "command with an old fence",
     "commit failed",
@@ -30,6 +32,7 @@ const FAULTS: [&str; 25] = [
     "open failed",
     "power loss",
     "refused to open after damage",
+    "snapshot for a client past its limit",
     "snapshot sent",
     "stored data damaged",
     "sync failed",
@@ -39,8 +42,9 @@ const FAULTS: [&str; 25] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 26] = [
+const SITUATIONS: [&str; 28] = [
     "answer left out, because the request changed",
+    "client up to date while another is past its limit",
     "command with an old fence",
     "decision accepted",
     "dispatch left in doubt",
@@ -65,6 +69,7 @@ const SITUATIONS: [&str; 26] = [
     "request refused by the host with a denial",
     "request repeated while an answer was on its way",
     "request withdrawn after its answer was refused",
+    "snapshot for a client past its limit",
     "unanswered command survived a crash",
 ];
 
