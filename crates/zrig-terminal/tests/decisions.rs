@@ -1345,6 +1345,59 @@ fn rig_cmd_001_an_invalid_result_settles_nothing() {
     }
 }
 
+/// RIG-REN-001: Enter sends nothing until the provider has started, and the text stays.
+#[test]
+fn a_draft_typed_while_the_provider_starts_is_kept_and_sent_once() {
+    for delayed in [false, true] {
+        let mut starting = ready();
+        let run = starting.run.as_mut().unwrap();
+        (run.status, run.delayed) = (RunStatus::Starting, delayed);
+        let mut app = app(starting, (64, 24));
+        let mut person = Person::new(&mut app);
+        let keys = [Key::Char('h'), Key::Char('i'), Key::Enter];
+        assert!(person.press(&mut app, &keys).is_empty());
+        assert_eq!(app.draft(), "hi");
+        let screen = shown(&mut app, person.now);
+        assert_eq!(
+            screen.contains("not finished starting"),
+            delayed,
+            "{screen}"
+        );
+
+        let opened = RunReady {
+            run: 1,
+            capabilities: Default::default(),
+            sandbox: None,
+            approver: Some(Approver::User),
+            provider: None,
+        };
+        let opened = Event::new(session(), cursor(21), id("e-21"), 0, &opened.into(), true);
+        app.receive(HostFrame::Event(opened));
+        assert_eq!(app.draft(), "hi");
+        let screen = shown(&mut app, person.now);
+        assert!(!screen.contains("starting"), "{screen}");
+        assert_eq!(person.press(&mut app, &[Key::Enter]).len(), 1);
+        assert_eq!(app.draft(), "");
+    }
+}
+
+/// RIG-REN-001: all of the long notice can be read, and the line for typing is there.
+#[test]
+fn the_notice_of_a_slow_start_fits_a_narrow_window() {
+    let mut starting = ready();
+    let run = starting.run.as_mut().unwrap();
+    (run.status, run.delayed) = (RunStatus::Starting, true);
+    let mut app = app(starting, (24, 24));
+    let person = Person::new(&mut app);
+    let screen = shown(&mut app, person.now);
+    let words: Vec<&str> = screen.split_whitespace().collect();
+    let words = words.join(" ");
+    let notice = "! The provider has not finished starting. It may still do so. If `zrig` \
+                  started this host, you can start over: leave, run `zrig stop`, then `zrig`.";
+    assert!(words.contains(notice), "{screen}");
+    assert!(screen.lines().any(|line| line.starts_with('>')), "{screen}");
+}
+
 #[test]
 fn a_refused_message_is_kept_beside_a_second_draft() {
     let mut app = app(ready(), (64, 24));

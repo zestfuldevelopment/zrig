@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
-! The provider is starting.
-
-
+! The provider has not finished starting. It may still do so. If
+  `zrig` started this host, you can start over: leave, run `zrig stop`,
+  then `zrig`.
 
 
 
