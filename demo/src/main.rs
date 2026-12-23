@@ -9,6 +9,7 @@ use zrig_demo::steps::{FIRST, How, LINKED, Outcome, RUN, Step, exit_code};
 const USAGE: &str = "usage: zrig-demo first [--json] [--slow]
        zrig-demo run [--json] [--slow]
        zrig-demo linked [--json] [--slow]
+       zrig-demo revoke
        zrig-demo redeliver <log.json> <viewer> [<directory for a fixture>]";
 
 /// Said first by every command that runs a step, so that its output is never
@@ -21,6 +22,8 @@ const PAUSE: Duration = Duration::from_secs(3);
 const PACE: Duration = Duration::from_millis(150);
 /// The same, for somebody watching.
 const SLOW_PACE: Duration = Duration::from_millis(1500);
+/// The same, for somebody at a terminal and a phone, as `zrig` has it.
+const HAND_PACE: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
             };
             run(steps, flags.contains(&"--json"), flags.contains(&"--slow"))
         }
+        ["revoke"] => by_hand(),
         ["redeliver", log, viewer] => redeliver(log, viewer, None),
         ["redeliver", log, viewer, to] => redeliver(log, viewer, Some(to)),
         // The host starts this program again as its provider.
@@ -134,6 +138,24 @@ fn report(number: usize, step: &Step, outcome: &Outcome, as_json: bool) {
         println!("{record}");
     } else {
         println!("    {}: {}", outcome.word(), outcome.observed());
+    }
+}
+
+/// A session to try revocation on by hand.
+fn by_hand() -> ExitCode {
+    println!("The provider is scripted and runs nothing: no AI takes part.");
+    let done = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|program| Stage::open(&program, HAND_PACE))
+        .and_then(|mut stage| {
+            stage.hand_over(&mut std::io::stdin().lock(), &mut std::io::stdout())
+        });
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(1)
+        }
     }
 }
 
