@@ -32,6 +32,18 @@ public final class SessionModel {
     public var draftIsBlank: Bool { draft.unicodeScalars.allSatisfy(\.properties.isWhitespace) }
     public let isSample: Bool
     private let source: (any SessionSource)?
+    private var dismissed: Set<CommandID> = []
+    /// What the person has still to hear about what became of commands: unknown
+    /// outcomes first, and the newest of each kind first. Each stays until the
+    /// person dismisses it.
+    public var notices: [Settled] {
+        let open = update.notices.reversed().filter { !dismissed.contains($0.command.id) }
+        return open.filter { $0.outcome == nil } + open.filter { $0.outcome != nil }
+    }
+
+    public func dismiss(_ notice: Settled) {
+        dismissed.insert(notice.command.id)
+    }
 
     public init(source: (any SessionSource)?, isSample: Bool = false) {
         self.source = source

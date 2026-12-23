@@ -221,14 +221,6 @@ extension SessionState {
         return turns.reversed().lazy.flatMap { $0.interrupts.reversed() }.first { $0.command == command }?.by
     }
 
-    /// Whether a message, a decision or an interrupt by `actor` has the ID of
-    /// `command`, which shows that the command was accepted.
-    func shows(_ command: CommandID, by actor: ActorID) -> Bool {
-        items.contains { $0.command == command && $0.by == actor }
-            || requests.contains { $0.decision?.command == command && $0.decision?.by == actor }
-            || turns.contains { turn in turn.interrupts.contains { $0.command == command && $0.by == actor } }
-    }
-
     /// Records the dispatch of what `command` did to `target`, once.
     private mutating func intend(_ dispatch: DispatchState, for target: Target, by command: CommandID) -> Bool {
         func set(_ slot: inout DispatchState?) -> Bool {

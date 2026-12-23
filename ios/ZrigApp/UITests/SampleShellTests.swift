@@ -154,6 +154,29 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-withdrawn-while-typing")
     }
 
+    /// RIG-CMD-001: a command that was refused, and one of which nobody knows,
+    /// are said in plain words and stay until the person dismisses them.
+    @MainActor
+    func testWhatDidNotSucceedIsSaidUntilDismissed() {
+        let app = launch("--sample-unsettled")
+        let unknown = app.staticTexts["notice-unknown"]
+        let refused = app.staticTexts["notice"]
+        XCTAssertTrue(unknown.waitForExistence(timeout: 10))
+        // The label is what VoiceOver reads.
+        XCTAssertEqual(
+            unknown.label, "Unknown outcome: your message ‹Deploy the branch›.\nCheck before you do it again.")
+        XCTAssertEqual(
+            refused.label,
+            "Refused, nothing happened: your message ‹Run the tests›.\nReason: the host has too much queued.")
+        // The unknown one comes first, although the other is newer.
+        XCTAssertLessThan(unknown.frame.minY, refused.frame.minY)
+        attach(app, named: "sample-unsettled")
+
+        tap(app.buttons["dismiss-unknown"], until: NSPredicate(format: "exists == false"))
+        XCTAssertFalse(unknown.exists)
+        XCTAssertTrue(refused.exists)
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")
