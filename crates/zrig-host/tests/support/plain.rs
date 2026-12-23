@@ -78,7 +78,9 @@ impl Connection for Silent {
             return;
         }
         // The provider closes the request later, when the test says so.
-        if let Operation::Answer { .. } | Operation::Withdraw { .. } = operation {
+        if let Operation::Answer { .. } | Operation::Withdraw { .. } | Operation::Interrupt { .. } =
+            operation
+        {
             out.push(Output::Write(format!("{op}\n").into_bytes()));
             out.push(event(Body::OpSent { op }));
             return;

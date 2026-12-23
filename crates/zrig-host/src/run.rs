@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use zrig_core::{Name, Signal, Task};
+use zrig_core::{Call, Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
     Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
@@ -120,8 +120,8 @@ pub struct Run<B> {
     open: bool,
     /// When to say that opening takes long. Only while the provider may still open.
     delayed_at: Option<u64>,
-    /// Dispatches from before then. The adapter holds them, so the provider can't
-    /// have had them.
+    /// Messages from before then. The adapter holds them, so the provider can't have had
+    /// them.
     held: BTreeSet<DispatchId>,
     /// When to give up waiting for news.
     waiting: BTreeMap<DispatchId, u64>,
@@ -192,8 +192,9 @@ impl<B: Bridge> Run<B> {
             // The end of the run has settled it.
             return;
         }
-        if let Task::Dispatch { dispatch, .. } = &task {
-            if self.open {
+        if let Task::Dispatch { dispatch, call, .. } = &task {
+            // The adapter keeps nothing but messages.
+            if self.open || !matches!(call, Call::Submit { .. }) {
                 self.expect_news(dispatch.clone());
             } else {
                 self.held.insert(dispatch.clone());
