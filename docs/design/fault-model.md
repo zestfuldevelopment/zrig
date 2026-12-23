@@ -128,6 +128,10 @@ The host simulation can run `zrig_core::Session` instead of the stand-in. Everyt
 - **A model of the outcomes**, written from [the session protocol](session-protocol.md). It reads the stored events and what the clients sent, and says what each command may lead to.
 - **A provider with its own table.** It knows what it asked, in which version, and what it was told. An answer must reach exactly the version that the person saw. What the provider waits for must be what people see as open.
 
+What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. An interrupt has to go to the run and turn that the person saw. A dispatch may be `closed` only if the provider closed the request that it answered.
+
+The protocol does not say how the host ends a request that is `not_answerable`. The check accepts a cancellation or a denial that holds once.
+
 | Situation | Requirement |
 | --- | --- |
 | Commands sent again, before and after a crash, by the same device and by another | RIG-CMD-001, RIG-CMD-005 |
@@ -141,7 +145,7 @@ The test fails if its seeds miss one of the situations that it lists.
 
 **Crashes around one dispatch** have their own tests in `tests/unresolved.rs`, for a message, an answer and an interrupt (RIG-CMD-004, RIG-CMD-005). The process stops after the intent is durable, after the driver has it, after the provider has it, and after the provider confirmed it but before that is durable. The provider counts 0, 0, 1 and 1 sends. After the restart each dispatch is unresolved, and neither the restart nor a retry sends it again. Another test stops the process at every call to the disk.
 
-**How the checks are tested:** no bug is planted in a product crate. Bugs are put into a copy of the code by hand, and CI does not run that. One of them gets through: a check of who sent a command that is sent again. The host gives another device's command another digest, so the session never needs that check here.
+**How the checks are tested:** unit tests in `host/real.rs` take a run that keeps the contract, change one thing in it and require that this is noticed. No bug is planted in a product crate. Bugs are put into a copy of the code by hand, and CI does not run that. One of them gets through: a check of who sent a command that is sent again. The host gives another device's command another digest, so the session never needs that check here.
 
 Not covered here: questions, file changes, the translation in a real adapter, and queue limits.
 

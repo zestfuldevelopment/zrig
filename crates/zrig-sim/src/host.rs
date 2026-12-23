@@ -1612,10 +1612,12 @@ impl<L: Driven> World<L> {
         const HEADERS: usize = 44 + 28;
         let disk = self.disk.0.borrow();
         let now = |name: &str| disk.dir.file(name).map(|file| file.read().to_vec());
+        // Under its temporary name it is an unfinished write, which nobody relies on.
+        let is_snapshot = |name: &str| name.starts_with("snap-") && !name.ends_with(".tmp");
         let snapshot = self
             .intact
             .iter()
-            .find(|(name, bytes)| name.starts_with("snap-") && now(name).as_ref() == Some(*bytes));
+            .find(|(name, bytes)| is_snapshot(name) && now(name).as_ref() == Some(*bytes));
         let first = self.intact.get(FIRST).is_some_and(|bytes| {
             let len = bytes.get(48..52).map_or(0, |len| {
                 u32::from_le_bytes(len.try_into().expect("four bytes")) as usize
