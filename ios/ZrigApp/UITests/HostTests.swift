@@ -29,19 +29,26 @@ final class HostTests: XCTestCase {
             XCTAssertTrue(report.hasPrefix("attached 1,"), "did not stay connected: \(report)")
         }
 
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        composer.tap()
-        composer.typeText("install")
-        app.buttons["send"].tap()
+        mark("attached", hold: true)
+        // Another view of the session may send the message instead.
+        let sent = environment["ZRIG_SENT"]
+        let message = sent ?? "install"
+        if sent == nil {
+            let composer = app.descendants(matching: .any)["composer"].firstMatch
+            composer.tap()
+            composer.typeText(message)
+            app.buttons["send"].tap()
+        }
 
         // Away during the tool call: the card of `make test` says it is running.
         let cards = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tool-'"))
         let running = cards.matching(NSPredicate(format: "label CONTAINS 'Running'")).firstMatch
-        XCTAssertTrue(running.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(running.waitForExistence(timeout: 60), app.debugDescription)
         attach(app, named: "host-tool-running")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        Thread.sleep(forTimeInterval: 3)
+        mark("gone")
+        Thread.sleep(forTimeInterval: environment["ZRIG_AWAY"].flatMap(Double.init) ?? 3)
         app.activate()
 
         expect(connection, "value BEGINSWITH 'attached 2,'")
@@ -63,21 +70,37 @@ final class HostTests: XCTestCase {
         XCTAssertTrue(allow.waitForExistence(timeout: 30), app.debugDescription)
         // Each thing once, replayed or not.
         for text in [
-            "install", "I'll run the tests first.", "The tests are running.", "Half of them are done.",
+            message, "I'll run the tests first.", "The tests are running.", "Half of them are done.",
             "The last ones are running.",
         ] {
             XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", text)).count, 1, text)
         }
         attach(app, named: "host-reconnected")
+        mark("back", hold: true)
         allow.tap()
 
         let decision = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'decision-'")).firstMatch
         XCTAssertTrue(decision.waitForExistence(timeout: 15))
+        mark("answered")
         let last = app.staticTexts.matching(NSPredicate(format: "label == 'That was the last step.'"))
         XCTAssertTrue(last.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
         XCTAssertEqual(last.count, 1)
         XCTAssertFalse(allow.exists)
         attach(app, named: "host-answered")
+        mark("done", hold: true)
+    }
+
+    /// Tells whoever is recording how far the test has got, with an empty file in
+    /// `ZRIG_MARKS`. To hold is to wait `ZRIG_PAUSE` seconds, so the screen can be
+    /// seen.
+    private func mark(_ step: String, hold: Bool = false) {
+        let environment = ProcessInfo.processInfo.environment
+        if let directory = environment["ZRIG_MARKS"] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: "\(directory)/\(step)", contents: nil))
+        }
+        if hold, let seconds = environment["ZRIG_PAUSE"].flatMap(Double.init) {
+            Thread.sleep(forTimeInterval: seconds)
+        }
     }
 
     @MainActor

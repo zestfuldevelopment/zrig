@@ -126,6 +126,12 @@ turn shows once after the replay. `ZRIG_LINE=<file>` in place of `ZRIG_HOST`
 runs it against a host that is already running, from the line the host printed.
 `ZRIG_TESTS=<name>` runs only the tests it names.
 
+To run it beside another view of the session, or to record it, `xcodebuild` takes
+these with a `TEST_RUNNER_` prefix: `ZRIG_SENT`, the text of a message that the
+other view sends, so the test types none; `ZRIG_AWAY`, the seconds the app stays
+away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; and
+`ZRIG_PAUSE`, the seconds it holds the screen at a step.
+
 ## Watching it
 
 `ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
