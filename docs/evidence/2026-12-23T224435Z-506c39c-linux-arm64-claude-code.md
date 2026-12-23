@@ -32,7 +32,7 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | none of the probes shows it |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | none |
 | Expected | Unsupported (Observed), as the capability record says; unsupported and unknown stated |
 | Observed | Not shown by this run: no probe runs a command that prints over time, so none shows when a command's output arrives. The commands that ran for seconds here (`sleep`) print nothing, so they show nothing either way. |
 | Met |  |
@@ -88,7 +88,7 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | probes: approve, deny, access, sandbox-exits, note-files, permission-modes, forced-shell, user-allows, mode-refused, token-visibility, shutdown-pending, stdin-eof-pending |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | short prompts, an empty scratch folder, the probe's own checks; for forced-shell and user-allows, calls chosen by a stand-in for the model |
 | Expected | **Unknown** (Arguments observed, undocumented), as the capability record says; unsupported and unknown stated |
 | Observed | `approve`, `deny`: asked with access Unknown; the allowed `touch` ran, the denied one did not, and a second answer was rejected as not pending. `access` (sandbox on): commands without the flag were Unknown, inside and outside the sandbox, and the one outside failed as read-only after being allowed; a command with `dangerouslyDisableSandbox` was Expands, was refused and did not run. `forced-shell` (stand-in model): the flag as true or "true" was reported Expands and the command wrote outside when allowed; absent or false, Unknown and it could not; other forms and unknown fields were refused by Claude Code; no call wrote outside while reported within or unasked. A settings edit was reported Expands. `user-allows`: with an allow rule for the script, a flagged call left the sandbox without asking zrig, and the user was warned after it; no unflagged call left under any rule or hook tried; a hook that added the flag to a plain call was refused by the adapter. `sandbox-exits`: unflagged commands writing outside or to the project's settings were stopped, also in the background; excluded commands wrote outside unflagged, including one excluded by the directory's settings, and an unflagged command after an approved Write to the settings got out; a fetch from a new host never reached the permission tool and timed out. `permission-modes`: asked in manual; ran unasked in acceptEdits, auto and bypassPermissions, and under an allow rule or for a read-only command; did not run in dontAsk. `note-files`: a skill's header granted `touch` and ran a hook; the same header in a memory index, a memory topic or an approved plan did neither, also after resume. `mode-refused`: launched with acceptEdits while asked to ask first, the adapter closed the run and the file was not made. `token-visibility`: a command run by the model saw the token variable. `shutdown-pending`: an open request was refused before input closed and the tool did not run (exit 0). `stdin-eof-pending`: with input closed behind the adapter the process kept waiting, and a late allow **ran the tool**. Not sent by the model in this run, so not shown: `access` asks for a settings edit (`forced-shell` shows its report with the stand-in); `sandbox-exits` got no call in its flagged-and-allowed case (`forced-shell` and `user-allows` show that one). `note-files` was run twice. The first time the model, asked to write a memory file, made no call, so nothing was shown about a file Claude wrote. The second time it wrote the file, and the next command was still asked and no hook ran; the other cases came out as before. The probe does not check the written file's content. |
 | Met | yes |
@@ -102,7 +102,7 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | probes: file-write, access, forced-write |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | short prompts, an empty scratch folder, the probe's own checks; for forced-write, calls chosen by a stand-in for the model |
 | Expected | **Unknown** (Arguments observed, undocumented), as the capability record says; unsupported and unknown stated |
 | Observed | `file-write`: `Write` asked with its path and content, was reported within the limits (never sandboxed), and the file was made after approval. `access`: `Write` and `Edit` were reported the same way, and a `Write` landed where commands cannot write. `forced-write` (stand-in model): a plain path landed as shown; ten paths that Claude Code rewrites (`.` and `//`, `~`, `$HOME`, relative, trailing newline or space, leading space, a file URL, `..` after a linked or a plain folder) were refused without a request and nothing was written; a write through a linked folder was reported Unknown and, allowed, landed outside; Claude Code refused a linked file and an unknown field itself; no write landed elsewhere while reported within or unasked. |
 | Met | yes |
@@ -200,7 +200,7 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | probes: parallel, background-task |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | short prompts, an empty scratch folder, the probe's own checks; for background-task, calls chosen by a stand-in for the model |
 | Expected | Unknown (), as the capability record says; unsupported and unknown stated |
 | Observed | `parallel`: two requests from one response, never more than one pending. `background-task` (stand-in model; no row of the table is about background items): a command that failed, one that succeeded, one moved to the background at its time limit and a background agent each ended with its task's status, after the turn. |
 | Met | yes |
@@ -214,13 +214,13 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | none |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | none |
 | Expected | Unknown (), as the capability record says; unsupported and unknown stated |
 | Observed | Not run |
 | Met |  |
 | Outcome | Pending |
 | Reviewer |  |
-| Limits | Probed on Claude Code 2.1.356, which the adapter and capability record describe. The installed default on the day was 2.1.357. On any other version every request's access counts as unknown: a limit of the product, not only of this run (ZRIG-73). Not probed: no such host or key was used. Stays Unknown. |
+| Limits | Not probed: no such host or key was used. Stays Unknown. |
 
 ## RIG-PRV-001: Signed in with an API key or cloud provider (Claude Code)
 
@@ -228,10 +228,10 @@
 | --- | --- |
 | Component | crates/zrig-provider-claude |
 | Test | none |
-| Input | short prompts, an empty scratch folder, the probe's own checks |
+| Input | none |
 | Expected | Unknown (), as the capability record says; unsupported and unknown stated |
 | Observed | Not run |
 | Met |  |
 | Outcome | Pending |
 | Reviewer |  |
-| Limits | Probed on Claude Code 2.1.356, which the adapter and capability record describe. The installed default on the day was 2.1.357. On any other version every request's access counts as unknown: a limit of the product, not only of this run (ZRIG-73). Not probed: no such host or key was used. Stays Unknown. |
+| Limits | Not probed: no such host or key was used. Stays Unknown. |
