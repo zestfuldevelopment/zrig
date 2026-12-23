@@ -26,8 +26,7 @@ private enum Entry: Identifiable {
 }
 
 struct SessionScreen: View {
-    let model: SessionModel
-    @State private var draft = ""
+    @Bindable var model: SessionModel
 
     private var view: Checkpoint { model.view }
 
@@ -127,18 +126,11 @@ struct SessionScreen: View {
                 Text(label).font(.caption2).foregroundStyle(.secondary)
             }
             HStack {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message", text: $model.draft, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("composer")
-                Button("Send") {
-                    let text = draft
-                    Task {
-                        // Keep the text unless it was queued, and keep what was
-                        // typed since.
-                        if await model.submit(text), draft == text { draft = "" }
-                    }
-                }
-                .disabled(!view.allows(.submit) || draft.isEmpty || model.update.sending)
+                Button("Send") { model.submitDraft() }
+                    .disabled(!view.allows(.submit) || model.draft.isEmpty || model.update.sending)
                 .accessibilityIdentifier("send")
                 Button("Stop", role: .destructive) {
                     if let turn = interruptible { model.send(.interrupt(turn)) }

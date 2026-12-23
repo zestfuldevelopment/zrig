@@ -46,7 +46,9 @@ connection, and only when the host confirms the position the attach named
 refusal, it is never sent again and the app says its outcome is unknown. That
 warning stands apart from other errors. It stays, whatever is asked next, until
 the state shows a message, decision or interrupt by this device with the
-command's ID. A result that stops the replica retires no command.
+command's ID. A result that stops the replica retires no command. Revocation
+ends the wait for every command: nothing more will be answered, so whatever the
+state does not show has an unknown outcome.
 
 The composer keeps its text unless a command was queued. While a message waits
 for its answer, "Send" is off.

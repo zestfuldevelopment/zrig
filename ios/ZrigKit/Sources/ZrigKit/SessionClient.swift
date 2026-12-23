@@ -76,6 +76,12 @@ public actor SessionClient: SessionSource {
     }
 
     private func publish() {
+        // Nothing follows a revocation, so what is unanswered stays unanswered.
+        // Anything the state does not show may or may not have run.
+        if isRevoked {
+            let left = outbox.abandon(replica.session)
+            doubt(left.filter { command in actor.map { !replica.state.shows(command.id, by: $0) } ?? true })
+        }
         // A message, a decision or an interrupt of ours with the command's ID
         // shows that it was accepted after all.
         if replica.sync == .live, let actor {

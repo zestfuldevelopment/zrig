@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Network
 import Testing
-import ZrigKit
+@testable import ZrigKit
 
 // A stand-in host in this process. It follows the handshake as the host owner
 // described it and sends what each test tells it to. It is not the real host.
@@ -622,4 +622,89 @@ func onlyQueuedIsAcknowledged() async throws {
     peer.drop()
     #expect(try await peer.read() == nil)
     #expect(command.body["body"]?["text"] == .string("first"))
+}
+
+@Test("RIG-CMD-001, RIG-AUTH-002: revocation leaves nothing waiting", .timeLimit(.minutes(1)), arguments: [false, true])
+func revocationRetiresCommands(onReconnect: Bool) async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+    #expect(await harness.client.send(.submit(text: "go"), on: live.view))
+    _ = try await sent(&peer)
+    if onReconnect {
+        // An ordinary drop keeps it waiting, and it goes again.
+        peer.drop()
+        let dropped = try await harness.until { $0.view.sync == .closed(.disconnected) }
+        #expect(dropped.sending && !dropped.outcomeUnknown)
+        peer = try await harness.connection()
+        // A revoked device authenticates, then is told in place of a welcome.
+        try await peer.challenge()
+        _ = try await peer.expect("proof")
+        _ = try await peer.expect("hello")
+        try peer.write(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+    } else {
+        try peer.write(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+    }
+    var last = SessionUpdate()
+    // The stream ends after revocation.
+    while let update = await harness.updates.next() { last = update }
+    #expect(last.view.sync == .closed(.revoked))
+    #expect(!last.sending && last.outcomeUnknown)
+}
+
+@Test("RIG-CMD-001, RIG-AUTH-002: revocation does not doubt what the state shows", .timeLimit(.minutes(1)))
+func revocationKeepsEvidence() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    await harness.client.send(allow, on: live.view)
+    let command = try await sent(&peer)
+    // The event arrives, and the result never does.
+    try peer.event(
+        6, "request.decided",
+        #"{"request":"req_1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"\#(command.id)"}"#)
+    try peer.write(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
+    var last = SessionUpdate()
+    while let update = await harness.updates.next() { last = update }
+    #expect(last.view.sync == .closed(.revoked))
+    #expect(!last.outcomeUnknown)
+}
+
+@Test("RIG-EVT-005, RIG-REN-001: a message names what was on screen at the tap", .timeLimit(.minutes(1)))
+func submitNamesTheViewOfTheTap() async throws {
+    var harness = Harness()
+    var peer = try await harness.connection()
+    _ = try await peer.welcome()
+    try peer.history()
+    let seen = try await harness.until { $0.view.sync == .live && $0.view.allows(.submit) }
+    let model = await SessionModel(source: harness.client)
+    await model.apply(seen)
+    // The actor is fenced, and the client knows before the screen does.
+    try peer.event(6, "actor.fenced", #"{"actor":"act_phone"}"#)
+    let fenced = try await harness.until { $0.view.cursor?.sequence == 6 }
+    #expect(fenced.view.allows(.submit))
+
+    // In one turn of the main actor, so the send cannot run before the screen
+    // has caught up.
+    let sending = await MainActor.run {
+        model.draft = "go"
+        let sending = model.submitDraft()
+        model.apply(fenced)
+        return sending
+    }
+    await sending.value
+    try #require(await model.draft == "go")
+    _ = try await harness.until { $0.problem == .outOfDate }
+
+    // Sent again from what is shown now, it goes, and the draft with it.
+    await model.submitDraft().value
+    #expect(await model.draft.isEmpty)
+    let command = try await sent(&peer)
+    #expect(command.body["body"]?["text"] == .string("go"))
+    peer.drop()
+    #expect(try await peer.read() == nil)
 }

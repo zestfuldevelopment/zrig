@@ -3,7 +3,7 @@ import ZrigKit
 
 @main
 struct ZrigApp: App {
-    @State private var model = SessionModel(source: ZrigApp.source())
+    @State private var model = ZrigApp.model()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
@@ -15,6 +15,15 @@ struct ZrigApp: App {
                     if phase != .inactive { model.setActive(phase == .active) }
                 }
         }
+    }
+
+    private static func model() -> SessionModel {
+        let source = source()
+        #if DEBUG
+        return SessionModel(source: source, isSample: source is SampleSession)
+        #else
+        return SessionModel(source: source)
+        #endif
     }
 
     /// Debug builds take a test host's address and device key from the launch
