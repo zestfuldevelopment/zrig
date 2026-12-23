@@ -75,10 +75,10 @@ A window with an iPhone opens (Device Hub from Xcode 27, Simulator before it), t
 
 ### Try it
 
-The script is quick: read steps 1 to 4 before you start.
+Read steps 1 to 4 before you start: the script does not wait for you.
 
 1. In the terminal, type any message and press Enter. Both show it, then `make test`.
-2. While `make test` runs, which takes about four seconds, go to the phone's home screen: drag up from the bottom edge of its screen. The app is now disconnected.
+2. While `make test` runs, which takes about twelve seconds, go to the phone's home screen: drag up from the bottom edge of its screen. The app is now disconnected.
 3. Watch the terminal go on until it asks to approve `make install`.
 4. Open ZrigApp again on the phone. What happened while it was away is there, each message once, and the request is waiting.
 5. On the phone, tap **allow**. The terminal shows that the phone answered, and both show the rest of the turn.
