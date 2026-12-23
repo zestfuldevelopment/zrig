@@ -43,6 +43,31 @@ fn a_second_opener_is_refused_until_the_first_is_gone() {
     FsDisk::open(&dir).unwrap();
 }
 
+/// A host starts its provider while it holds the lock. On Unix, the new process has a
+/// copy of the lock until it runs its own program, so for a moment a session that was
+/// just closed still looks open.
+#[test]
+fn a_process_that_is_being_started_does_not_keep_the_session() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("session");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let mut child = Command::new(std::env::current_exe().unwrap());
+                    child.arg("--list").stdout(Stdio::null());
+                    child.status().unwrap();
+                }
+            });
+        }
+        let opened = (0..2_000).map(|_| FsDisk::open(&dir).map(drop));
+        let opened: Result<(), _> = opened.collect();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        opened.unwrap();
+    });
+}
+
 /// Not a test of its own. The next test runs it in a child process.
 #[test]
 #[ignore = "helper process"]
