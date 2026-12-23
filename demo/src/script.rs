@@ -3,7 +3,7 @@
 //! which those steps send their messages.
 
 use std::time::Duration;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Step};
+use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, Plan, Step};
 
 /// How often a step about conflicting answers needs a request.
 pub const CASES: usize = 5;
@@ -49,5 +49,36 @@ pub fn plan(pace: Duration) -> Plan {
         vec![busy],
     ]
     .concat();
+    plan
+}
+
+/// The demo host's provider with one turn: it asks for an approval at once, and
+/// once answered runs a command that takes a while. With `ends_turn`, the turn
+/// ends some time after it asked, answered or not.
+pub fn asking(pace: Duration, ends_turn: bool) -> Plan {
+    let mut plan = zrig_host::demo::plan(pace);
+    let pace = u64::try_from(pace.as_micros()).unwrap_or(u64::MAX);
+    let step = |act| Step { delay: pace, act };
+    let during = if ends_turn {
+        vec![(4 * pace, During::EndTurn)]
+    } else {
+        vec![]
+    };
+    plan.turns = vec![vec![
+        step(Act::Ask(Ask {
+            about: About::Command,
+            command: "make install".into(),
+            expands: Some(false),
+            item: AskItem::Open,
+            during,
+            outlives: None,
+            again: None,
+        })),
+        step(Act::Run {
+            command: "make lint".into(),
+            takes: 8 * pace,
+        }),
+        step(Act::Text("That was the last step.".into())),
+    ]];
     plan
 }

@@ -121,7 +121,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "A turn end, an interrupt and a provider exit, before and after a decision",
         rows: &["RIG-CMD-006"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::endings),
     },
     Step {
         shows: "The host restarts, and a command sent again gets its first result",

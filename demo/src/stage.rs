@@ -3,6 +3,7 @@
 //! transports are the real ones; only the provider follows a script.
 
 mod conflict;
+mod ending;
 mod hand;
 mod interrupt;
 mod revoke;
@@ -39,12 +40,19 @@ pub const PLAIN_PROVIDER: &str = "play-the-plain-provider";
 /// does so after the milliseconds that follow.
 const DEAF_PROVIDER: &str = "play-a-deaf-provider";
 const SLOW_PROVIDER: &str = "play-a-provider-that-stops-after-";
+/// Those whose turn asks at once, for a request that something then happens to.
+const WAITING_PROVIDER: &str = "play-a-waiting-provider";
+const ENDING_PROVIDER: &str = "play-a-provider-that-ends-its-turn";
+const UNHEEDING_PROVIDER: &str = "play-an-unheeding-provider";
 
 /// Whether an argument of this program makes it a scripted provider.
 pub fn is_provider(word: &str) -> bool {
     word == PROVIDER
         || word == PLAIN_PROVIDER
         || word == DEAF_PROVIDER
+        || word == WAITING_PROVIDER
+        || word == ENDING_PROVIDER
+        || word == UNHEEDING_PROVIDER
         || word.starts_with(SLOW_PROVIDER)
 }
 /// The device that stands for the phone.
@@ -57,8 +65,25 @@ const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 /// Plays the script on standard input and output, and returns the exit code.
 pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i32, String> {
     let pace = Duration::from_millis(pace_ms);
+    let asks = [WAITING_PROVIDER, ENDING_PROVIDER, UNHEEDING_PROVIDER].contains(&word);
+    if asks {
+        // It exits when the demo says so, whatever it is doing.
+        let exit = ending::exit_file(&record);
+        std::thread::spawn(move || {
+            while !exit.exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::process::exit(3);
+        });
+    }
     let plan = if word == PROVIDER {
         script::plan(pace)
+    } else if asks {
+        let mut plan = script::asking(pace, word == ENDING_PROVIDER);
+        if word == UNHEEDING_PROVIDER {
+            plan.on_interrupt = OnInterrupt::Ignore;
+        }
+        plan
     } else {
         let mut plan = zrig_host::demo::plan(pace);
         if word == DEAF_PROVIDER {
@@ -137,6 +162,21 @@ impl Stage {
             ..run::Limits::default()
         };
         Self::open_with(program, &provider, pace, Duration::ZERO, limits)
+    }
+
+    /// The stage of a session whose turn asks for one approval at once.
+    fn open_ending(
+        program: &Path,
+        pace: Duration,
+        provider: ending::Provider,
+    ) -> Result<Self, String> {
+        let provider = match provider {
+            ending::Provider::Waits => WAITING_PROVIDER,
+            ending::Provider::EndsTurn => ENDING_PROVIDER,
+            ending::Provider::Deaf => UNHEEDING_PROVIDER,
+        };
+        let limits = run::Limits::default();
+        Self::open_with(program, provider, pace, Duration::ZERO, limits)
     }
 
     fn open_with(
