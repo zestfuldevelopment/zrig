@@ -252,6 +252,9 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
             reason: ResyncReason::Invalid,
         } => "! OUT OF SYNC: the host sent something that does not fit. Loading again.",
         Sync::Closed { reason } => match reason {
+            CloseReason::Disconnected if !received => {
+                "! DISCONNECTED: nothing can be sent. Trying to reconnect."
+            }
             CloseReason::Disconnected => {
                 "! DISCONNECTED: this is the last state received. Nothing can be sent. Trying to \
                  reconnect."
