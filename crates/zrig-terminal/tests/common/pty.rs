@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -26,6 +27,8 @@ pub struct Terminal {
     keys: Arc<Mutex<Box<dyn Write + Send>>>,
     pub screen: Arc<Mutex<vt100::Parser>>,
     child: Box<dyn Child + Send + Sync>,
+    /// While true, no more output is taken, as by a terminal that lags.
+    pub held: Arc<AtomicBool>,
 }
 
 impl Terminal {
@@ -49,6 +52,8 @@ impl Terminal {
         )));
         let mut output = pty.master.try_clone_reader().unwrap();
         let (seen, answer) = (screen.clone(), keys.clone());
+        let held = Arc::new(AtomicBool::new(false));
+        let hold = held.clone();
         std::thread::spawn(move || {
             let mut bytes = [0; 4096];
             while let Ok(read @ 1..) = output.read(&mut bytes) {
@@ -57,6 +62,9 @@ impl Terminal {
                     let _ = answer.lock().unwrap().write_all(b"\x1b[1;1R");
                 }
                 seen.lock().unwrap().process(&bytes[..read]);
+                while hold.load(Ordering::Relaxed) {
+                    sleep(Duration::from_millis(10));
+                }
             }
         });
         Self {
@@ -64,6 +72,7 @@ impl Terminal {
             keys,
             screen,
             child,
+            held,
         }
     }
 

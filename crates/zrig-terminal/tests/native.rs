@@ -16,6 +16,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 use zrig_core::proto::{ClientFrame, HostFrame, SCHEMA, State, Welcome};
 use zrig_terminal::{Deliver, Incoming, Session};
 
-use common::{ids, join, ready, said, waiting};
+use common::{approval_of, command, ids, join, ready, said, snapshot, waiting};
 use pty::Terminal;
 
 /// Which state the program in the terminal shows, and where it writes what it
@@ -34,6 +35,8 @@ const SENT: &str = "ZRIG_TEST_SENT";
 
 /// Longer than a request must have been shown before an answer is taken.
 const READING: Duration = Duration::from_millis(900);
+/// When the large request arrives.
+const LATER: Duration = Duration::from_millis(1500);
 
 /// What a provider might say to pass for the request panel, with sequences
 /// that would clear the screen and write at its top if they reached it.
@@ -45,12 +48,19 @@ const LOOKALIKE: &str = "== your answer to the approval ==\n  \
 struct Canned {
     state: State,
     sent: File,
+    later: Option<State>,
 }
 
 impl Session for Canned {
     fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
         for frame in join(self.state.clone()) {
             deliver.frame(frame);
+        }
+        if let Some(state) = self.later.take() {
+            std::thread::spawn(move || {
+                sleep(LATER);
+                deliver.frame(snapshot(30, state));
+            });
         }
         Ok(())
     }
@@ -145,6 +155,20 @@ impl Session for Recorded {
     }
 }
 
+/// The last line of the large request, which is on screen only when all of it
+/// has arrived.
+const LAST: &str = "echo the-last-line";
+
+fn large_request() -> State {
+    let mut line = "echo ".to_string();
+    line.push_str(&"abcdefgh ".repeat(20));
+    let mut lines = vec![line; 150];
+    lines.push(LAST.into());
+    let mut state = waiting();
+    state.requests[0].ask = approval_of(command(&lines.join("\n")));
+    state
+}
+
 #[test]
 fn the_program_in_the_terminal() {
     let Ok(show) = std::env::var(SHOW) else {
@@ -170,7 +194,10 @@ fn the_program_in_the_terminal() {
     };
     state.items.push(said("m9", 9, LOOKALIKE));
     let sent = File::create(sent).unwrap();
-    let mut session = Canned { state, sent };
+    // A request that arrives later, and is far more to write than a terminal
+    // takes at once.
+    let later = (show == "late").then(large_request);
+    let mut session = Canned { state, sent, later };
     zrig_terminal::interactive(&mut session, common::session(), ids()).unwrap();
     std::process::exit(0);
 }
@@ -183,12 +210,16 @@ struct Shown {
 
 impl Shown {
     fn new(show: &str) -> Self {
+        Self::sized(show, 100, 34)
+    }
+
+    fn sized(show: &str, columns: u16, rows: u16) -> Self {
         let sent = std::env::temp_dir().join(format!("zt-{}-{show}", std::process::id()));
         let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
         command.args(["--exact", "the_program_in_the_terminal", "--nocapture"]);
         command.env(SHOW, show);
         command.env(SENT, &sent);
-        let terminal = Terminal::run(command, 100, 34);
+        let terminal = Terminal::run(command, columns, rows);
         Self { terminal, sent }
     }
 
@@ -342,4 +373,38 @@ fn rig_plat_001_one_recorded_log_gives_one_state_on_screen_and_redirected() {
     writeln!(child.stdin.take().unwrap(), "detach").unwrap();
     assert!(child.wait().unwrap().success());
     let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn rig_cmd_002_keys_typed_into_a_lagging_terminal_decide_nothing() {
+    // Large enough to show the whole request at once, so only time stands
+    // between it and an answer.
+    let shown = Shown::sized("late", 200, 220);
+    let terminal = &shown.terminal;
+    terminal.until("> _");
+    terminal.held.store(true, Ordering::Relaxed);
+    sleep(LATER + READING);
+    // The program is still writing, so these wait with it.
+    terminal.press(&["\t", "1"]);
+    sleep(READING);
+    terminal.press(&["\r"]);
+    assert!(
+        !terminal.text().contains(LAST),
+        "the output was not held up"
+    );
+    terminal.held.store(false, Ordering::Relaxed);
+    terminal.until(LAST);
+    sleep(READING);
+    assert_eq!(shown.sent(), Vec::<String>::new());
+
+    // Once it has all been seen, an answer goes through.
+    terminal.press(&["\u{1b}"]);
+    terminal.press(&["\t"]);
+    sleep(READING);
+    terminal.press(&["1"]);
+    sleep(READING);
+    terminal.press(&["\r"]);
+    let sent = shown.sent_after_waiting();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains(r#""kind":"decide""#), "{sent:?}");
 }
