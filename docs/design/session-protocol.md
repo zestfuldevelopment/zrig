@@ -396,6 +396,8 @@ After a lost connection, a client sends its open commands again, but only if its
 
 The host cannot tell the third, fourth and fifth row apart, so it treats them alike. Its first commit after a restart has `session.restarted`. If a run was live, the same commit has `run.ended` with the reason `lost`, which closes what the run left open.
 
+**What the crash did not cut off is not in doubt.** An answer or an interrupt stays `sent` if that is in the log and its turn had already ended (RIG-CMD-004). Some providers never confirm an answer. If all of those became `unresolved`, the one that the crash cut off would be easy to miss.
+
 | What else can be lost | What happens |
 | --- | --- |
 | A client's connection | It attaches again from its position and sends unanswered commands again |

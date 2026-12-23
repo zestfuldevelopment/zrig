@@ -1,5 +1,5 @@
 //! RIG-CMD-004 on the real session logic, host and store: a dispatch that a crash
-//! leaves in doubt is unresolved, and is never sent again.
+//! leaves in doubt is unresolved, and none is ever sent again.
 //!
 //! The provider counts what reaches it. What was recorded is read from the files
 //! and replayed here. The host is not asked about either.
@@ -418,26 +418,25 @@ enum Stop {
 }
 
 /// What must be true after every stop: nothing is sent again, not by the restart, a
-/// new run or a retry, and nobody is told that it arrived.
-fn recovers(world: &mut World, kind: Kind, command: &Command, sends: usize, case: &str) {
+/// new run or a retry, and nobody is told that it arrived. It is shown as `status`.
+fn recovers(
+    world: &mut World,
+    kind: Kind,
+    command: &Command,
+    sends: usize,
+    status: DispatchStatus,
+    case: &str,
+) {
     assert_eq!(world.sent.len(), sends, "{case}: before the restart");
     world.open();
     world.send();
-    assert_eq!(
-        world.status(kind),
-        Some(DispatchStatus::Unresolved),
-        "{case}"
-    );
+    assert_eq!(world.status(kind), Some(status), "{case}");
     world.start_run();
     world.send();
     assert_eq!(world.retry(command), Outcome::Accepted, "{case}");
     world.send();
     assert_eq!(world.sent.len(), sends, "{case}: sent again");
-    assert_eq!(
-        world.status(kind),
-        Some(DispatchStatus::Unresolved),
-        "{case}: later"
-    );
+    assert_eq!(world.status(kind), Some(status), "{case}: later");
 }
 
 /// RIG-CMD-004, RIG-CMD-005: the two windows that the requirement names, and the two
@@ -500,7 +499,58 @@ fn a_dispatch_that_a_crash_leaves_in_doubt_is_unresolved_and_never_sent_again() 
                         }
                     }
                     world.crash(power);
-                    recovers(&mut world, kind, &command, sends, &case);
+                    let status = DispatchStatus::Unresolved;
+                    recovers(&mut world, kind, &command, sends, status, &case);
+                }
+            }
+        }
+    }
+}
+
+/// RIG-CMD-004: only what the crash cut off is in doubt. An answer or an interrupt stays
+/// `sent` if its turn had ended before. If it was never recorded as sent, nobody knows
+/// whether it went out, so it is unresolved even then. A message has no turn until it is
+/// confirmed.
+#[test]
+fn what_was_sent_for_a_turn_that_had_ended_stays_sent_after_a_crash() {
+    use DispatchStatus::{Pending, Sent, Unresolved};
+    // On record before the crash: its status, and whether the turn had ended.
+    let cases = [
+        (Sent, true, Sent),
+        (Sent, false, Unresolved),
+        (Pending, true, Unresolved),
+    ];
+    for limits in both_limits() {
+        for kind in [Kind::Decide, Kind::Interrupt] {
+            for (before, ended, after) in cases {
+                for power in [None, Some(1), Some(2), Some(3)] {
+                    let often = limits.records_per_snapshot == 1;
+                    let case = format!(
+                        "{kind:?}, {before:?}, ended {ended}, power {power:?}, snapshots {often}"
+                    );
+                    let mut world = World::new(limits, kind);
+                    let command = world.command(kind);
+                    assert_eq!(world.retry(&command), Outcome::Accepted, "{case}");
+                    if before == Sent {
+                        world.send();
+                        world.signal(Signal::Dispatch {
+                            dispatch: world.sent[0].clone(),
+                            status: Sent,
+                            detail: None,
+                            turn: None,
+                        });
+                    }
+                    if ended {
+                        world.signal(Signal::TurnEnded {
+                            turn: TURN,
+                            outcome: TurnOutcome::Completed,
+                            detail: None,
+                        });
+                    }
+                    assert_eq!(world.status(kind), Some(before), "{case}: before");
+                    world.crash(power);
+                    let sends = usize::from(before == Sent);
+                    recovers(&mut world, kind, &command, sends, after, &case);
                 }
             }
         }
@@ -537,7 +587,8 @@ fn a_crash_at_any_call_to_the_disk_sends_a_command_at_most_once() {
                     assert_eq!(world.sent, [], "{case}");
                     if world.status(kind).is_some() {
                         seen[1] += 1;
-                        recovers(&mut world, kind, &command, 0, &case);
+                        let status = DispatchStatus::Unresolved;
+                        recovers(&mut world, kind, &command, 0, status, &case);
                         continue;
                     }
                     seen[0] += 1;
