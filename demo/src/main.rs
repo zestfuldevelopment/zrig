@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::time::Duration;
-use zrig_demo::redeliver::Log;
+use zrig_demo::redeliver::{Log, Shown};
 use zrig_demo::steps::{LINKED, Outcome, STEPS, Step, exit_code};
 
 const USAGE: &str = "usage: zrig-demo run [--json] [--slow]
@@ -61,15 +61,12 @@ fn run(steps: &[Step], as_json: bool, slow: bool) -> ExitCode {
 
 /// `log` holds a JSON object whose `events` are one session's, from the first.
 fn redeliver(log: &str, viewer: &str, fixtures: Option<&str>) -> ExitCode {
-    let outcome = match check(log, viewer, fixtures) {
-        Ok(observed) => Outcome::Met(observed),
-        Err(why) => Outcome::NotMet(why),
-    };
+    let outcome = check(log, viewer, fixtures).unwrap_or_else(Outcome::NotMet);
     println!("{}: {}", outcome.word(), outcome.observed());
     ExitCode::from(exit_code(&[outcome]))
 }
 
-fn check(path: &str, viewer: &str, fixtures: Option<&str>) -> Result<String, String> {
+fn check(path: &str, viewer: &str, fixtures: Option<&str>) -> Result<Outcome, String> {
     let said = |error: std::io::Error| error.to_string();
     let text = std::fs::read_to_string(path).map_err(said)?;
     let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
@@ -80,8 +77,23 @@ fn check(path: &str, viewer: &str, fixtures: Option<&str>) -> Result<String, Str
         let file = std::path::Path::new(directory).join("recorded-redelivery.json");
         std::fs::write(file, log.fixture()?.to_string()).map_err(said)?;
     }
-    Ok(format!(
-        "{} events; cursors {:?} for the row; the same state in {} shuffled orders",
-        shown.events, shown.row, shown.shuffles
-    ))
+    Ok(observed(&shown))
+}
+
+/// Blocked when the log cannot show the row, whatever else was met.
+fn observed(shown: &Shown) -> Outcome {
+    let later = shown.later.map_or_else(String::new, |(first, cursors)| {
+        format!("; the same order from event {first}, which is not the row: cursors {cursors:?}")
+    });
+    let rest = format!(
+        "{later}; {} events; the same state in {} shuffled orders",
+        shown.events, shown.shuffles
+    );
+    match shown.row {
+        Some(row) => Outcome::Met(format!("events 1, 3, 3, 2: cursors {row:?}{rest}")),
+        None => Outcome::Blocked(format!(
+            "the row, events 1, 3, 3, 2, is unavailable for this log, whose first three events \
+             are not each a whole commit{rest}"
+        )),
+    }
 }

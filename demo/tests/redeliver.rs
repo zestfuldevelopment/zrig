@@ -25,7 +25,7 @@ fn expects(fixture: &Value) -> Vec<Value> {
 fn rig_evt_002_the_row_gives_the_cursors_and_states_the_shared_fixture_gives() {
     let written = shared("reorder-and-duplicate.json");
     let log = Log::new(events(&written), "act_phone").expect("a log");
-    assert_eq!(log.redeliver().expect("met").row, [1, 1, 1, 3]);
+    assert_eq!(log.redeliver().expect("met").row, Some([1, 1, 1, 3]));
     let made = log.fixture().expect("a fixture");
     assert_eq!(made["events"], written["events"]);
     assert_eq!(expects(&made), expects(&written));
@@ -35,7 +35,7 @@ fn rig_evt_002_the_row_gives_the_cursors_and_states_the_shared_fixture_gives() {
 #[test]
 fn rig_evt_002_shared_logs_end_the_same_in_any_order() {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/protocol/v0");
-    let mut tried = Vec::new();
+    let (mut with_row, mut without) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(directory).expect("fixtures") {
         let name = entry.expect("an entry").file_name();
         let name = name.to_string_lossy().into_owned();
@@ -48,13 +48,33 @@ fn rig_evt_002_shared_logs_end_the_same_in_any_order() {
             continue;
         };
         match log.redeliver() {
-            Ok(_) => tried.push(name),
-            // Too short, or commits of several events only.
-            Err(why) if why.starts_with("no three commits") => {}
+            Ok(shown) if shown.row.is_some() => with_row.push(name),
+            Ok(_) => without.push(name),
             Err(why) => panic!("{name}: {why}"),
         }
     }
-    assert!(tried.len() >= 5, "only {tried:?}");
+    assert!(
+        with_row.len() + without.len() >= 5,
+        "{with_row:?} {without:?}"
+    );
+    assert!(!with_row.is_empty() && !without.is_empty());
+}
+
+/// A log whose first commit is two events cannot show the row. A later three
+/// are tried and named as such, and the fixture does not claim to be the row.
+#[test]
+fn rig_evt_002_a_later_three_are_not_reported_as_the_row() {
+    let fixture = shared("run-ended.json");
+    let log = Log::new(events(&fixture), "act_terminal").expect("a log");
+    assert!(fixture["events"][0]["ends_commit"] != serde_json::json!(true));
+    let shown = log.redeliver().expect("met");
+    assert_eq!(shown.row, None);
+    let (first, cursors) = shown.later.expect("a later three");
+    assert!(first > 1);
+    assert_eq!(cursors, [first, first, first, first + 2]);
+    let made = log.fixture().expect("a fixture");
+    let about = made["about"].as_str().expect("about");
+    assert!(about.starts_with("Not the matrix row"), "{about}");
 }
 
 #[test]

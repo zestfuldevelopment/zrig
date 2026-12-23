@@ -6,14 +6,14 @@ Records of checks that were run. A row of the matrix points here once it has one
 
 ## Files
 
-One file for each run on one target, named `<date>-<short revision>-<target>.md`, for example `2027-01-05-0a1b2c3-linux-arm64.md`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
+One file for each run on one target, named `<date>T<time>Z-<short revision>-<target>.md` with the UTC time the run started, for example `2027-01-05T143207Z-0a1b2c3-linux-arm64.md`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
 
 ## What a run records once
 
 | Field | What to write |
 | --- | --- |
 | Revision | The full commit SHA. The working tree has no changes |
-| Date | UTC |
+| Date | UTC, date and time |
 | Host | OS and version, CPU |
 | Toolchain | Rust version. For Swift, Xcode, simulator runtime and device model |
 | Clients | Each view's build, and whether it used a terminal, pipes, a local socket or loopback |
