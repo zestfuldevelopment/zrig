@@ -69,6 +69,7 @@ struct SessionScreen: View {
             footer
         }
         #if DEBUG
+            .environment(\.recordTyping, model.record)
             // For a failed UI test: whether the screen or the box was built again.
             .onAppear { model.record("screen appears") }
             .onDisappear { model.record("screen goes") }
@@ -143,11 +144,7 @@ struct SessionScreen: View {
                 Text(label).font(.caption2).foregroundStyle(.secondary)
             }
             HStack {
-                MessageBox(text: $model.draft, release: released) { focused in
-                    #if DEBUG
-                        model.record("focus \(focused)")
-                    #endif
-                }
+                MessageBox(text: $model.draft, release: released)
                 #if DEBUG
                     .onAppear { model.record("box appears") }
                     .onDisappear { model.record("box goes") }

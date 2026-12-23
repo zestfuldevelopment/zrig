@@ -80,6 +80,10 @@ final class SampleShellTests: XCTestCase {
         focus(composer, in: app)
         tapKeys(Self.asTyped, in: app)
         assertHolds(composer, Self.asTyped)
+        // What a failure would print: what the keyboard asked for, and the draft.
+        let record = history(app)
+        XCTAssertTrue(record.contains(" focus true") && record.contains(" asks 0,0 [t]"), record)
+        XCTAssertTrue(record.contains(" draft[teh]"), record)
     }
 
     @MainActor
@@ -91,6 +95,10 @@ final class SampleShellTests: XCTestCase {
         focus(field, in: app)
         tapKeys(Self.asTyped, in: app)
         assertHolds(field, Self.asTyped)
+        let record = history(app)
+        XCTAssertTrue(
+            record.contains(" answer focus true") && record.contains(" answer asks 0,0 [t]"), record)
+        XCTAssertTrue(record.contains(" answer holds[teh]"), record)
     }
 
     /// Updates keep arriving in a real session. None may take a letter from what
@@ -200,7 +208,10 @@ final class SampleShellTests: XCTestCase {
             // The space bar's label is a space. Either case, should the keyboard
             // show capitals.
             let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(character))).firstMatch
-            if !key.waitForExistence(timeout: 1) { app.keys["more"].firstMatch.tap() }
+            // A letter may be slow to show, so it is waited for before the page
+            // is turned. Another sign that is not there is on the other page.
+            let there = character.isLetter || character == " " ? key.waitForExistence(timeout: 5) : key.exists
+            if !there { app.keys["more"].firstMatch.tap() }
             XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \"\(character)\"")
             key.tap()
         }
