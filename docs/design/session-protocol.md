@@ -320,6 +320,14 @@ For something that was said, `completed` means that all of it is there. If a mes
 
 `not_run` alone does not say that a person said no, because an interrupt can do the same. The request says who ended it, and why.
 
+**A provider may send no end for a tool that it never started.** Its adapter can report `not_run` then, but only if all of this is true:
+
+1. Tests on this version and host show that the provider asks before it starts a tool of this kind. If it can also ask for a second try, this does not count, because the tool has run by then.
+2. It asked this time, and no answer that allows it was sent.
+3. The provider has closed the request, and the turn is over.
+
+If an end with another outcome comes after all, the first one stays, so the adapter reports a notice.
+
 **When a turn was interrupted, a view warns as long as one of its tools may still be running.** That is a tool without an outcome, or with one that has a "Yes" in the table. In Rust `tools_may_run` in `zrig-core` is this rule. Swift has its own, and the fixtures keep them equal.
 
 A second end with the same outcome changes nothing, whatever cause or exit code it gives.
