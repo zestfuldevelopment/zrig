@@ -34,12 +34,12 @@ pub struct Bridge {
     turns: Names<TurnId>,
     items: Names<ItemId>,
     requests: BTreeMap<RequestId, Asking>,
-    /// Messages that went to the provider and that it has not repeated yet.
-    submitted: Vec<String>,
+    /// Messages for the provider that it has not repeated yet.
+    submitted: Vec<(OpId, String)>,
     /// Open user messages of the provider, each with its turn and its text so far.
     user_messages: BTreeMap<ItemId, (TurnId, String)>,
-    /// What the host has asked for by itself, and the request that it was about.
-    own: BTreeMap<OpId, Option<Asked>>,
+    /// What nobody has asked for except the host.
+    own: BTreeMap<OpId, Own>,
     own_count: u64,
     capabilities: BTreeMap<String, proto::Support>,
     sandbox: Option<proto::Sandbox>,
@@ -56,6 +56,14 @@ struct Asking {
     asked: Asked,
     /// What the answers of the session stand for. `None` once it has closed.
     answers: Option<Answers>,
+}
+
+/// An operation that is not a dispatch, so its news is not for the log.
+#[derive(Clone, Copy, Debug)]
+enum Own {
+    Decline(Asked),
+    Withdraw(Asked),
+    Shutdown,
 }
 
 #[derive(Clone, Debug)]
@@ -156,8 +164,9 @@ impl Bridge {
                 reason,
                 message,
             } => {
-                if has_seen_to_it(reason) && self.own.remove(&op).is_some() {
-                    return Vec::new();
+                self.submitted.retain(|(sent, _)| *sent != op);
+                if let Some(own) = self.own.remove(&op) {
+                    return self.own_rejected(own, reason, message);
                 }
                 let why = why(reason, message);
                 return self.news(&op, DispatchStatus::Refused, Some(why), None);
@@ -303,44 +312,54 @@ impl Bridge {
         match task {
             // The host has started the provider before it made this bridge.
             Task::StartRun { .. } => (None, Vec::new()),
-            Task::Dispatch { dispatch, call, .. } => match self.call(call) {
-                Ok(operation) => {
-                    let op = OpId(dispatch.as_str().to_owned());
-                    (Some((op, operation)), Vec::new())
+            Task::Dispatch { dispatch, call, .. } => {
+                let op = OpId(dispatch.as_str().to_owned());
+                match self.call(&op, call) {
+                    Ok(operation) => (Some((op, operation)), Vec::new()),
+                    Err(reason) => {
+                        let refused = Signal::Dispatch {
+                            dispatch,
+                            status: DispatchStatus::Refused,
+                            detail: Some(why(reason, String::new())),
+                            turn: None,
+                        };
+                        (None, vec![refused])
+                    }
                 }
-                Err(reason) => {
-                    let refused = Signal::Dispatch {
-                        dispatch,
-                        status: DispatchStatus::Refused,
-                        detail: Some(why(reason, String::new())),
-                        turn: None,
-                    };
-                    (None, vec![refused])
-                }
-            },
+            }
             Task::Decline {
                 request, option, ..
             } => {
-                let answer = proto::Answer::Option { option };
-                self.by_itself(request, self.answer(request, answer))
+                let answer = self.answer(request, proto::Answer::Option { option });
+                match answer {
+                    Some(answer) => {
+                        let op = self.own_op(Own::Decline(request));
+                        (Some((op, answer)), Vec::new())
+                    }
+                    None => (None, self.may_wait(request, None)),
+                }
             }
             Task::Withdraw { request, .. } => {
+                // One that has closed or changed since then needs nothing.
                 let open = self.open(request).map(|(id, _)| id.clone());
-                let withdraw = open.map(|request| Operation::Withdraw { request });
-                self.by_itself(request, withdraw)
+                let operation = open.map(|id| {
+                    let op = self.own_op(Own::Withdraw(request));
+                    (op, Operation::Withdraw { request: id })
+                });
+                (operation, Vec::new())
             }
         }
     }
 
     /// Asks the provider to exit.
     pub fn shutdown(&mut self) -> (OpId, Operation) {
-        (self.own_op(None), Operation::Shutdown)
+        (self.own_op(Own::Shutdown), Operation::Shutdown)
     }
 
-    fn call(&mut self, call: Call) -> Result<Operation, Rejection> {
+    fn call(&mut self, op: &OpId, call: Call) -> Result<Operation, Rejection> {
         match call {
             Call::Submit { text } => {
-                self.submitted.push(text.clone());
+                self.submitted.push((op.clone(), text.clone()));
                 Ok(Operation::Submit { text })
             }
             Call::Answer { request, answer } => {
@@ -351,19 +370,6 @@ impl Bridge {
                 let turn = self.turns.id(turn).ok_or(Rejection::TurnNotActive)?;
                 Ok(Operation::Interrupt { turn: turn.clone() })
             }
-        }
-    }
-
-    /// Ends a request that no person has answered. The log says already that it has
-    /// ended, so there is nothing to report if the provider no longer asks it.
-    fn by_itself(
-        &mut self,
-        request: Asked,
-        operation: Option<Operation>,
-    ) -> (Option<(OpId, Operation)>, Vec<Signal>) {
-        match operation {
-            Some(operation) => (Some((self.own_op(Some(request)), operation)), Vec::new()),
-            None => (None, self.may_wait(request, None)),
         }
     }
 
@@ -379,11 +385,24 @@ impl Bridge {
     }
 
     /// No ID in the protocol has a colon, so this is never the ID of a dispatch.
-    fn own_op(&mut self, about: Option<Asked>) -> OpId {
+    fn own_op(&mut self, own: Own) -> OpId {
         self.own_count += 1;
         let op = OpId(format!("host:{}", self.own_count));
-        self.own.insert(op.clone(), about);
+        self.own.insert(op.clone(), own);
         op
+    }
+
+    fn own_rejected(&self, own: Own, reason: Rejection, message: String) -> Vec<Signal> {
+        let request = match (own, reason) {
+            // The provider is about to exit, or has done so.
+            (Own::Shutdown, _) | (_, Rejection::NotReady) => return Vec::new(),
+            // An adapter also says this after it has ended the request itself.
+            (Own::Withdraw(_), Rejection::RequestNotPending) => return Vec::new(),
+            // It says the same when the tool or turn has ended first. The provider may
+            // then go on waiting.
+            (Own::Decline(request) | Own::Withdraw(request), _) => request,
+        };
+        self.may_wait(request, Some(why(reason, message)))
     }
 
     /// RIG-AUTH-003: only while the provider still asks exactly this version.
@@ -409,10 +428,10 @@ impl Bridge {
         detail: Option<String>,
         turn: Option<Name>,
     ) -> Vec<Signal> {
-        if let Some(about) = self.own.remove(op) {
-            let failed = matches!(status, DispatchStatus::Refused | DispatchStatus::Unresolved);
-            let request = about.filter(|_| failed);
-            return request.map_or_else(Vec::new, |request| self.may_wait(request, detail));
+        // An answer that was sent is all there is to do, and the end of the run settles
+        // the rest.
+        if self.own.remove(op).is_some() {
+            return Vec::new();
         }
         // Only the host makes operations, so any other ID is that of a dispatch.
         let Ok(dispatch) = DispatchId::new(op.0.as_str()) else {
@@ -436,8 +455,12 @@ impl Bridge {
         outcome: proto::ItemOutcome,
     ) -> Vec<Signal> {
         let mut submitted = self.submitted.iter();
-        if let Some(index) = submitted.position(|sent| sent.trim() == text.trim()) {
+        if let Some(index) = submitted.position(|(_, sent)| sent.trim() == text.trim()) {
             self.submitted.remove(index);
+            return Vec::new();
+        }
+        // The run ended before it had said anything.
+        if text.trim().is_empty() {
             return Vec::new();
         }
         let item = self.items.number(item);
@@ -593,19 +616,6 @@ fn why(reason: Rejection, message: String) -> String {
         Rejection::Provider => "The provider refused.",
     };
     text.to_owned()
-}
-
-/// Whether the request that the host wanted to end is no longer the provider's concern.
-/// An adapter ends the open requests itself when a turn is interrupted, and when it is
-/// asked to shut down.
-fn has_seen_to_it(reason: Rejection) -> bool {
-    match reason {
-        Rejection::NotReady | Rejection::RequestNotPending => true,
-        Rejection::InvalidAnswer
-        | Rejection::TurnNotActive
-        | Rejection::Unsupported
-        | Rejection::Provider => false,
-    }
 }
 
 fn provider(version: Option<String>, record: &CapabilityRecord) -> RunProvider {
