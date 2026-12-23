@@ -2,7 +2,7 @@
 
 [Architecture](architecture.md) · [Milestones](milestones.md) · [Verification matrix](verification-matrix.md)
 
-**Proposed obligations · 54 requirements**
+**Proposed obligations · 55 requirements**
 
 Each ID names a testable outcome. The milestone identifies the first planned acceptance point. All results start pending. Keep an ID when refining its wording. If its meaning changes, allocate a new ID and retain the retired one with a successor link.
 
@@ -193,6 +193,12 @@ Bind approval to authorized session, actor, scope and exact operation.
 Authenticate every local client before sending it session data or accepting a command from it.
 
 [ZH-M0 · Local transport](verification-matrix.md#zh-m0)
+
+### RIG-AUTH-005
+
+Show a sandbox's approval request from the exact bytes that the device signs, and sign with a key that requires the person's presence for every signature. Offer no approval when any part of the request cannot be shown.
+
+[ZH-M6 · Mobile approval signer](verification-matrix.md#zh-m6)
 
 ## Delegation
 
