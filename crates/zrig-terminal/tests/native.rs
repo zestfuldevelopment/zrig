@@ -433,6 +433,8 @@ fn rig_plat_001_one_recorded_log_gives_one_state_on_screen_and_redirected() {
         .args(["--exact", "the_program_in_the_terminal", "--nocapture"])
         .env(SHOW, "fixture-redirected")
         .env("ZRIG_DUMP", &redirected)
+        // With it, Rust's test harness looks in `~/.terminfo`.
+        .env_remove("TERM")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
