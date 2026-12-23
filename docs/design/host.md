@@ -141,7 +141,7 @@ On Unix, the process leads a group of its own, so its children are killed with i
 What this can't see:
 
 - A change in the middle of a turn, until the next message, answer or interrupt.
-- A program behind a script. If only that one is replaced and the script stays the same file, the host doesn't notice.
+- A program behind a script. npm installs `codex` that way: the host starts a script, which starts the real program from another package. In a trial with a stand-in package on Linux ARM64, an ordinary npm update wrote the script anew too, so the host notices it. If only the real program is replaced, it doesn't.
 - A provider that looks up its own name again, when an update has only pointed a link at the new version.
 - A file that was written over with the same size and with the old time put back. On Windows, also a new file like that, if it was made within seconds of the old one's removal, because Windows then keeps the old time.
 
