@@ -52,7 +52,7 @@ fn recordings() -> Vec<Recording> {
 }
 
 fn runs(events: &str, trace: &str) -> Vec<Vec<Passed>> {
-    let mut runs: BTreeMap<u64, (Vec<Body>, Vec<(OpId, Operation)>)> = BTreeMap::new();
+    let mut runs: BTreeMap<u64, (Vec<Body>, Operations)> = BTreeMap::new();
     for line in events.lines() {
         let event: Event = serde_json::from_str(line).unwrap();
         runs.entry(event.run.0).or_default().0.push(event.body);
@@ -76,7 +76,7 @@ fn runs(events: &str, trace: &str) -> Vec<Vec<Passed>> {
 
 /// The recordings do not say when the adapter got an operation. This puts each before the
 /// first event that it can have led to.
-fn merge(events: Vec<Body>, operations: Vec<(OpId, Operation)>) -> Vec<Passed> {
+fn merge(events: Vec<Body>, operations: Operations) -> Vec<Passed> {
     let mut merged: Vec<Passed> = events.iter().cloned().map(Passed::Event).collect();
     let mut at = events.len();
     for (op, operation) in operations.into_iter().rev() {

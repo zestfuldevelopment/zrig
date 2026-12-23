@@ -8,6 +8,7 @@ One host process runs a provider session. A terminal and a phone show it and act
 | --- | --- |
 | `crates/zrig-proto` | The types, and a reader that enforces the wire format |
 | `crates/zrig-core` | The projection, the available actions, the client's replica and the host's session logic |
+| `crates/zrig-bridge` | [What an adapter reports](bridge.md), translated for the session logic, and back |
 | `fixtures/protocol/v0` | Examples for Rust and Swift, with the expected result of each step |
 
 Every entry in the verification matrix stays Pending. Version 0 can still change in incompatible ways until ZH-M0 is accepted.
@@ -476,7 +477,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
 | A provider is told about each request that nobody can answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same, and approvals that may add access |
 | No command from before a fence or a loss has an effect (RIG-EVT-005) | Session logic | Fences, a lost history and a restored copy |
-| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. The host compares it. The adapter gives each version new IDs. | Every short order with late news. The rest in tests of the host and the adapters. |
+| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. [The bridge](bridge.md#versions-of-a-request) compares it. The adapter gives each version new IDs. | Every short order with late news. Tests of the bridge with answers that cross with a new version. |
 | A new fence is synced before `diverged`, and one actor cannot cause them without limit (RIG-EVT-005) | Host | Host tests |
 | An event ID is never used again (RIG-EVT-005) | Host and store | Host tests that restore an older copy |
 | Effect, receipt and intent are one durable record. Nothing leaves before the sync (RIG-EVT-004, RIG-CMD-004). | Host and store | Host tests with crashes |
