@@ -1,20 +1,18 @@
 //! The first demonstration without its two real views: the host with the real session
 //! logic, the bridge and the scripted provider in a process of its own.
 
-#[path = "support/scripted.rs"]
-mod scripted;
 mod support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use scripted::Scripted;
 use support::actor;
 use support::running::{KEY, Remote, Seen, random_ids};
 use tokio::time::{sleep, timeout};
 use zrig_bridge::Bridge;
 use zrig_client::connect::Target;
 use zrig_core::{Session, Signal, Sync, Task};
+use zrig_host::demo::{self, Scripted};
 use zrig_host::host::{Host, Input, Limits, stored_events};
 use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
@@ -32,9 +30,9 @@ const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "the_provider"
 #[ignore = "helper process"]
 fn the_provider() {
     let record = PathBuf::from(std::env::var_os("ZRIG_TEST_RECORD").unwrap());
-    let mut plan = scripted::plan(PACE);
+    let mut plan = demo::plan(PACE);
     plan.confirms = std::env::var_os("ZRIG_TEST_SILENT").is_none();
-    let code = scripted::play(plan, Some(record)).unwrap();
+    let code = demo::play(plan, Some(record)).unwrap();
     std::process::exit(code);
 }
 
@@ -353,4 +351,14 @@ async fn rig_cmd_004_a_crash_around_the_send_leaves_it_unresolved_and_sends_noth
         assert_eq!(received(), hands_over + 1);
         assert_eq!(counted(root, "started"), 2);
     }
+}
+
+/// `zrig` can always try to start a host, and learns from this that one runs already.
+#[test]
+fn a_second_host_in_a_directory_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("s");
+    let _first = FsDisk::open(&directory).unwrap();
+    let second = demo::serve(&directory, PACE, |_| panic!("it serves"));
+    assert!(matches!(second, Err(demo::Error::InUse)), "{second:?}");
 }

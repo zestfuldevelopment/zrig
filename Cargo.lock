@@ -810,6 +810,7 @@ dependencies = [
  "zrig-bridge",
  "zrig-client",
  "zrig-core",
+ "zrig-host",
  "zrig-proto",
  "zrig-provider",
  "zrig-provider-fake",

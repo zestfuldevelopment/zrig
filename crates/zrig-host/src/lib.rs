@@ -1,5 +1,7 @@
 //! The session host. See `docs/design/host.md`.
 
+#[cfg(feature = "demo")]
+pub mod demo;
 pub mod host;
 pub mod listen;
 pub mod logic;
