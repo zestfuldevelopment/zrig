@@ -226,9 +226,22 @@ The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 202
 **Without that set-up** ([run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300)):
 
 - **Ubuntu 24.04:** Codex reported a writable workspace, but its sandbox could not start, and no sandboxed command ran.
-- **Windows:** Codex gave a read-only sandbox when asked for a writable workspace.
+- **Windows:** Codex gave a read-only sandbox when asked for a writable workspace. See [below](#windows-without-a-chosen-sandbox).
 
 **What this does not show:** the tests check where commands can write, not whether they can reach the network. The two tests with a rule of the user's own are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions and other Codex versions were not tried. The adapter still treats only Linux ARM64 as probed, so its capability record is unchanged.
+
+### Windows without a chosen sandbox
+
+Codex on Windows gives a read-only sandbox until one is chosen in its settings. A session that asks first needs a writable workspace, so the adapter closes it before it sends any input. The notice names the read-only sandbox as the reason, says to choose a Windows sandbox in Codex's settings, and links to [OpenAI's page](https://learn.chatgpt.com/docs/windows/windows-sandbox). zrig does not change those settings.
+
+Observed through the adapter with codex-cli 0.179.0 on GitHub's Windows Server 2025 runner, with no account ([run 51392830149](https://github.com/zestfuldevelopment/zrig/actions/runs/51392830149)):
+
+| Codex's settings | `windowsSandbox/readiness` | Result |
+| --- | --- | --- |
+| No sandbox chosen (1 run) | `notConfigured` | Closed, with the notice |
+| `unelevated` (5 runs) | `ready` | Opened. Sandbox unknown, because Windows is not a probed host |
+
+The adapter does not send `windowsSandbox/readiness`: it only repeated what Codex's reply to opening the session already shows, before any input is sent. Not tried: `elevated`, `mxc`, and a sandbox that is chosen but whose set-up is not finished.
 
 ## Privacy
 

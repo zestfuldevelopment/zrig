@@ -50,7 +50,7 @@ Codex's own sandbox needs some set-up first. A pass counts only for this set-up,
 - **Windows:** the tests choose the `unelevated` sandbox in their own configuration, because it needs no administrator. [OpenAI calls it a fallback](https://learn.chatgpt.com/docs/windows/windows-sandbox) with weaker network isolation than `elevated`.
 - **macOS:** nothing.
 
-On Linux, a test runs before the set-up too. There Codex's sandbox cannot start on Ubuntu 24.04, and the test checks that zrig says so.
+On Linux and Windows, a test also runs without the set-up. Codex's sandbox then cannot start on Ubuntu 24.04 and is read-only on Windows, and the test checks that zrig says so.
 
 Before the sandbox tests, one test checks that a command starts in the sandbox with the access we ask for. If it does not, the job fails with **NOT TESTED**. That says nothing about what commands may do.
 
