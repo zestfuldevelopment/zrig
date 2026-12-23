@@ -41,8 +41,8 @@ final class LinkedRunTests: XCTestCase {
         type(app, "8080")
         mark("A4-ready")
         wait(for: "go-A4-now")
-        // The phone first this time, and the terminal right after: A3 has the
-        // terminal first.
+        // The host is paused: this answer and the terminal's both wait there,
+        // and it takes one of them.
         tapIfThere(app.buttons["Answer"])
         mark("A4-tapped")
         decisions(app, 2)

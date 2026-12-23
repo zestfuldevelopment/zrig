@@ -18,7 +18,7 @@ side never shows what the next step needs, or the host does not end with the
 session's log summed up) and when the comparison finds a difference. The device
 key is passed in the environment and written nowhere.
 """
-import codecs, fcntl, importlib.util, json, os, pty, re, select, struct, subprocess, sys, termios, threading, time
+import codecs, fcntl, importlib.util, json, os, pty, re, select, signal, struct, subprocess, sys, termios, threading, time
 
 if len(sys.argv) != 4 or sys.argv[1] not in ("A", "B"):
     sys.exit(__doc__)
@@ -212,9 +212,17 @@ def pass_a():
     terminal.key(b"1", 0.5)
     terminal.key(b"9090", 0.5)
     reached("A4-ready")
-    go("go-A4-now")
-    reached("A4-tapped")
-    terminal.key(b"\r", 1)
+    # Both answers are entered and neither is sent. With the host paused, both
+    # wait in their connections and neither view can hear of the other. Each
+    # side gives up after 45 s of silence and the host pings every 15 s, so it
+    # has to go on within 30 s.
+    host.send_signal(signal.SIGSTOP)
+    try:
+        go("go-A4-now")
+        reached("A4-tapped", seconds=20)
+        terminal.key(b"\r", 1)
+    finally:
+        host.send_signal(signal.SIGCONT)
     reached("A4")
     pump(2)  # The phone may have seen the answer before the terminal drew it.
     picture("A4")

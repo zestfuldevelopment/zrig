@@ -25,6 +25,7 @@ From the session's log:
   turn 3: Interrupted, interrupted by the phone (Some(Acknowledged))
   turn 4: Completed
   event 12: a command of the phone turned down, already_decided
+  event 30: a command of the terminal turned down, already_decided
   event 40: the phone revoked
 The scripted provider counts 1 start(s) and 8 message(s), answer(s) or interrupt(s).
 '''
@@ -47,7 +48,7 @@ SEEN_A = [
     "ZRIG-SEEN A6-again: button interrupt enabled: false",
 ]
 SCREENS_A = {
-    "A3": "approval request:\n  answered by you:\n  (allow once)\n  \u2502 allow\n  the provider has not confirmed it\ntool [running] command\n  \u2502 make install",
+    "A3": "zrig \u00b7 connected \u00b7 idle \u00b7 cursor 20 \u00b7 s1\napproval request:\n  answered by you:\n  (allow once)\n  \u2502 allow\n  the provider has not confirmed it\ntool [running] command\n  \u2502 make install",
     "A4": "  answered by \u2039Phone\u203a:\n  \u2502 8080\n  the provider got it\n",
     "A5": "! Interrupt acknowledged; the turn was interrupted.",
     "A6-end": "  answered by you:\n  \u2502 yes\n",
@@ -71,6 +72,11 @@ SEEN_B = [
 def run(which, record, seen, screens):
     with contextlib.redirect_stdout(io.StringIO()):
         return linked_compare.compare(which, record, seen, screens)
+
+
+def changed(text, old, new):
+    assert old in text, old
+    return text.replace(old, new)
 
 
 class CompareTests(unittest.TestCase):
@@ -177,17 +183,38 @@ class CompareTests(unittest.TestCase):
         self.check(run("A", RECORD_A, SEEN_A + ["ZRIG-SEEN A6-again: tool-t1: make test"], SCREENS_A),
                    "nothing of the session")
 
-    def test_a_late_answer_the_host_turned_down_is_not_a_difference(self):
-        # The other view had answered; the host's record says so and each view
-        # keeps the answer that counted.
-        record = RECORD_A.replace("  turn 3:", "".join(
-            "  event %d: a command of the %s turned down, already_decided\n" % at_and_who
-            for at_and_who in ((20, "phone"), (30, "terminal"))) + "  turn 3:")
-        self.assertNotEqual(record, RECORD_A)
+    def test_the_loser_is_told_and_the_views_show_the_winner(self):
         screens = dict(SCREENS_A, A4=SCREENS_A["A4"].rstrip("\n")
                        + "\n* Your answer was not applied: another came first.\n"
                        + "  \u2039Phone\u203a answered:\n  \u2502 8080\n")
-        self.check(run("A", record, SEEN_A, screens), None)
+        self.check(run("A", RECORD_A, SEEN_A, screens), None)
+
+    def test_the_terminal_can_win_the_race(self):
+        record = changed(RECORD_A, 'answered "8080" by the phone', 'answered "9090" by the terminal')
+        record = changed(record, "event 30: a command of the terminal", "event 30: a command of the phone")
+        seen = [line.replace("8080, chosen by Phone", "9090, chosen by This computer") for line in SEEN_A]
+        screens = dict(SCREENS_A, A4="  answered by you:\n  \u2502 9090\n  the provider got it\n")
+        self.check(run("A", record, seen, screens), None)
+
+    def test_only_one_answer_reached_the_host(self):
+        record = changed(RECORD_A, "  event 30: a command of the terminal turned down, already_decided\n", "")
+        self.check(run("A", record, SEEN_A, SCREENS_A), "reached the host too")
+
+    def test_a_refusal_before_the_pause_does_not_count(self):
+        record = changed(RECORD_A, "event 30:", "event 15:")
+        self.check(run("A", record, SEEN_A, SCREENS_A), "reached the host too")
+
+    def test_a_refusal_of_the_side_that_won(self):
+        record = changed(RECORD_A, "event 30: a command of the terminal", "event 30: a command of the phone")
+        self.check(run("A", record, SEEN_A, SCREENS_A), "reached the host too")
+
+    def test_a_refusal_for_another_reason(self):
+        record = changed(RECORD_A, "terminal turned down, already_decided", "terminal turned down, not_connected")
+        self.check(run("A", record, SEEN_A, SCREENS_A), "reached the host too")
+
+    def test_no_cursor_on_the_screen_at_A3(self):
+        screens = dict(SCREENS_A, A3=changed(SCREENS_A["A3"], "cursor 20", "cursor"))
+        self.check(run("A", RECORD_A, SEEN_A, screens), "not on the screen")
 
     def test_both_sides_are_printed(self):
         wrong = run("A", RECORD_A, [line.replace("8080,", "9090,") for line in SEEN_A], SCREENS_A)

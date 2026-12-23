@@ -50,6 +50,16 @@ def compare(which, record, seen, screens):
             by = {"phone": "Phone", "terminal": "This computer"}[device]
             check(phone == answer + ", chosen by " + by,
                   what + ", as the phone shows it", "the phone showed %r" % phone)
+        if which == "A" and number == 1:
+            # The host was paused while both answered. A late answer can come
+            # at A3 too, so only what followed the screen at A3 counts.
+            at_a3 = re.search(r" cursor (\d+) ", screens.get("A3", ""))
+            late = [who for event, who in re.findall(
+                r"^  event (\d+): a command of the (phone|terminal) turned down, already_decided$", record, re.M)
+                if at_a3 and int(event) > int(at_a3.group(1))]
+            check(late == [{"phone": "terminal", "terminal": "phone"}[device]],
+                  what + ": the other view's answer reached the host too, and was turned down",
+                  said(r"^  event .*$"), "the cursor at A3: %s" % (at_a3.group(1) if at_a3 else "not on the screen"))
         if which == "A":
             screen = screens.get(("A3", "A4", "A6-end")[min(number, 2)], "")
             blocks = re.findall(r"^  answered by (.+):\n((?:  .*(?:\n|$))+)", screen, re.M)
