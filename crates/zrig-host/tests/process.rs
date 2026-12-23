@@ -87,6 +87,30 @@ fn a_provider() {
             std::thread::sleep(HELD);
             std::process::exit(0);
         }
+        // Leaves once its child is there. The child then has the last word.
+        #[cfg(unix)]
+        "leaver" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let parent = std::process::id().to_string();
+            child.args(HELPER).env("ZRIG_TEST_DOES", "left");
+            child.env("ZRIG_TEST_PARENT", parent).spawn().unwrap();
+            while !std::fs::read_to_string(&heard).unwrap().contains("ready") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::process::exit(0);
+        }
+        #[cfg(unix)]
+        "left" => {
+            note("ready");
+            let parent = std::env::var("ZRIG_TEST_PARENT").unwrap();
+            while std::os::unix::process::parent_id().to_string() == parent {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // Time for the host to see the exit. It waits a second for the rest.
+            std::thread::sleep(Duration::from_millis(100));
+            println!("the end");
+            std::process::exit(0);
+        }
         "beat" => loop {
             note("beat");
             std::thread::sleep(Duration::from_millis(20));
@@ -457,7 +481,18 @@ async fn a_provider_gets_only_the_variables_that_its_adapter_names() {
     assert_eq!(heard, ["start", "CARGO_MANIFEST_DIR false", "PATH true"]);
 }
 
-/// The host can see the exit before it has read what came before it.
+/// The host sees the exit first, and then what a child of the provider still says.
+#[cfg(unix)]
+#[tokio::test]
+async fn output_that_comes_after_the_exit_is_kept() {
+    let test = Test::start("leaver").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let (state, _) = test.stop().await;
+    assert!(says(&state, "the end"), "{:?}", state.items);
+}
+
 #[tokio::test]
 async fn the_last_words_of_a_provider_are_kept() {
     let test = Test::start("burst").await;
