@@ -172,6 +172,10 @@ away; `ZRIG_MARKS`, a directory in which the test leaves a file at each step; an
 of a second message from the other view, whose turn the test stops while its
 request is open.
 
+On a Mac, `python3 -I ios/scripts/linked-run.py A|B <simulator ID> <output folder>`
+drives M0's linked run: `zrig-demo linked`, a terminal (A only) and the app, step
+by step, leaving what each showed. It judges nothing.
+
 ## Watching it
 
 `ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
