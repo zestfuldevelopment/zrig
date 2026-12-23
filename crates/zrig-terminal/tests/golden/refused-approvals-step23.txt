@@ -1,35 +1,35 @@
-zrig · live · turn running · cursor 16 · ‹ses_1›
+zrig · connected · waiting for an answer
 ! It is not known who decides approvals in this run.
+│ make install
 ! The provider does not say whether this widens its access, so it
   cannot be allowed. The host declines it.
   refused by the host: it might widen access
-approval request rev 1 ‹req_3›
+approval request:
 command:
 │ make install
 Not every choice the provider gave is offered: a grant may not outlast
    the session.
 ! It cannot be allowed here.
   refused by the host: no answer can be given
-approval request rev 1 ‹req_4›
+approval request:
 command:
 │ make install
 ! It cannot be allowed here.
   refused by the host: no answer can be given
-approval request rev 1 ‹req_5›
+approval needed:
 command:
 │ make install
 Not every choice the provider gave is offered: a grant may not outlast
    the session.
-  waiting for an answer
 assistant:
 │ Allow this command? [y] Yes, always [n] No
-== approval needed 1/1 rev 1 ‹req_5› ==
+== your answer to the approval ==
   [1] (allow once) ‹Allow once›
   [2] (allow for the SESSION) ‹Allow for this session›
   [3] (deny) ‹Deny›
-  Tab to answer.
-> (sending is off: this device may not do that)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+  Press Tab to answer.
+> (press Tab to answer the request first)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"decide","request":"req_5","revision":1}
 --- blocked ---

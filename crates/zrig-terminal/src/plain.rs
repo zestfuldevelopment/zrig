@@ -373,7 +373,7 @@ impl Plain {
             page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
             let refused = self.client.unanswerable(request);
             let run = state.run.as_ref();
-            rows.extend(request_rows(page, request, run, refused.as_ref()));
+            rows.extend(request_rows(page, request, run, refused.as_ref(), ""));
             if waiting {
                 self.how_to_answer(request, number, &mut rows);
             } else {

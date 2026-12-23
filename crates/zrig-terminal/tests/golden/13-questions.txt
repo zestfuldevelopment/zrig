@@ -1,10 +1,9 @@
-zrig · live · turn running · cursor 39 · ‹ses-1›
-question request rev 1 ‹req-2›
+zrig · connected · waiting for an answer
+question:
 question 1 of 2:
 │ Which branch?
 question 2 of 2, choose any:
 │ Which targets?
-  waiting for an answer
 
 
 
@@ -13,15 +12,16 @@ question 2 of 2, choose any:
 
 
 
-== question 1/1 rev 1 ‹req-2› ==
+
+== your answer to the question ==
   for question 1 of 2:
   [1] ‹main›
   [2] ‹release›
   [3] type an answer
-  Tab to answer.
+  Press Tab to answer.
 * Events were lost on the way, so they were asked for again.
-> (sending is off: a turn is active)
-Ctrl-C interrupt · Ctrl-Q detach · Tab answer · Ctrl-O details
+> (press Tab to answer the request first)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"turn-1"}
 {"kind":"decide","request":"req-2","revision":1}

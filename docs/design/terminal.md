@@ -88,9 +88,9 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Enter` | Confirm a choice, or send the message |
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
-| `Ctrl-O` | Show or hide tool input and output |
-| `Ctrl-C` | Interrupt the turn; detach if there is nothing to interrupt |
-| `Ctrl-Q`, `Ctrl-D` | Detach. The session goes on |
+| `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position and the session ID |
+| `Ctrl-C` | Interrupt the turn; leave if there is nothing to interrupt |
+| `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
 ## Connecting a host
 
@@ -101,7 +101,7 @@ pub trait Session {
 }
 ```
 
-The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. The client library (ZRIG-13) is to implement this, and `zrig-cli` to wire it in once it is on `main`.
+The implementation owns the socket. It says `hello`, answers `ping`, delivers the `welcome` and every later `HostFrame` in order, reports a drop as `Incoming::Disconnected`, and connects again only after a reason that is not final (`CloseReason::is_final`), so a reason it does not know never causes a loop. A frame it cannot read it reports as `Incoming::Unreadable`, then drops the connection and waits longer after each such failure; the next attach then starts from nothing. What to attach and what to resend is decided in this crate. `send` failing with `InvalidInput` means the frame can never be sent: the command is forgotten and the person is told that nothing happened. After any other failure the command stays unanswered, and may be sent again after a reconnect. `zrig attach <session directory>` implements it with `zrig-client`, over the local transport to a host on the same computer.
 
 ## Limitations
 

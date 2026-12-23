@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 6 · ‹ses_1›
+zrig · connected · idle
 ! It is not known who decides approvals in this run.
 you:
 │ Go
@@ -28,8 +28,8 @@ you:
 
 
 * Events were lost on the way, so they were asked for again.
-> (sending is off: a turn is active)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (wait until this has finished)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

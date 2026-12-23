@@ -18,12 +18,23 @@ fn open(trusted: bool) -> OpenSession {
     }
 }
 
+/// The defaults name the user's own Claude Code folders, and a test never looks
+/// there. This folder stands for them, and need not exist.
+fn defaults() -> ClaudeCode {
+    let folder = std::env::temp_dir().join("zrig-claude-tests");
+    ClaudeCode {
+        config_dirs: vec![folder.clone()],
+        user_dir: Some(folder),
+        ..ClaudeCode::default()
+    }
+}
+
 fn provider() -> ClaudeCode {
     ClaudeCode {
         host: TESTED_HOST.into(),
         // Claude Code would be running here.
         resolve: resolve_path,
-        ..ClaudeCode::default()
+        ..defaults()
     }
 }
 
@@ -1062,7 +1073,7 @@ fn rig_prv_003_a_path_that_cannot_be_followed_is_unknown() {
     // another machine.
     let provider = ClaudeCode {
         host: TESTED_HOST.into(),
-        ..ClaudeCode::default()
+        ..defaults()
     };
     let mut run = Run::started(
         provider,

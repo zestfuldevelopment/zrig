@@ -1,4 +1,4 @@
-zrig · revoked · idle · cursor 4 · ‹ses_1›
+zrig · revoked · idle
 ! REVOKED: this client's access was removed. Nothing can be sent.
 ! It is not known who decides approvals in this run.
 
@@ -28,8 +28,8 @@ zrig · revoked · idle · cursor 4 · ‹ses_1›
 
 
 
-> (sending is off: not connected)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (not connected)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"closed"}

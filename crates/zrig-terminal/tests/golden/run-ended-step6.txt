@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 43 · ‹ses_1›
+zrig · connected · idle
 ! The provider exited with code -1.
   │ The provider stopped.
 ! The turn was lost: what it did last is unknown.
@@ -7,29 +7,29 @@ zrig · live · idle · cursor 43 · ‹ses_1›
 ! Dispatches unresolved: 3. They are not sent again.
   │ Allow once
   unresolved whether the provider has it; it is not sent again
-approval request rev 1 ‹req_3›
+approval request:
 command:
 │ make install
   answered by you:
   (deny)
   │ Deny
   unresolved whether the provider has it; it is not sent again
-approval request rev 1 ‹req_4›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn was interrupted
-approval request rev 1 ‹req_5›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the provider run ended
 assistant (cut off):
 │ cut o
-approval request rev 1 ‹req_6›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the provider run ended
-> (sending is off: the provider is not ready)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (the provider is not ready)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_ready"}

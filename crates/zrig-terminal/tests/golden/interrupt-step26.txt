@@ -1,35 +1,35 @@
-zrig · live · idle · cursor 33 · ‹ses_1›
+zrig · connected · waiting for an answer
 ! It is not known who decides approvals in this run.
-approval request rev 1 ‹req_3›
+  withdrawn without an answer: the turn was interrupted
+approval needed:
 command:
 │ make install
-  waiting for an answer
-approval request rev 1 ‹req_4›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn was interrupted
-approval request rev 1 ‹req_5›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn was interrupted
-approval request rev 1 ‹req_6›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn ended
-approval request rev 1 ‹req_7›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn ended
-approval request rev 1 ‹req_8›
+approval request:
 command:
 │ make install
   withdrawn without an answer: the turn ended
-== approval needed 1/1 rev 1 ‹req_3› ==
+== your answer to the approval ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
-  Tab to answer.
+  Press Tab to answer.
 > _
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 {"kind":"decide","request":"req_3","revision":1}

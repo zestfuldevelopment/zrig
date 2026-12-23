@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 23 · ‹Demo›
+zrig · connected · idle · ‹Demo›
 ! It is not known who decides approvals in this run.
 ‹Terminal›:
 │ Remove the build directory
@@ -7,7 +7,7 @@ assistant:
 tool [completed · exit 0] command
   │ rm -r build
   (output lines: 1; Ctrl-O shows details)
-approval request rev 1 ‹req_1›
+approval request:
 the provider's reason:
 │ The command deletes files
 command:
@@ -29,7 +29,7 @@ in directory:
 
 
 > _
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

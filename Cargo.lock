@@ -768,6 +768,7 @@ version = "0.0.0"
 dependencies = [
  "crossterm",
  "uuid",
+ "zrig-client",
  "zrig-core",
  "zrig-terminal",
 ]

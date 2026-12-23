@@ -1,4 +1,4 @@
-zrig · catching up · idle · cursor 4 · ‹ses_1›
+zrig · catching up · idle
 ! CATCHING UP: newer state has not arrived. Actions are off.
 ! It is not known who decides approvals in this run.
 
@@ -28,8 +28,8 @@ zrig · catching up · idle · cursor 4 · ‹ses_1›
 
 
 
-> (sending is off: catching up)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (catching up)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"catching_up"}

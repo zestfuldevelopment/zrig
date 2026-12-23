@@ -11,10 +11,10 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, option_rows,
-    pending, reason_words, status_line, transcript,
+    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, identity,
+    option_rows, pending, place, reason_words, status_line, transcript,
 };
-use crate::text::{self, Measure, clip, width};
+use crate::text::{self, Measure, width};
 
 /// A request must have been on screen this long before an answer is taken, so
 /// keys typed or pasted before the person could read it decide nothing.
@@ -52,6 +52,8 @@ pub struct Effect {
 #[derive(Clone, Debug)]
 enum Notice {
     Say(&'static str),
+    /// A message was not sent. The reason shown is the one that holds now.
+    NotSent,
     From(Note),
 }
 
@@ -366,7 +368,7 @@ impl App {
                     self.notice = None;
                     return Self::sending(self.client.submit(text));
                 } else {
-                    self.notice = Some(Notice::Say("Sending is off. Your text is kept."));
+                    self.notice = Some(Notice::NotSent);
                 }
             }
             Key::Up | Key::Down => {}
@@ -535,7 +537,33 @@ impl App {
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
+            Some(Notice::NotSent) => {
+                if !self.client.offered().contains(&Action::Submit) {
+                    let why = self.why_not_send();
+                    let words = format!("* Not sent: {why}. Your text is kept.");
+                    page.say(out, Style::Alert, &words);
+                }
+            }
             Some(Notice::From(note)) => note_rows(page, &self.client, note, out),
+        }
+    }
+
+    /// What stands between the person and sending, and what to do about it.
+    fn why_not_send(&self) -> String {
+        if self.client.connecting() {
+            return "waiting for the host".into();
+        }
+        let answerable = |a: &Action| matches!(a, Action::Decide { .. });
+        if self.client.offered().iter().any(answerable) {
+            return "press Tab to answer the request first".into();
+        }
+        let blocked = self.client.controls().blocked;
+        let reason = blocked.iter().find(|b| b.action == Action::Submit);
+        match reason.map(|b| &b.reason) {
+            Some(Reason::Busy) => "wait until this has finished".into(),
+            Some(Reason::NotReady) => "the provider is not ready".into(),
+            Some(reason) => reason_words(reason),
+            None => "sending is off".into(),
         }
     }
 
@@ -554,19 +582,17 @@ impl App {
         if let Some(request) = waiting.get(shown) {
             let focused = self.focus.as_ref() == Some(&request.id);
             let kind = match request.ask {
-                Ask::Approval { .. } => "approval needed",
+                Ask::Approval { .. } => "approval",
                 Ask::Question { .. } => "question",
             };
+            let mut known = place(state, &request.id);
+            if self.details {
+                known.push_str(&identity(request));
+            }
             page.line(
                 &mut out,
                 Style::Alert,
-                &format!(
-                    "== {kind} {}/{} rev {} ‹{}› ==",
-                    shown + 1,
-                    waiting.len(),
-                    request.revision,
-                    clip(request.id.as_str(), 32)
-                ),
+                &format!("== your answer to the {kind}{known} =="),
             );
             let unanswerable = self.client.unanswerable(request);
             if unanswerable.is_none() {
@@ -588,7 +614,7 @@ impl App {
                     None => "Answering is off.".to_string(),
                 }
             } else if !focused {
-                "Tab to answer.".to_string()
+                "Press Tab to answer.".to_string()
             } else if self.picking.selected.is_empty() {
                 "Press a number to choose. Esc goes back.".to_string()
             } else {
@@ -604,27 +630,26 @@ impl App {
             page.say(&mut out, Style::Alert, &words);
         }
 
-        let why_not_send = blocked
-            .iter()
-            .find(|b| b.action == Action::Submit)
-            .map_or_else(String::new, |b| format!(": {}", reason_words(&b.reason)));
         let composer = if self.focus.is_some() {
-            "> (answering a request)".to_string()
+            "> (answering; Esc goes back)".to_string()
         } else if actions.contains(&Action::Submit) {
             format!("> {}_", tail(&self.draft, page.width - 4))
         } else if self.draft.is_empty() {
-            format!("> (sending is off{why_not_send})")
+            format!("> ({})", self.why_not_send())
         } else {
-            format!("> (sending is off) {}", tail(&self.draft, page.width - 22))
+            // The draft stays in sight, whatever the reason takes.
+            let why = format!("> (not yet: {}) ", self.why_not_send());
+            let room = page.width.saturating_sub(width(&why, Measure::Cautious));
+            format!("{why}{}", tail(&self.draft, room.max(8)))
         };
         page.line(&mut out, Style::Chrome, &composer);
         let leave = if actions
             .iter()
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
-            "Ctrl-C interrupt · Ctrl-Q detach"
+            "Ctrl-C interrupt · Ctrl-Q leave"
         } else {
-            "Ctrl-C/Ctrl-Q detach"
+            "Ctrl-C/Ctrl-Q leave"
         };
         page.line(
             &mut out,
@@ -693,6 +718,7 @@ impl App {
             sync,
             self.client.cursor(),
             self.client.session(),
+            self.details,
         )];
         if let Some(sync) = sync {
             head.extend(banners(page, state, sync));

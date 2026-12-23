@@ -1,35 +1,35 @@
-zrig · live · idle · cursor 12 · ‹ses_1›
+zrig · connected · waiting for an answer
 ! The provider may approve actions itself, without asking.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
+approval needed (2 of 5):
+command:
+│ make install
+! NO SANDBOX: whatever is allowed runs with your own access.
 ! What showed that it adds no access does not hold for this run's
   sandbox, so it cannot be allowed.
-  waiting for an answer
-approval request rev 1 ‹req_3›
+approval needed (3 of 5):
 command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
-  waiting for an answer
-approval request rev 1 ‹req_4›
+approval needed (4 of 5):
 command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
-  waiting for an answer
-approval request rev 1 ‹req_5›
+approval needed (5 of 5):
 command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
 ! The reason it gives for adding no access is not one this version
   knows, so it cannot be allowed. The host declines it.
-  waiting for an answer
-== approval needed 1/5 rev 2 ‹req_1› ==
+== your answer to the approval (1 of 5) ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
-  Tab to answer.
-> (sending is off: this device may not do that)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+  Press Tab to answer.
+> (press Tab to answer the request first)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"decide","request":"req_1","revision":2}
 {"kind":"decide","request":"req_3","revision":1}

@@ -1,4 +1,4 @@
-zrig · gap · idle · cursor 2 · ‹Two›
+zrig · missing events · idle · ‹Two›
 ! GAP: events are missing. Actions are off until they arrive.
 notice:
 │ In two
@@ -28,8 +28,8 @@ notice:
 
 
 
-> (sending is off: events are missing)
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+> (events are missing)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"gap"}

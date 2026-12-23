@@ -1,4 +1,4 @@
-zrig · live · idle · cursor 9 · ‹ses_1›
+zrig · connected · idle
 ! It is not known who decides approvals in this run.
 assistant (streaming):
 │ abcd
@@ -29,7 +29,7 @@ assistant (streaming):
 
 * Events were lost on the way, so they were asked for again.
 > _
-Ctrl-C/Ctrl-Q detach · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---
