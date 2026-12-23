@@ -2412,7 +2412,12 @@ impl<L: Driven> World<L> {
                 let replica = self.clients[who].replica.as_mut();
                 if let (Some((cursor, event)), Some(replica)) = (inside.get(at).cloned(), replica) {
                     let mut attach = replica.attach();
-                    if attach.after.as_ref().is_some_and(|p| self.truth.has(p)) {
+                    // Its own copy has to be from this incarnation too, or the
+                    // answer cannot fit it.
+                    let own = |p: &Position| {
+                        self.truth.has(p) && p.cursor.incarnation == cursor.incarnation
+                    };
+                    if attach.after.as_ref().is_some_and(own) {
                         attach.after = Some(Position { cursor, event });
                         self.hit("client named a position inside a commit");
                     }
