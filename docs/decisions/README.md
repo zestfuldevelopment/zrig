@@ -9,4 +9,4 @@ One page per design choice: what was decided, why, what was rejected and what wo
 | Provider-specific behaviour stays behind one interface | [provider-interface.md](provider-interface.md) |
 | An approval that may expand access is refused | [access-expansion.md](access-expansion.md) |
 
-The session protocol's decisions are not on `main` yet. They will be linked here when its design document is.
+The session protocol's decisions are in [its design document](../design/session-protocol.md#starting-positions).

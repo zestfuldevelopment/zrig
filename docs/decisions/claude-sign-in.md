@@ -18,6 +18,8 @@ On the other side, it says Anthropic "does not permit third-party developers to 
 
 It also says that "preinstalling or running Claude Code in your products or services" requires the Commercial Terms, and that no built-in sign-in method may be removed or restricted. Whether launching the user's own installed copy falls under that is **unconfirmed**.
 
+The [adapter's notes](../providers/claude-code.md#terms) quote the published terms.
+
 ## Rejected
 
 - **Refusing to start on a subscription sign-in.** Lowest risk, but it shuts out people who have only a subscription. It may also conflict with the condition that no built-in sign-in method be restricted.

@@ -23,11 +23,11 @@ Whether to show such a request with a warning and let the user choose: not recor
 
 ## Tools that never run in a sandbox
 
-**Proposed**, until the Claude Code adapter is reviewed and on `main`. Claude Code's file and web tools never run in its sandbox, so a missing marker says nothing about them. The interface gives them their own basis for access, and the view has to say so. That basis is never used for the provider's own settings, MCP tools or unknown tools. A probe showed commands leaving Claude Code's sandbox without a marker after an approved settings edit, so such edits count as expanding access.
+**Not yet marked as working:** the [adapter's notes](../providers/claude-code.md#access) still await review of this judgement. Claude Code's file tools never run in its sandbox, so a missing marker says nothing about them. The interface gives them their own basis for access, and the view has to say so. That basis is never used for the provider's own settings, MCP tools or unknown tools. A probe showed commands leaving Claude Code's sandbox without a marker after an approved settings edit, so such edits count as expanding access.
 
 ## Cost
 
-For now no Codex command can be approved through zrig, only file changes in the workspace. How Codex sessions should run is **undecided** until M1.
+For now no shell command from Codex or Claude Code can be approved through zrig. With Codex, only file changes in the workspace can; Claude Code file edits are [not yet marked as working](../providers/claude-code.md#limits-of-this-prototype). How Codex sessions should run is **undecided** until M1.
 
 ## Revisit when
 
