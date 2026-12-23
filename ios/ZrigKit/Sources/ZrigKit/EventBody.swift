@@ -8,6 +8,7 @@ enum EventBody {
     case actorRevoked(ActorRevoked)
     case actorFenced(ActorFenced)
     case runStarting(RunStarting)
+    case runDelayed(RunDelayed)
     case runReady(RunReady)
     case runEnded(RunEnded)
     case turnStarted(TurnStarted)
@@ -36,6 +37,7 @@ enum EventBody {
             case "actor.revoked": body(ActorRevoked.self).map { .actorRevoked($0) }
             case "actor.fenced": body(ActorFenced.self).map { .actorFenced($0) }
             case "run.starting": body(RunStarting.self).map { .runStarting($0) }
+            case "run.delayed": body(RunDelayed.self).map { .runDelayed($0) }
             case "run.ready": body(RunReady.self).map { .runReady($0) }
             case "run.ended": body(RunEnded.self).map { .runEnded($0) }
             case "turn.started": body(TurnStarted.self).map { .turnStarted($0) }
@@ -90,6 +92,8 @@ struct RunStarting: Decodable {
     var run: UInt64
     var label: WireString
 }
+
+struct RunDelayed: Decodable { var run: UInt64 }
 
 struct RunReady: Decodable {
     var run: UInt64

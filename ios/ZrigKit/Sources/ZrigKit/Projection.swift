@@ -61,9 +61,13 @@ extension SessionState {
         case .runStarting(let e):
             if let run { guard run.status == .ended, e.run > run.id else { return false } }
             run = Run(id: e.run, label: e.label, status: .starting, capabilities: [:])
+        case .runDelayed(let e):
+            guard isLive(run: e.run), run?.status == .starting else { return false }
+            run?.delayed = true
         case .runReady(let e):
             guard isLive(run: e.run) else { return false }
             run?.status = .ready
+            run?.delayed = nil
             run?.capabilities = e.capabilities
             run?.sandbox = e.sandbox
             run?.approver = e.approver
@@ -71,6 +75,7 @@ extension SessionState {
         case .runEnded(let e):
             guard isLive(run: e.run) else { return false }
             run?.status = .ended
+            run?.delayed = nil
             run?.reason = e.reason
             run?.exitCode = e.exit_code
             run?.detail = e.detail
