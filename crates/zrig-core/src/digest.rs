@@ -8,18 +8,23 @@ use zrig_proto::Ask;
 /// Canonical JSON here is RFC 8785. These values hold only objects, arrays,
 /// strings and booleans.
 pub fn digest(ask: &Ask) -> String {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write;
-
     let value =
         serde_json::to_value(ask).expect("this type has string keys and no failing serializers");
     let mut text = String::new();
     canonical(&value, &mut text);
-    let mut digest = "sha256:".to_owned();
+    format!("sha256:{}", sha256(&text))
+}
+
+/// The hash in 64 hex digits.
+pub(crate) fn sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+
+    let mut hex = String::new();
     for byte in Sha256::digest(text.as_bytes()) {
-        write!(digest, "{byte:02x}").expect("writing to a string cannot fail");
+        write!(hex, "{byte:02x}").expect("writing to a string cannot fail");
     }
-    digest
+    hex
 }
 
 /// Sorts members itself. A `serde_json` feature chosen elsewhere in the
