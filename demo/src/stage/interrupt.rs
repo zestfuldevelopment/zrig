@@ -61,7 +61,7 @@ impl Stage {
         for case in &CASES {
             let said = |why| format!("{}: {why}", case.name);
             let mut stage =
-                Stage::open_interrupted(&self.program, PACE, case.acknowledges, case.news)
+                Stage::open_interrupted(&self.launch.program, PACE, case.acknowledges, case.news)
                     .map_err(said)?;
             stage.interrupted(case).map_err(said)?;
             // It counts the provider's record again once nothing can be added.

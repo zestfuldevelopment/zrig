@@ -6,6 +6,7 @@ mod conflict;
 mod ending;
 mod hand;
 mod interrupt;
+mod lost;
 mod revoke;
 
 use crate::redeliver::Log;
@@ -100,9 +101,18 @@ pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i3
     play(plan, Some(record)).map_err(|error| error.to_string())
 }
 
-pub struct Stage {
+/// How the host starts the scripted provider.
+struct Launch {
     /// This program, which the host starts again as its provider.
     program: PathBuf,
+    provider: String,
+    pace: Duration,
+    late: Duration,
+    limits: run::Limits,
+}
+
+pub struct Stage {
+    launch: Launch,
     runtime: tokio::runtime::Runtime,
     hosted: Option<Hosted>,
     terminal: View,
@@ -125,6 +135,8 @@ struct Sent {
     interrupts: usize,
     /// Answers that allowed `make install`.
     runs: usize,
+    /// Starts of the host after the first, each with a provider of its own.
+    restarts: usize,
 }
 
 impl Stage {
@@ -190,16 +202,7 @@ impl Stage {
         let root = tempfile::tempdir().map_err(|e| said(&e))?;
         let directory = root.path().join("s");
         let record = root.path().join("provider.txt");
-        let since = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = since.map_err(|e| said(&e))?.as_millis();
-        let now = u64::try_from(now).map_err(|e| said(&e))?;
-        let ids = Ids::new(|| {
-            let random = zrig_host::listen::random().expect("the system has random numbers");
-            random.0[..16].try_into().expect("16 bytes")
-        });
-        let disk = FsDisk::open(&directory).map_err(|e| said(&e))?;
-        let mut host: Host<Session, _> = Host::open(disk, ids, Limits::default(), now)
-            .map_err(|error| format!("the host does not open: {error:?}"))?;
+        let (mut host, now) = open_host(&directory)?;
         let phone = actor(PHONE)?;
         let key = Key(zrig_host::listen::random().map_err(|e| said(&e))?);
         let admit = Input::Admit {
@@ -217,26 +220,11 @@ impl Stage {
         host.commit()
             .map_err(|error| format!("the host does not commit: {error:?}"))?;
         let session = host.session().clone();
-        let setup = Setup {
-            provider: Scripted {
-                program: program.to_owned(),
-                args: vec![
-                    provider.into(),
-                    record.clone().into(),
-                    pace.as_millis().to_string().into(),
-                    late.as_millis().to_string().into(),
-                ],
-                env: vec![],
-                confirms: true,
-            },
-            bridge: Bridge::new,
-            open: OpenSession {
-                cwd: root.path().to_owned(),
-                resume: None,
-                approvals: ApprovalPosture::AskFirst,
-                trusted_workspace: false,
-            },
-            label: "Scripted provider".into(),
+        let launch = Launch {
+            program: program.to_owned(),
+            provider: provider.into(),
+            pace,
+            late,
             limits,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -244,9 +232,7 @@ impl Stage {
             .enable_all()
             .build()
             .map_err(|e| said(&e))?;
-        let hosted = runtime
-            .block_on(Hosted::start(host, &directory, true, setup))
-            .map_err(|e| said(&e))?;
+        let hosted = serve(&runtime, host, root.path(), &record, &launch)?;
         let port = hosted.server().port().ok_or("no loopback listener")?;
         let phone_target = Target::Loopback {
             port,
@@ -257,7 +243,7 @@ impl Stage {
         let terminal = View::attach(local.clone(), actor(TERMINAL)?, session.clone())?;
         let phone = View::attach(phone_target.clone(), phone, session.clone())?;
         Ok(Self {
-            program: program.to_owned(),
+            launch,
             runtime,
             hosted: Some(hosted),
             terminal,
@@ -506,6 +492,11 @@ impl Stage {
     /// Stops the host, and says whether there was one to stop.
     fn stop(&mut self) -> Result<bool, String> {
         self.phone = None;
+        self.halt()
+    }
+
+    /// Stops the host, and leaves the clients what they have.
+    fn halt(&mut self) -> Result<bool, String> {
         let Some(hosted) = self.hosted.take() else {
             return Ok(false);
         };
@@ -517,6 +508,28 @@ impl Stage {
         }
     }
 
+    /// Stops the host and its provider, and starts them again on the same
+    /// session. Both clients are disconnected afterwards.
+    fn restart(&mut self) -> Result<(), String> {
+        self.terminal.disconnect();
+        self.phone.as_mut().ok_or("no phone")?.disconnect();
+        if !self.halt()? {
+            return Err("there was no host to stop".into());
+        }
+        let directory = self.root.path().join("s");
+        let (host, _) = open_host(&directory)?;
+        let root = self.root.path();
+        let hosted = serve(&self.runtime, host, root, &self.record, &self.launch)?;
+        let new = hosted.server().port().ok_or("no loopback listener")?;
+        let Target::Loopback { port, .. } = &mut self.phone_target else {
+            return Err("the phone does not use the loopback".into());
+        };
+        *port = new;
+        self.hosted = Some(hosted);
+        self.sent.restarts += 1;
+        Ok(())
+    }
+
     /// Waits for the provider to have counted what was sent, and no more.
     fn counted(&self) -> Result<(), String> {
         self.count(PATIENCE)
@@ -525,7 +538,7 @@ impl Stage {
     fn count(&self, within: Duration) -> Result<(), String> {
         let received = self.sent.messages + self.sent.answers + self.sent.interrupts;
         for (what, count) in [
-            ("started", 1),
+            ("started", 1 + self.sent.restarts),
             ("received ", received),
             ("ran make install", self.sent.runs),
         ] {
@@ -537,6 +550,57 @@ impl Stage {
     fn expect_record(&self, what: &str, count: usize) -> Result<(), String> {
         expect_record(&self.record, what, count, PATIENCE)
     }
+}
+
+/// The host of the session in `directory`, and the time it was opened at.
+fn open_host(directory: &Path) -> Result<(Host<Session, FsDisk>, u64), String> {
+    let said = |error: &dyn std::fmt::Display| error.to_string();
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = since.map_err(|e| said(&e))?.as_millis();
+    let now = u64::try_from(now).map_err(|e| said(&e))?;
+    let ids = Ids::new(|| {
+        let random = zrig_host::listen::random().expect("the system has random numbers");
+        random.0[..16].try_into().expect("16 bytes")
+    });
+    let disk = FsDisk::open(directory).map_err(|e| said(&e))?;
+    let host = Host::open(disk, ids, Limits::default(), now)
+        .map_err(|error| format!("the host does not open: {error:?}"))?;
+    Ok((host, now))
+}
+
+/// Serves the session in `root`, with the scripted provider.
+fn serve(
+    runtime: &tokio::runtime::Runtime,
+    host: Host<Session, FsDisk>,
+    root: &Path,
+    record: &Path,
+    launch: &Launch,
+) -> Result<Hosted, String> {
+    let setup = Setup {
+        provider: Scripted {
+            program: launch.program.clone(),
+            args: vec![
+                launch.provider.clone().into(),
+                record.to_owned().into(),
+                launch.pace.as_millis().to_string().into(),
+                launch.late.as_millis().to_string().into(),
+            ],
+            env: vec![],
+            confirms: true,
+        },
+        bridge: Bridge::new,
+        open: OpenSession {
+            cwd: root.to_owned(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        },
+        label: "Scripted provider".into(),
+        limits: launch.limits,
+    };
+    runtime
+        .block_on(Hosted::start(host, &root.join("s"), true, setup))
+        .map_err(|error| error.to_string())
 }
 
 /// The provider's record must hold `count` lines that start with `what`. It is

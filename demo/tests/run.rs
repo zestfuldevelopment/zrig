@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 /// Every step that is written is met, and the rest say that they are not, so
 /// the command cannot be taken for a whole M0 run.
 #[test]
-fn rig_ses_002_rig_cmd_002_003_006_rig_auth_002_each_written_step_of_the_run_is_met() {
+fn rig_ses_002_rig_cmd_001_002_003_005_006_rig_auth_002_each_written_step_is_met() {
     let ran = Command::new(env!("CARGO_BIN_EXE_zrig-demo"))
         .args(["run", "--json"])
         .stdin(Stdio::null())
@@ -22,7 +22,7 @@ fn rig_ses_002_rig_cmd_002_003_006_rig_auth_002_each_written_step_of_the_run_is_
         .iter()
         .filter_map(|step| step["result"].as_str())
         .collect();
-    let written = [1, 3, 4, 5, 7, 8, 9, 10, 12];
+    let written = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     let expected: Vec<&str> = (1..=12)
         .map(|step| {
             if written.contains(&step) {

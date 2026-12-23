@@ -101,7 +101,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "A decision whose reply is lost is sent again, and reaches the provider once",
         rows: &["RIG-CMD-001"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::lost_reply),
     },
     Step {
         shows: "Opposite decisions on one approval: one result, which both see",
@@ -126,7 +126,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "The host restarts, and a command sent again gets its first result",
         rows: &["RIG-CMD-005"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::restarted),
     },
     Step {
         shows: "The phone is revoked and gets nothing more, while the desk carries on",

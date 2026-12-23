@@ -91,7 +91,8 @@ impl Stage {
                 (Happens::Interrupt, Happens::TurnEnd) => Provider::Deaf,
                 _ => Provider::Waits,
             };
-            let mut stage = Stage::open_ending(&self.program, PACE, provider).map_err(said)?;
+            let mut stage =
+                Stage::open_ending(&self.launch.program, PACE, provider).map_err(said)?;
             stage.ending(first, second).map_err(said)?;
             // It counts the provider's record again once nothing can be added.
             stage.close().map_err(said)?;
