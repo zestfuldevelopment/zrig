@@ -32,7 +32,12 @@ def markdown_only():
     return bool(paths) and all(path.endswith(b".md") for path in paths)
 
 
-answer = "true" if markdown_only() else "false"
+try:
+    skip = markdown_only()
+except Exception as error:
+    print(f"::warning::cannot tell what changed, so the iOS steps run: {type(error).__name__}: {error}")
+    skip = False
+answer = "true" if skip else "false"
 print(f"markdown_only={answer}")
 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
     output.write(f"markdown_only={answer}\n")
