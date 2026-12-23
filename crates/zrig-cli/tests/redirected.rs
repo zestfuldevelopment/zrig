@@ -9,6 +9,8 @@ use std::time::Duration;
 
 /// Longer than a request must have been shown before an answer is taken.
 const READING: Duration = Duration::from_millis(900);
+/// The script's pace here, which the waits below are made for.
+const PACE_MS: &str = "1000";
 
 /// A home of its own, whose host is stopped when the test ends.
 struct Home(PathBuf);
@@ -30,6 +32,7 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
         command
             .args(args)
+            .env("ZRIG_TEST_PACE_MS", PACE_MS)
             .env("XDG_STATE_HOME", &self.0)
             .env("LOCALAPPDATA", &self.0)
             .stdin(Stdio::piped())

@@ -14,6 +14,8 @@ path = "src/main.rs"
 [features]
 # Test-only: lets `ZRIG_DUMP` write session content to disk.
 dump = ["zrig-terminal/dump"]
+# Test-only: lets `ZRIG_TEST_PACE_MS` set the pace of the scripted provider.
+fast-script = []
 
 [dependencies]
 crossterm = "0.29"
@@ -32,3 +34,5 @@ workspace = true
 [dev-dependencies]
 portable-pty = "0.9"
 vt100 = "0.18"
+# The tests run the script faster than a person wants to see it.
+zrig-cli = { path = ".", features = ["fast-script"] }

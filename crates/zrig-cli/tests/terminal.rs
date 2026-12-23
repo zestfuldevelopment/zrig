@@ -55,6 +55,7 @@ impl Drop for Home {
 }
 
 fn zrig_command(home: &Home, mut command: CommandBuilder) -> CommandBuilder {
+    command.env("ZRIG_TEST_PACE_MS", "1000");
     command.env("XDG_STATE_HOME", &home.0);
     command.env("LOCALAPPDATA", &home.0);
     command.cwd(&home.0);
