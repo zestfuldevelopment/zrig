@@ -116,7 +116,7 @@ Three real replicas are the clients. Some are *careful*: they leave their comman
 | `OnlyAdmitted`, `TrueCloses`, `BoundedAnswers` | Nothing but a true reason is sent to a device without access. A client that leaves its answers unread is not read from. | RIG-AUTH-002, RIG-EVT-006 |
 | `Bounded` | Events wait for a client one by one only up to the limit in number and size, or up to the latest commit. Past that it gets a snapshot. What the host reports as waiting is what the files hold and the client was not sent. | RIG-EVT-006 |
 | `Independent` | Once all is committed, a client that takes frames is given all that it is owed, also while others do not read | RIG-EVT-006 |
-| `Settles` | A careful client hears once what became of each of its commands. `accepted` and `rejected` are what the files record. After `refused` or `rejected`, the command has no effect, also later. It hears "unknown" only after something that makes it so: the host did not confirm its position, a repeated copy was refused, the log went back behind the answer, or its access ended. This checks `zrig-core`, not the host. | RIG-CMD-001, RIG-EVT-005 |
+| `Settles` | A careful client hears once what became of each of its commands. `accepted` and `rejected` are what the files record. After `refused` or `rejected`, the command has no effect, also later. It hears "unknown" only after something that makes it so: the host did not confirm its position, a repeated copy was refused, or its access ended. A command in such doubt is not sent again. This checks `zrig-core`, not the host. | RIG-CMD-001, RIG-EVT-005 |
 
 **Faults:** kills before, during and after every disk call, failed writes and syncs, power loss, and stored files that are changed, cut or deleted. An older copy of the whole directory is put back while the host is stopped. Clients forge positions, name positions inside a commit, cause more fences than allowed, reuse another device's command ID, send commands for another session and break the framing.
 
@@ -124,7 +124,7 @@ Three real replicas are the clients. Some are *careful*: they leave their comman
 
 **The known limit is tested too.** A client that saw an event which the older copy does not have cannot run its command twice. A client that saw nothing newer can, and nothing shows it. Two scripted tests in `host.rs` show both, for clients that wait for the confirmation and for clients that do not. A client that saw nothing newer can also hear that its command was rejected, although it had run before the older copy was put back: the older log decides the second copy anew. The simulator accepts that only if the effect came before the copy was put back, and counts it. [Session host](host.md) describes the limit.
 
-Not covered here: sockets, real files, and damage to the last batch together with a power loss, which [the store](store.md) can't always notice. A lying disk is planted, and it is caught.
+Not covered here: an answer that arrives before the events it depends on, because this host sends them in order, sockets, real files, and damage to the last batch together with a power loss, which [the store](store.md) can't always notice. A lying disk is planted, and it is caught.
 
 ## The real session logic
 

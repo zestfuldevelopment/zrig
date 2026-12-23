@@ -86,8 +86,8 @@ rules! {
     /// A careful client says once what became of each of its commands. Accepted or
     /// rejected is what the host recorded. Refused means that it never had an effect,
     /// also later. Unknown is said only after something that makes it so, and once all
-    /// events are here. This is about `zrig-core`, not the host (RIG-CMD-001,
-    /// RIG-EVT-005).
+    /// events are here. A command in such doubt is not sent again. This is about
+    /// `zrig-core`, not the host (RIG-CMD-001, RIG-EVT-005).
     Settles,
     /// Each client's replica gets to the same state as ordered replay. This is
     /// about `zrig-core`, not the host.
@@ -2629,10 +2629,7 @@ impl<L: Driven> World<L> {
         let closed = client.replica.as_ref();
         let closed = closed.is_some_and(|r| matches!(r.sync(), Sync::Closed { .. }));
         let recorded = self.recorded.get(&id).map_or(&[][..], Vec::as_slice);
-        let mut accepted = recorded.iter().filter(|(o, _)| *o == Outcome::Accepted);
-        let was_accepted = accepted.clone().next().is_some();
-        // Told so by a log that has gone back since.
-        let gone = accepted.any(|(_, at)| *at < self.restores);
+        let was_accepted = recorded.iter().any(|(o, _)| *o == Outcome::Accepted);
         let wrong = if self.made.get(&id).map(|(_, made)| made) != Some(&command) {
             Some("never made it like that")
         } else {
@@ -2646,7 +2643,7 @@ impl<L: Driven> World<L> {
                     let is_true = recorded.iter().any(|(known, _)| known == outcome);
                     (!is_true).then_some("nothing like that was recorded")
                 }
-                None if closed || gone => None,
+                None if closed => None,
                 None if !client.doubted.contains(&id) => Some("nothing had put it in doubt"),
                 // The rest of the events can still show it.
                 None => (!is_live).then_some("it is still catching up"),
@@ -3102,6 +3099,10 @@ impl<L: Driven> World<L> {
             }
             // As the terminal does it, after every frame.
             let more = replica.resend();
+            if let Some(command) = more.iter().find(|c| client.doubted.contains(&c.id)) {
+                let detail = format!("client {who} sends {} again, which is in doubt", command.id);
+                return self.breach(Rule::Settles, detail);
+            }
             client.repeated.extend(more.iter().map(|c| c.id.clone()));
             client.waiting.extend(more);
             let is_live = *replica.sync() == Sync::Live;
