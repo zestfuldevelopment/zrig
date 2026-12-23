@@ -160,8 +160,7 @@ final class LinkedRunTests: XCTestCase {
     @MainActor
     private func send(_ app: XCUIApplication, _ text: String) {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
-        composer.tap()
-        composer.typeText(text)
+        enter(text, into: composer)
         // Send waits for the turn before to be over.
         let button = app.buttons["send"]
         expect(button, "enabled == true")
@@ -172,8 +171,16 @@ final class LinkedRunTests: XCTestCase {
     private func type(_ app: XCUIApplication, _ text: String) {
         let field = app.textFields["Other answer"]
         expect(field, "exists == true")
+        enter(text, into: field)
+    }
+
+    /// Nothing is sent before the field holds what was typed.
+    @MainActor
+    private func enter(_ text: String, into field: XCUIElement) {
         field.tap()
+        expect(field, "hasKeyboardFocus == true")
         field.typeText(text)
+        expect(field, "value == '\(text)'")
     }
 
     /// The other side may have answered first, and then there is nothing to tap.

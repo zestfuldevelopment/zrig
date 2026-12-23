@@ -7,8 +7,11 @@ A has a terminal and the iPhone app on one session, B the app alone. It builds
 what it needs from this checkout, drives the steps that LinkedRunTests.swift
 waits for, and leaves in the output folder, which should be outside the
 checkout: window 1's output, the terminal's screen at each point, the phone's
-log and its pictures. It judges nothing: a person reads what was seen. It exits
-non-zero when a step could not be taken. The device key is passed in the
+log and its pictures. It exits non-zero when a step could not be taken: the
+phone's test fails, either side never shows what the next step needs, or the
+host does not end with the session's log summed up. It judges no more than that.
+Who answered what, what each screen says and whether window 1's counts are those
+of the steps are for a person to compare. The device key is passed in the
 environment and written nowhere.
 """
 import codecs, fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, threading, time
@@ -143,12 +146,10 @@ def pump(seconds):
 
 def shows(text, seconds=120):
     end = time.time() + seconds
-    while time.time() < end:
-        if text in terminal.screen.text():
-            return True
+    while text not in terminal.screen.text():
+        if time.time() > end:
+            raise RuntimeError("the terminal never showed: " + text)
         pump(0.2)
-    print("NOT SEEN in the terminal within %d s: %s" % (seconds, text))
-    return False
 
 def reached(name, seconds=180):
     end = time.time() + seconds
@@ -176,6 +177,7 @@ test = subprocess.Popen(
 def pass_a():
     reached("A1", 600)
     terminal.key(b"\x0f", 1)
+    shows("zrig \u00b7 connected \u00b7 idle")
     picture("A1")
     go("go-A2")
     reached("A2-gone")
@@ -213,11 +215,11 @@ def pass_a():
     terminal.key(b"\x1b", 0.5)
     terminal.key(b"four", 0.3)
     terminal.key(b"\r", 0.3)
-    if shows("Press Tab to answer"):
-        terminal.key(b"\t", 0.5)
-        terminal.key(b"1", 0.5)
-        terminal.key(b"yes", 0.5)
-        terminal.key(b"\r", 1)
+    shows("Press Tab to answer")
+    terminal.key(b"\t", 0.5)
+    terminal.key(b"1", 0.5)
+    terminal.key(b"yes", 0.5)
+    terminal.key(b"\r", 1)
     pump(3)
     picture("A6-end")
     go("go-A6-end")
@@ -251,6 +253,10 @@ finally:
         host.kill()
         print("host did not stop and was killed")
     listener.join(timeout=5)
+    # A linked run ends with the session's log summed up, and judges nothing: 2.
+    if host.returncode != 2 or "From the session's log:" not in "".join(said):
+        print("the host did not end with the session's log summed up")
+        status = 1
     if test.poll() is None:
         test.kill()
     if terminal:
