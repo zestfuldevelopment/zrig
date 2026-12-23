@@ -177,6 +177,18 @@ class CompareTests(unittest.TestCase):
         self.check(run("A", RECORD_A, SEEN_A + ["ZRIG-SEEN A6-again: tool-t1: make test"], SCREENS_A),
                    "nothing of the session")
 
+    def test_a_late_answer_the_host_turned_down_is_not_a_difference(self):
+        # The other view had answered; the host's record says so and each view
+        # keeps the answer that counted.
+        record = RECORD_A.replace("  turn 3:", "".join(
+            "  event %d: a command of the %s turned down, already_decided\n" % at_and_who
+            for at_and_who in ((20, "phone"), (30, "terminal"))) + "  turn 3:")
+        self.assertNotEqual(record, RECORD_A)
+        screens = dict(SCREENS_A, A4=SCREENS_A["A4"].rstrip("\n")
+                       + "\n* Your answer was not applied: another came first.\n"
+                       + "  \u2039Phone\u203a answered:\n  \u2502 8080\n")
+        self.check(run("A", record, SEEN_A, screens), None)
+
     def test_both_sides_are_printed(self):
         wrong = run("A", RECORD_A, [line.replace("8080,", "9090,") for line in SEEN_A], SCREENS_A)
         self.assertEqual(len(wrong), 1, wrong)
