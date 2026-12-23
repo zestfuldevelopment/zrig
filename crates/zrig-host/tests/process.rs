@@ -58,8 +58,8 @@ fn a_provider() {
         "parent" => {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
-            let _child = child.spawn().unwrap();
-            endless();
+            // It never ends by itself.
+            child.spawn().unwrap().wait().unwrap();
         }
         "beat" => loop {
             note("beat");
