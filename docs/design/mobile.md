@@ -40,15 +40,19 @@ A command names the incarnation and the actor's fence that were on screen when
 the person acted. If either has changed by the time it would be sent, nothing is
 sent and the app says so.
 
-A command with no answer is sent again unchanged (RIG-CMD-001), once on each
-connection, and only when the host confirms the position the attach named
-(RIG-EVT-005). In every other case, and after a `fenced` or `wrong_incarnation`
-refusal, it is never sent again and the app says its outcome is unknown. That
-warning stands apart from other errors. It stays, whatever is asked next, until
-the state shows a message, decision or interrupt by this device with the
-command's ID. A result that stops the replica retires no command. Revocation
-ends the wait for every command: nothing more will be answered, so whatever the
-state does not show has an unknown outcome.
+The replica keeps each command until it knows what became of it, by the rules
+of [Unanswered commands](session-protocol.md#unanswered-commands), which the
+shared fixtures check (RIG-CMD-001, RIG-EVT-005). A command with no answer is
+sent again unchanged, once after a lost connection, and only when the host
+confirms the position the attach named.
+
+Each command that did not succeed gets a notice in the terminal's words:
+"Unknown outcome: your message ‹…›. Check before you do it again.", "Refused,
+nothing happened" with the reason, or "Rejected" with the reason. A rejected
+message is named too, because the box is empty by then; unlike the terminal, the
+app does not put its text back. Unknown outcomes come first, two notices show at
+a time, and each stays until the person dismisses it. The app asks VoiceOver to
+announce one when it appears; nobody has listened to that yet.
 
 The composer keeps its text unless a command was queued. While a message waits
 for its answer, "Send" is off.
@@ -191,8 +195,9 @@ the following is solved by that.
    says nothing about content already on the device, or the app switcher image.
 5. **Suspension.** iOS suspends apps and drops sockets. Reconnect on return, and
    use a generic push only as a wake-up (RIG-PRIV-002).
-6. **Outbox across termination.** The outbox is in memory. If iOS ends the app
-   with a message unanswered, a person may send it again as a new command.
+6. **Outbox across termination.** The outbox and its notices are in memory. If
+   iOS ends the app with a message unanswered, nobody is told what became of it,
+   and a person may send it again as a new command.
 7. **Data at rest.** Any cached events need a Data Protection class and must stay
    out of backups.
 8. **Permissions and transport security.** Local network permission and App

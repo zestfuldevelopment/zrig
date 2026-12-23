@@ -26,6 +26,10 @@ private enum Entry: Identifiable {
 }
 
 struct SessionScreen: View {
+    /// More would push the session off the screen. The rest follow as these are
+    /// dismissed.
+    private static let noticesShown = 2
+
     @Bindable var model: SessionModel
     @FocusState private var typing: Bool
     #if DEBUG
@@ -124,10 +128,13 @@ struct SessionScreen: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            if model.update.outcomeUnknown {
-                Text("Outcome unknown: the host may or may not have done something you asked")
-                    .font(.footnote.weight(.semibold))
-                    .accessibilityIdentifier("outcome-unknown")
+            ForEach(model.notices.prefix(Self.noticesShown), id: \.command.id) { notice in
+                NoticeRow(notice: notice) { model.dismiss(notice) }
+            }
+            if model.notices.count > Self.noticesShown {
+                Text("And \(model.notices.count - Self.noticesShown) more")
+                    .font(.caption2)
+                    .accessibilityIdentifier("more-notices")
             }
             if model.update.sending {
                 Text("Waiting for the host to answer your message").font(.caption2)
@@ -183,6 +190,28 @@ struct SessionScreen: View {
             }
         }
         .padding()
+    }
+}
+
+/// What became of a command that did not simply succeed (RIG-CMD-001).
+private struct NoticeRow: View {
+    let notice: Settled
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top) {
+            // Quotes the person's message and the host's reason: data, not markup.
+            Text(verbatim: notice.words)
+                .font(.footnote.weight(notice.outcome == nil ? .semibold : .regular))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(notice.outcome == nil ? "notice-unknown" : "notice")
+            Button("Dismiss", action: dismiss)
+                .font(.footnote)
+                .accessibilityIdentifier(notice.outcome == nil ? "dismiss-unknown" : "dismiss")
+        }
+        // VoiceOver says it when it appears, and not only when it is reached.
+        .onAppear { AccessibilityNotification.Announcement(notice.words).post() }
     }
 }
 

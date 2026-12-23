@@ -126,8 +126,10 @@ func everyCheckpointMatches() throws {
                 let viewer = try #require(value["viewer"], "\(at)").decode(ActorID.self)
                 let expected = try #require(value["command"], "\(at)")
                 let command = try expected.decode(Command.self)
-                let replica = try #require(replicas[command.session], "\(at)")
-                let made = try #require(replica.command(for: viewer, id: command.id, body: command.body), "\(at)")
+                var replica = try #require(replicas[command.session], "\(at)")
+                let new = replica.command(for: viewer, id: command.id, body: command.body)
+                let made = try #require(new, "\(at)")
+                replicas[command.session] = replica
                 #expect(try JSONValue(encoding: made) == expected, "\(at)")
                 checks += 1
             case "resend":
@@ -161,10 +163,30 @@ func everyCheckpointMatches() throws {
                 }
                 #expect(value["options"] == .array(ids.map(JSONValue.string)), "\(at)")
                 checks += 1
-            // The client keeps its own list of open commands and does not take
-            // this from the replica yet.
-            case "settled", "sends_again":
-                break
+            case "sends_again":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                var replica = try #require(replicas[session], "\(at)")
+                let ids = try replica.resend().map { try JSONValue(encoding: $0.id) }
+                replicas[session] = replica
+                #expect(value["commands"] == .array(ids), "\(at)")
+                checks += 1
+            case "settled":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                var replica = try #require(replicas[session], "\(at)")
+                let settled = try replica.settled().map { settled in
+                    var members: [String: JSONValue] = ["status": .string("unknown")]
+                    if let outcome = settled.outcome {
+                        guard case .object(let known) = try JSONValue(encoding: outcome) else {
+                            throw FixtureError("\(at): not an object")
+                        }
+                        members = known
+                    }
+                    members["command"] = try JSONValue(encoding: settled.command.id)
+                    return JSONValue.object(members)
+                }
+                replicas[session] = replica
+                #expect(value["commands"] == .array(settled), "\(at)")
+                checks += 1
             default:
                 throw FixtureError("\(at): unknown step \(kind)")
             }

@@ -18,11 +18,19 @@ actor SampleSession: SessionSource {
     /// The question takes a typed answer, and can be withdrawn while it is typed.
     private let vanishing: Bool
     private var withdrawn = false
+    /// Two commands of this device that did not succeed, one refused and one of
+    /// which nobody knows.
+    private let unsettled: Bool
+    private var notices: [Settled] = []
     /// A turn's text keeps arriving, as in a real session, so that a test can type
     /// meanwhile.
     private let streaming: Bool
 
-    init(revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false) {
+    init(
+        revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
+        unsettled: Bool = false
+    ) {
+        self.unsettled = unsettled
         self.revoked = revoked
         self.idle = idle
         self.vanishing = vanishing
@@ -60,7 +68,9 @@ actor SampleSession: SessionSource {
     }
 
     private func publish() {
-        continuation?.yield(SessionUpdate(view: replica.checkpoint(for: viewer), sending: sending))
+        notices += replica.settled().filter { $0.outcome != .accepted }
+        continuation?.yield(
+            SessionUpdate(view: replica.checkpoint(for: viewer), notices: notices, sending: sending))
     }
 
     private func start() {
@@ -73,7 +83,8 @@ actor SampleSession: SessionSource {
         event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
         event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
-        if idle { return }
+        if unsettled { leaveUnsettled() }
+        if idle || unsettled { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
@@ -91,6 +102,22 @@ actor SampleSession: SessionSource {
         if revoked {
             receive(#"{"kind":"closed","body":{"reason":"revoked"}}"#)
         }
+    }
+
+    /// Through the replica's own rule: one command is called accepted and the
+    /// log does not show it, and one is refused.
+    private func leaveUnsettled() {
+        submit("c_unknown", "Deploy the branch")
+        receive(
+            #"{"kind":"result","body":{"session":"ses_sample","command":"c_unknown","status":"accepted","sequence":\#(sequence + 1)}}"#)
+        event("sample.unknown", "{}", skippable: true)
+        submit("c_refused", "Run the tests")
+        receive(
+            #"{"kind":"result","body":{"session":"ses_sample","command":"c_refused","status":"refused","reason":"overloaded"}}"#)
+    }
+
+    private func submit(_ id: String, _ text: String) {
+        _ = replica.command(for: viewer, id: CommandID(id)!, body: .submit(Submit(text: WireString(text))))
     }
 
     private func receive(_ json: String) {

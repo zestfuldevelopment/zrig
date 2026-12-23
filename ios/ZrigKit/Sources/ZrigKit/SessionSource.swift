@@ -7,11 +7,10 @@ public enum SessionIntent: Equatable, Sendable {
     case decide(RequestID, revision: UInt64, digest: WireString, answer: Answer)
 }
 
-/// Why the last thing asked for did not happen. It is not part of the session's
+/// Why the last thing asked for was not sent. It is not part of the session's
 /// state, so the checkpoint does not carry it, and the next request replaces it.
+/// What became of a command that was sent is in `notices`.
 public enum CommandProblem: Equatable, Sendable {
-    case rejected(Reason)
-    case refused(Reason)
     /// The log or the device's standing in it changed between what the person
     /// saw and the send. Nothing was sent.
     case outOfDate
@@ -21,10 +20,9 @@ public enum CommandProblem: Equatable, Sendable {
 public struct SessionUpdate: Equatable, Sendable {
     public var view: Checkpoint
     public var problem: CommandProblem?
-    /// The host may or may not have acted on something asked earlier, and it is
-    /// not sent again. This stays until the state shows that command, whatever is
-    /// asked in the meantime.
-    public var outcomeUnknown: Bool
+    /// What became of every command so far that did not simply succeed, in the
+    /// order in which that was known.
+    public var notices: [Settled]
     /// A message is queued and the host has not answered it.
     public var sending: Bool
     /// How many times the host has answered an attach, and how far behind it
@@ -33,12 +31,12 @@ public struct SessionUpdate: Equatable, Sendable {
     public var behind: UInt64
 
     public init(
-        view: Checkpoint = Checkpoint(), problem: CommandProblem? = nil, outcomeUnknown: Bool = false,
+        view: Checkpoint = Checkpoint(), problem: CommandProblem? = nil, notices: [Settled] = [],
         sending: Bool = false, attaches: Int = 0, behind: UInt64 = 0
     ) {
         self.view = view
         self.problem = problem
-        self.outcomeUnknown = outcomeUnknown
+        self.notices = notices
         self.sending = sending
         self.attaches = attaches
         self.behind = behind
