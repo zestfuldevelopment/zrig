@@ -104,6 +104,9 @@ impl Fake {
                     1 => None,
                     _ => Some(self.active?),
                 };
+                // Sometimes only the turn or the item is another one.
+                let item = Name(more / 21 % (self.items + 2));
+                let item = (1..=self.items).contains(&item.0).then_some(item);
                 let ask = same.unwrap_or_else(|| ask(more / 8));
                 let request = Asking {
                     version,
@@ -116,7 +119,7 @@ impl Fake {
                 let signal = Signal::RequestOpened {
                     request: name,
                     turn,
-                    item: None,
+                    item,
                     ask,
                 };
                 Some((run, signal, Some((name, version))))
