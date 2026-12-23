@@ -16,6 +16,7 @@ mod pty;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -172,6 +173,25 @@ fn large_request() -> State {
     state
 }
 
+/// A session that breaks while the full screen is up.
+struct Fails;
+
+impl Session for Fails {
+    fn connect(&mut self, deliver: Deliver) -> io::Result<()> {
+        for frame in join(ready()) {
+            deliver.frame(frame);
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, _: &ClientFrame) -> io::Result<()> {
+        panic!("{BROKEN}");
+    }
+}
+
+const BROKEN: &str = "the session broke";
+const AFTER: &str = "the program goes on";
+
 #[test]
 fn the_program_in_the_terminal() {
     let Ok(show) = std::env::var(SHOW) else {
@@ -187,6 +207,17 @@ fn the_program_in_the_terminal() {
             let output = &mut io::stdout();
             zrig_terminal::plain(&mut session, id, input, output, 80, None, ids()).unwrap();
         }
+        std::process::exit(0);
+    }
+    if show == "failure" {
+        let id = common::id("ses_1");
+        let failed = panic::catch_unwind(AssertUnwindSafe(|| {
+            zrig_terminal::interactive(&mut Fails, id, ids())
+        }));
+        assert!(failed.is_err());
+        println!("{AFTER}");
+        #[cfg(unix)]
+        assert!(Command::new("stty").arg("-a").status().unwrap().success());
         std::process::exit(0);
     }
     let sent = std::env::var_os(SENT).unwrap();
@@ -436,4 +467,27 @@ fn rig_cmd_002_keys_typed_into_a_lagging_terminal_decide_nothing() {
     let sent = shown.sent_after_waiting();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].contains(r#""kind":"decide""#), "{sent:?}");
+}
+
+#[test]
+fn rig_plat_001_a_failure_puts_the_terminal_back() {
+    let mut shown = Shown::new("failure");
+    shown.terminal.wait();
+    let text = shown.terminal.until(AFTER);
+    {
+        let screen = shown.terminal.screen.lock().unwrap();
+        assert!(!screen.screen().alternate_screen(), "{text}");
+        assert!(!screen.screen().hide_cursor(), "{text}");
+        assert!(!screen.screen().bracketed_paste(), "{text}");
+    }
+    // Line editing and echo, which the screen cannot show.
+    #[cfg(unix)]
+    {
+        let settings = shown.terminal.until("icanon");
+        let off: Vec<&str> = settings
+            .split_whitespace()
+            .filter(|word| ["-icanon", "-echo", "-isig", "-opost"].contains(word))
+            .collect();
+        assert!(off.is_empty(), "{off:?}:\n{settings}");
+    }
 }
