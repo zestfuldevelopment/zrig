@@ -153,6 +153,11 @@ impl Remote {
         .await;
     }
 
+    pub fn submit(&self, id: &str, text: &str) {
+        let body = super::submit(text);
+        self.commands.send(self.command(id, body)).unwrap();
+    }
+
     pub fn command(&self, id: &str, body: CommandBody) -> Command {
         let replica = self.replica.as_ref().unwrap();
         made_from(replica, &self.actor, id, body)

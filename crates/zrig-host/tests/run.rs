@@ -1,11 +1,15 @@
 //! One provider run, with a provider and a bridge that do what the test says.
 
+#[path = "support/plain.rs"]
+mod plain;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use plain::*;
 use zrig_core::{Call, Name, Signal, Task};
-use zrig_host::run::{Act, Bridge, Patience, Run, Seen};
-use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
+use zrig_host::run::{Act, Patience, Run, Seen};
+use zrig_proto::{DispatchId, DispatchStatus};
 use zrig_provider::*;
 
 const PATIENCE: Patience = Patience {
@@ -13,110 +17,12 @@ const PATIENCE: Patience = Patience {
     exit: 50,
 };
 
-/// Writes what it is told and confirms nothing, like a provider without receipts.
-struct Silent {
-    record: CapabilityRecord,
-    /// What it does with its next input.
-    next: Rc<RefCell<Vec<Output>>>,
-}
-
-impl Connection for Silent {
-    fn run(&self) -> RunId {
-        RunId(1)
-    }
-    fn capabilities(&self) -> &CapabilityRecord {
-        &self.record
-    }
-    fn start(&mut self, _: &mut Vec<Output>) {}
-    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
-        if operation == Operation::Shutdown {
-            out.push(Output::CloseInput);
-            return;
-        }
-        out.push(Output::Write(op.0.clone().into_bytes()));
-        out.push(event(Body::OpSent { op }));
-    }
-    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
-        out.append(&mut self.next.borrow_mut());
-        if let Input::Exited(exit) = input {
-            out.push(event(Body::RunEnded {
-                exit,
-                resumable: None,
-            }));
-        }
-    }
-}
-
-fn event(body: Body) -> Output {
-    let run = RunId(1);
-    Output::Event(Event { run, body })
-}
-
-/// Knows only what these tests need.
-struct Words;
-
-impl Bridge for Words {
-    fn started(&mut self) -> Vec<Signal> {
-        vec![notice("started")]
-    }
-    fn event(&mut self, event: Event) -> Vec<Signal> {
-        let dispatch = |op: OpId, status| {
-            vec![Signal::Dispatch {
-                dispatch: DispatchId::new(op.0).unwrap(),
-                status,
-                detail: None,
-                turn: None,
-            }]
-        };
-        match event.body {
-            Body::OpSent { op } => dispatch(op, DispatchStatus::Sent),
-            Body::OpAcknowledged { op, .. } => dispatch(op, DispatchStatus::Acknowledged),
-            Body::Notice { message, .. } => vec![notice(&message)],
-            Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
-            body => panic!("{body:?}"),
-        }
-    }
-    fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
-        match task {
-            Task::Dispatch {
-                dispatch,
-                call: Call::Submit { text },
-                ..
-            } => {
-                let op = OpId(dispatch.as_str().to_owned());
-                (Some((op, Operation::Submit { text })), vec![])
-            }
-            // Something that can no longer be handed over.
-            Task::Dispatch { dispatch, .. } => {
-                (None, vec![news(&dispatch, DispatchStatus::Refused)])
-            }
-            task => panic!("{task:?}"),
-        }
-    }
-    fn shutdown(&mut self) -> (OpId, Operation) {
-        ("host-1".into(), Operation::Shutdown)
-    }
-}
-
-fn notice(text: &str) -> Signal {
-    let text = text.to_owned();
-    Signal::Notice { text }
-}
-
 fn news(dispatch: &DispatchId, status: DispatchStatus) -> Signal {
     Signal::Dispatch {
         dispatch: dispatch.clone(),
         status,
         detail: None,
         turn: None,
-    }
-}
-
-fn ended(exit_code: Option<i64>) -> Signal {
-    Signal::Ended {
-        reason: RunEnd::Exited,
-        exit_code,
-        detail: None,
     }
 }
 
@@ -133,7 +39,7 @@ fn say(text: &str) -> Task {
 }
 
 fn write(text: &str) -> Act {
-    Act::Write(text.as_bytes().to_vec())
+    Act::Write(format!("{text} {text}\n").into_bytes())
 }
 
 fn read() -> Seen {
@@ -148,21 +54,14 @@ type Script = Rc<RefCell<Vec<Output>>>;
 
 fn start() -> (Run<Words>, Script) {
     let script = Script::default();
-    let entries = Default::default();
     let connection = Silent {
-        record: CapabilityRecord {
-            adapter: "test".into(),
-            adapter_version: "0".into(),
-            transport: "test".into(),
-            provider_version: "0".into(),
-            host: "test".into(),
-            probed: vec![],
-            entries,
-        },
         next: script.clone(),
+        ..Silent::default()
     };
     let mut run = Run::start(Box::new(connection), Words, PATIENCE, 0);
-    assert_eq!(acts(&mut run), [Act::Report(notice("started"))]);
+    let started = acts(&mut run);
+    assert!(matches!(started[0], Act::Report(Signal::Ready { .. })));
+    assert_eq!(started[1..], [Act::Report(notice("started"))]);
     (run, script)
 }
 

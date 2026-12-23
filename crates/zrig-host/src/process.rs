@@ -1,51 +1,337 @@
-//! Runs provider processes for a host.
+//! Runs the provider's process for a host.
 
 use std::io;
-use std::process::Stdio;
-use std::sync::mpsc as std_mpsc;
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep_until, timeout};
-use zrig_core::{Signal, Task};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep_until};
+use zrig_core::{Session, Signal, Task};
 use zrig_proto::RunEnd;
 use zrig_provider::{Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
+use zrig_store::Disk;
 
-use crate::host;
+use crate::host::{self, Host, HostError};
 use crate::logic;
 use crate::run::{Act, Bridge, Patience, Run, Seen};
-use crate::serve::Inputs;
+use crate::serve::{Inputs, Server};
 
-/// How long to wait for the end of the output once the process has exited. A
-/// process that it started may still hold the pipe open.
+/// How long to wait for the rest of the output once the process has exited. A
+/// process that it started can still hold the pipe open.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 const READ: usize = 16 * 1024;
+
+/// How to run a provider.
+pub struct Setup<P, F> {
+    pub provider: P,
+    /// Makes the bridge of each run.
+    pub bridge: F,
+    pub open: OpenSession,
+    /// What people see as the provider's name.
+    pub label: String,
+    pub patience: Patience,
+}
 
 enum Order {
     Task(Task),
     Stop,
 }
 
-/// Starts a provider process for each [`Task::StartRun`], and hands it the tasks
-/// of its run.
+/// A running host with a provider.
 ///
-/// Each run has a thread of its own. It waits when the host has too much to do,
-/// and then the provider's output pipe fills up and slows the provider down. The
-/// host never waits for a run.
-pub struct Runs<P, F> {
-    provider: P,
-    bridge: F,
-    open: OpenSession,
-    patience: Patience,
-    inputs: std_mpsc::Receiver<Inputs<logic::Run>>,
-    live: Option<Live>,
+/// The provider has a thread of its own, which waits when the host has too much to
+/// do. The provider's output pipe then fills up and slows the provider down. The
+/// host never waits for the provider.
+pub struct Hosted {
+    server: Server<logic::Run>,
+    label: String,
+    orders: mpsc::UnboundedSender<Order>,
+    thread: Option<JoinHandle<()>>,
+    done: Option<oneshot::Receiver<()>>,
 }
 
-struct Live {
-    run: u64,
-    orders: mpsc::UnboundedSender<Order>,
-    thread: std::thread::JoinHandle<()>,
+impl Hosted {
+    /// Starts the host as [`Server::start`] does, and asks for a run.
+    pub async fn start<D, P, B, F>(
+        host: Host<Session, D>,
+        directory: &Path,
+        loopback: bool,
+        setup: Setup<P, F>,
+    ) -> io::Result<Self>
+    where
+        D: Disk + Send + 'static,
+        P: Provider + Send + 'static,
+        B: Bridge,
+        F: FnMut(u64) -> B + Send + 'static,
+    {
+        let (orders, received) = mpsc::unbounded_channel();
+        let tasks = orders.clone();
+        let server = Server::start(host, directory, loopback, move |task| {
+            // Fails only once the provider's thread has stopped.
+            let _ = tasks.send(Order::Task(task));
+        })
+        .await?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let inputs = server.inputs();
+        let label = setup.label.clone();
+        let (finished, done) = oneshot::channel();
+        let thread = std::thread::Builder::new()
+            .name("zrig-provider".into())
+            .spawn(move || {
+                runtime.block_on(provide(setup, received, inputs));
+                let _ = finished.send(());
+            })?;
+        let hosted = Self {
+            server,
+            label,
+            orders,
+            thread: Some(thread),
+            done: Some(done),
+        };
+        hosted.start_run();
+        Ok(hosted)
+    }
+
+    /// Asks for a run. Nothing happens if one is live.
+    pub fn start_run(&self) {
+        let label = self.label.clone();
+        let start = logic::Run::Start { label };
+        self.server.inputs().send(host::Input::Provider(start));
+    }
+
+    /// The host, for its port and for admissions and revocations.
+    pub fn server(&self) -> &Server<logic::Run> {
+        &self.server
+    }
+
+    /// Waits until the host fails. The process must then exit.
+    pub async fn failed(&mut self) -> HostError {
+        self.server.failed().await
+    }
+
+    /// Stops the provider, records how it ended, and then stops the host.
+    pub async fn stop(mut self) -> Result<(), HostError> {
+        let _ = self.orders.send(Order::Stop);
+        if let Some(done) = self.done.take() {
+            let _ = done.await;
+        }
+        if let Some(thread) = self.thread.take() {
+            // It has nothing left to do.
+            let _ = thread.join();
+        }
+        self.server.stop().await
+    }
+}
+
+/// One run after another, until the host stops.
+async fn provide<P, B, F>(
+    mut setup: Setup<P, F>,
+    mut orders: mpsc::UnboundedReceiver<Order>,
+    inputs: Inputs<logic::Run>,
+) where
+    P: Provider,
+    B: Bridge,
+    F: FnMut(u64) -> B,
+{
+    while let Some(Order::Task(task)) = orders.recv().await {
+        // Any other task is for a run that has ended, which settled it.
+        if let Task::StartRun { run } = task
+            && !provide_run(&mut setup, run, &mut orders, &inputs).await
+        {
+            return;
+        }
+    }
+}
+
+/// Returns whether there can be another run.
+async fn provide_run<P, B, F>(
+    setup: &mut Setup<P, F>,
+    number: u64,
+    orders: &mut mpsc::UnboundedReceiver<Order>,
+    inputs: &Inputs<logic::Run>,
+) -> bool
+where
+    P: Provider,
+    B: Bridge,
+    F: FnMut(u64) -> B,
+{
+    let report = |signal| {
+        let run = number;
+        inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
+    };
+    let mut child = match launch(&setup.provider, &setup.open) {
+        Ok(child) => child,
+        Err(detail) => {
+            return report(Signal::Ended {
+                reason: RunEnd::NotStarted,
+                exit_code: None,
+                detail: Some(detail),
+            });
+        }
+    };
+    let stdin = child.stdin.take().expect("it is piped");
+    let mut stdout = child.stdout.take().expect("it is piped");
+    let (to_write, writes) = mpsc::unbounded_channel();
+    let (tell, mut written) = mpsc::unbounded_channel();
+    tokio::spawn(write(stdin, writes, tell));
+
+    let began = Instant::now();
+    let now = || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let connection = setup.provider.connect(RunId(number), &setup.open);
+    let bridge = (setup.bridge)(number);
+    let mut run = Run::start(connection, bridge, setup.patience, now());
+    let mut buffer = vec![0; READ];
+    let mut reading = true;
+    let mut exit: Option<Exit> = None;
+    // When to stop waiting for the other one of its exit and the end of its output.
+    let mut give_up: Option<Instant> = None;
+    let mut stopping = false;
+    loop {
+        while let Some(act) = run.next_act() {
+            match act {
+                Act::Write(bytes) => drop(to_write.send(Some(bytes))),
+                Act::CloseInput => drop(to_write.send(None)),
+                // Only a provider with a callback gets here, and none is started.
+                Act::Reply { .. } => {}
+                Act::Kill => kill(&mut child),
+                Act::Report(signal) => {
+                    if !report(signal) {
+                        // The host has stopped, so nobody can steer it any more.
+                        kill(&mut child);
+                        return false;
+                    }
+                }
+            }
+        }
+        if run.has_ended() {
+            return !stopping;
+        }
+        if let Some(exit) = exit.filter(|_| !reading) {
+            run.seen(now(), Seen::Input(Input::Exited(exit)));
+            continue;
+        }
+        let wake = run.wake().map(|at| began + Duration::from_millis(at));
+        tokio::select! {
+            order = orders.recv() => match order {
+                Some(Order::Task(task)) => {
+                    if task_run(&task) == number {
+                        run.task(now(), task);
+                    }
+                }
+                Some(Order::Stop) => {
+                    stopping = true;
+                    run.stop(now());
+                }
+                None => {
+                    // The host is gone without a word, and nobody can steer it.
+                    kill(&mut child);
+                    return false;
+                }
+            },
+            Some(done) = written.recv() => {
+                run.seen(now(), if done { Seen::Written } else { Seen::WriteFailed });
+            }
+            read = stdout.read(&mut buffer), if reading => match read {
+                Ok(0) | Err(_) => {
+                    reading = false;
+                    give_up = Some(Instant::now() + Duration::from_millis(setup.patience.exit));
+                }
+                Ok(read) => {
+                    let bytes = buffer[..read].to_vec();
+                    run.seen(now(), Seen::Input(Input::Stdout(bytes)));
+                }
+            },
+            status = child.wait(), if exit.is_none() => {
+                exit = Some(Exit { code: status.ok().and_then(|status: ExitStatus| status.code()) });
+                give_up = Some(Instant::now() + LAST_OUTPUT);
+            }
+            () = sleep_until(wake.unwrap_or(began)), if wake.is_some() => run.tick(now()),
+            () = sleep_until(give_up.unwrap_or(began)), if give_up.is_some() => {
+                give_up = None;
+                reading = false;
+                if exit.is_none() {
+                    kill(&mut child);
+                }
+            }
+        }
+    }
+}
+
+fn task_run(task: &Task) -> u64 {
+    match task {
+        Task::StartRun { run }
+        | Task::Dispatch { run, .. }
+        | Task::Decline { run, .. }
+        | Task::Withdraw { run, .. } => *run,
+    }
+}
+
+fn launch(provider: &impl Provider, open: &OpenSession) -> Result<Child, String> {
+    if provider.needs_callback() {
+        return Err("This host cannot run a provider that calls back yet.".into());
+    }
+    let Some(spec) = provider.launch(open, None) else {
+        return Err("This host can only run a provider that has a process.".into());
+    };
+    let started = spawn(&spec);
+    started.map_err(|error| format!("Cannot start {}: {error}", spec.program.display()))
+}
+
+fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
+    let mut command = Command::new(&spec.program);
+    let passed = spec.pass_env.iter();
+    let passed = passed.filter_map(|name| Some((name, std::env::var_os(name)?)));
+    command
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
+        .env_clear()
+        .envs(passed)
+        .envs(spec.set_env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    // Its own group, so that its children can be stopped with it, and so that
+    // Ctrl-C in the host's terminal does not reach it.
+    #[cfg(unix)]
+    command.process_group(0);
+    command.spawn()
+}
+
+/// On Windows, processes that it started go on.
+fn kill(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(group) = child
+        .id()
+        .and_then(|id| rustix::process::Pid::from_raw(i32::try_from(id).ok()?))
+    {
+        // There is an ID only until its exit was seen, so it is still this process.
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    let _ = child.start_kill();
+}
+
+/// Writes in order. `None` closes the input.
+async fn write(
+    mut stdin: ChildStdin,
+    mut writes: mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    tell: mpsc::UnboundedSender<bool>,
+) {
+    while let Some(Some(bytes)) = writes.recv().await {
+        let done = async {
+            stdin.write_all(&bytes).await?;
+            stdin.flush().await
+        };
+        let done = done.await.is_ok();
+        if tell.send(done).is_err() || !done {
+            return;
+        }
+    }
 }

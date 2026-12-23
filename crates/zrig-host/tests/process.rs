@@ -1,0 +1,383 @@
+//! A running host with a real provider process. The adapter and the bridge are
+//! simple stand-ins. The session logic is the real one.
+
+#[path = "support/plain.rs"]
+mod plain;
+mod support;
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use plain::{Silent, Words};
+
+use support::running::{Remote, random_ids};
+use tokio::time::{Instant, sleep, timeout};
+use zrig_client::connect::Target;
+use zrig_core::{Replica, Session, Sync};
+use zrig_host::host::{Host, Limits, stored_events};
+use zrig_host::process::{Hosted, Setup};
+use zrig_host::run::Patience;
+use zrig_proto::*;
+use zrig_provider::{
+    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
+    RunId,
+};
+use zrig_store::FsDisk;
+
+const SOON: Duration = Duration::from_secs(20);
+
+/// Not a test of its own. The others start copies of this program as the provider.
+#[test]
+#[ignore = "helper process"]
+fn a_provider() {
+    let does = std::env::var("ZRIG_TEST_DOES").unwrap();
+    let heard = PathBuf::from(std::env::var_os("ZRIG_TEST_HEARD").unwrap());
+    let note = |text: &str| {
+        let mut file = std::fs::OpenOptions::new();
+        let mut file = file.create(true).append(true).open(&heard).unwrap();
+        file.write_all(format!("{text}\n").as_bytes()).unwrap();
+    };
+    note("start");
+    let endless = || -> ! {
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    match does.as_str() {
+        "hang" => endless(),
+        "flood" => {
+            std::thread::spawn(|| {
+                let line = "x".repeat(1_000);
+                loop {
+                    println!("{line}");
+                }
+            });
+        }
+        // Its child goes on without it, and has the same output pipe.
+        "parent" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
+            let _child = child.spawn().unwrap();
+            endless();
+        }
+        "beat" => loop {
+            note("beat");
+            std::thread::sleep(Duration::from_millis(20));
+        },
+        _ => {}
+    }
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        // Without the dispatch ID in front.
+        let text = line.split_once(' ').unwrap().1;
+        note(text);
+        if does == "exit" {
+            std::process::exit(3);
+        }
+        println!("echo {text}");
+    }
+    std::process::exit(0);
+}
+
+const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
+
+struct Plain {
+    does: &'static str,
+    program: PathBuf,
+    heard: PathBuf,
+}
+
+impl Provider for Plain {
+    fn capabilities(&self) -> CapabilityRecord {
+        Silent::default().record
+    }
+    fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
+        let heard = self.heard.to_str().unwrap().to_owned();
+        Some(LaunchSpec {
+            program: self.program.clone().into(),
+            args: HELPER.map(Into::into).to_vec(),
+            cwd: open.cwd.clone(),
+            pass_env: ["PATH", "SystemRoot"].map(Into::into).to_vec(),
+            set_env: vec![
+                ("ZRIG_TEST_DOES".into(), self.does.into()),
+                ("ZRIG_TEST_HEARD".into(), heard),
+            ],
+        })
+    }
+    fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
+        Box::new(Silent {
+            loud: true,
+            ..Silent::default()
+        })
+    }
+}
+
+struct Test {
+    root: tempfile::TempDir,
+    hosted: Hosted,
+    session: SessionId,
+}
+
+impl Test {
+    async fn start(does: &'static str) -> Self {
+        Self::start_as(does, std::env::current_exe().unwrap()).await
+    }
+
+    async fn start_as(does: &'static str, program: PathBuf) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("s");
+        let disk = FsDisk::open(&directory).unwrap();
+        let host: Host<Session, _> =
+            Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+        let session = host.session().clone();
+        let setup = Setup {
+            provider: Plain {
+                does,
+                program,
+                heard: root.path().join("heard"),
+            },
+            bridge: |_| Words,
+            open: OpenSession {
+                cwd: root.path().to_owned(),
+                resume: None,
+                approvals: ApprovalPosture::AskFirst,
+                trusted_workspace: false,
+            },
+            label: "Test provider".into(),
+            patience: Patience {
+                news: 300,
+                exit: 300,
+            },
+        };
+        let hosted = Hosted::start(host, &directory, false, setup).await.unwrap();
+        Self {
+            root,
+            hosted,
+            session,
+        }
+    }
+
+    fn directory(&self) -> PathBuf {
+        self.root.path().join("s")
+    }
+
+    fn view(&self) -> Remote {
+        let target = Target::local(&self.directory()).unwrap();
+        Remote::attach(target, self.session.clone())
+    }
+
+    fn heard(&self) -> Vec<String> {
+        let heard = std::fs::read_to_string(self.root.path().join("heard"));
+        heard
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Stops it, and returns what is on record.
+    async fn stop(self) -> (State, Vec<String>) {
+        let heard = self.root.path().join("heard");
+        let directory = self.directory();
+        timeout(SOON, self.hosted.stop()).await.unwrap().unwrap();
+        let heard = std::fs::read_to_string(heard).unwrap_or_default();
+        (
+            stored(&directory),
+            heard.lines().map(str::to_owned).collect(),
+        )
+    }
+}
+
+fn stored(directory: &Path) -> State {
+    let mut state = State::default();
+    let mut disk = FsDisk::open(directory).unwrap();
+    for event in stored_events(&mut disk).unwrap() {
+        zrig_core::apply(&mut state, &event);
+    }
+    state
+}
+
+fn says(state: &State, text: &str) -> bool {
+    state.items.iter().any(|item| item.text.contains(text))
+}
+
+fn sent(state: &State) -> Vec<(String, DispatchStatus)> {
+    let messages = state.items.iter();
+    let messages = messages.filter_map(|item| {
+        let text = item.text.chars().take(10).collect();
+        Some((text, item.dispatch.as_ref()?.status))
+    });
+    messages.collect()
+}
+
+fn is_ready(state: &State, run: u64) -> bool {
+    let live = state.run.as_ref();
+    live.is_some_and(|live| live.id == run && live.status == RunStatus::Ready)
+}
+
+fn has_ended(state: &State, run: u64) -> bool {
+    let live = state.run.as_ref();
+    live.is_some_and(|live| live.id == run && live.status == RunStatus::Ended)
+}
+
+/// RIG-SES-001, with a process.
+#[tokio::test]
+async fn two_views_share_one_provider_process() {
+    let test = Test::start("echo").await;
+    let (mut one, mut two) = (test.view(), test.view());
+    for view in [&mut one, &mut two] {
+        view.until("a run", |replica, _| is_ready(replica.state(), 1))
+            .await;
+    }
+    // Asking again starts nothing.
+    test.hosted.start_run();
+    one.submit("c1", "hello");
+    for view in [&mut one, &mut two] {
+        view.until("the answer", |replica, _| {
+            says(replica.state(), "echo hello")
+        })
+        .await;
+    }
+    let state = two.replica.as_ref().unwrap().state();
+    assert_eq!(sent(state), [("hello".to_owned(), DispatchStatus::Sent)]);
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "hello"]);
+    // It never confirmed the message.
+    let unresolved = DispatchStatus::Unresolved;
+    assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
+    // The end of the run was recorded before the host stopped.
+    let run = state.run.unwrap();
+    assert_eq!((run.id, run.status), (1, RunStatus::Ended));
+    assert_eq!((run.reason, run.exit_code), (Some(RunEnd::Exited), Some(0)));
+}
+
+#[tokio::test]
+async fn a_provider_that_exits_leaves_the_host_usable() {
+    let test = Test::start("exit").await;
+    let mut view = test.view();
+    for run in [1, 2] {
+        view.until("a run", |replica, _| is_ready(replica.state(), run))
+            .await;
+        view.submit(&format!("c{run}"), "bye");
+        view.until("its end", |replica, _| has_ended(replica.state(), run))
+            .await;
+        let state = view.replica.as_ref().unwrap().state();
+        assert_eq!(state.run.as_ref().unwrap().exit_code, Some(3));
+        test.hosted.start_run();
+    }
+    view.until("a run", |replica, _| is_ready(replica.state(), 3))
+        .await;
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "bye", "start", "bye", "start"]);
+    assert_eq!(sent(&state).len(), 2);
+    assert!(
+        sent(&state)
+            .iter()
+            .all(|(_, status)| *status != DispatchStatus::Pending)
+    );
+}
+
+/// It reads nothing, so a long message gets stuck on its way. RIG-CMD-004.
+#[tokio::test]
+async fn a_provider_that_hangs_holds_nobody_up() {
+    let test = Test::start("hang").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    view.submit("c1", &"long ".repeat(100_000));
+    let without_an_answer = |count| {
+        move |replica: &Replica, _: &[CommandResult]| {
+            let sent = sent(replica.state());
+            let mut unresolved = sent.iter().map(|sent| sent.1);
+            sent.len() == count && unresolved.all(|status| status == DispatchStatus::Unresolved)
+        }
+    };
+    view.until("no answer", without_an_answer(1)).await;
+    // People can go on, and are told the same about the next one.
+    view.submit("c2", "short");
+    view.until("no answer again", without_an_answer(2)).await;
+    let mut late = test.view();
+    late.until("the session", |replica, _| *replica.sync() == Sync::Live)
+        .await;
+    let began = Instant::now();
+    let (state, heard) = test.stop().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(heard, ["start"]);
+    assert!(has_ended(&state, 1));
+    assert!(
+        sent(&state)
+            .iter()
+            .all(|(_, status)| *status == DispatchStatus::Unresolved)
+    );
+}
+
+#[tokio::test]
+async fn a_provider_that_says_too_much_is_slowed_down_and_can_be_stopped() {
+    let test = Test::start("flood").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    view.submit("c1", "stop it");
+    let answered = timeout(SOON, async {
+        while !test.heard().contains(&"stop it".to_owned()) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    answered.await.expect("the message gets through");
+    let (state, _) = test.stop().await;
+    assert!(has_ended(&state, 1));
+}
+
+#[tokio::test]
+async fn a_provider_that_cannot_start_is_reported() {
+    let test = Test::start_as("echo", "no-such-program".into()).await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let (state, heard) = test.stop().await;
+    let run = state.run.unwrap();
+    assert_eq!(run.reason, Some(RunEnd::NotStarted));
+    assert!(run.detail.unwrap().contains("no-such-program"));
+    assert_eq!(heard, [""; 0]);
+}
+
+/// A killed provider takes its children with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_of_a_killed_provider_goes_on() {
+    for dropped in [false, true] {
+        let test = Test::start("parent").await;
+        let beats = |heard: Vec<String>| heard.iter().filter(|line| *line == "beat").count();
+        let started = timeout(SOON, async {
+            while beats(test.heard()) == 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        });
+        started.await.expect("the child has started");
+        let Test { root, hosted, .. } = test;
+        if dropped {
+            drop(hosted);
+        } else {
+            timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+        }
+        let count = || {
+            let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
+            heard.lines().filter(|line| *line == "beat").count()
+        };
+        let quiet = timeout(SOON, async {
+            loop {
+                let before = count();
+                sleep(Duration::from_millis(300)).await;
+                if count() == before {
+                    break;
+                }
+            }
+        });
+        quiet.await.expect("the child is gone");
+    }
+}
