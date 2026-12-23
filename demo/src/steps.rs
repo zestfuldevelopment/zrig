@@ -116,7 +116,7 @@ pub const RUN: &[Step] = &[
     Step {
         shows: "Interrupt, acknowledged late, never, after the turn: both views agree",
         rows: &["RIG-CMD-003"],
-        how: NOT_WRITTEN,
+        how: How::Runs(Stage::interrupt),
     },
     Step {
         shows: "A turn end, an interrupt and a provider exit, before and after a decision",
