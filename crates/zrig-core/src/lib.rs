@@ -19,5 +19,5 @@ pub use project::{
     apply, check_decide, check_fence, check_interrupt, check_submit, controls, offered,
 };
 pub use replica::{Checkpoint, Delivery, Replica, ResyncReason, Sync};
-pub use session::{Call, Input, Name, Reply, Session, Signal, Step, Task};
+pub use session::{Asked, Call, Input, Name, Reply, Session, Signal, Step, Task};
 pub use zrig_proto as proto;

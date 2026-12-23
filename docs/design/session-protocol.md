@@ -209,7 +209,7 @@ In the same state, the host accepts exactly the actions that a view shows as ava
 
 A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision. What it asks after that is a new request.
 
-`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+`request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003). The digest goes with the answer to the provider too, because the request can change on the way. An answer to anything but the current version is dropped.
 
 ### Approvals
 
@@ -287,7 +287,7 @@ Whatever commits first counts.
 | A decision | Another decision on the same request | `already_decided`, also when both chose the same |
 | An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
 | A new revision | A decision on the old one | `stale_revision` |
-| A decision | The provider changes what it asks | The decision stands, but the provider refuses it, because it was for something else. The change is a new request. |
+| A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, and its dispatch is `refused`. The change is a new request. |
 | An interrupt | A decision for that turn | `withdrawn` |
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
@@ -458,7 +458,7 @@ The host limits its queues, frame sizes and connections. A client that reads too
 
 The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures and the tests of the session logic exist. The other tests come with the host and the adapters.
 
-The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a changed request, a lost capability, the end of the turn or the run, and a restart. It checks the promises after each move.
+The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a changed request, a lost capability, the end of the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
 
 | Promise | Kept by | Tests |
 | --- | --- | --- |
@@ -474,6 +474,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
 | A provider is told about each request that nobody can answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same, and approvals that may add access |
 | No command from before a fence or a loss has an effect (RIG-EVT-005) | Session logic | Fences, a lost history and a restored copy |
+| An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. The host compares it. The adapter gives each version new IDs. | Every short order with late news. The rest in tests of the host and the adapters. |
 | A new fence is synced before `diverged`, and one actor cannot cause them without limit (RIG-EVT-005) | Host | Host tests |
 | An event ID is never used again (RIG-EVT-005) | Host and store | Host tests that restore an older copy |
 | Effect, receipt and intent are one durable record. Nothing leaves before the sync (RIG-EVT-004, RIG-CMD-004). | Host and store | Host tests with crashes |

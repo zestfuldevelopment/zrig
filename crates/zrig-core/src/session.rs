@@ -153,19 +153,32 @@ pub enum Task {
     /// Refuse a request that nobody may allow, with a denial that holds once.
     Decline {
         run: u64,
-        request: Name,
+        request: Asked,
         option: OptionId,
     },
     /// End a request without an answer, in the way that its provider expects. The
     /// provider may have closed it already.
-    Withdraw { run: u64, request: Name },
+    Withdraw { run: u64, request: Asked },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
     Submit { text: String },
-    Answer { request: Name, answer: Answer },
+    Answer { request: Asked, answer: Answer },
     Interrupt { turn: Name },
+}
+
+/// A request in the version that a task is about.
+///
+/// The provider may have changed it since. What was meant for one version must never
+/// reach another, or a person would allow something that they have not seen. So compare
+/// `digest` with that of the last `ask` under this name. If they differ, leave the
+/// task out, and report an answer as refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub name: Name,
+    /// See [`digest`](crate::digest).
+    pub digest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -450,8 +463,7 @@ impl<'a> Work<'a> {
         if !fits(&request.ask, &decide.answer) {
             return Err(Reason::InvalidAnswer);
         }
-        let name = self.names.of_request(&request.id);
-        let name = name.ok_or(Reason::UnknownRequest)?;
+        let asked = self.names.asked(request).ok_or(Reason::UnknownRequest)?;
         self.write(RequestDecided {
             request: decide.request.clone(),
             revision: decide.revision,
@@ -460,7 +472,7 @@ impl<'a> Work<'a> {
             command: command.clone(),
         });
         let call = Call::Answer {
-            request: name,
+            request: asked,
             answer: decide.answer,
         };
         self.dispatch(run, command, Target::Request(decide.request), call);
@@ -497,8 +509,8 @@ impl<'a> Work<'a> {
         let pending = requests.filter(|request| {
             request.status == RequestStatus::Pending && request.turn.as_ref() == Some(turn)
         });
-        let names = pending.filter_map(|request| self.names.of_request(&request.id));
-        let tasks = names.map(|request| Task::Withdraw { run, request });
+        let asked = pending.filter_map(|request| self.names.asked(request));
+        let tasks = asked.map(|request| Task::Withdraw { run, request });
         self.step.tasks.extend(tasks);
     }
 
@@ -705,12 +717,13 @@ impl<'a> Work<'a> {
             _ => (self.names.request(name, named().count() + 1), 1),
         };
         let refusal = refusal(self.state, run, turn.as_ref(), &ask);
+        let digest = digest(&ask);
         self.write(RequestOpened {
             request: request.clone(),
             revision,
             turn,
             item,
-            digest: digest(&ask),
+            digest: digest.clone(),
             ask,
         });
         let Some((reason, denial)) = refusal else {
@@ -721,7 +734,7 @@ impl<'a> Work<'a> {
             revision,
             reason,
         });
-        let (run, request) = (run.id, name);
+        let (run, request) = (run.id, Asked { name, digest });
         self.step.tasks.push(match denial {
             Some(option) => Task::Decline {
                 run,
@@ -795,6 +808,12 @@ impl Names {
         self.number(turn.as_str().strip_prefix("trn_")?)
     }
 
+    fn asked(&self, request: &Request) -> Option<Asked> {
+        let name = self.of_request(&request.id)?;
+        let digest = request.digest.clone();
+        Some(Asked { name, digest })
+    }
+
     fn of_request(&self, request: &RequestId) -> Option<Name> {
         let (id, _) = request.as_str().rsplit_once('_')?;
         self.number(id.strip_prefix("req_")?)
@@ -840,17 +859,17 @@ fn find_dispatch(state: &State, id: &DispatchId) -> Option<(Target, DispatchStat
 
 /// What the run supports from now on.
 ///
-/// A clear answer stays until the adapter gives another. Support that is no longer
+/// A certain answer stays until the adapter gives another. Support that is no longer
 /// certain counts as lost, because `unknown` would not block a decision.
 fn still_known(
     before: &BTreeMap<String, Support>,
     mut now: BTreeMap<String, Support>,
 ) -> BTreeMap<String, Support> {
-    let is_clear = |support: &Support| matches!(support, Support::Supported | Support::Unsupported);
+    let certain = |support: &Support| matches!(support, Support::Supported | Support::Unsupported);
     // No reader takes a member name that is not ASCII.
     now.retain(|name, _| name.is_ascii());
-    for (name, _) in before.iter().filter(|(_, support)| is_clear(support)) {
-        if !now.get(name).is_some_and(is_clear) {
+    for (name, _) in before.iter().filter(|(_, support)| certain(support)) {
+        if !now.get(name).is_some_and(certain) {
             now.insert(name.clone(), Support::Unsupported);
         }
     }
