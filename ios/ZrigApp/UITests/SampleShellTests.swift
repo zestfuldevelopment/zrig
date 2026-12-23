@@ -75,7 +75,7 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
 
         focus(composer, in: app)
-        composer.typeText(Self.asTyped)
+        tapKeys(Self.asTyped, in: app)
         assertHolds(composer, Self.asTyped)
     }
 
@@ -86,7 +86,7 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10))
 
         focus(field, in: app)
-        field.typeText(Self.asTyped)
+        tapKeys(Self.asTyped, in: app)
         assertHolds(field, Self.asTyped)
     }
 
@@ -186,6 +186,20 @@ final class SampleShellTests: XCTestCase {
     private func focus(_ field: XCUIElement, in app: XCUIApplication) {
         tap(field, until: NSPredicate(format: "hasKeyboardFocus == true"))
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// Types by tapping the keys on screen. Only then can the keyboard correct,
+    /// capitalize or change punctuation: `typeText` passes all that by.
+    @MainActor
+    private func tapKeys(_ text: String, in app: XCUIApplication) {
+        for character in text {
+            let name = character == " " ? "space" : String(character)
+            // Either case: a capital the keyboard chose is what the test is after.
+            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", name)).firstMatch
+            if !key.exists { app.keys["more"].tap() }
+            XCTAssertTrue(key.waitForExistence(timeout: 5), "No key for \(name): \(app.keys.allElementsBoundByIndex.map(\.label))")
+            key.tap()
+        }
     }
 
     /// Waits up to 10 s for the field to hold exactly `text`, and types nothing
