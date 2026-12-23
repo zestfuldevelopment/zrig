@@ -22,12 +22,21 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.zestful.zrig.mobile
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+  BareField:
+    type: application
+    platform: iOS
+    sources: [Bare]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.zestful.zrig.barefield
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
   ZrigAppUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [UITests]
     dependencies:
       - target: ZrigApp
+      - target: BareField
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.zestful.zrig.mobile.uitests

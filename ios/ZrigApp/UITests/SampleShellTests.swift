@@ -106,6 +106,54 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(record.contains(" answer holds[teh]"), record)
     }
 
+    /// Diagnostic, never merged (ZRIG-48): is the first letter lost in a field
+    /// with none of the app's code too? Fresh launches by turns, after the one
+    /// warm-up that the typing tests have. It reports and does not judge.
+    @MainActor
+    func testFirstLetterTrials() {
+        warmUpKeyboard()
+        let bareFirst = ProcessInfo.processInfo.environment["ZRIG_FIRST"] != "ours"
+        for number in 1...4 {
+            trial(number, bare: (number % 2 == 1) == bareFirst)
+        }
+    }
+
+    @MainActor
+    private func trial(_ number: Int, bare: Bool) {
+        let kind = bare ? "bare" : "ours"
+        let app = bare ? XCUIApplication(bundleIdentifier: "dev.zestful.zrig.barefield") : XCUIApplication()
+        app.launchArguments = bare ? [] : ["--sample-vanishing"]
+        app.launch()
+        defer { app.terminate() }
+        let field = app.textFields[bare ? "Bare" : "Other answer"]
+        guard field.waitForExistence(timeout: 30) else {
+            print("ZRIG-TRIAL: \(number) \(kind) no field")
+            return
+        }
+        let start = Date()
+        field.tap()
+        let focus = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+        let focused = XCTWaiter().wait(for: [focus], timeout: 30) == .completed
+        var tapped = ""
+        for sign in ["t", "e", "h"] {
+            let key = app.keys.matching(NSPredicate(format: "label ==[c] %@", sign)).firstMatch
+            guard key.waitForExistence(timeout: 30) else { break }
+            key.tap()
+            tapped += sign
+        }
+        let last = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value ENDSWITH[c] 'h'"), object: field)
+        _ = XCTWaiter().wait(for: [last], timeout: 90)
+        let got = field.value as? String ?? "unreadable"
+        print(
+            "ZRIG-TRIAL: \(number) \(kind) focus \(focused) tapped [\(tapped)] got [\(got)] "
+                + "after \(Int(Date().timeIntervalSince(start))) s")
+        if !bare && got.lowercased() != "teh" {
+            print("ZRIG-TRIAL-HISTORY: \(number) \(history(app))")
+        }
+    }
+
     /// Updates keep arriving in a real session. None may take a letter from what
     /// is being typed.
     @MainActor
