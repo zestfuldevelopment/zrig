@@ -816,3 +816,131 @@ fn a_blank_message_is_malformed_whatever_else_is_wrong() {
     }
     assert_eq!(dispatches(&world), 0);
 }
+
+/// Everything that a disk holds of a session, in order.
+fn on_disk(disk: &MemDisk) -> Vec<Event> {
+    stored_events(&mut disk.clone()).unwrap()
+}
+
+/// The two sessions run at the same time, and their events are written in turn. One of
+/// them also restarts in between.
+#[test]
+fn rig_evt_001_two_sessions_written_in_turn_have_their_own_cursors() {
+    let disks = [MemDisk::default(), MemDisk::default()];
+    let mut worlds: Vec<Real> = (1..)
+        .zip(&disks)
+        .map(|(seed, disk)| open(disk, seed, Limits::default()))
+        .collect();
+    for world in &mut worlds {
+        asking(world).unwrap();
+    }
+    // The second says three things whenever the first says one.
+    for n in 0..20 {
+        for (world, times) in worlds.iter_mut().zip([1, 3]) {
+            for _ in 0..times {
+                signal(world, 1, output(&format!("{n} "))).unwrap();
+                world.pump().unwrap();
+            }
+        }
+        if n == 10 {
+            let before = worlds[1].host.head();
+            worlds[0] = open(&disks[0], 3, Limits::default());
+            start(&mut worlds[0]).unwrap();
+            signal(&mut worlds[0], 2, ready()).unwrap();
+            signal(&mut worlds[0], 2, Signal::TurnStarted { turn: TURN }).unwrap();
+            signal(&mut worlds[0], 2, tool()).unwrap();
+            worlds[0].connect("phone").unwrap();
+            worlds[0].pump().unwrap();
+            assert_eq!(worlds[1].host.head(), before);
+        }
+    }
+
+    let logs: Vec<Vec<Event>> = disks.iter().map(on_disk).collect();
+    assert!(logs[0].len() + 20 < logs[1].len(), "they differ in length");
+    for (log, world) in logs.iter().zip(&worlds) {
+        for (event, sequence) in log.iter().zip(1..) {
+            assert_eq!(event.schema, SCHEMA);
+            assert_eq!(event.session, *world.host.session());
+            assert_eq!(event.cursor.sequence, sequence);
+        }
+        assert_eq!(log.len() as u64, world.host.head());
+        // The phone got them in the same order, from the first to the last.
+        let phone = &world.clients["phone"];
+        let last = phone.events().last().unwrap().cursor.clone();
+        assert_eq!(last, log.last().unwrap().cursor);
+        for pair in phone.events().windows(2) {
+            assert_eq!(pair[0].cursor.sequence + 1, pair[1].cursor.sequence);
+        }
+    }
+    assert_ne!(logs[0][0].session, logs[1][0].session);
+    let ids: std::collections::BTreeSet<&EventId> =
+        logs.iter().flatten().map(|event| &event.id).collect();
+    assert_eq!(
+        ids.len(),
+        logs[0].len() + logs[1].len(),
+        "an ID is used once"
+    );
+}
+
+/// The limit is a number of events or a number of bytes, whichever is reached first.
+#[test]
+fn rig_evt_006_a_client_that_stopped_reading_stays_in_its_limit_and_converges_later() {
+    let by_number = Limits {
+        history: 8,
+        ..Limits::default()
+    };
+    let by_size = Limits {
+        history_bytes: 4_000,
+        ..Limits::default()
+    };
+    for limits in [by_number, by_size] {
+        let mut world = open(&MemDisk::default(), 1, limits);
+        asking(&mut world).unwrap();
+        world.clients.get_mut("phone").unwrap().stalled = true;
+        let conn = world.clients["phone"].conn;
+        let (mut events, mut bytes, mut streamed) = (0, 0, 0);
+        for n in 1..=100 {
+            let before = world.host.head();
+            signal(&mut world, 1, output("x")).unwrap();
+            // The other view can still act.
+            if n == 50 {
+                let allow = answer(&world, "terminal", "yes");
+                send(&mut world, "terminal", "a1", allow).unwrap();
+            }
+            world.pump().unwrap();
+            streamed += world.host.head() - before;
+            let waiting = world.host.waiting(conn);
+            assert!(waiting.events <= limits.history, "{waiting:?}");
+            assert!(waiting.bytes <= limits.history_bytes, "{waiting:?}");
+            events = events.max(waiting.events);
+            bytes = bytes.max(waiting.bytes);
+            // It has all of it while the phone is still stopped.
+            let state = world.clients["terminal"].replica.state();
+            let tool = state.items.iter().find(|item| item.kind == ItemKind::Tool);
+            assert_eq!(tool.unwrap().text.len(), n);
+        }
+        assert_eq!(
+            outcomes(&world, "terminal").last(),
+            Some(&Outcome::Accepted)
+        );
+        // The phone did get near the limit, and far more than that was streamed.
+        assert!(events >= 8, "{events}");
+        assert!(events == limits.history || bytes * 2 > limits.history_bytes);
+        assert!(streamed > 5 * events as u64, "{streamed} of {events}");
+        assert_eq!(world.host.waiting(conn).events, 0, "a snapshot is next");
+
+        let phone = world.clients.get_mut("phone").unwrap();
+        phone.stalled = false;
+        let before = phone.frames.len();
+        world.pump().unwrap();
+        world.assert_converged(&["terminal", "phone"]);
+        let received = &world.clients["phone"].frames[before..];
+        assert!(matches!(received, [HostFrame::Snapshot(_)]), "{received:?}");
+        // From here on, it gets the events again.
+        signal(&mut world, 1, output("y")).unwrap();
+        world.pump().unwrap();
+        world.assert_converged(&["terminal", "phone"]);
+        let last = world.clients["phone"].frames.last();
+        assert!(matches!(last, Some(HostFrame::Event(_))), "{last:?}");
+    }
+}

@@ -375,6 +375,51 @@ async fn a_device_cannot_open_connections_without_limit() {
     running.server.stop().await.unwrap();
 }
 
+/// The phone stops reading, misses more than the host keeps for it, and reads on over
+/// the same connection. RIG-EVT-006.
+#[tokio::test]
+async fn a_client_that_reads_again_gets_a_snapshot_and_converges() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, effects) = mpsc::channel();
+    let limits = Limits {
+        history_bytes: 256 * 1024,
+        ..Limits::default()
+    };
+    let directory = root.path().join("s");
+    let running = start_limited(&directory, true, effects, |_| {}, limits).await;
+    let mut phone = Wire::phone(running.server.port().unwrap()).await;
+    let mut replica = Replica::new(running.session.clone());
+    let attach = ClientFrame::Attach(replica.attach());
+    phone.send(&[hello(), attach]).await;
+
+    let mut terminal = running.terminal();
+    running.provider(turn_with_tool());
+    // More than the socket buffers and the history hold, in a session that still fits
+    // into one snapshot.
+    let chunk = "x".repeat(64 * 1024);
+    for _ in 0..180 {
+        running.provider(output(&chunk));
+    }
+    running.provider(output("the end"));
+    let ends = |replica: &Replica| {
+        let first = replica.state().items.first();
+        first.is_some_and(|item| item.text.ends_with("the end"))
+    };
+    terminal.until("the end", |replica, _| ends(replica)).await;
+
+    let mut snapshots = 0;
+    while !ends(&replica) {
+        let frame: HostFrame = phone.receive().await.expect("it is still connected");
+        snapshots += usize::from(matches!(frame, HostFrame::Snapshot(_)));
+        replica.receive(frame);
+    }
+    assert!(snapshots >= 1);
+    let shown = terminal.replica.as_ref().unwrap();
+    assert_eq!(replica.state(), shown.state());
+    assert_eq!(replica.cursor(), shown.cursor());
+    running.server.stop().await.unwrap();
+}
+
 /// The host is held up in its effects callback, as it would be by a slow disk.
 /// RIG-EVT-006.
 #[tokio::test]

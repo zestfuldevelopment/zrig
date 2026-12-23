@@ -189,6 +189,20 @@ impl Default for Limits {
     }
 }
 
+/// What the host holds for one client that has yet to read it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Waiting {
+    /// Events that this client will get one by one. At most [`Limits::history`]. It is 0
+    /// once the client is further behind, because it then gets a snapshot, which is
+    /// made when the client reads.
+    pub events: usize,
+    /// Their size. At most [`Limits::history_bytes`], or the size of the latest commit.
+    pub bytes: usize,
+    /// Answers to its commands and pings. The host stops reading from the client at
+    /// [`Limits::replies`].
+    pub answers: usize,
+}
+
 /// The session cannot continue in this process.
 #[derive(Debug)]
 pub enum HostError {
@@ -619,6 +633,30 @@ impl<L: Logic, D: Disk> Host<L, D> {
             let waiting = conn.results.len() + conn.pings.len();
             conn.closing.is_none() && !conn.closed && waiting < self.limits.replies
         })
+    }
+
+    /// What waits for this client (RIG-EVT-006). Clients share the events, so this is
+    /// not memory for each of them.
+    pub fn waiting(&self, conn: ConnId) -> Waiting {
+        let Some(conn) = self.conns.get(&conn) else {
+            return Waiting::default();
+        };
+        let kept = &self.history.events;
+        let oldest = self.ledger.head + 1 - kept.len() as u64;
+        let next = conn
+            .sent
+            .filter(|_| !conn.snapshot_due)
+            .map(|sent| sent + 1);
+        let skip = next.and_then(|next| next.checked_sub(oldest));
+        let skip = skip.map_or(kept.len(), |skip| {
+            usize::try_from(skip).unwrap_or(usize::MAX)
+        });
+        let unread = kept.iter().skip(skip);
+        Waiting {
+            events: unread.clone().count(),
+            bytes: unread.map(|kept| kept.bytes).sum(),
+            answers: conn.results.len() + conn.pings.len(),
+        }
     }
 
     /// The next frame body to write to a connection. Call it only when the

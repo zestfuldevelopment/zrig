@@ -204,9 +204,18 @@ pub async fn start_with(
     effects: std::sync::mpsc::Receiver<Task>,
     on_effect: impl FnMut(Task) + Send + 'static,
 ) -> Running {
+    start_limited(directory, loopback, effects, on_effect, Limits::default()).await
+}
+
+pub async fn start_limited(
+    directory: &Path,
+    loopback: bool,
+    effects: std::sync::mpsc::Receiver<Task>,
+    on_effect: impl FnMut(Task) + Send + 'static,
+    limits: Limits,
+) -> Running {
     let disk = FsDisk::open(directory).unwrap();
-    let mut host: Host<StandIn, _> =
-        Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
+    let mut host: Host<StandIn, _> = Host::open(disk, random_ids(), limits, 1000).unwrap();
     if !host.knows(&actor("phone")) {
         let admit = Input::Admit {
             actor: actor("phone"),
