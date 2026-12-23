@@ -207,6 +207,11 @@ impl Connection for ClaudeConnection {
     // Claude Code says nothing until it gets input.
     fn start(&mut self, _: &mut Vec<Output>) {}
 
+    /// Claude Code prints nothing before the first message.
+    fn opening(&self) -> bool {
+        false
+    }
+
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
         if self.ended || self.closing {
