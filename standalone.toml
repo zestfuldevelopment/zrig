@@ -105,7 +105,7 @@ blocked_in_ci = "not blocked: CI runs it in that job"
 [[omitted_tests]]
 file = "ios/ZrigApp/UITests/HostTests.swift"
 reason = "UI tests of the iPhone app against a running host; they need Xcode, an iOS simulator and that host"
-runs_on = "only by hand on a Mac, through ios/scripts/host-test.sh. Last run on main 2026-12-23 at 1d76049 with Xcode 27.3 and iOS 26.5: testDisconnectReconnectAndAnswer alone, passed; the rest of the file was not run. The whole file last passed, nothing skipped, 2026-12-23 at 497f754, which is not on main and holds an earlier version of the file, against a host build that no single commit names"
+runs_on = "only by hand on a Mac, through ios/scripts/host-test.sh: the whole file last passed 3 of 3, none skipped, 2026-12-23 at abd6293 (same tree as 9f2784a on main), macOS 27.2.1, Xcode 27.3, iOS 26.5"
 blocked_in_ci = "CI skips it: \"no host\""
 
 # There is no baseline yet: the demonstration's output is not settled. Tests marked `ignore` in the source are not run; see the entries above.
