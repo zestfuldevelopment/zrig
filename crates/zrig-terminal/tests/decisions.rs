@@ -1178,9 +1178,12 @@ fn rig_ren_001_the_screen_uses_plain_words_until_asked_for_details() {
     let next = "press Tab to answer the request first";
     assert!(plain_words.contains(next), "{plain_words}");
     app.key(Key::Char('h'), now);
-    app.key(Key::Enter, now);
-    let kept = shown(&mut app, now);
-    assert!(kept.contains(&format!("* Not sent: {next}.")), "{kept}");
+    let refused = shown(&mut app, now);
+    assert!(
+        refused.contains(&format!("* Not sent: {next}.")),
+        "{refused}"
+    );
+    assert_eq!(app.draft(), "");
 
     app.key(Key::Details, now);
     let detailed = shown(&mut app, now);
@@ -1207,4 +1210,116 @@ fn rig_ren_001_a_tool_that_waits_for_approval_does_not_read_as_running() {
         "{held}"
     );
     assert!(!held.contains("[running]"), "{held}");
+}
+
+/// What a person might still type for an answer after the box has gone.
+const LATE: [Key; 2] = [Key::Char('1'), Key::Enter];
+const HELD: &str = "Press Esc before you type.";
+
+/// The session after the request left the waiting list, with the turn over and
+/// sending open again.
+fn over(mut state: State, status: RequestStatus) -> State {
+    state.requests[0].status = status;
+    state.turns[0].outcome = Some(TurnOutcome::Interrupted);
+    state
+}
+
+/// Nothing typed for the answer goes out; after Esc a message does.
+fn late_keys_send_nothing(app: &mut App, person: &mut Person) {
+    let screen = shown(app, person.now);
+    assert!(screen.contains(HELD), "{screen}");
+    assert!(app.client().offered().contains(&Action::Submit));
+    assert!(person.press(app, &LATE).is_empty());
+    assert!(person.press(app, &LATE).is_empty());
+    app.paste("1");
+    assert_eq!(app.draft(), "");
+
+    let out = person.press(app, &[Key::Esc, Key::Char('h'), Key::Enter]);
+    assert_eq!(
+        sent(&out[0]).body,
+        CommandBody::Submit(Submit { text: "h".into() })
+    );
+}
+
+#[test]
+fn rig_cmd_002_an_answer_typed_after_ctrl_c_is_not_sent_as_a_message() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Tab, Key::Interrupt]);
+    assert!(matches!(sent(&out[0]).body, CommandBody::Interrupt(_)));
+    // Before the host has withdrawn the request.
+    person.press(&mut app, &[Key::Esc]);
+    assert!(person.press(&mut app, &LATE).is_empty());
+    assert_eq!(app.draft(), "");
+
+    person.press(&mut app, &[Key::Tab]);
+    app.receive(snapshot(30, over(waiting(), RequestStatus::Withdrawn)));
+    late_keys_send_nothing(&mut app, &mut person);
+}
+
+#[test]
+fn rig_cmd_002_an_answer_typed_after_another_device_answered_is_not_sent() {
+    for focused in [true, false] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        if focused {
+            person.press(&mut app, &[Key::Tab]);
+        }
+        let mut answered = decided(waiting(), "once", "phone", DispatchStatus::Acknowledged);
+        answered.turns[0].outcome = Some(TurnOutcome::Completed);
+        app.receive(snapshot(30, answered));
+        late_keys_send_nothing(&mut app, &mut person);
+    }
+}
+
+#[test]
+fn rig_cmd_002_an_answer_typed_after_another_device_stopped_the_turn_is_not_sent() {
+    for focused in [true, false] {
+        let mut app = waiting_app();
+        let mut person = Person::new(&mut app);
+        if focused {
+            person.press(&mut app, &[Key::Tab]);
+        }
+        app.receive(snapshot(30, over(waiting(), RequestStatus::Withdrawn)));
+        late_keys_send_nothing(&mut app, &mut person);
+    }
+}
+
+#[test]
+fn rig_cmd_002_what_was_written_before_a_request_stays_a_draft() {
+    let mut app = app(ready(), (64, 24));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Char('h'), Key::Char('i')]);
+    app.receive(snapshot(30, waiting()));
+    assert!(person.press(&mut app, &LATE).is_empty());
+    assert_eq!(app.draft(), "hi");
+}
+
+#[test]
+fn rig_ren_001_only_a_tool_that_may_have_started_may_still_be_running() {
+    let interrupted = |outcome| {
+        let mut state = waiting();
+        state.turns[0].outcome = Some(TurnOutcome::Interrupted);
+        state.turns[0].interrupts = vec![InterruptState {
+            by: id("me"),
+            command: id("cmd-9"),
+            dispatch: None,
+        }];
+        let mut tool = item("t1", 7, ItemKind::Tool, "");
+        tool.turn = Some(id("turn-1"));
+        tool.outcome = outcome;
+        state.items.push(tool);
+        state.requests[0].status = RequestStatus::Withdrawn;
+        shown(&mut app(state, (100, 40)), Instant::now())
+    };
+    let may = "tools may still be running";
+    for ended in [ItemOutcome::Declined, ItemOutcome::Completed] {
+        let screen = interrupted(Some(ended));
+        assert!(screen.contains("the turn was interrupted"), "{screen}");
+        assert!(!screen.contains(may), "{screen}");
+    }
+    for open in [None, Some(ItemOutcome::Unresolved)] {
+        let screen = interrupted(open);
+        assert!(screen.contains(may), "{screen}");
+    }
 }

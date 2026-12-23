@@ -23,6 +23,14 @@ const ENTER: &str = "\r";
 const CTRL_O: &str = "\u{f}";
 const CTRL_Q: &str = "\u{11}";
 
+/// What a view says when `zrig stop` ends its host. Windows has no signal for
+/// a host to end cleanly on, so there the connection is just lost.
+const STOPPED: &str = if cfg!(windows) {
+    "DISCONNECTED"
+} else {
+    "CLOSED: the host is stopping."
+};
+
 /// A home of its own, whose host is stopped when the test ends.
 struct Home(PathBuf);
 
@@ -244,14 +252,14 @@ fn a_stopped_host_is_shown_and_found_again() {
     let mut terminal = Terminal::zrig(&home, 100, 34);
     terminal.until("> _");
     home.stop();
-    terminal.until("CLOSED: the host is stopping.");
+    terminal.until(STOPPED);
     // Another zrig starts the host again, and the first one finds it.
     let mut other = Terminal::zrig(&home, 100, 34);
     other.until("> _");
     terminal.until("zrig · connected");
     other.leave();
     home.stop();
-    terminal.until("CLOSED");
+    terminal.until(STOPPED);
     terminal.leave();
 }
 

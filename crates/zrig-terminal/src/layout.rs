@@ -316,7 +316,10 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
     };
     let after = match turn.outcome {
         None => "the turn has not ended",
-        Some(TurnOutcome::Interrupted) => "the turn was interrupted; tools may still be running",
+        Some(TurnOutcome::Interrupted) if may_run(state, &turn.id) => {
+            "the turn was interrupted; tools may still be running"
+        }
+        Some(TurnOutcome::Interrupted) => "the turn was interrupted",
         Some(TurnOutcome::Completed) => "the turn completed anyway",
         Some(TurnOutcome::Failed) => "the turn failed",
         Some(TurnOutcome::Lost) => "the turn was lost",
@@ -349,6 +352,15 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State) {
             ),
         );
     }
+}
+
+/// Whether a tool of this turn started and has not been reported as ended.
+fn may_run(state: &State, turn: &TurnId) -> bool {
+    state.items.iter().any(|item| {
+        item.kind == ItemKind::Tool
+            && item.turn.as_ref() == Some(turn)
+            && matches!(item.outcome, None | Some(ItemOutcome::Unresolved))
+    })
 }
 
 /// Said wherever something could be allowed while nothing confines it.

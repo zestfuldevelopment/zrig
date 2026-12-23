@@ -117,6 +117,13 @@ pub struct App {
     scroll: Scroll,
     notice: Option<Notice>,
     presented: Option<Presented>,
+    /// Waiting requests in the screen being written, if it shows current state.
+    laid_waiting: Option<Vec<RequestId>>,
+    /// The ones a person has had on screen.
+    on_screen: Vec<RequestId>,
+    /// One of those stopped waiting without an answer from here. Keys meant
+    /// for it may still arrive, so none is taken as a message until Esc.
+    held: bool,
 }
 
 /// The question at `step`, if the request asks questions.
@@ -150,6 +157,9 @@ impl App {
             scroll: Scroll::default(),
             notice: None,
             presented: None,
+            laid_waiting: None,
+            on_screen: Vec::new(),
+            held: false,
         }
     }
 
@@ -175,7 +185,18 @@ impl App {
 
     pub fn receive(&mut self, frame: HostFrame) -> Effect {
         let shown = self.focused().map(|r| r.revision);
+        let others: Vec<RequestId> = self
+            .on_screen
+            .iter()
+            .filter(|id| !self.client.awaiting_decision(id))
+            .cloned()
+            .collect();
         let reaction = self.client.receive(frame);
+        let waiting = self.answerable();
+        if others.iter().any(|id| !waiting.contains(id)) {
+            self.held = true;
+        }
+        self.on_screen.retain(|id| waiting.contains(id));
         let effect = self.react(reaction);
         self.check_focus(shown);
         effect
@@ -259,8 +280,11 @@ impl App {
             }
             _ => {
                 self.leave_request();
-                // A note about our own command says more than this would.
-                if !matches!(self.notice, Some(Notice::From(_))) {
+                // A note about our own command says more than this would, and
+                // so does the line shown while typing is held back.
+                if self.held {
+                    self.notice = None;
+                } else if !matches!(self.notice, Some(Notice::From(_))) {
                     self.notice = Some(Notice::Say(
                         "The request you were answering is no longer waiting.",
                     ));
@@ -269,9 +293,33 @@ impl App {
         }
     }
 
+    /// Requests that wait, could be answered and have no answer on its way
+    /// from here.
+    fn answerable(&self) -> Vec<RequestId> {
+        pending(self.client.state())
+            .into_iter()
+            .filter(|r| self.client.unanswerable(r).is_none())
+            .filter(|r| !self.client.awaiting_decision(&r.id))
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Why nothing typed may go into a message now. A key pressed to answer a
+    /// request must never be sent as one.
+    fn shut(&self) -> Option<&'static str> {
+        if self.held {
+            Some("press Esc to type a message")
+        } else if !self.answerable().is_empty() {
+            Some("press Tab to answer the request first")
+        } else {
+            None
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
+            None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
             None => self.draft.push_str(text),
             Some(_) if self.typing() => self.picking.typed.push_str(text),
             Some(_) => self.notice = Some(Notice::Say("Paste ignored while choosing.")),
@@ -306,6 +354,8 @@ impl App {
         }
         .cloned();
         self.leave_request();
+        // Going to another request shows that the change was seen.
+        self.held &= next.is_none();
         self.focus = next;
         self.notice = None;
     }
@@ -350,9 +400,13 @@ impl App {
             }
             Key::Esc => {
                 self.leave_request();
+                self.held = false;
                 self.notice = None;
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
+            Key::Char(_) | Key::Enter if self.shut().is_some() => {
+                self.notice = Some(Notice::NotSent);
+            }
             Key::Char(c) => self.draft.push(c),
             Key::Backspace => {
                 self.draft.pop();
@@ -538,9 +592,11 @@ impl App {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
             Some(Notice::NotSent) => {
-                if !self.client.offered().contains(&Action::Submit) {
+                // While held, the line above has said it already.
+                let can = self.shut().is_none() && self.client.offered().contains(&Action::Submit);
+                if !self.held && !can {
                     let why = self.why_not_send();
-                    let words = format!("* Not sent: {why}. Your text is kept.");
+                    let words = format!("* Not sent: {why}.");
                     page.say(out, Style::Alert, &words);
                 }
             }
@@ -553,9 +609,12 @@ impl App {
         if self.client.connecting() {
             return "waiting for the host".into();
         }
-        let answerable = |a: &Action| matches!(a, Action::Decide { .. });
-        if self.client.offered().iter().any(answerable) {
-            return "press Tab to answer the request first".into();
+        // Tab is offered as the way on only while an answer can be given.
+        let decide = |a: &Action| matches!(a, Action::Decide { .. });
+        if let Some(why) = self.shut()
+            && (self.held || self.client.offered().iter().any(decide))
+        {
+            return why.into();
         }
         let blocked = self.client.controls().blocked;
         let reason = blocked.iter().find(|b| b.action == Action::Submit);
@@ -563,6 +622,7 @@ impl App {
             Some(Reason::Busy) => "wait until this has finished".into(),
             Some(Reason::NotReady) => "the provider is not ready".into(),
             Some(reason) => reason_words(reason),
+            None if self.shut().is_some() => "a request is waiting".into(),
             None => "sending is off".into(),
         }
     }
@@ -622,6 +682,10 @@ impl App {
             };
             page.say(&mut out, Style::Chrome, &format!("  {hint}"));
         }
+        if self.held && self.focus.is_none() {
+            let words = "* A request stopped waiting. Press Esc before you type.";
+            page.say(&mut out, Style::Alert, words);
+        }
         self.notice_rows(page, &mut out);
         if !self.kept.is_empty() {
             let count = self.kept.len();
@@ -632,7 +696,7 @@ impl App {
 
         let composer = if self.focus.is_some() {
             "> (answering; Esc goes back)".to_string()
-        } else if actions.contains(&Action::Submit) {
+        } else if actions.contains(&Action::Submit) && self.shut().is_none() {
             format!("> {}_", tail(&self.draft, page.width - 4))
         } else if self.draft.is_empty() {
             format!("> ({})", self.why_not_send())
@@ -707,6 +771,7 @@ impl App {
     /// Lays out the screen and records what it holds. Say when it has been
     /// painted with [`App::painted`]; until then it counts as unread.
     pub fn frame(&mut self) -> Screen {
+        self.laid_waiting = None;
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -794,6 +859,9 @@ impl App {
             _ => self.presented = None,
         }
 
+        if *self.client.sync() == Sync::Live {
+            self.laid_waiting = Some(self.answerable());
+        }
         let mut rows = head;
         let end = body.len().min(top + room);
         rows.extend_from_slice(&body[top..end]);
@@ -812,6 +880,9 @@ impl App {
     /// The last frame was written out at `at`. Time spent writing it is not
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
+        if let Some(waiting) = self.laid_waiting.take() {
+            self.on_screen = waiting;
+        }
         if let Some(p) = &mut self.presented {
             p.seen.extend(p.laid_out.clone());
             if p.seen.len() >= p.rows {
