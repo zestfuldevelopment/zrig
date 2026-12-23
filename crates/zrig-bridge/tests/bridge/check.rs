@@ -355,10 +355,9 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
     let messages: Vec<_> = messages.map(|item| &item.text).collect();
     assert_eq!(messages, told.messages.iter().collect::<Vec<_>>());
 
-    let waits = |text: &str| text.starts_with("The provider may still wait");
-    let (waiting, notices): (Vec<_>, Vec<_>) = kind(proto::ItemKind::Notice)
+    let notices: Vec<_> = kind(proto::ItemKind::Notice)
         .map(|item| item.text.as_str())
-        .partition(|text| waits(text));
+        .collect();
     assert_eq!(notices.len(), told.notices.len(), "{notices:?}");
     for (notice, told) in notices.iter().zip(&told.notices) {
         assert!(notice.ends_with(told.as_str()) || notice.contains("signed out"));
@@ -408,7 +407,9 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
         let now = now.find(|now| now.id == shown.request).unwrap();
         let pending = now.status == RequestStatus::Pending && now.revision == shown.revision;
         if version.open {
-            let ended = !version.answers.is_empty() || !waiting.is_empty();
+            // What the adapter has refused does not end anything for the provider.
+            let refused = |op: &&OpId| matches!(told.asked[op].news, Some(Body::OpRejected { .. }));
+            let ended = !version.answers.iter().all(refused);
             assert!(pending || ended, "nobody can end {request:?}");
         } else {
             assert!(!pending, "nobody asks this any more: {request:?}");
@@ -513,7 +514,7 @@ fn dispatches(host: &Host, told: &Told<'_>, logged: &Logged) {
         );
     }
 
-    // What nobody has asked for is about a request that the log shows as withdrawn.
+    // What nobody has asked for is about a request that nobody can answer any more.
     for op in own {
         let Some(version) = told.asked[op].version else {
             assert_eq!(*told.asked[op].operation, Operation::Shutdown);
@@ -523,7 +524,7 @@ fn dispatches(host: &Host, told: &Told<'_>, logged: &Logged) {
         let mut withdrawn = logged.withdrawn.iter();
         assert!(
             withdrawn.any(|w| w.request == shown.request && w.revision == shown.revision)
-                || view_withdrew(host, shown),
+                || view_ended(host, shown),
             "{op} is about {shown:?}"
         );
         if let Operation::Answer { answer, .. } = told.asked[op].operation {
@@ -538,11 +539,17 @@ fn dispatches(host: &Host, told: &Told<'_>, logged: &Logged) {
     }
 }
 
-/// An interrupt or the end of a turn withdraws its requests without an event for each.
-fn view_withdrew(host: &Host, shown: &proto::RequestOpened) -> bool {
+/// An interrupt or the end of a turn withdraws its requests without an event for each. A
+/// request is over as well when its one answer was refused.
+fn view_ended(host: &Host, shown: &proto::RequestOpened) -> bool {
     let mut requests = host.view.requests.iter();
-    let request = requests.find(|request| request.id == shown.request);
-    request.is_some_and(|request| request.status == RequestStatus::Withdrawn)
+    let request = requests
+        .find(|request| request.id == shown.request)
+        .unwrap();
+    let decision = request.decision.as_ref();
+    let dispatch = decision.and_then(|decision| decision.dispatch.as_ref());
+    request.status == RequestStatus::Withdrawn
+        || dispatch.is_some_and(|dispatch| dispatch.status == DispatchStatus::Refused)
 }
 
 fn run_state(host: &Host, run: u64, told: &Told<'_>) {

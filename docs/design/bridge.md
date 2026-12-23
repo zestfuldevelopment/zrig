@@ -62,7 +62,7 @@ The version and system of a test are not repeated for each request. `Ready` list
 | --- | --- |
 | `StartRun` | Nothing. The host has started the provider before it made the bridge. |
 | `Dispatch` | `Submit`, `Answer` or `Interrupt`, under the ID of the dispatch |
-| `Decline` | `Answer` with the option that refuses |
+| `Decline` | `Answer` with the option that refuses. A `Withdraw` always follows, in case the adapter doesn't take it. |
 | `Withdraw` | `Withdraw` |
 | Any task for another run | Nothing |
 
@@ -78,7 +78,7 @@ A task names the version that it is about. The bridge compares it with the lates
 
 The session logic ends some requests without a person, for example when nobody may allow them. The log then shows them as ended. So what becomes of a `Decline` or `Withdraw` isn't news about a command, and the bridge keeps it to itself. The ID of such an operation has a colon, which the ID of a dispatch never has.
 
-There is one exception. If the adapter refuses the operation while the provider still asks, the provider may wait for ever. The session then gets a notice. It gets none when the provider is about to exit, or when a `Withdraw` comes after the adapter has ended the request by itself.
+There is one exception. If a `Withdraw` is refused while the provider still asks, the provider may wait for ever. The session then gets a notice, and also when the provider itself refuses a `Decline`. It gets none when the provider is about to exit, or when the adapter has already ended or answered the request.
 
 ### Messages of people
 

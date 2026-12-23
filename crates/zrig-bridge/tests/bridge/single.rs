@@ -987,11 +987,7 @@ fn what_the_host_does_by_itself_is_no_dispatch() {
     }
     let told = |which: usize, reason: &str| (which, reason.to_owned(), false);
     let expected = BTreeSet::from([
-        // The tool or the turn has ended first, and the provider still waits.
-        told(0, "RequestNotPending"),
-        told(0, "InvalidAnswer"),
-        told(0, "TurnNotActive"),
-        told(0, "Unsupported"),
+        // The adapter has let this denial through, so the withdrawal after it does nothing.
         told(0, "Provider"),
         told(1, "InvalidAnswer"),
         told(1, "TurnNotActive"),
@@ -1000,13 +996,19 @@ fn what_the_host_does_by_itself_is_no_dispatch() {
     ]);
     assert_eq!(seen, expected);
 
-    // A denial that the request does not offer cannot be given.
+    // A denial that the request does not offer cannot be given, but the withdrawal after
+    // it can.
     let mut test = Test::new();
     let (asked, _) = test.opened(approval(Access::Unknown));
     let other = proto::OptionId::new("other").unwrap();
-    let (operation, signals) = test.bridge.task(declines(asked, &other));
-    assert_eq!(operation, None);
-    assert_eq!(text(&signals).len(), 1);
+    assert_eq!(
+        test.bridge.task(declines(asked, &other)),
+        (None, Vec::new())
+    );
+    let (operation, signals) = test.bridge.task(withdraws(asked));
+    let request = RequestId("r".into());
+    assert_eq!(operation.unwrap().1, Operation::Withdraw { request });
+    assert_eq!(signals, []);
 
     let (op, operation) = test.bridge.shutdown();
     assert_eq!(operation, Operation::Shutdown);

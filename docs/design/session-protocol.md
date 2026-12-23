@@ -227,7 +227,7 @@ An approval shows an operation, what allowing it does to the provider's access, 
 | `no_sandbox` | There is no sandbox, so there is no limit to expand | `inactive` | It runs without a sandbox |
 | `never_sandboxed` | This tool never runs in the sandbox, so the sandbox does not limit it either way | Anything | It runs outside the sandbox. The view shows the full path or address and never presents this as safe. |
 
-1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise the adapter cancels the request in the way its provider expects. In both cases the log has `request.withdrawn` with the reason, and names no person.
+1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise, or if the adapter does not take the denial, the adapter cancels the request in the way its provider expects. In each case the log has `request.withdrawn` with the reason, and names no person.
 2. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `access`. A file change that also moves the file shows both paths.
 3. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
 4. **When the sandbox or the approver changes,** every open approval was judged by the old state. The adapter replaces each one with its next revision or closes it. Until then a basis that no longer counts blocks it.
@@ -277,7 +277,7 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 | `refused` | The provider said no. It had no effect. | Nothing. It is final. |
 | `unresolved` | It may or may not have arrived. | `closed`, `acknowledged`, `refused` |
 
-**Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
+**Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. There, `declined` means that the tool never ran. It does not mean that a person said no, because an interrupt can do the same. The request says who ended it, and why. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
 
 **An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
 
@@ -293,6 +293,7 @@ Whatever commits first counts.
 | An invalid answer | A valid one | The first is rejected and the request stays open. The second is accepted. |
 | A new revision | A decision on the old one | `stale_revision` |
 | A decision | The provider changes what it asks | The decision stands. If the answer is still on its way, it never reaches the changed request, however alike the two look, and its dispatch is `refused`. The change is a new request. |
+| A decision | The turn or the tool ends before the answer arrives | The decision stands, and its dispatch is `refused`, because an adapter takes no more answers then. The host also withdraws the request, so that the provider does not go on waiting. It does the same after any other refused answer. |
 | An interrupt | A decision for that turn | `withdrawn` |
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
@@ -463,7 +464,7 @@ The host limits its queues, frame sizes and connections. A client that reads too
 
 The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures and the tests of the session logic exist. The other tests come with the host and the adapters.
 
-The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a changed request, a lost capability, the end of the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
+The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a request that changes or asks for more access, a lost capability, the end of the tool, the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
 
 | Promise | Kept by | Tests |
 | --- | --- | --- |
@@ -477,7 +478,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
-| A provider is told about each request that nobody can answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same, and approvals that may add access |
+| A provider is told about each request that nobody can answer, also after a refused answer (RIG-CMD-006, RIG-AUTH-003) | Session logic | The same with a provider that refuses late answers, and approvals that may add access |
 | No command from before a fence or a loss has an effect (RIG-EVT-005) | Session logic | Fences, a lost history and a restored copy |
 | An answer never reaches a version that the person did not see (RIG-AUTH-003) | Session logic names the version. [The bridge](bridge.md#versions-of-a-request) compares it. The adapter gives each version new IDs. | Every short order with late news. Tests of the bridge with answers that cross with a new version. |
 | A new fence is synced before `diverged`, and one actor cannot cause them without limit (RIG-EVT-005) | Host | Host tests |

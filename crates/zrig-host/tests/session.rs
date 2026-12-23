@@ -643,12 +643,18 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
         signal(&mut world, 1, Signal::TurnStarted { turn: TURN }).unwrap();
         signal(&mut world, 1, asks(access.clone())).unwrap();
         world.pump().unwrap();
-        let declined = Task::Decline {
-            run: 1,
-            request: FIRST,
-            option: OptionId::new("no").unwrap(),
-        };
-        assert_eq!(world.effects.last(), Some(&declined), "{access:?}");
+        let (run, request) = (1, FIRST);
+        let option = OptionId::new("no").unwrap();
+        // The withdrawal is for an adapter that does not take the denial.
+        let told = [
+            Task::Decline {
+                run,
+                request,
+                option,
+            },
+            Task::Withdraw { run, request },
+        ];
+        assert!(world.effects.ends_with(&told), "{access:?}");
         let done = world.effects.len();
         for name in ["phone", "terminal"] {
             let allow = answer(&world, name, "yes");

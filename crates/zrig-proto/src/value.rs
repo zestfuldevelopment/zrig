@@ -164,7 +164,7 @@ pub enum TurnOutcome {
 pub enum ItemOutcome {
     Completed,
     Failed,
-    /// Refused before it ran.
+    /// Refused before it ran. That does not say that a person refused it.
     Declined,
     /// The provider run ended first. Side effects are unknown.
     Unresolved,

@@ -154,14 +154,15 @@ pub enum Task {
         dispatch: DispatchId,
         call: Call,
     },
-    /// Refuse a request that nobody may allow, with a denial that holds once.
+    /// Refuse a request that nobody may allow, with a denial that holds once. A
+    /// `Withdraw` always follows, in case the adapter does not take the denial.
     Decline {
         run: u64,
         request: Asked,
         option: OptionId,
     },
     /// End a request without an answer, in the way that its provider expects. The
-    /// provider may have closed it already.
+    /// provider may have closed it already, or have taken an answer.
     Withdraw { run: u64, request: Asked },
 }
 
@@ -698,6 +699,16 @@ impl<'a> Work<'a> {
         }
         let turn = turn.filter(|_| matches!(target, Target::Item(_)));
         let turn = turn.map(|turn| self.turn(run, turn));
+        // An adapter takes no answer once the tool or the turn has ended, for example.
+        // The provider can still wait for one, and nobody else can give it now.
+        if let (Target::Request(request), DispatchStatus::Refused) = (&target, status) {
+            let mut requests = self.state.requests.iter();
+            let refused = requests.rfind(|known| known.id == *request);
+            if let Some(request) = refused.and_then(|request| self.names.asked(request)) {
+                let run = run.id;
+                self.step.tasks.push(Task::Withdraw { run, request });
+            }
+        }
         self.write(DispatchUpdated {
             dispatch,
             target,
@@ -742,14 +753,14 @@ impl<'a> Work<'a> {
             reason,
         });
         let (run, request) = (run.id, asked);
-        self.step.tasks.push(match denial {
-            Some(option) => Task::Decline {
+        if let Some(option) = denial {
+            self.step.tasks.push(Task::Decline {
                 run,
                 request,
                 option,
-            },
-            None => Task::Withdraw { run, request },
-        });
+            });
+        }
+        self.step.tasks.push(Task::Withdraw { run, request });
     }
 
     /// Every request with this name, the latest last.
