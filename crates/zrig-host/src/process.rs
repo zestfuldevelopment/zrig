@@ -21,6 +21,7 @@ use zrig_store::Disk;
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
 use crate::logic;
+use crate::program::Program;
 use crate::run::{Act, Bridge, Limits, Run, Seen};
 use crate::serve::{Inputs, Server};
 
@@ -209,8 +210,8 @@ where
         let run = number;
         inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
     };
-    let mut child = match launch(&setup.provider, &setup.open) {
-        Ok(child) => Provided(child),
+    let (mut child, program) = match launch(&setup.provider, &setup.open) {
+        Ok((child, program)) => (Provided(child), program),
         Err(detail) => {
             return report(Signal::Ended {
                 reason: RunEnd::NotStarted,
@@ -264,6 +265,11 @@ where
             order = orders.recv() => match order {
                 Some(Order::Task(task)) => {
                     if task_run(&task) == number {
+                        // An answer counts too. A request can stay open for hours.
+                        let hands_over = matches!(task, Task::Dispatch { .. });
+                        if hands_over && program.has_changed() {
+                            run.program_changed(now());
+                        }
                         run.task(now(), task);
                     }
                 }
@@ -315,7 +321,7 @@ fn task_run(task: &Task) -> u64 {
     }
 }
 
-fn launch(provider: &impl Provider, open: &OpenSession) -> Result<Child, String> {
+fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Child, Program), String> {
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
@@ -325,8 +331,11 @@ fn launch(provider: &impl Provider, open: &OpenSession) -> Result<Child, String>
     let folders = Folders::from_env(&spec.cwd);
     let found = folders.find(&spec.program);
     let program = found.map_err(|error| format!("Cannot start the provider. {error}"))?;
-    let started = spawn(&program, &spec, &folders);
-    started.map_err(|error| format!("Cannot start {}: {error}", program.display()))
+    let noted = Program::note(&program);
+    match spawn(&program, &spec, &folders) {
+        Ok(child) => Ok((child, noted)),
+        Err(error) => Err(format!("Cannot start {}: {error}", program.display())),
+    }
 }
 
 /// The provider's `PATH` has absolute folders only. It may be a script whose interpreter

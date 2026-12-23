@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use plain::*;
 use zrig_core::{Call, Name, Signal, Task};
-use zrig_host::run::{Act, Limits, Run, Seen};
+use zrig_host::run::{Act, Bridge, Limits, Run, Seen};
 use zrig_proto::{DispatchId, DispatchStatus};
 use zrig_provider::*;
 
@@ -391,4 +391,155 @@ fn an_exit_that_the_adapter_does_not_report_ends_the_run_too() {
     run.seen(1, exited(Some(3)));
     assert_eq!(acts(&mut run), [Act::Report(ended(Some(3)))]);
     assert!(run.has_ended());
+}
+
+/// Notes what the adapter says once the run has judged it.
+struct Heard(Rc<RefCell<Vec<Body>>>);
+
+impl Bridge for Heard {
+    fn started(&mut self) -> Vec<Signal> {
+        vec![]
+    }
+    fn event(&mut self, event: Event, _: &CapabilityRecord) -> Vec<Signal> {
+        self.0.borrow_mut().push(event.body);
+        vec![]
+    }
+    fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
+        Words.task(task)
+    }
+    fn shutdown(&mut self) -> (OpId, Operation) {
+        Words.shutdown()
+    }
+}
+
+fn ready(sandbox: Sandbox) -> Body {
+    Body::SessionReady {
+        session: None,
+        resumed: false,
+        provider_version: None,
+        sandbox,
+        approver: Approver::User,
+    }
+}
+
+fn limits(sandbox: Sandbox, approver: Approver) -> Body {
+    Body::LimitsChanged { sandbox, approver }
+}
+
+fn asks(id: &str, access: Access) -> Body {
+    let subject = Subject::OtherTool {
+        name: "tool".into(),
+        input: String::new(),
+    };
+    let choices = vec![];
+    request(
+        id,
+        Ask::Approval(Approval {
+            subject,
+            access,
+            choices,
+        }),
+    )
+}
+
+fn request(id: &str, ask: Ask) -> Body {
+    Body::RequestOpened(Request {
+        id: id.into(),
+        turn: None,
+        item: None,
+        reason: None,
+        ask,
+    })
+}
+
+fn within() -> Access {
+    Access::Within(Basis::NoSandbox)
+}
+
+/// RIG-AUTH-003.
+#[test]
+fn once_the_program_has_changed_nothing_counts_as_inside_the_sandbox() {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let heard = Rc::new(RefCell::new(vec![]));
+    let bridge = Heard(heard.clone());
+    let mut run = Run::start(Box::new(connection), bridge, LIMITS, 0);
+    let says = |run: &mut Run<Heard>, body: Body| {
+        script.borrow_mut().push(event(body));
+        run.seen(1, read());
+        std::mem::take(&mut *heard.borrow_mut())
+    };
+    // Until then, everything arrives as it was said.
+    let question = || request("question", Ask::Question { fields: vec![] });
+    let close = RequestClose::WithoutAnswer;
+    let closed = |id: &str| Body::RequestClosed {
+        request: id.into(),
+        close,
+    };
+    for body in [
+        ready(Sandbox::Active),
+        limits(Sandbox::Inactive, Approver::Provider),
+        asks("closed", within()),
+        closed("closed"),
+        asks("open", Access::Expands),
+        asks("open", within()),
+        question(),
+    ] {
+        assert_eq!(says(&mut run, body.clone()), [body]);
+    }
+
+    run.program_changed(2);
+    let told: Vec<Act> = std::iter::from_fn(|| run.next_act()).collect();
+    let [Act::Report(Signal::Notice { text })] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(text.contains("program file has changed"), "{text}");
+    // Who decides stays as it was. What is open is asked again, except the question,
+    // because an answer to that gives no access.
+    let unknown = limits(Sandbox::Unknown, Approver::Provider);
+    let again = [unknown, asks("open", Access::Unknown)];
+    assert_eq!(std::mem::take(&mut *heard.borrow_mut()), again);
+
+    // Whatever the adapter says from now on.
+    for (says_it, arrives) in [
+        (
+            limits(Sandbox::Active, Approver::User),
+            limits(Sandbox::Unknown, Approver::User),
+        ),
+        (asks("new", within()), asks("new", Access::Unknown)),
+        (question(), question()),
+        (closed("new"), closed("new")),
+    ] {
+        assert_eq!(says(&mut run, says_it), [arrives]);
+    }
+
+    // The person is told once.
+    run.program_changed(3);
+    assert_eq!(run.next_act(), None);
+    assert_eq!(*heard.borrow(), []);
+}
+
+/// RIG-AUTH-003. The adapter may need longer to open its session than an update takes.
+#[test]
+fn a_program_that_changes_before_the_session_opens_is_noticed_too() {
+    let connection = Silent::default();
+    let script = connection.next.clone();
+    let heard = Rc::new(RefCell::new(vec![]));
+    let bridge = Heard(heard.clone());
+    let mut run = Run::start(Box::new(connection), bridge, LIMITS, 0);
+    run.program_changed(1);
+    assert_eq!(*heard.borrow(), []);
+    script.borrow_mut().push(event(ready(Sandbox::Active)));
+    run.seen(2, read());
+    assert_eq!(*heard.borrow(), [ready(Sandbox::Unknown)]);
+}
+
+/// Nothing follows the end of a run.
+#[test]
+fn a_program_that_changes_after_the_run_is_nobodys_concern() {
+    let (mut run, _) = start_run();
+    run.seen(1, exited(Some(0)));
+    acts(&mut run);
+    run.program_changed(2);
+    assert_eq!(acts(&mut run), []);
 }
