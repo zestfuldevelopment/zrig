@@ -1028,12 +1028,13 @@ fn rig_ren_002_a_quoted_message_stays_on_its_line() {
             .skip_while(|row| !row.starts_with("* Refused"))
             .take_while(|row| !row.starts_with('>'))
             .collect();
-        assert!(!note.is_empty(), "{screen}");
         assert!(!screen.contains('\u{1b}'), "{screen:?}");
-        let quoting = note.iter().filter(|row| row.contains("go")).count();
-        assert_eq!(quoting, 1, "{width}: {note:#?}");
+        // The quote opens and closes on one row, and our words come next.
+        let opens = note.iter().position(|row| row.contains('\u{2039}'));
+        let opens = opens.unwrap_or_else(|| panic!("{width}: {screen}"));
+        assert!(note[opens].contains('\u{203a}'), "{width}: {note:#?}");
         assert!(
-            note.iter().all(|row| !row.trim_start().starts_with("[1]")),
+            note[opens + 1].starts_with("  Reason:"),
             "{width}: {note:#?}"
         );
     }
