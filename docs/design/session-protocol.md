@@ -1,6 +1,6 @@
 # Session protocol v0
 
-**Proposed, in review** · [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
+**Proposed for ZH-M0** · [Requirements](../requirements.md) · [Architecture](../architecture.md) · [Verification matrix](../verification-matrix.md)
 
 One host process runs a provider session. A terminal and a phone show it and act on it. This page defines what they send each other, what each event means, and what is left after a crash.
 
