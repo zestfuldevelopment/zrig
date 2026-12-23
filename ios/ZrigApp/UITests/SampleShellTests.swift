@@ -119,6 +119,32 @@ final class SampleShellTests: XCTestCase {
         assertHolds(composer, message)
     }
 
+    /// The wait that the typing tests rest on, on made-up text: what is still
+    /// arriving gets its time and is reported as late, and a letter that never
+    /// arrives fails.
+    @MainActor
+    func testTheWaitForTextAllowsLateTextAndFailsALostLetter() {
+        // A letter every half second, so longer in all than may pass without one.
+        let start = Date()
+        var reports: [String] = []
+        assertReads("teh ls", quiet: 1, limit: 10, report: { reports.append($0) }) {
+            String("teh ls".prefix(Int(Date().timeIntervalSince(start) / 0.5)))
+        }
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), 2.5)
+        XCTAssertTrue(reports.count == 1 && reports[0].hasPrefix("ZRIG-LATE-TEXT:"), "\(reports)")
+
+        XCTExpectFailure("The e never arrives") {
+            assertReads("teh ls", quiet: 1, limit: 10) { "th ls" }
+        }
+        var reads = 0
+        XCTExpectFailure("It never stops changing, so the limit ends the wait") {
+            assertReads("teh ls", quiet: 1, limit: 2) {
+                reads += 1
+                return String(reads)
+            }
+        }
+    }
+
     /// Tapping again must not hide a fault: a Send that arrives and does nothing
     /// is not tapped again, and fails the same check as above.
     @MainActor
@@ -240,18 +266,28 @@ final class SampleShellTests: XCTestCase {
         }
     }
 
-    /// Waits up to 10 s for the field to hold exactly `text`, and types nothing
-    /// again. This tells late letters from lost ones: late ones arrive, and are
-    /// reported; lost ones leave a value that has stopped changing.
+    /// Waits for the field to hold exactly `text`, and types nothing again.
     @MainActor
     private func assertHolds(_ field: XCUIElement, _ text: String) {
+        assertReads(text) { field.value as? String ?? "" }
+    }
+
+    /// Reads until the value is exactly `text`. It gives up once the value has
+    /// not changed for `quiet` seconds, or after `limit` seconds in all. This
+    /// tells late letters from lost ones: late ones arrive, and are reported;
+    /// lost ones leave a value that has stopped changing.
+    @MainActor
+    private func assertReads(
+        _ text: String, quiet: TimeInterval = 10, limit: TimeInterval = 60,
+        report: (String) -> Void = { print($0) }, from read: () -> String
+    ) {
         let start = Date()
-        let first = field.value as? String ?? ""
+        let first = read()
         var value = first
         var changed = start
-        while value != text, Date().timeIntervalSince(start) < 10 {
+        while value != text, Date().timeIntervalSince(changed) < quiet, Date().timeIntervalSince(start) < limit {
             Thread.sleep(forTimeInterval: 0.25)
-            let now = field.value as? String ?? ""
+            let now = read()
             if now != value {
                 value = now
                 changed = Date()
@@ -259,10 +295,12 @@ final class SampleShellTests: XCTestCase {
         }
         if value != text {
             let still = Int(Date().timeIntervalSince(changed))
-            XCTFail("The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s.")
+            let waited = Int(Date().timeIntervalSince(start))
+            XCTFail(
+                "The field holds \"\(value)\", not \"\(text)\". First read \"\(first)\"; unchanged for \(still) s, waited \(waited) s.")
         } else if first != text {
             let late = String(format: "%.1f", Date().timeIntervalSince(start))
-            print("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
+            report("ZRIG-LATE-TEXT: \"\(text)\" was all there only after \(late) s; first read \"\(first)\"")
         }
     }
 
