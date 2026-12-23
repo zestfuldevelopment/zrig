@@ -37,7 +37,7 @@ Every string in the state may come from a provider or the network. It reaches a 
 An approval is hard to take back, so it takes deliberate input.
 
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
-- The request must have been on screen for 500 ms and the choice for 100 ms, counted from when the screen had been written out, so type-ahead and pasted keystrokes decide nothing, however slow the terminal. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
+- The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::io;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use zrig_core::proto::*;
@@ -72,11 +73,14 @@ struct Presented {
     digest: String,
     step: usize,
     sandbox: Option<Sandbox>,
-    /// When this was first painted; `None` until then.
-    since: Option<Instant>,
     /// The choice drawn as marked, and when that was first painted.
     selected: Option<(BTreeSet<usize>, Option<Instant>)>,
+    /// Rows that have been painted.
     seen: HashSet<usize>,
+    /// Rows of the latest layout, which count only once it is painted.
+    laid_out: Range<usize>,
+    /// When the last of the rows not yet seen was painted; `None` until then.
+    read_at: Option<Instant>,
     rows: usize,
 }
 
@@ -163,6 +167,8 @@ impl App {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.size = (width.into(), height.into());
         self.scroll.top = None;
+        // What was painted at the old size may never have been visible.
+        self.presented = None;
     }
 
     pub fn receive(&mut self, frame: HostFrame) -> Effect {
@@ -452,7 +458,6 @@ impl App {
                 && p.digest == request.digest
                 && p.sandbox == sandbox
                 && p.step == self.picking.step
-                && waited(p.since, REQUEST_DWELL)
                 && p.selected.as_ref().is_some_and(|(s, at)| {
                     *s == self.picking.selected && waited(*at, SELECTION_DWELL)
                 })
@@ -462,6 +467,11 @@ impl App {
         };
         if shown.seen.len() < shown.rows {
             return self.refuse("Not sent. Read the whole request first (PageUp/PageDown).");
+        }
+        // Counted from the last row to appear, so a key queued while that page
+        // was still being written does not pass.
+        if !waited(shown.read_at, REQUEST_DWELL) {
+            return self.refuse("Not sent. Check the choice, then press Enter.");
         }
         let (revision, digest) = (shown.revision, shown.digest.clone());
 
@@ -739,9 +749,10 @@ impl App {
                         digest: request.digest.clone(),
                         step,
                         sandbox,
-                        since: None,
                         selected: None,
                         seen: HashSet::new(),
+                        laid_out: 0..0,
+                        read_at: None,
                         rows: block.len(),
                     });
                 }
@@ -750,7 +761,8 @@ impl App {
                         p.selected = Some((self.picking.selected.clone(), None));
                     }
                     let visible = block.start.max(top)..block.end.min(top + room);
-                    p.seen.extend(visible.map(|row| row - block.start));
+                    p.laid_out = visible.start.saturating_sub(block.start)
+                        ..visible.end.saturating_sub(block.start);
                 }
             }
             _ => self.presented = None,
@@ -775,7 +787,10 @@ impl App {
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
         if let Some(p) = &mut self.presented {
-            p.since.get_or_insert(at);
+            p.seen.extend(p.laid_out.clone());
+            if p.seen.len() >= p.rows {
+                p.read_at.get_or_insert(at);
+            }
             if let Some((_, since)) = &mut p.selected {
                 since.get_or_insert(at);
             }

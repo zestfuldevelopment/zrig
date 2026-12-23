@@ -1094,3 +1094,53 @@ fn a_refused_message_is_kept_beside_a_second_draft() {
     let screen = shown(&mut app, person.now);
     assert!(!screen.contains("Unsent messages kept"), "{screen}");
 }
+
+/// The last page of a long request, and an Enter pressed before it was out.
+#[test]
+fn rig_cmd_002_enter_from_before_the_last_page_was_painted_decides_nothing() {
+    let mut state = waiting();
+    state.requests[0].ask = approval_of(Operation::Command {
+        command: format!("{}END", "x".repeat(600)),
+        directory: None,
+    });
+    let start = Instant::now();
+    let second = Duration::from_secs(1);
+    // Tab, choose, see the first page, ask for the next one.
+    let paged = |app: &mut App| {
+        app.key(Key::Tab, start);
+        app.key(Key::Char('1'), start);
+        assert!(!screen_text(&draw(app, start)).contains("END"));
+        app.key(Key::PageDown, start + second);
+        assert!(screen_text(&app.frame()).contains("END"));
+    };
+    let queued = start + second + Duration::from_millis(100);
+    let painted = start + second * 3;
+
+    // Taken before the page is painted.
+    let mut view = app(state.clone(), (64, 20));
+    paged(&mut view);
+    assert!(view.key(Key::Enter, queued).send.is_empty());
+
+    // Pressed while it was being painted, and taken afterwards.
+    let mut view = app(state.clone(), (64, 20));
+    paged(&mut view);
+    view.painted(painted);
+    for early in [queued, painted, painted + REQUEST_DWELL / 2] {
+        assert!(view.key(Key::Enter, early).send.is_empty());
+    }
+
+    // Pressed once the page had been there to read.
+    assert_eq!(view.key(Key::Enter, painted + second).send.len(), 1);
+}
+
+#[test]
+fn rig_plat_001_after_a_resize_the_request_is_read_again() {
+    let mut app = waiting_app();
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.resize(64, 23);
+    let later = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, later).send.is_empty());
+    draw(&mut app, later);
+    assert_eq!(app.key(Key::Enter, later + REQUEST_DWELL).send.len(), 1);
+}
