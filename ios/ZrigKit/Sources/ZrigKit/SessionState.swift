@@ -23,6 +23,12 @@ public enum ToolState: Equatable, Sendable {
 }
 
 extension SessionState {
+    /// Whether a tool of this turn may still be running: one has no outcome, or
+    /// one that nobody knows. A declined, completed or failed tool has ended.
+    public func toolsMayRun(in turn: TurnID) -> Bool {
+        items.contains { $0.turn == turn && $0.kind == .tool && ($0.outcome ?? .unresolved) == .unresolved }
+    }
+
     /// The protocol gives an item no waiting state of its own: it is read from a
     /// pending request that names the item.
     public func toolState(_ item: Item) -> ToolState {

@@ -38,6 +38,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample-idle") {
             return SampleSession(idle: true)
         }
+        if arguments.contains("--sample-vanishing") {
+            return SampleSession(vanishing: true)
+        }
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)
         }

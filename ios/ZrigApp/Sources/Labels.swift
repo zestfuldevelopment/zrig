@@ -67,7 +67,10 @@ extension Checkpoint {
         case nil, .pending: "Interrupt requested"
         case .sent: "Interrupt sent, not confirmed"
         case .closed: "Interrupt closed by the provider, not confirmed"
-        case .acknowledged: "Interrupt acknowledged. Tools may still be running."
+        case .acknowledged:
+            // Before the turn has ended a tool may yet start.
+            turn.outcome != nil && !state.toolsMayRun(in: turn.id)
+                ? "Interrupt acknowledged" : "Interrupt acknowledged. Tools may still be running."
         case .refused: "Interrupt refused"
         case .unresolved: "Interrupt unresolved"
         }

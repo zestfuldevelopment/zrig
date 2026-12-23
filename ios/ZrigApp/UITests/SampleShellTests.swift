@@ -66,6 +66,29 @@ final class SampleShellTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "next")
     }
 
+    /// A question can be withdrawn while its answer is being typed. What is typed
+    /// after that goes nowhere: not into the message box, and not to the host.
+    @MainActor
+    func testTypingStopsWhenItsQuestionIsWithdrawn() {
+        let app = launch("--sample-vanishing")
+
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("1")
+        XCTAssertEqual(app.keyboards.count, 1)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 20))
+
+        // No field takes the keys: the keyboard left with the one that had them.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertEqual(composer.value(forKey: "hasKeyboardFocus") as? Bool, false)
+        let value = composer.value as? String
+        XCTAssertTrue(value == nil || value == "" || value == "Message", value ?? "")
+        XCTAssertFalse(app.buttons["send"].isEnabled)
+        attach(app, named: "sample-withdrawn-while-typing")
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")

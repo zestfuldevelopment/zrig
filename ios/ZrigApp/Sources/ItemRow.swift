@@ -124,7 +124,8 @@ struct ToolCard: View {
             case .stillRunningTurnEnded: "Still running, turn ended"
             case .ended(.completed): "Done"
             case .ended(.failed): "Failed"
-            case .ended(.declined): "Declined"
+            // Refused before it ran. The request says by whom, if by anyone.
+            case .ended(.declined): "Not run"
             case .ended(.unresolved): "Unresolved"
             }
         return item.exitCode.map { "\(status), exit \($0)" } ?? status

@@ -98,7 +98,11 @@ release build has no way to reach a host.
   as waiting while a pending request names it, as still running once its turn has
   ended, and as running otherwise. The protocol gives an item no waiting state of
   its own.
-- A withdrawn request says why.
+- A withdrawn request says why. Typing into its answer field stops with it, and
+  nothing typed moves to the message box.
+- A declined tool reads "Not run": it was refused before it ran, and the request
+  says by whom, if by anyone. An acknowledged interrupt warns that tools may
+  still be running until the turn has ended with none open or unresolved.
 
 ## Build and test
 
