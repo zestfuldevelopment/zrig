@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the app and run its UI tests on a simulator named zrig-m0, which this
-# script creates if needed, boots, and shuts down. It touches no other device.
+# script creates if needed, boots, and shuts down. It touches no other device,
+# and does not start while that one is running.
 # Screenshots and the result bundle are left in $ZRIG_BUILD (default ios/.build).
 # ZRIG_TESTS runs only the tests it names, such as ZrigAppUITests/HostTests.
 set -euo pipefail
@@ -12,6 +13,12 @@ xcodegen=$(scripts/bootstrap.sh)
 "$xcodegen" generate --spec ZrigApp/project.yml
 
 udid=$(scripts/simulator.sh)
+
+# Testing would take over the app a person may be using, and then shut it down.
+if xcrun simctl list devices booted | grep -qF "$udid"; then
+  echo "zrig-m0 is already running. If nobody is using it: xcrun simctl shutdown $udid" >&2
+  exit 1
+fi
 
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
 xcrun simctl bootstatus "$udid" -b

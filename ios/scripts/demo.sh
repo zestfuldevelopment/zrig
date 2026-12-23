@@ -8,9 +8,10 @@
 # The first also starts the host, and Ctrl-C stops it and the simulator. The
 # second attaches to a running host and returns with the app still up.
 #
-# To disconnect the phone, go to the home screen (Device > Home in Simulator).
+# To disconnect the phone, go to the home screen (drag up from the bottom edge).
 # To reconnect, open ZrigApp again. If the app was quit instead, run this again:
 # opened from its icon alone it knows no host. ZRIG_HEADLESS=1 opens no window.
+# The window is Device Hub's from Xcode 27, and Simulator's before it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 build=${ZRIG_BUILD:-$PWD/.build}
@@ -32,7 +33,7 @@ trap finish EXIT
 trap 'exit 0' INT TERM
 
 xcrun simctl bootstatus "$udid" -b
-[ -n "${ZRIG_HEADLESS:-}" ] || open -a Simulator
+[ -n "${ZRIG_HEADLESS:-}" ] || open "devices://device/open?id=$udid" 2>/dev/null || open -a Simulator
 xcodebuild build -quiet -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" -jobs 6
 xcrun simctl install "$udid" "$build/derived/Build/Products/Debug-iphonesimulator/ZrigApp.app"

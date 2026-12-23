@@ -143,7 +143,7 @@ request is open.
 
 `ios/scripts/demo.sh` puts the app on the simulator, attached to a host, and
 leaves it for a person to use. It takes `ZRIG_HOST` or `ZRIG_LINE` as the test
-does, and opens the Simulator window. Going to the home screen disconnects the
+does, and opens a window with the phone in it. Going to the home screen disconnects the
 phone, and opening the app again reconnects it. Neither host program,
 `stand_in` or `demo`, runs a real provider.
 
