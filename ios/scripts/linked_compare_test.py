@@ -6,7 +6,7 @@
 It needs no Mac. The records are in the host's form and the views' lines in
 theirs, with nothing from a real run.
 """
-import contextlib, importlib.util, io, os, sys, unittest
+import contextlib, importlib.util, io, os, shutil, signal, subprocess, sys, tempfile, unittest
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location(
@@ -30,6 +30,8 @@ From the session's log:
 The scripted provider counts 1 start(s) and 8 message(s), answer(s) or interrupt(s).
 '''
 SEEN_A = [
+    "ZRIG-SEEN A1: connection: Live",
+    "ZRIG-SEEN A2: connection: Live",
     "ZRIG-SEEN A3: decision-req-1: allow, chosen by This computer",
     "ZRIG-SEEN A4: decision-req-2: 8080, chosen by Phone",
     "ZRIG-SEEN A5: interrupt-status: Interrupt acknowledged; the turn was interrupted",
@@ -48,6 +50,9 @@ SEEN_A = [
     "ZRIG-SEEN A6-again: button interrupt enabled: false",
 ]
 SCREENS_A = {
+    "A1": "zrig \u00b7 connected \u00b7 idle",
+    "A2": "approval request:",
+    "A6": "! the phone is revoked",
     "A3": "zrig \u00b7 connected \u00b7 idle \u00b7 cursor 20 \u00b7 s1\napproval request:\n  answered by you:\n  (allow once)\n  \u2502 allow\n  the provider has not confirmed it\ntool [running] command\n  \u2502 make install",
     "A4": "zrig \u00b7 connected \u00b7 idle \u00b7 cursor 35 \u00b7 s1\n  answered by \u2039Phone\u203a:\n  \u2502 8080\n  the provider got it\n",
     "A5": "! Interrupt acknowledged; the turn was interrupted.",
@@ -61,6 +66,8 @@ RECORD_B = '''From the session's log:
 The scripted provider counts 1 start(s) and 6 message(s), answer(s) or interrupt(s).
 '''
 SEEN_B = [
+    "ZRIG-SEEN B1: connection: Live",
+    "ZRIG-SEEN B2: connection: Live",
     "ZRIG-SEEN B3: decision-req-1: allow, chosen by Phone",
     "ZRIG-SEEN B4: decision-req-2: 8080, chosen by Phone",
     "ZRIG-SEEN B5: interrupt-status: Interrupt acknowledged",
@@ -111,7 +118,7 @@ class CompareTests(unittest.TestCase):
                    "question req-2")
 
     def test_phone_shows_no_answer(self):
-        self.check(run("B", RECORD_B, SEEN_B[1:], {}),
+        self.check(run("B", RECORD_B, [l for l in SEEN_B if "B3: decision" not in l], {}),
                    "the phone at B3 showed nothing")
 
     def test_terminal_names_the_other_device(self):
@@ -243,11 +250,122 @@ class CompareTests(unittest.TestCase):
         seen = [line.replace("A5: interrupt-status", "A6: interrupt-status") for line in SEEN_A]
         self.check(run("A", RECORD_A, seen, SCREENS_A), "showed the interrupt acknowledged")
 
+    def test_nothing_seen_at_a_point(self):
+        for point in ("A1", "A2", "A3", "A4", "A5", "A6", "A6-later", "A6-again"):
+            with self.subTest(point):
+                seen = [line for line in SEEN_A if not line.startswith("ZRIG-SEEN %s: " % point)]
+                self.check(run("A", RECORD_A, seen, SCREENS_A), "nothing at %s" % point)
+        for point in ("B1", "B2", "B3", "B4", "B5", "B6"):
+            with self.subTest(point):
+                seen = [line for line in SEEN_B if not line.startswith("ZRIG-SEEN %s: " % point)]
+                self.check(run("B", RECORD_B, seen, {}), "nothing at %s" % point)
+
+    def test_no_screen_at_a_point(self):
+        for point in ("A1", "A2", "A3", "A4", "A5", "A6", "A6-end"):
+            with self.subTest(point):
+                screens = {name: text for name, text in SCREENS_A.items() if name != point}
+                self.check(run("A", RECORD_A, SEEN_A, screens), "none at %s" % point)
+
+    def test_the_phone_shows_an_answer_before_it_was_asked(self):
+        seen = SEEN_A + ["ZRIG-SEEN A3: decision-req-2: 8080, chosen by Phone"]
+        self.check(run("A", RECORD_A, seen, SCREENS_A), "question req-2")
+
     def test_both_sides_are_printed(self):
         wrong = run("A", RECORD_A, [line.replace("8080,", "9090,") for line in SEEN_A], SCREENS_A)
         self.assertEqual(len(wrong), 1, wrong)
         self.assertIn('"8080" by the phone', wrong[0])
         self.assertIn("9090, chosen by Phone", wrong[0])
+
+
+class KeyTests(unittest.TestCase):
+    KEY = "0123456789abcdef" * 4
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log = os.path.join(folder.name, "phone.log")
+        self.results = os.path.join(folder.name, "pass.xcresult")
+        self.stopped = []
+        for number in linked_compare.ENDINGS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def run_and_end(self, end, stop=None):
+        """A run that writes the key into its log and then ends as end does."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            with linked_compare.key_kept_out(self.KEY, self.log, self.results,
+                                             stop or (lambda: self.stopped.append(True))):
+                with open(self.log, "w") as f:
+                    f.write("env KEY=%s\nmore\n" % self.KEY)
+                end()
+        return said.getvalue()
+
+    def assert_taken_out(self):
+        with open(self.log) as f:
+            self.assertEqual(f.read(), "env KEY=<device key>\nmore\n")
+
+    def test_the_key_goes_out_of_the_log_however_the_run_ends(self):
+        def raising(error):
+            def end():
+                raise error
+            return end
+        for error in (RuntimeError(), OSError(), KeyboardInterrupt(), SystemExit(1),
+                      subprocess.TimeoutExpired("xcodebuild", 300)):
+            with self.subTest(type(error).__name__):
+                with self.assertRaises(type(error)):
+                    self.run_and_end(raising(error))
+                self.assert_taken_out()
+        self.run_and_end(lambda: None)
+        self.assert_taken_out()
+        self.assertEqual(len(self.stopped), 6)
+
+    def test_a_signal_to_end_unwinds_the_run(self):
+        linked_compare.end_by_exception()
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number):
+                with self.assertRaises(SystemExit):
+                    self.run_and_end(lambda: os.kill(os.getpid(), number))
+                self.assert_taken_out()
+
+    def test_the_key_goes_out_even_if_the_test_cannot_be_stopped(self):
+        def stop():
+            raise OSError("cannot stop")
+        with self.assertRaises(OSError):
+            self.run_and_end(lambda: None, stop)
+        self.assert_taken_out()
+
+    def test_a_second_ctrl_c_while_stopping_is_held_off(self):
+        before = signal.getsignal(signal.SIGINT)
+        self.run_and_end(lambda: None, lambda: os.kill(os.getpid(), signal.SIGINT))
+        self.assert_taken_out()
+        self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+    def test_it_says_whether_the_results_hold_the_key(self):
+        self.assertIn("no test result folder", self.run_and_end(lambda: None))
+        os.makedirs(os.path.join(self.results, "Data"))
+        with open(os.path.join(self.results, "Info.plist"), "w") as f:
+            f.write("nothing")
+        self.assertIn("was not found", self.run_and_end(lambda: None))
+        with open(os.path.join(self.results, "Data", "data.1"), "wb") as f:
+            f.write(b"\x28\xb5\x2f\xfd packed")
+        self.assertIn("1 compressed file(s) could not be read",
+                      linked_compare.about_results(self.results, self.KEY, None))
+        with open(os.path.join(self.results, "Data", "data.0"), "w") as f:
+            f.write("TEST_RUNNER_ZRIG_DEVICE_KEY=" + self.KEY)
+        said = linked_compare.about_results(self.results, self.KEY, None)
+        self.assertIn("THE DEVICE KEY IS IN", said)
+        self.assertIn("stays on this Mac", said)
+        self.assertNotIn(self.KEY, said)
+
+    @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
+    def test_a_compressed_result_file_is_read(self):
+        os.makedirs(self.results)
+        packed = subprocess.run([shutil.which("zstd"), "-qc"], input=self.KEY.encode(), stdout=subprocess.PIPE,
+                                check=True).stdout
+        with open(os.path.join(self.results, "data.0"), "wb") as f:
+            f.write(packed)
+        self.assertIn("THE DEVICE KEY IS IN",
+                      linked_compare.about_results(self.results, self.KEY, shutil.which("zstd")))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,72 @@
-"""The comparison at the end of a pass of M0's linked run (linked-run.py).
+"""What linked-run.py does that can be tried without a Mac.
 
-The host's record, as window 1 sums it up, against the text that the phone and
-the terminal showed. linked_compare_test.py tries it on made-up records.
+The comparison at the end of a pass of M0's linked run: the host's record, as
+window 1 sums it up, against the text that the phone and the terminal showed.
+And keeping the device key out of what a pass leaves behind.
+linked_compare_test.py tries both.
 """
-import re
+import contextlib, os, re, shutil, signal, subprocess, sys
+
+# What would otherwise end the driver without running its `finally`, and Ctrl-C.
+ENDINGS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def end_by_exception():
+    """A signal that asks the driver to end unwinds it, so its `finally` runs."""
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda caught, frame: sys.exit(128 + caught))
+
+
+@contextlib.contextmanager
+def key_kept_out(key, log_path, results, stop):
+    """However what is inside ends, by an error or a signal too: stop() is
+    called, the key is taken out of the log, and it is said whether the test's
+    result folder holds the key."""
+    try:
+        yield
+    finally:
+        # A second Ctrl-C must not leave the key in the log.
+        before = [(number, signal.signal(number, signal.SIG_IGN)) for number in ENDINGS]
+        try:
+            try:
+                stop()
+            finally:
+                with open(log_path, errors="replace") as f:
+                    text = f.read().replace(key, "<device key>")
+                with open(log_path, "w") as f:
+                    f.write(text)
+                print(about_results(results, key, shutil.which("zstd")))
+        finally:
+            for number, handler in before:
+                signal.signal(number, handler)
+
+
+def about_results(folder, key, zstd):
+    """Whether the files under folder hold the key, in words. Compressed ones are
+    read with the zstd program, where there is one."""
+    if not os.path.isdir(folder):
+        return "no test result folder was written"
+    holding = unread = 0
+    for where, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(where, name)
+            with open(path, "rb") as f:
+                data = f.read()
+            if data.startswith(b"\x28\xb5\x2f\xfd"):
+                if zstd:
+                    read = subprocess.run([zstd, "-dqc", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    unread += read.returncode != 0
+                    data = read.stdout
+                else:
+                    unread += 1
+            holding += key.encode() in data
+    if holding:
+        found = "THE DEVICE KEY IS IN %s (%d file(s))" % (folder, holding)
+    elif unread:
+        found = "the device key was not seen in %s, but %d compressed file(s) could not be read" % (folder, unread)
+    else:
+        found = "the device key was not found in %s" % folder
+    return found + ": that folder stays on this Mac"
 
 
 def compare(which, record, seen, screens):
@@ -33,6 +96,15 @@ def compare(which, record, seen, screens):
         found = re.search(r" cursor (\d+) ", screens.get(point, ""))
         return int(found.group(1)) if found else None
 
+    points = (("A1", "A2", "A3", "A4", "A5", "A6", "A6-later", "A6-again") if which == "A"
+              else ("B1", "B2", "B3", "B4", "B5", "B6"))
+    silent = [point for point in points if not at(point)]
+    check(not silent, "the phone showed something at every point", "nothing at %s" % ", ".join(silent))
+    if which == "A":
+        blank = [point for point in ("A1", "A2", "A3", "A4", "A5", "A6", "A6-end")
+                 if not screens.get(point, "").strip()]
+        check(not blank, "the terminal's screen was saved at every point", "none at %s" % ", ".join(blank))
+
     # The third request of pass A is asked after the phone is revoked.
     requests = re.findall(r"^  (approval|question) (\S+): (.*)$", record, re.M)
     expected = 3 if which == "A" else 2
@@ -56,10 +128,13 @@ def compare(which, record, seen, screens):
             # for it at any step.
             point = "%s%d" % (which, 3 + min(number, 1))
             words = answer + ", chosen by " + {"phone": "Phone", "terminal": "This computer"}[device]
-            here = [line for line in at(point) if line.startswith("decision-%s: " % ident)]
-            check(here == ["decision-%s: %s" % (ident, words)] and set(ever) == {words},
+            start = "decision-%s: " % ident
+            here = [line for line in at(point) if line.startswith(start)]
+            early = [one for one in points[:points.index(point)] if any(line.startswith(start) for line in at(one))]
+            check(here == [start + words] and set(ever) == {words} and not early,
                   what + ", as the phone shows it",
-                  "the phone at %s showed %s, at all steps %s" % (point, here or "nothing", sorted(set(ever)) or "nothing"))
+                  "the phone at %s showed %s, at all steps %s, before its step at %s"
+                  % (point, here or "nothing", sorted(set(ever)) or "nothing", early or "no point"))
         if which == "A" and number == 1:
             # The host was paused while both answered. A late answer can come
             # at A3 too, so only what followed the screen at A3 counts.

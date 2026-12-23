@@ -16,7 +16,9 @@ not compare as "to be looked at".
 It exits non-zero when a step could not be taken (the phone's test fails, either
 side never shows what the next step needs, or the host does not end with the
 session's log summed up) and when the comparison finds a difference. The device
-key is passed in the environment and written nowhere.
+key is passed in the environment and taken out of the phone's log, however the
+run ends. The test's result folder may keep it: the script says whether it does,
+and that folder stays on the Mac.
 """
 import codecs, fcntl, importlib.util, json, os, pty, re, select, signal, struct, subprocess, sys, termios, threading, time
 
@@ -32,6 +34,7 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("linked_compare", ios + "/scripts/linked_compare.py")
 linked_compare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(linked_compare)
+linked_compare.end_by_exception()
 build = ["-project", ios + "/ZrigApp/ZrigApp.xcodeproj", "-scheme", "ZrigApp",
          "-destination", "id=" + udid, "-derivedDataPath", out + "/derived", "-jobs", "4"]
 
@@ -255,9 +258,17 @@ def pass_b():
     go("go-B6")
     reached("B6")
 
+def stop_test():
+    if test.poll() is None:
+        test.kill()
+        test.wait()
+    log.close()
+
 status = 1
 path = os.path.join(out, "phone-%s.log" % which)
-try:
+# However the run ends: the test is stopped, the key is taken out of its log,
+# which others may read, and the result folder is looked through for it.
+with linked_compare.key_kept_out(str(phone["key"]), path, out + "/pass-%s.xcresult" % which, stop_test):
     try:
         pass_a() if which == "A" else pass_b()
         status = test.wait(timeout=300)
@@ -287,17 +298,6 @@ try:
                 os.kill(terminal.pid, 15)
             except ProcessLookupError:
                 pass
-finally:
-    # However the run ended, by an error or by Ctrl-C too: the test is stopped,
-    # and the key is taken out of its log, which others may read.
-    if test.poll() is None:
-        test.kill()
-        test.wait()
-    log.close()
-    with open(path, errors="replace") as f:
-        text = f.read().replace(str(phone["key"]), "<device key>")
-    with open(path, "w") as f:
-        f.write(text)
 seen = []
 with open(path) as f:
     for line in f:
