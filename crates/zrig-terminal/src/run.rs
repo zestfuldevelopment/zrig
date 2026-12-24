@@ -12,6 +12,7 @@ use zrig_core::proto::{ClientFrame, CommandId, HostFrame, SessionId};
 
 use crate::app::{App, Effect, Key};
 use crate::client::Client;
+use crate::layout::Here;
 use crate::paint::paint;
 use crate::plain::{Line, Plain};
 
@@ -125,11 +126,13 @@ impl Drop for Restore {
 pub fn interactive(
     session: &mut dyn Session,
     id: SessionId,
+    here: Here,
     new_id: impl FnMut() -> CommandId + 'static,
 ) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     session.connect(Deliver(tx.clone()))?;
-    let mut app = App::new(Client::new(id, new_id), crossterm::terminal::size()?);
+    let size = crossterm::terminal::size()?;
+    let mut app = App::new(Client::new(id, new_id), size).here(here);
     let color = std::env::var_os("NO_COLOR").is_none();
 
     crossterm::terminal::enable_raw_mode()?;
@@ -234,16 +237,18 @@ fn read_lines(input: impl BufRead + Send + 'static, tx: Sender<Message>) {
 /// Append-only mode. Returns when the person detaches, when output is closed,
 /// when the host closes for good, or when input has ended and nothing has
 /// arrived for `idle_exit`.
+#[allow(clippy::too_many_arguments)]
 pub fn plain(
     session: &mut dyn Session,
     id: SessionId,
+    here: Here,
     input: impl BufRead + Send + 'static,
     output: &mut dyn Write,
     width: u16,
     idle_exit: Option<Duration>,
     new_id: impl FnMut() -> CommandId + 'static,
 ) -> io::Result<()> {
-    let mut printer = Plain::new(Client::new(id, new_id), width);
+    let mut printer = Plain::new(Client::new(id, new_id), width).here(here);
     for row in printer.greeting() {
         writeln!(output, "{row}")?;
     }

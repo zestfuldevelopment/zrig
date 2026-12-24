@@ -4,6 +4,8 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use zrig_terminal::Here;
+
 use crate::sessions::{Found, Mode, Named, Place, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -124,7 +126,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
     background::start_session(&session.directory, go.phone)?;
-    attach(&session.directory, plain, left)?;
+    let here = Here {
+        start_over: Some(("zrig stop".into(), "zrig".into())),
+    };
+    attach(&session.directory, plain, here, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.
     if let Some(why) = missing.filter(|_| !runs) {
         eprintln!("zrig: {why}");

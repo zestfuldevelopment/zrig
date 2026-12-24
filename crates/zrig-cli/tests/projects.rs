@@ -705,3 +705,37 @@ fn a_state_folder_with_a_long_path_is_refused_with_a_way_out() {
     drop(home);
     let _ = fs::remove_dir_all(short);
 }
+
+/// RIG-LIFE-001: the view of a folder's session names that folder's commands, and
+/// they start it over. Who started an attached host is not known, so none is named.
+#[test]
+fn rig_life_001_the_view_of_a_folder_names_its_commands() {
+    const STEP: &str = "run `zrig stop`, then `zrig`.";
+    let home = Home::new("over");
+    let folder = home.folder("app");
+    // The named program ends at once, so there is no provider.
+    home.start(&folder, &[]);
+    let leave = |mut terminal: Terminal| {
+        terminal.keys(CTRL_Q);
+        terminal.wait();
+        terminal.until("zrig: the session goes on.");
+    };
+    let view = home.terminal(&folder, &[]);
+    view.until(STEP);
+    let session = home.kept().remove(0);
+    let attached = home.terminal(&folder, &["attach", session.to_str().unwrap()]);
+    attached.until("The provider ");
+    // The rest of the screen is painted with it.
+    let screen = attached.until("> (the provider is not ready)");
+    assert!(!screen.contains("start over"), "{screen}");
+    // Leaving an attached view says nothing.
+    let mut attached = attached;
+    attached.keys(CTRL_Q);
+    attached.wait();
+    leave(view);
+
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let again = home.terminal(&folder, &["--yes"]);
+    again.until(STEP);
+    leave(again);
+}

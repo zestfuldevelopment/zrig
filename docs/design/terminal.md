@@ -50,6 +50,8 @@ The demo is in `zrig/scripted` beside `sessions`, with the scripted provider's o
 
 A host starts a provider only when it starts itself, and no view can start another run. So once a run has ended, however it ended, the view names the way to a new one: leave, run `zrig stop`, then `zrig` (RIG-LIFE-001). It also says that the new start doesn't know this conversation: the session is kept, and the new provider run begins without it. It says "if `zrig` started this host", because `zrig stop` ends no other, and it says it only while the view is current. A lost turn asks for the message again only while sending is offered.
 
+The program that opens a view hands it the commands that start over (`Here`): `zrig stop` and `zrig` for the session of a folder, `zrig demo stop` and `zrig demo` for the demo. A view names only commands it was handed. `zrig attach` hands over none, because who started that host is not known.
+
 ## State and actions
 
 The view draws core's `State` and `Sync` and offers only the actions core's `Controls` lists, less those this client already has in flight. It derives no session state and does not filter actions of its own accord. It keeps scroll, focus, drafts, the choice not yet sent, and the commands sent and not yet answered.

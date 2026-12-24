@@ -151,7 +151,7 @@ fn a_stopped_host_is_shown_and_found_again() {
 
 /// Follows the step the view names when there is no provider, and sends again.
 fn start_over(home: &Home, mut terminal: Terminal) {
-    terminal.until("run `zrig stop`, then `zrig`.");
+    terminal.until("run `zrig demo stop`, then `zrig demo`.");
     leave(&mut terminal);
     home.stop();
     let mut again = zrig(home, 100, 34);

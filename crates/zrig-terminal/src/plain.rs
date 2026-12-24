@@ -11,7 +11,7 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
+    Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
     option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
     state_banners, text_status, timeline, tool_name, tool_status, unsupported_rows,
 };
@@ -54,6 +54,7 @@ struct Listed {
 }
 
 pub struct Plain {
+    here: Here,
     page: Page,
     client: Client,
     items: HashMap<ItemId, Printed>,
@@ -81,8 +82,15 @@ fn texts(rows: Vec<Row>) -> Vec<String> {
 }
 
 impl Plain {
+    /// With what the caller knows about where the view is.
+    pub fn here(mut self, here: Here) -> Self {
+        self.here = here;
+        self
+    }
+
     pub fn new(client: Client, width: u16) -> Self {
         Self {
+            here: Here::default(),
             page: Page::new(width.into(), Measure::Cautious),
             client,
             items: HashMap::new(),
@@ -233,7 +241,13 @@ impl Plain {
             Vec::new()
         } else {
             let can_send = self.client.offered().contains(&Action::Submit);
-            state_banners(page, self.client.state(), self.client.sync(), can_send)
+            state_banners(
+                page,
+                &self.here,
+                self.client.state(),
+                self.client.sync(),
+                can_send,
+            )
         };
         if !loading {
             // Warnings about the run stay, so being current again is its own news.

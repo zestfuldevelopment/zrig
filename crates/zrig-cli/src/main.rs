@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use zrig_core::proto::{CommandId, SessionId};
-use zrig_terminal::Session;
+use zrig_terminal::{Here, Session};
 
 const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--yes] [--plain]
        zrig [--program <path>] [--phone] [--yes] [--plain]
@@ -141,7 +141,8 @@ fn main() -> ExitCode {
         Command::Demo => demo(plain),
         Command::StopDemo => stop_demo(),
         Command::DemoPhone => demo_phone(),
-        Command::Attach(directory) => attach(&directory, plain, attached_left),
+        // Who started that host is not known, so no command is named.
+        Command::Attach(directory) => attach(&directory, plain, Here::default(), attached_left),
         Command::Help => writeln!(io::stdout(), "{USAGE}"),
     };
     match done {
@@ -160,7 +161,10 @@ fn demo(plain: bool) -> io::Result<()> {
     background::start_demo(&directory)?;
     // Said in words, because what the script shows looks like real work.
     eprintln!("zrig: the provider is scripted. No AI takes part, and nothing is run.");
-    attach(&directory, plain, demo_left)?;
+    let here = Here {
+        start_over: Some(("zrig demo stop".into(), "zrig demo".into())),
+    };
+    attach(&directory, plain, here, demo_left)?;
     // To standard error, so that redirected output holds only the session.
     eprintln!("{}", demo_left(&directory));
     Ok(())
@@ -211,10 +215,12 @@ fn demo_phone() -> io::Result<()> {
 type Left = fn(&Path) -> String;
 
 /// `left` is also asked if the view is ended from outside.
-fn attach(directory: &Path, force_plain: bool, left: Left) -> io::Result<()> {
+fn attach(directory: &Path, force_plain: bool, here: Here, left: Left) -> io::Result<()> {
     let (mut session, id) = attach::Attached::find(directory)?;
     let directory = directory.to_owned();
-    run(&mut session, id, force_plain, move || left(&directory))
+    run(&mut session, id, force_plain, here, move || {
+        left(&directory)
+    })
 }
 
 fn command_id() -> CommandId {
@@ -226,16 +232,18 @@ fn run(
     session: &mut dyn Session,
     id: SessionId,
     force_plain: bool,
+    here: Here,
     left: impl FnOnce() -> String + Send + 'static,
 ) -> io::Result<()> {
     if !force_plain && zrig_terminal::can_be_interactive() {
-        return zrig_terminal::interactive(session, id, command_id);
+        return zrig_terminal::interactive(session, id, here, command_id);
     }
     say_on_interrupt(left)?;
     let width = width(io::stdout().is_terminal(), crossterm::terminal::size);
     zrig_terminal::plain(
         session,
         id,
+        here,
         BufReader::new(io::stdin()),
         &mut io::stdout().lock(),
         width,
