@@ -803,6 +803,11 @@ impl CodexConnection {
         match self.open.resume.clone() {
             Some(session) => {
                 params["threadId"] = json!(session);
+                // The policy is carried over, also from a run that read by itself. The
+                // setting of the project does not replace it then, and this does.
+                if self.open.approvals == ApprovalPosture::AskFirst {
+                    params["approvalPolicy"] = json!("untrusted");
+                }
                 params["excludeTurns"] = json!(true);
                 self.request(sink, "thread/resume", params, Sent::Open { resumed: true });
             }
@@ -1675,6 +1680,11 @@ fn item_kind(item: &Value) -> ItemKind {
             cwd: text(item, "/cwd").map(str::to_owned),
         },
         Some("fileChange") => file_change(&item["changes"]),
+        // Codex opens it without asking, also outside the workspace.
+        Some("imageView") => ItemKind::OtherTool {
+            name: "imageView".into(),
+            input: own("/path"),
+        },
         other => ItemKind::OtherTool {
             name: other.unwrap_or("unknown").to_owned(),
             input: String::new(),
