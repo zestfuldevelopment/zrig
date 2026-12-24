@@ -41,7 +41,8 @@ pub fn rules(provider: &str, mode: Mode) -> String {
             TESTED_HOSTS
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
-            ". Commands in Codex's sandbox have no network access for now",
+            // What zrig does, not what comes of it: that was checked with one version.
+            ". zrig tells Codex to give commands in its sandbox no network access, for now",
         ),
         other => (other, None, ""),
     };

@@ -292,18 +292,20 @@ This overrides something that the person may have chosen on purpose. So it holds
 
 **The check behind it.** Codex reports `networkAccess` for the session. Unless that is `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
 
-Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the network (`tests/sandbox/network.rs`):
+Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the network. `tests/sandbox/network.rs` repeats it, and passed on Linux x86-64 and Windows too, 5 runs each. On Windows no command tried to connect:
 
 | Session | Their settings | Codex reported | A command that tried to open a network connection |
 | --- | --- | --- | --- |
 | Without zrig's setting | `network_access = true` | `true` | Connected |
-| zrig, new and resumed | The same | `false` | Did not connect |
+| zrig, new and resumed, in both modes | The same | `false` | Did not connect. Tried with the policy left to Codex, because zrig refuses commands when it asks first |
 | zrig, asks first | A named permission profile with the network | `false` | Not tried in a session. With the reported sandbox it did not connect |
 | zrig, policy left to Codex | A named permission profile with the network | **`true`** | Not tried in a session. With the reported sandbox it connected |
 
 Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
 
 **What stays open:** a session that leaves the policy to Codex runs commands without asking. With a named permission profile, or with full access, they keep the network, and the adapter can only say that the sandbox is unknown. zrig doesn't start such sessions yet. A session that asks first replaces both.
+
+**Only the network changes.** Folders that the person has added as `writable_roots` stay writable for commands in the sandbox (observed with 0.179.0 on Linux ARM64). When zrig asks first, that opens nothing: it refuses commands, and an edit there counts as outside the workspace.
 
 ### Does the sandbox start?
 
