@@ -10,8 +10,15 @@ pub(crate) const PROMPT_TOOL: &str = "mcp__zrig__approve";
 /// The tools whose calls change files or run commands.
 const CHECKED: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor";
 const HOOK_TIMEOUT_SECONDS: u64 = 60;
-/// The one mode in which Claude Code's own rules already ask the user.
-const ASKING: &str = "default";
+/// The modes in which a hook says nothing: in `default` Claude Code's own rules
+/// ask the user, and in `dontAsk` it refuses what it would have asked about, which
+/// a hook's question would undo.
+const LEFT_ALONE: [&str; 2] = ["default", "dontAsk"];
+
+/// Whether the hook before a call looks at this tool.
+pub(crate) fn is_checked(tool: &str) -> bool {
+    CHECKED.split('|').any(|checked| checked == tool)
+}
 
 /// Whether `result` is Claude Code saying that a hook of ours got no usable
 /// answer, so that it did not run the call. Its wording is observed.
@@ -32,9 +39,10 @@ pub(crate) fn hooks() -> String {
         json!({"type": "mcp_tool", "server": SERVER, "tool": TOOL, "onFailure": on_failure,
             "timeout": HOOK_TIMEOUT_SECONDS, "input": input})
     };
-    let checked = json!({"zrig_event": "${hook_event_name}", "zrig_mode": "${permission_mode}",
+    // Named here, so that nothing rests on the name being filled in.
+    let checked = json!({"zrig_event": "PreToolUse", "zrig_mode": "${permission_mode}",
         "zrig_call": "${tool_use_id}"});
-    let prompted = json!({"zrig_event": "${hook_event_name}"});
+    let prompted = json!({"zrig_event": "UserPromptSubmit"});
     json!({"hooks": {
         "PreToolUse": [{"matcher": CHECKED, "hooks": [hook("block", checked)]}],
         "UserPromptSubmit": [{"hooks": [hook("continue", prompted)]}],
@@ -137,11 +145,13 @@ fn ask(arguments: &Value) -> Option<Ask> {
     })
 }
 
-/// What a hook is told. It never allows: before a checked call in any mode but
-/// the asking one, or in none named, it has Claude Code ask.
+/// What a hook is told. It never allows: before a checked call in any mode it
+/// does not leave alone, or in none named, it has Claude Code ask.
 fn checked(rpc_id: &Value, arguments: &Value) -> Value {
-    let asks =
-        arguments["zrig_event"] == "PreToolUse" && arguments["zrig_mode"].as_str() != Some(ASKING);
+    let left_alone = arguments["zrig_mode"]
+        .as_str()
+        .is_some_and(|mode| LEFT_ALONE.contains(&mode));
+    let asks = arguments["zrig_event"] == "PreToolUse" && !left_alone;
     let said = if asks {
         json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
             "permissionDecisionReason": "zrig asks, whatever an agent's own mode says."}})

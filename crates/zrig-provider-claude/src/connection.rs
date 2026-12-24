@@ -568,13 +568,19 @@ impl ClaudeConnection {
 
     /// Claude Code refuses a call whose hook fails or is late, and tells only
     /// the model why.
+    ///
+    /// Only for a call the hook looks at: there are hooks only when asking
+    /// first, and a call a person was asked about had passed its hook.
     fn say_refused_by_hook(&mut self, sink: &mut Sink, item: &ItemId) {
+        if self.open.approvals != ApprovalPosture::AskFirst || self.asked.contains(&item.0) {
+            return;
+        }
         let call = self.items.get(item).and_then(|item| item.call.as_ref());
-        let which = call.and_then(|(tool, input)| {
-            self.judge
-                .path(tool, input)
-                .or_else(|| input["command"].as_str())
-        });
+        let Some((tool, input)) = call.filter(|(tool, _)| mcp::is_checked(tool)) else {
+            return;
+        };
+        let which = self.judge.path(tool, input);
+        let which = which.or_else(|| input["command"].as_str());
         let which: String = one_line(which.unwrap_or_default())
             .chars()
             .take(SHOWN_IN_A_NOTICE)
@@ -593,9 +599,9 @@ impl ClaudeConnection {
     /// of every change to a file, of every call that expands what the session
     /// may do, and once of an agent's command.
     ///
-    /// A `refused` call did not run. That rests on the wording of its result,
-    /// which a command might come to imitate, so nothing is left unsaid for it.
-    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, refused: bool, failed: bool) {
+    /// Running unasked is out of the ordinary only when asking first, save for
+    /// a call that expands what the session may do.
+    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, failed: bool) {
         if self.asked.contains(&item.0) {
             return;
         }
@@ -609,7 +615,9 @@ impl ClaudeConnection {
         };
         let expands = matches!(self.judge.reach(tool, input), Reach::More);
         let path = self.judge.path(tool, input);
+        let runs_commands = matches!(tool.as_str(), "Bash" | "PowerShell" | "Monitor");
         let command = input["command"].as_str();
+        let asks_first = self.open.approvals == ApprovalPosture::AskFirst;
         let (said, which) = match (path, command) {
             (Some(path), _) if expands => (
                 "Claude Code did not ask you about a change to its own configuration. If it \
@@ -622,7 +630,7 @@ impl ClaudeConnection {
                 command.unwrap_or_default(),
             ),
             // Claude Code writes its own notes and plans unasked.
-            (Some(path), _) if !failed && !self.judge.is_note(Path::new(path)) => (
+            (Some(path), _) if asks_first && !failed && !self.judge.is_note(Path::new(path)) => (
                 "Claude Code changed a file without asking you. Your own rules, hooks or an \
                  agent's settings can allow that",
                 path,
@@ -631,12 +639,15 @@ impl ClaudeConnection {
             // own mode. One that was looked at runs unasked only as the
             // session's own would.
             (None, Some(command))
-                if parent.is_some()
+                if asks_first
+                    && runs_commands
+                    && parent.is_some()
                     && !self.looked_at.contains(&item.0)
                     && !self.told_of_command =>
             {
-                // One that was refused does not use up the telling.
-                self.told_of_command = !refused;
+                // A failed one may not have run, so it does not use up the
+                // telling.
+                self.told_of_command = !failed;
                 (
                     "Claude Code did not ask you about an agent's command, and zrig's check did \
                      not see it. If it ran, it may only read, or your rules or the agent's \
@@ -906,11 +917,10 @@ impl ClaudeConnection {
         }
         let failed = block["is_error"] == json!(true);
         let text = result_text(&block["content"]);
-        let refused = failed && text.as_deref().is_some_and(mcp::hook_refused);
-        if refused {
+        if failed && text.as_deref().is_some_and(mcp::hook_refused) {
             self.say_refused_by_hook(sink, &item);
         }
-        self.say_if_unasked(sink, &item, refused, failed);
+        self.say_if_unasked(sink, &item, failed);
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
         let declined = self.denied.remove(tool_use) && failed;
@@ -1129,7 +1139,17 @@ impl ClaudeConnection {
     }
 
     fn permission_call(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
-        // Noted even when refused here, as Claude Code did ask.
+        // A prompt about a network host, not a tool call. No call in the stream
+        // would ever match it, and the turn would wait. It is refused first, so
+        // that no call counts as asked about on its account.
+        if ask.tool == "SandboxNetworkAccess" {
+            sink.reply(
+                callback,
+                mcp::deny(&rpc_id, "Network prompts are not shown."),
+            );
+            return sink.unrecognized("sandbox network prompt refused");
+        }
+        // Noted even when refused below, as Claude Code did ask.
         let first = self.asked.insert(ask.tool_use_id.clone());
         if self.closing {
             return sink.reply(
@@ -1139,15 +1159,6 @@ impl ClaudeConnection {
         }
         if self.interrupting {
             return sink.reply(callback, mcp::deny(&rpc_id, "The turn is interrupted."));
-        }
-        // A prompt about a network host, not a tool call. No call in the stream
-        // would ever match it, and the turn would wait.
-        if ask.tool == "SandboxNetworkAccess" {
-            sink.reply(
-                callback,
-                mcp::deny(&rpc_id, "Network prompts are not shown."),
-            );
-            return sink.unrecognized("sandbox network prompt refused");
         }
         if self.approver.is_none() {
             sink.reply(callback, mcp::deny(&rpc_id, "The session is not ready."));

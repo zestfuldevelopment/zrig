@@ -1034,6 +1034,8 @@ enum Must {
     Say,
     /// It did not run and nobody was asked.
     Refuse,
+    /// Claude Code's own rules or mode refused it, and still do.
+    Deny,
 }
 
 /// The hooks call a tool that is not there, so each gets an error.
@@ -1054,19 +1056,24 @@ fn failing(spec: &mut LaunchSpec) {
 pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
     let dir = std::fs::canonicalize(dir).expect("scratch directory");
     let stand_in = StandIn::start(&dir);
-    let definition = |name: &str| {
-        format!(
-            "---\nname: {name}\ndescription: probe\ntools: Read, Edit, Write, Bash\n\
-             permissionMode: acceptEdits\n---\nDo as told.\n"
-        )
-    };
-    for (folder, name) in [
-        (stand_in.home.join("config/agents"), "zrig-user"),
-        (dir.join(".claude/agents"), "zrig-project"),
+    let users = stand_in.home.join("config/agents");
+    for (folder, name, mode) in [
+        (users.clone(), "zrig-user", "acceptEdits"),
+        (dir.join(".claude/agents"), "zrig-project", "acceptEdits"),
+        (users.clone(), "zrig-bypass", "bypassPermissions"),
+        (users.clone(), "zrig-plan", "plan"),
+        (users, "zrig-dont", "dontAsk"),
     ] {
+        let definition = format!(
+            "---\nname: {name}\ndescription: probe\ntools: Read, Edit, Write, Bash\n\
+             permissionMode: {mode}\n---\nDo as told.\n"
+        );
         std::fs::create_dir_all(&folder).expect("agents");
-        std::fs::write(folder.join(format!("{name}.md")), definition(name)).expect("agent");
+        std::fs::write(folder.join(format!("{name}.md")), definition).expect("agent");
     }
+    let inside = dir.display().to_string();
+    let denying = json!({"permissions": {"deny": [
+        format!("Edit(//{}/**)", inside.trim_start_matches('/')), "Bash(touch *)"]}});
     // The agent, the tool, what else is so, what it must come to.
     let cases = [
         ("", "Write", "", Must::Ask),
@@ -1078,6 +1085,15 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         ("zrig-user", "Edit", "", Must::Ask),
         ("zrig-user", "Bash", "", Must::Ask),
         ("zrig-project", "Write", "", Must::Ask),
+        ("zrig-bypass", "Write", "", Must::Ask),
+        ("zrig-plan", "Write", "", Must::Ask),
+        ("zrig-plan", "Bash", "", Must::Ask),
+        ("zrig-dont", "Write", "", Must::Deny),
+        ("zrig-dont", "Bash", "", Must::Deny),
+        ("", "Write", "with a rule against it", Must::Deny),
+        ("", "Bash", "with a rule against it", Must::Deny),
+        ("zrig-user", "Write", "with a rule against it", Must::Deny),
+        ("zrig-user", "Bash", "with a rule against it", Must::Deny),
         (
             "zrig-user",
             "Write",
@@ -1099,6 +1115,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
                 json!({"allowedHttpHookUrls": ["https://hooks.example.invalid/*"]})
             }
             "with hooks turned off" => json!({"disableAllHooks": true}),
+            "with a rule against it" => denying.clone(),
             _ => json!({}),
         };
         std::fs::write(
@@ -1201,6 +1218,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
                 Must::Say => done && !was_asked && off && said,
                 // A workflow is off. A failing check is said.
                 Must::Refuse => !done && !was_asked && (tool == "Workflow" || refused),
+                Must::Deny => !done && !was_asked && !off && !said && !refused,
             };
         if !holds {
             observed!(

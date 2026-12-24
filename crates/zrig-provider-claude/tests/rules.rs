@@ -947,13 +947,45 @@ fn rig_auth_003_an_agents_unasked_command_is_said_once() {
     run.hook_for(9, "PreToolUse", Some("default"), Some("seen"));
     run.says(&result_of("seen", false));
     assert_eq!(notices(&run), Vec::<&str>::new());
-    for id in ["a", "b"] {
+    // Nor another tool that happens to take a `command`.
+    agent_calls(&mut run, "other", "mcp__db__run", &touch());
+    run.says(&result_of("other", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    // A failed one may not have run: it is said, and so is the next.
+    for (id, failed) in [("f", true), ("a", false), ("b", false)] {
         agent_calls(&mut run, id, "Bash", &touch());
-        run.says(&result_of(id, false));
+        run.says(&result_of(id, failed));
     }
+    let told = notices(&run);
+    assert_eq!(told.len(), 2, "{told:?}");
+    for one in told {
+        assert!(one.starts_with("Claude Code did not ask you about an agent's command"));
+        assert!(one.ends_with("touch x"));
+    }
+}
+
+#[test]
+fn rig_auth_003_nothing_is_said_of_unasked_calls_that_the_users_own_settings_govern() {
+    let mode = ApprovalPosture::ProviderDefault;
+    let mut run = Run::started(provider(), mode, TESTED_VERSION, "acceptEdits");
+    let file = write_to(&absolute("p/a.txt"));
+    run.calls_tool("t", "Write", &file);
+    run.says(&result_of("t", false));
+    agent_calls(&mut run, "u", "Bash", &touch());
+    run.says(&result_of("u", false));
+    let ours = |one: &&&str| one.contains("without asking") || one.contains("did not ask");
+    assert_eq!(notices(&run).iter().filter(ours).count(), 0);
+}
+
+#[test]
+fn rig_auth_003_a_network_prompt_does_not_count_as_asking_about_a_call() {
+    let mut run = Run::start(TESTED_VERSION);
+    let file = absolute("p/.claude/settings.json");
+    run.calls_tool("t", "Write", &write_to(&file));
+    run.asks_tool("t", "SandboxNetworkAccess", &json!({}));
+    run.says(&result_of("t", false));
     assert!(matches!(notices(&run)[..],
-        [one] if one.starts_with("Claude Code did not ask you about an agent's command")
-            && one.ends_with("touch x")));
+        [one] if one.starts_with("Claude Code did not ask you about a change")));
 }
 
 #[test]
@@ -976,16 +1008,18 @@ fn rig_auth_003_a_call_asked_in_one_turn_is_not_reported_after_it() {
 }
 
 #[test]
-fn rig_auth_003_a_hook_insists_on_a_question_in_any_mode_but_the_asking_one() {
+fn rig_auth_003_a_hook_insists_on_a_question_unless_claude_code_asks_or_refuses() {
     let mut run = Run::start(TESTED_VERSION);
     // Claude Code's own rules already ask here, and a command that only reads
-    // goes on running without a question.
-    assert_eq!(run.hook(9, "PreToolUse", Some("default")), json!({}));
+    // goes on running without a question. In `dontAsk` it refuses, which a
+    // question would undo.
+    for mode in ["default", "dontAsk"] {
+        assert_eq!(run.hook(9, "PreToolUse", Some(mode)), json!({}), "{mode}");
+    }
     for mode in [
         Some("acceptEdits"),
         Some("auto"),
         Some("bypassPermissions"),
-        Some("dontAsk"),
         Some("plan"),
         Some("new"),
         Some("${permission_mode}"),
@@ -1054,6 +1088,24 @@ fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
     for one in &told[1..] {
         assert!(one.starts_with("Claude Code did not ask you about an agent's command"));
     }
+
+    // Nor is it said of a call a person was asked about, which had passed its
+    // hook, or of a tool the hook does not look at.
+    let said = "PreToolUse:Write hook error: [zrig/approve]: said the call";
+    let failed = |id: &str| {
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": said}]}})
+    };
+    let mut run = Run::start(TESTED_VERSION);
+    let file = write_to(&absolute("p/a.txt"));
+    run.calls_tool("t", "Write", &file);
+    run.asks_tool("t", "Write", &file);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&failed("t"));
+    run.calls_tool("u", "mcp__db__run", &touch());
+    run.says(&failed("u"));
+    assert_eq!(notices(&run), Vec::<&str>::new());
 
     // Another hook's refusal, or a failed command, is not this.
     let mut run = Run::start(TESTED_VERSION);
