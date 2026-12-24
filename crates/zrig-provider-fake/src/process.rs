@@ -35,7 +35,8 @@ pub struct Plan {
 }
 
 /// What somebody outside can tell the provider while it runs, so that the order of
-/// things doesn't depend on how fast the machine is. Told early, it still counts.
+/// things doesn't depend on how fast the machine is. It holds from then on until the
+/// process ends, so also for what comes later, such as another turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
     /// Confirm the interrupts that wait for it.
