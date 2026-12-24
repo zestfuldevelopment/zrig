@@ -377,6 +377,18 @@ impl CodexConnection {
                     .map(str::to_owned);
                 let version = self.version.as_deref().unwrap_or("unknown");
                 self.capabilities = self.capabilities.narrowed(version, &self.host);
+                if self.sandbox_only() && !self.can_promise_the_sandbox() {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: format!(
+                            "zrig has not checked with Codex {version} on {} that it asks before it \
+                             leaves its sandbox, so the session was closed. Checked: {}.",
+                            self.host,
+                            self.capabilities.fully_observed_on(),
+                        ),
+                    });
+                    return self.close(sink);
+                }
                 let limits = [Limit::Sandbox, Limit::Approver, Limit::FileChange];
                 if !limits.into_iter().all(|limit| self.holds(limit)) {
                     sink.emit(Body::Notice {
@@ -419,12 +431,14 @@ impl CodexConnection {
                     self.settings = settings(result, "sandbox");
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
-                    let agreed = [
-                        &self.settings[0],
-                        &self.settings[1]["type"],
-                        &self.settings[2],
-                    ] == ["untrusted", "workspaceWrite", "user"];
-                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
+                    let agreed = self.wanted_policy().is_none_or(|policy| {
+                        [
+                            &self.settings[0],
+                            &self.settings[1]["type"],
+                            &self.settings[2],
+                        ] == [policy, "workspaceWrite", "user"]
+                    });
+                    if !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: self.refusal().into(),
@@ -456,10 +470,36 @@ impl CodexConnection {
         }
     }
 
-    /// Why a session that should ask first cannot open with what Codex reported.
+    /// The approval policy that Codex has to report for this session. The user's own
+    /// settings decide when there is none.
+    fn wanted_policy(&self) -> Option<&'static str> {
+        match self.open.approvals {
+            ApprovalPosture::ProviderDefault => None,
+            ApprovalPosture::AskFirst => Some("untrusted"),
+            ApprovalPosture::SandboxOnly => Some("on-request"),
+        }
+    }
+
+    fn sandbox_only(&self) -> bool {
+        self.open.approvals == ApprovalPosture::SandboxOnly
+    }
+
+    fn can_promise_the_sandbox(&self) -> bool {
+        let limits = [Limit::Sandbox, Limit::Approver, Limit::Leaving];
+        limits.into_iter().all(|limit| self.holds(limit))
+    }
+
+    /// Why a session cannot open with what Codex reported.
     fn refusal(&self) -> &'static str {
-        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
+        let asks = self
+            .wanted_policy()
+            .is_some_and(|it| self.settings[0] == it)
+            && self.settings[2] == "user";
         if !asks || self.sandbox.as_deref() != Some("readOnly") {
+            if self.sandbox_only() {
+                return "Codex did not agree to work in its sandbox and to ask before leaving it, so \
+                        the session was closed.";
+            }
             return "Codex did not agree to ask before running commands, so the session was closed.";
         }
         // Codex does this on Windows until a sandbox is chosen in its settings.
@@ -490,6 +530,16 @@ impl CodexConnection {
     fn checked(&mut self, sink: &mut Sink, resumed: bool, message: &Value) {
         let exit = message.pointer("/result/exitCode").and_then(Value::as_i64);
         self.sandbox_starts = exit == Some(0);
+        if self.sandbox_only() && !self.sandbox_starts {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message:
+                    "This session should work in Codex's sandbox, but zrig could not see that \
+                          sandbox start on this computer, so the session was closed."
+                        .into(),
+            });
+            return self.close(sink);
+        }
         self.ready(sink, resumed);
         let message = match exit {
             Some(0) => return,
@@ -532,6 +582,15 @@ impl CodexConnection {
                 message: "Your own Codex rules and hooks can let commands run outside the sandbox \
                           without asking. zrig does not check whether you have any that do."
                     .into(),
+            });
+        }
+        if self.sandbox_only() {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message:
+                    "Codex changes files and runs commands in its sandbox without asking. The \
+                          sandbox also lets it write in temporary folders outside the workspace."
+                        .into(),
             });
         }
         for (op, text) in std::mem::take(&mut self.held) {
@@ -603,12 +662,18 @@ impl CodexConnection {
         // Codex asks before each command in a project marked untrusted. The policy
         // named `untrusted` did the same and is retired. The sandbox was not
         // carried over on resume, so send both settings each time.
-        if self.open.approvals == ApprovalPosture::AskFirst {
+        //
+        // A policy that is named wins over the trust setting. `on-request` runs what
+        // stays in the sandbox and asks before leaving it.
+        if self.open.approvals != ApprovalPosture::ProviderDefault {
             let cwd = self.open.cwd.to_string_lossy();
             params["config"] = json!({"projects": {cwd: {"trust_level": "untrusted"}}});
             params["sandbox"] = json!("workspace-write");
             // Codex documents that some accounts have a subagent approve by default.
             params["approvalsReviewer"] = json!("user");
+        }
+        if self.sandbox_only() {
+            params["approvalPolicy"] = json!("on-request");
         }
         match self.open.resume.clone() {
             Some(session) => {

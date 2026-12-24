@@ -18,6 +18,8 @@ use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
 #[path = "replay/links.rs"]
 mod links;
+#[path = "replay/sandbox_only.rs"]
+mod sandbox_only;
 #[path = "replay/work.rs"]
 mod work;
 

@@ -92,6 +92,11 @@ pub enum Limit {
     Approver,
     /// An approved edit changes only what was shown.
     FileChange,
+    /// With [`ApprovalPosture::SandboxOnly`], what leaves the sandbox is asked about
+    /// first, unless the user's own provider settings allow it.
+    ///
+    /// [`ApprovalPosture::SandboxOnly`]: crate::ApprovalPosture::SandboxOnly
+    Leaving,
 }
 
 /// What was observed with one provider version on one host. It says nothing about

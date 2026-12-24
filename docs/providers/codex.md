@@ -257,6 +257,30 @@ OpenAI has retired `approval_policy = "untrusted"` and says to mark the project 
 
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
+### Working in the sandbox
+
+With `ApprovalPosture::SandboxOnly` the adapter asks for the policy `on-request`, a writable workspace and the user as reviewer. Codex then changes files and runs commands inside its sandbox without asking, and asks before it leaves. No request in such a session counts as staying inside, so the host refuses each one.
+
+Observed through the adapter, with codex-cli 0.179.0 on Linux ARM64 and the local stand-in (`tests/sandbox/sandbox_only.rs`, 1 run each):
+
+| What the model did | Request | Result |
+| --- | --- | --- |
+| Wrote in the workspace, with a command and with an edit | None | Written |
+| Wrote outside, with a command | None | The sandbox stopped it |
+| The same command, asking to leave the sandbox | One, refused | Nothing written |
+| Edited a file outside the workspace | One, refused | Nothing written |
+| Asked to leave the sandbox after a resume in a new process | One, refused | Nothing written outside. The adapter had sent the settings again |
+
+The adapter closes the session and says why, instead of falling back to other settings, when:
+
+- this was not observed with this Codex version on this host,
+- Codex reports another policy, sandbox or reviewer than the one asked for,
+- the sandbox does not start, or the check gives no result.
+
+**What it does not promise:** the sandbox also lets Codex write in [temporary folders](#which-file-an-edit-reaches), and [the user's own rules and hooks](#the-users-own-rules-and-hooks-let-commands-out-unasked) can let commands out. The adapter says both when the session opens.
+
+No host offers this choice yet (ZRIG-44).
+
 ### Other systems
 
 The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-23 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51381681372](https://github.com/zestfuldevelopment/zrig/actions/runs/51381681372), commit 462ceb9).

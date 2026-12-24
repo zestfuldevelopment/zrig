@@ -79,6 +79,12 @@ runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-c
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
+file = "crates/zrig-provider-codex/tests/sandbox/sandbox_only.rs"
+reason = "its 4 tests run the installed codex against a local stand-in for the model"
+runs_on = "by hand with codex-cli 0.179.0, last passed 2026-12-24 on Linux ARM64. codex.yml, started by hand, runs them as part of tests/sandbox.rs, and has not run them yet"
+blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
+
+[[omitted_tests]]
 file = "ios/ZrigApp/UITests/LinkedRunTests.swift"
 reason = "the phone's side of M0's linked run: it needs a host and a driver, and is skipped without them"
 runs_on = "a Mac, with python3 -I ios/scripts/linked-run.py; not in CI"

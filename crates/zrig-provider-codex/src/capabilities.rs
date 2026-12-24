@@ -118,7 +118,13 @@ pub(crate) fn record() -> CapabilityRecord {
             host: TESTED_HOST.into(),
         },
         entries: entries.clone(),
-        limits: [Limit::Sandbox, Limit::Approver, Limit::FileChange].into(),
+        limits: [
+            Limit::Sandbox,
+            Limit::Approver,
+            Limit::FileChange,
+            Limit::Leaving,
+        ]
+        .into(),
     };
     CapabilityRecord {
         adapter: "codex".into(),

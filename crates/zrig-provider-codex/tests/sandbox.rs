@@ -10,9 +10,9 @@
 //! directory must not be in a temporary directory, because the sandbox lets
 //! commands write there.
 //!
-//! The names say which settings a test uses. `ask_first` is what the adapter sends.
-//! `on_request` with every request refused is a proposal that the adapter does not
-//! use.
+//! The names say which settings a test uses: `ask_first` and `on_request` are what the
+//! adapter sends for `AskFirst` and `SandboxOnly`. Tests named `sandbox_only` go through
+//! the adapter.
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -25,7 +25,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zrig_provider::{
-    ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
+    ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, ProviderSessionId,
+    RunId, Sandbox,
 };
 use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
 
@@ -33,6 +34,8 @@ use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+#[path = "sandbox/sandbox_only.rs"]
+mod sandbox_only;
 #[path = "support/stand_in.rs"]
 mod stand_in;
 
@@ -765,7 +768,7 @@ fn open_with_the_adapter(case: &Case) -> Vec<Body> {
     Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))
 }
 
-/// Codex behind the adapter, asking first, as a host runs it.
+/// Codex behind the adapter, as a host runs it.
 struct Adapted {
     connection: Box<dyn Connection>,
     child: Child,
@@ -783,10 +786,22 @@ impl Drop for Adapted {
 
 impl Adapted {
     fn start(case: &Case, codex: &zrig_provider_codex::Codex, cwd: &Path) -> Self {
+        Self::resume(case, codex, cwd, None)
+    }
+
+    fn resume(
+        case: &Case,
+        codex: &zrig_provider_codex::Codex,
+        cwd: &Path,
+        session: Option<ProviderSessionId>,
+    ) -> Self {
         let open = OpenSession {
             cwd: cwd.to_owned(),
-            resume: None,
-            approvals: ApprovalPosture::AskFirst,
+            resume: session,
+            approvals: match case.settings {
+                Settings::AskFirst => ApprovalPosture::AskFirst,
+                Settings::OnRequest => ApprovalPosture::SandboxOnly,
+            },
             trusted_workspace: false,
         };
         let mut child = Codex::spawn(&case.home);

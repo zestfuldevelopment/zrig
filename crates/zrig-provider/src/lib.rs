@@ -100,6 +100,11 @@ pub enum ApprovalPosture {
     ProviderDefault,
     /// Ask before anything the provider does not consider known-safe.
     AskFirst,
+    /// Work in the provider's sandbox without asking, and ask before leaving it. The
+    /// host refuses each of those requests. An adapter opens such a session only
+    /// where [`Limit::Leaving`] holds and the sandbox works. Otherwise it closes the
+    /// run and says why. It never falls back to another posture.
+    SandboxOnly,
 }
 
 /// How to start the provider process. The host performs the launch.
