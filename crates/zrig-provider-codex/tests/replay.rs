@@ -181,8 +181,9 @@ fn traces() -> Vec<(String, String)> {
         .collect();
     traces.sort();
     // One for each recorded probe, an older one with a marked retry, two with a
-    // stand-in for the model, and one more opening whose sandbox cannot start.
-    assert_eq!(traces.len(), 23);
+    // stand-in for the model, one more opening whose sandbox cannot start, and a change
+    // that is refused after it has begun, with the stand-in too.
+    assert_eq!(traces.len(), 24);
     // Codex asks for this in some runs only, so a new recording can lose it.
     let marked = |(_, trace): &(String, String)| trace.contains("sandbox-retry:");
     assert!(traces.iter().any(marked), "no trace has a marked retry");
@@ -1238,6 +1239,33 @@ fn rig_cmd_003_a_command_ends_as_its_status_says() {
             _ => None,
         });
         assert_eq!(ends.collect::<Vec<_>>(), [expected], "{status}");
+    }
+}
+
+/// Only a policy with which Codex asks first says that a declined change did nothing.
+#[test]
+fn rig_cmd_003_a_declined_change_is_not_run_only_if_codex_asks_first() {
+    for (policy, status, expected) in [
+        ("untrusted", "declined", ItemEnd::NotRun),
+        ("on-request", "declined", ItemEnd::Ended),
+        ("never", "declined", ItemEnd::Ended),
+        ("on-request", "failed", ItemEnd::Failed),
+        ("on-request", "completed", ItemEnd::Completed),
+    ] {
+        let posture = ApprovalPosture::ProviderDefault;
+        let mut connection = running_as(1, TESTED_VERSION, posture, policy, "workspaceWrite");
+        let mut started = file_item(json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+            "diff": "one"}]));
+        let mut ended = started.clone();
+        started["method"] = json!("item/started");
+        ended["method"] = json!("item/completed");
+        ended["params"]["item"]["status"] = json!(status);
+        let (events, _) = feed(&mut *connection, &[started, ended]);
+        let ends = events.iter().filter_map(|event| match event {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [expected], "{policy}, {status}");
     }
 }
 
