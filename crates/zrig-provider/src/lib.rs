@@ -265,6 +265,10 @@ pub enum Input {
     Side(Vec<u8>),
     /// The side channel is closed, at either end or because a write to it failed.
     /// At most once, and it never opens again in this run.
+    ///
+    /// A provider that ends closes it too, and often a moment before its exit can
+    /// be seen. So a host first waits briefly for the exit, and if there is one
+    /// sends [`Input::Exited`] alone.
     SideClosed,
     /// The process has exited, or the stream has closed, and its output has been
     /// read to the end. Nothing from the side channel follows.
