@@ -35,7 +35,7 @@ def markdown_only():
 try:
     skip = markdown_only()
 except Exception as error:
-    print(f"::warning::cannot tell what changed, so the iOS steps run: {type(error).__name__}: {error}")
+    print(f"::warning::cannot tell what changed, so nothing is skipped: {type(error).__name__}: {error}")
     skip = False
 answer = "true" if skip else "false"
 print(f"markdown_only={answer}")
