@@ -495,6 +495,8 @@ The test runs each of those commands without the sandbox first, where they all s
 - **What comes later.** Only places that exist when Codex starts are closed.
 - **What an MCP server can read.** In this mode Codex does not start them. Whatever else starts them on this computer can read these places.
 
+**Without `PATH` the mode did not start on Ubuntu.** Where the person's `shell_environment_policy` leaves `PATH` out of a command's environment (`inherit = "none"`, or an `include_only` without it), Codex's sandbox did not start: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. zrig's check then fails and closes the session before the first turn, with a message that does not name the setting. `--mode edits` starts. Observed with 0.179.0 on Ubuntu 24.04, ARM64, with the stand-in, 1 run each. With `inherit = "core"` the session opened.
+
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
 
 **What stays as it is when asking first:** a rule or a hook of the person's own can [let commands out](#the-users-own-rules-and-hooks-let-commands-out-unasked) without a request.
