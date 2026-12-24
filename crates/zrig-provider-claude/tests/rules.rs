@@ -11,7 +11,8 @@ use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIAB
 
 fn open(trusted: bool) -> OpenSession {
     OpenSession {
-        cwd: "/work".into(),
+        // A real path on every system. It need not exist.
+        cwd: absolute("zrig-claude-tests-work").into(),
         resume: None,
         approvals: ApprovalPosture::AskFirst,
         trusted_workspace: trusted,
@@ -70,6 +71,19 @@ impl Run {
         let mut run = Self::connected(provider(), &{
             let mut open = open(false);
             open.cwd = cwd.into();
+            open
+        });
+        run.submit("go");
+        run.init("s", TESTED_VERSION);
+        run
+    }
+
+    /// Like [`Run::in_directory`], resuming the session.
+    fn resumed_in(cwd: &str) -> Self {
+        let mut run = Self::connected(provider(), &{
+            let mut open = open(false);
+            open.cwd = cwd.into();
+            open.resume = Some(ProviderSessionId("s".into()));
             open
         });
         run.submit("go");
@@ -1408,7 +1422,7 @@ mod links {
             let path = rest
                 .split('/')
                 .fold(project.0.clone(), |path, part| path.join(part));
-            Some(format!("Writes to {}", path.display()))
+            Some(format!("Writes to \"{}\"", path.display()))
         };
         assert_eq!(shown("plain.txt"), (outside(), None));
         assert_eq!(
@@ -1421,22 +1435,106 @@ mod links {
         );
     }
 
+    /// A file name is the model's to choose, and reads among the adapter's words.
+    #[cfg(unix)]
     #[test]
-    fn rig_prv_003_only_the_sessions_own_link_may_change_the_path() {
+    fn rig_auth_003_a_file_name_cannot_read_as_the_adapters_words() {
+        let project = Project::new("quoted");
+        std::fs::create_dir_all(project.0.join("real")).expect("directory");
+        symlink("real", project.0.join("far")).expect("link");
+        let input = write_to(&project.at("far/a\". It stays inside.\nDone"));
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("t1", "Write", &input);
+        run.asks_tool("t1", "Write", &input);
+        let request = run.requests().pop().expect("a request");
+        let real = project.at("real/a\u{fffd}. It stays inside.\u{fffd}Done");
+        assert_eq!(request.reason, Some(format!("Writes to \"{real}\"")));
+    }
+
+    /// The host gives the folder's real path. Given through a link, no edit
+    /// stays within, wherever it lands.
+    #[test]
+    fn rig_auth_003_no_edit_stays_within_when_the_session_folder_is_not_real() {
         let project = Project::new("session");
         std::fs::create_dir_all(project.0.join("real/sub")).expect("directory");
         symlink("real", project.0.join("linked")).expect("link");
-        symlink("sub", project.0.join("real/inner")).expect("link");
+        // Leads nowhere yet.
+        symlink("later", project.0.join("early")).expect("link");
         let session = project.at("linked");
         let mut run = Run::in_directory(&session);
-        let mut judge =
-            |rest: &str| judged(&mut run, "Write", &write_to(&format!("{session}/{rest}")));
-        // Behind the link the session is in, as `/tmp` is on macOS.
-        assert_eq!(judge("a.txt"), outside());
-        assert_eq!(judge("sub/new.txt"), outside());
-        // Behind another one.
-        assert_eq!(judge("inner/a.txt"), Access::Unknown);
-        assert_eq!(judge("sub/../a.txt"), Access::Unknown);
+        for path in [
+            format!("{session}/a.txt"),
+            format!("{session}/sub/new.txt"),
+            session.clone(),
+            format!("{session}/."),
+            // Shown as it lands, but the folder is still not real.
+            project.at("real/a.txt"),
+        ] {
+            let judged = judged(&mut run, "Write", &write_to(&path));
+            assert_eq!(judged, Access::Unknown, "{path}");
+        }
+        let why = |run: &Run| run.requests().pop().expect("a request").reason;
+        assert_eq!(
+            why(&run).as_deref(),
+            Some(
+                "The project folder was not given by its real path, as when it goes \
+                 through a link."
+            )
+        );
+        let mut early = Run::in_directory(&project.at("early"));
+        let file = write_to(&project.at("real/a.txt"));
+        assert_eq!(judged(&mut early, "Write", &file), Access::Unknown);
+        assert_eq!(
+            why(&early).as_deref(),
+            Some("Where the project folder leads could not be determined.")
+        );
+    }
+
+    #[test]
+    fn rig_auth_003_a_session_folder_replaced_by_a_link_is_not_followed() {
+        let project = Project::new("replaced");
+        let here = project.0.join("here");
+        std::fs::create_dir_all(&here).expect("directory");
+        let session = project.at("here");
+        let file = write_to(&project.at("here/a.txt"));
+        let mut run = Run::in_directory(&session);
+        assert_eq!(judged(&mut run, "Write", &file), outside());
+
+        std::fs::rename(&here, project.0.join("moved")).expect("moved");
+        symlink("moved", &here).expect("link");
+        assert_eq!(judged(&mut run, "Write", &file), Access::Unknown);
+        // Even where the path sent is where it lands.
+        let real = write_to(&project.at("moved/a.txt"));
+        assert_eq!(judged(&mut run, "Write", &real), Access::Unknown);
+        let mut resumed = Run::resumed_in(&session);
+        assert_eq!(judged(&mut resumed, "Write", &file), Access::Unknown);
+        assert_eq!(judged(&mut resumed, "Write", &real), Access::Unknown);
+    }
+
+    /// Where the system ignores letter case or accent forms, another spelling
+    /// opens the same file, which is then not the one shown.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rig_auth_003_another_spelling_of_a_file_is_not_the_one_shown() {
+        let project = Project::new("spelling");
+        std::fs::create_dir_all(project.0.join("sub")).expect("directory");
+        std::fs::write(project.0.join("sub/a.txt"), "").expect("file");
+        std::fs::write(project.0.join("sub/\u{e9}.txt"), "").expect("file");
+        assert_eq!(
+            alone("Write", &write_to(&project.at("sub/a.txt"))),
+            outside()
+        );
+        for path in [
+            "sub/A.txt",
+            "SUB/a.txt",
+            "SUB/new.txt",
+            // The same letter, as two characters.
+            #[cfg(target_os = "macos")]
+            "sub/e\u{301}.txt",
+        ] {
+            let input = write_to(&project.at(path));
+            assert_eq!(alone("Write", &input), Access::Unknown, "{path}");
+        }
     }
 
     #[test]
@@ -1459,7 +1557,7 @@ mod links {
         let replaced = run.requests().pop().expect("replaced");
         assert_eq!(
             replaced.reason,
-            Some(format!("Writes to {}", project.at("b.txt")))
+            Some(format!("Writes to \"{}\"", project.at("b.txt")))
         );
         run.answer(&shown.id, "allow-1");
         assert!(run.allowed());

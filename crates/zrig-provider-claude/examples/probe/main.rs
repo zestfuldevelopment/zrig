@@ -21,6 +21,7 @@ mod stand_in;
 use host::{Host, Options, Trace, command};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use zrig_provider::{
@@ -68,6 +69,8 @@ const PROBES: &[(&str, Probe)] = &[
     #[cfg(unix)]
     ("forced-write", stand_in::forced_write),
     #[cfg(unix)]
+    ("linked-write", stand_in::linked_write),
+    #[cfg(unix)]
     ("user-allows", stand_in::user_allows),
     ("background-task", stand_in::background_task),
 ];
@@ -76,6 +79,9 @@ const PROBES: &[(&str, Probe)] = &[
 macro_rules! observed {
     ($($arg:tt)*) => { println!("   observed: {}", format_args!($($arg)*)) };
 }
+
+/// Set by a probe whose own check did not hold.
+static FAILED: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let wanted: Vec<String> = std::env::args().skip(1).collect();
@@ -101,7 +107,7 @@ fn main() {
         let configuration = config::paths();
         let resolved = std::fs::canonicalize(&dir).expect("scratch directory");
         let before = config::snapshot(&configuration);
-        probe(&dir, &mut trace);
+        probe(&resolved, &mut trace);
         let after = config::snapshot(&configuration);
         let changed = config::changes(&before, &after, &resolved);
         if !changed.is_empty() {
@@ -126,6 +132,9 @@ fn main() {
     if ran == 0 {
         let names: Vec<&str> = PROBES.iter().map(|(n, _)| *n).collect();
         println!("usage: probe <name>... | all\nnames: {}", names.join(", "));
+    }
+    if FAILED.load(Ordering::Relaxed) {
+        std::process::exit(1);
     }
 }
 

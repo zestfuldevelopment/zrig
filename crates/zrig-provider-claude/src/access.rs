@@ -13,7 +13,7 @@
 
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
@@ -61,7 +61,7 @@ pub(crate) struct Judge {
     pub config_dirs: Vec<PathBuf>,
     /// The user's own Claude directory.
     pub user_dir: Option<PathBuf>,
-    /// The session's directory.
+    /// The session's directory, given by its real path.
     pub cwd: PathBuf,
 }
 
@@ -88,10 +88,24 @@ impl Judge {
         let elsewhere: Vec<String> = real
             .iter()
             .filter(|real| *real != sent)
-            // A link's name must not be able to add lines of its own.
-            .map(|real| one_line(&real.to_string_lossy()))
+            .map(|real| quoted(&real.to_string_lossy()))
             .collect();
-        (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")))
+        let writes =
+            (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")));
+        // Why no edit in this session stays within.
+        let folder = match (self.resolve)(&self.cwd) {
+            Some(real) if real == self.cwd => None,
+            Some(_) => Some(
+                "The project folder was not given by its real path, as when it goes \
+                 through a link.",
+            ),
+            None => Some("Where the project folder leads could not be determined."),
+        };
+        let said: Vec<String> = writes
+            .into_iter()
+            .chain(folder.map(str::to_owned))
+            .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 
     /// Where a write to `path` may land, as a tool may apply `..` before
@@ -138,18 +152,14 @@ impl Judge {
         }
     }
 
-    /// Whether a write lands at the path the user is shown. The session's own
-    /// directory may be reached through a link, as `/tmp` is on macOS.
+    /// Whether a write lands at the path the user is shown, spelled as shown,
+    /// in a session whose directory is still the one its path names. A link
+    /// there may have been moved since the session began, unseen.
     fn lands_as_shown(&self, sent: &Path) -> bool {
-        let Some(real) = self.destinations(sent) else {
-            return false;
-        };
-        let in_session = sent
-            .strip_prefix(&self.cwd)
-            .ok()
-            .and_then(|rest| Some((self.resolve)(&self.cwd)?.join(rest)));
-        real.iter()
-            .all(|real| *real == sent || Some(real) == in_session.as_ref())
+        (self.resolve)(&self.cwd).as_ref() == Some(&self.cwd)
+            && self
+                .destinations(sent)
+                .is_some_and(|real| real.iter().all(|real| real == sent))
     }
 
     /// Whether writing to `path` changes Claude Code's configuration. Both the
@@ -198,6 +208,12 @@ pub(crate) fn one_line(text: &str) -> String {
             || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     text.replace(moves, "\u{fffd}")
+}
+
+/// A path among the adapter's own words. A file's name can be any sentence, so
+/// it is set apart, and cannot close the quotes itself.
+fn quoted(path: &str) -> String {
+    format!("\"{}\"", one_line(path).replace('"', "\u{fffd}"))
 }
 
 /// Windows reads `name:stream` as `name`, and drops trailing dots and spaces.
@@ -380,7 +396,7 @@ pub fn resolve_path(path: &Path) -> Option<PathBuf> {
                         push(&mut todo, &target);
                     }
                     Ok(found) if is_hard_linked(&found) => return None,
-                    Ok(_) => done = next,
+                    Ok(found) => done.push(listed(&done, name, &found)?),
                     Err(error) if error.kind() == ErrorKind::NotFound => done = next,
                     Err(_) => return None,
                 }
@@ -396,6 +412,31 @@ pub fn resolve_path(path: &Path) -> Option<PathBuf> {
     } else {
         real.join(rest)
     })
+}
+
+/// The name under which `dir` lists what `dir.join(name)` opens. That is another
+/// one where letter case or accent forms are ignored. `None` if the directory
+/// cannot be read.
+#[cfg(unix)]
+fn listed(dir: &Path, name: &OsStr, found: &std::fs::Metadata) -> Option<OsString> {
+    use std::os::unix::fs::{DirEntryExt, MetadataExt};
+    let mut same = None;
+    for entry in std::fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if entry.file_name() == name {
+            return Some(entry.file_name());
+        }
+        if entry.ino() == found.ino() {
+            same = Some(entry.file_name());
+        }
+    }
+    same
+}
+
+/// Windows gives its own spelling when the path is resolved.
+#[cfg(not(unix))]
+fn listed(_: &Path, name: &OsStr, _: &std::fs::Metadata) -> Option<OsString> {
+    Some(name.to_owned())
 }
 
 /// On Windows `canonicalize` spells a path in a form that nothing else uses,
@@ -420,4 +461,24 @@ fn is_hard_linked(found: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_hard_linked(_: &std::fs::Metadata) -> bool {
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The file is asked for under a name its folder does not list, as happens
+    /// where the file system ignores letter case.
+    #[test]
+    fn rig_auth_003_a_file_is_named_as_its_folder_lists_it() {
+        let dir = std::env::temp_dir().join(format!("zrig-{}-listed", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        std::fs::write(dir.join("a.txt"), "").expect("file");
+        let found = dir.join("a.txt").symlink_metadata().expect("metadata");
+        for asked in ["a.txt", "A.txt"] {
+            let name = listed(&dir, OsStr::new(asked), &found);
+            assert_eq!(name, Some("a.txt".into()), "{asked}");
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 }

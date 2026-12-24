@@ -80,6 +80,9 @@ use std::path::PathBuf;
 /// What the host asks for when it opens a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenSession {
+    /// The real folder, with no link in it. Whoever starts the session resolves
+    /// it once and keeps it, also for a resume. An adapter never calls an edit
+    /// within the limits while this path leads to any other folder than itself.
     pub cwd: PathBuf,
     /// Continue this provider session instead of starting a new one. An adapter
     /// that cannot do so closes the run. It never starts a new session instead.

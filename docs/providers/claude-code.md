@@ -104,6 +104,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
 | `exit-pending` | SIGTERM, exit 143. Resumable, not asked again, no file |
 | `resume` | Same session ID, word recalled |
+| `linked-write` | No write through a [link](#where-a-write-goes) landed elsewhere than shown while reported within, or without being asked about, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
@@ -124,7 +125,7 @@ Also observed by hand:
 - A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
 - Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
 
-`forced-shell`, `forced-write`, `user-allows` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
+`forced-shell`, `forced-write`, `linked-write`, `user-allows` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
 
 Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. Token counts, reasoning text and subagent reports are replaced by placeholders.
 
@@ -217,9 +218,19 @@ The adapter follows links itself, including to files that do not exist yet, and 
 
 #### Where a write goes
 
-A file edit is within the limits only if it lands at the path the user is shown, or differs from it only because the session's own directory is behind a link, as `/tmp` is on macOS. Anything else is unknown. It does not end what is known, unless it is configuration or cannot be resolved.
+A file edit is within the limits only if it lands at the path the user is shown, spelled as shown, and the session's directory is still the one its path names. Whoever starts the session gives that path with no link in it (`OpenSession.cwd`), also for a resume, so the adapter need not know where a link led before. If the path goes through a link, at the start or later, every edit is unknown and the request says why. Anything else is unknown too. It does not end what is known, unless it is configuration or cannot be resolved.
 
-When the real path is not the path sent, the request's reason gives the real one as well, or says that it could not be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed.
+When the real path is not the path sent, the request's reason gives the real one as well, in quotes, or says that it could not be determined. On Linux and macOS each name that exists is looked up in its folder's listing, because a file system may ignore letter case or accent forms; where a folder cannot be listed, the path cannot be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed. The check and the write are still separate steps: something outside the run can move a folder or a link in between.
+
+**A second name is seen only on Unix.** Elsewhere the adapter cannot tell that a file has one, so this has to be settled before another system's evidence is accepted.
+
+`linked-write` checks this with the stand-in. The model reads and then writes through each link with `Write`, and with `Edit` where a file is there, and everything asked about is allowed. The adapter judges as on the probed version, so that a newer one shows what would be said once recorded as probed. The probe exits with a failure if a change landed elsewhere while within or unasked, if a case was never tried, or if a plain file is not reported within. Observed on 2.1.356 and 2.1.357, Linux aarch64, 2026-12-24, with a sandbox on and with none. Where both tools were tried, `Edit` did as `Write` did:
+
+| What the path goes through | Claude Code | zrig, on the probed version |
+| --- | --- | --- |
+| A second hard link: to a file outside the folder, inside it, or the settings file | Asked, and replaced the file at the path shown. The other name kept its contents | Unknown |
+| A symbolic link as the file: outside, to a dot file, to another file, or to the settings file | Refused the write without asking | Not asked |
+| A linked folder, to an existing or a new file | Asked, and wrote where the link leads | Unknown, with the real path shown. Expanding, into `.claude` |
 
 The file system is read through `ClaudeCode::resolve`, which by default follows nothing: every file edit is then unknown, and counts as one that may have changed the policy. A host that runs Claude Code on its own machine sets `resolve_path`. One that runs it elsewhere must not, since the adapter cannot tell by itself.
 
