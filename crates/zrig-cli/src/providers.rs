@@ -19,7 +19,7 @@ use zrig_provider::{
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION, shows_other_programs};
 
 use crate::background;
-use crate::sessions::{Mode, Session};
+use crate::sessions::{Mode, Session, shown};
 
 pub const CODEX: &str = "codex";
 
@@ -372,6 +372,7 @@ pub fn serve(
                 bridge: Bridge::new,
                 open,
                 label: "Codex".into(),
+                directory: Some(shown(&about.folder, env::home_dir().as_deref())),
                 limits: Limits::default(),
             };
             let agreed = Some(agreed);

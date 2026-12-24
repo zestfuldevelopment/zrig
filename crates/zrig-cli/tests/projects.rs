@@ -381,6 +381,34 @@ fn a_phone_is_let_in_only_when_somebody_asks_for_it() {
     assert!(!file.exists());
 }
 
+/// RIG-SES-003: every run names its folder, so that views can tell two sessions apart.
+#[test]
+fn rig_ses_003_every_run_names_its_folder_as_the_list_does() {
+    let home = Home::new("log");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let renamed = home.0.join("größer app");
+    fs::rename(&folder, &renamed).unwrap();
+    home.zrig(&renamed, &["move", "../app"]).says("goes on in");
+    assert!(home.zrig(&renamed, &[]).good);
+    home.zrig(&renamed, &["stop"]).says("stopped");
+
+    let mut log = String::new();
+    for file in fs::read_dir(&home.kept()[0]).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with("log-") || name.starts_with("snapshot-") {
+            log += &String::from_utf8_lossy(&fs::read(&path).unwrap());
+        }
+    }
+    let slash = if cfg!(windows) { "\\\\" } else { "/" };
+    for name in ["app", "größer app"] {
+        let said = format!("\"directory\":\"~{slash}{name}\"");
+        assert!(log.contains(&said), "{said}: {log}");
+    }
+}
+
 #[test]
 fn rig_ses_003_a_renamed_folder_goes_on_with_its_session() {
     let home = Home::new("move");
