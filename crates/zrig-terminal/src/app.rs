@@ -1183,16 +1183,28 @@ impl App {
         } else {
             ""
         };
-        let mut keys = format!("{leave}{tab} · Ctrl-O details");
+        // A key that no longer fits goes to a row of its own, so that none is cut off.
+        let mut keys: Vec<String> = Vec::new();
+        for key in format!("{leave}{tab} · Ctrl-O details").split(" · ") {
+            let longer = keys.last().map(|row| format!("{row} · {key}"));
+            match longer.filter(|row| width(row, Measure::Cautious) <= page.width) {
+                Some(row) => *keys.last_mut().expect("there is a row") = row,
+                None => keys.push(key.to_owned()),
+            }
+        }
         // `Alt-Enter` does not get through every terminal, so the key that always does is
         // named wherever a line can be typed.
         let typing = self.typing()
             || (self.focus.is_none() && self.shut().is_none() && actions.contains(&Action::Submit));
-        let longer = format!("{keys} · Ctrl-J new line");
-        if typing && width(&longer, Measure::Cautious) <= page.width {
-            keys = longer;
+        if let Some(row) = keys.last_mut().filter(|_| typing) {
+            let longer = format!("{row} · Ctrl-J new line");
+            if width(&longer, Measure::Cautious) <= page.width {
+                *row = longer;
+            }
         }
-        page.line(&mut out, Style::Chrome, &keys);
+        for row in &keys {
+            page.line(&mut out, Style::Chrome, row);
+        }
         (out, notes_at)
     }
 

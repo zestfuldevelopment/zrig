@@ -1,7 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 ! It is not known whether the provider has a sandbox.
-│ update
 path:
 │ src/main.rs
 diff:
@@ -29,7 +28,8 @@ command:
   [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-C interrupt (unchecked) · Ctrl-Q leave · Tab answer · Ctrl-O detai…
+Ctrl-C interrupt (unchecked) · Ctrl-Q leave · Tab answer
+Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"trn_1"}
 {"kind":"decide","request":"req_1","revision":1}

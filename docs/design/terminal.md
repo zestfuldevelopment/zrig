@@ -198,6 +198,8 @@ A path inside the session's folder is shown from there on, as `./src/main.rs`, a
 | `Ctrl-C` | Interrupt the turn. `(unchecked)` next to it means that nobody has seen this provider version stop, so it is only an attempt. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
+The line that names these keys takes a second row where it does not fit, so that none of them is cut off (RIG-REN-001).
+
 Where a request stops waiting while a person has it on screen, typing is held back until `Esc`, so that a key meant for the answer is never sent as a message. Not so where their own `Ctrl-C` asked to stop its turn and they had not begun to answer it. Until something has been said in a session, the empty message line says how to send.
 
 A message that was never marked as ended stops being "streaming" once its turn has ended, and reads "cut off here" (`fixtures/text/cut-off.json`). Plain mode prints its last line then. A tool can go on past its turn, so this is not said of one.

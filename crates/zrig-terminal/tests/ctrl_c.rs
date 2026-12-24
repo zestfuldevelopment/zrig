@@ -278,3 +278,24 @@ fn rig_cmd_003_while_the_view_catches_up_the_key_stays() {
         }
     }
 }
+
+/// RIG-REN-001: in a narrow window the keys take a second row. None of them is cut off.
+#[test]
+fn rig_ren_001_no_key_is_cut_off_in_a_narrow_window() {
+    let keys = [
+        "Ctrl-C interrupt (unchecked)",
+        "Ctrl-Q leave",
+        "Tab answer",
+        "Ctrl-O details",
+    ];
+    for columns in [80, 72, 40, 30] {
+        let mut state = waiting();
+        state.run.as_mut().unwrap().capabilities.clear();
+        let mut app = app(state, (columns, 40));
+        let screen = screen_text(&app.frame());
+        for key in keys {
+            let rows = screen.lines().filter(|row| row.contains(key)).count();
+            assert_eq!(rows, 1, "{key:?} at {columns}:\n{screen}");
+        }
+    }
+}
