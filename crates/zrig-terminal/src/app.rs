@@ -12,7 +12,7 @@ use zrig_core::{Sync, offered};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
-    may_be_reordered, option_rows, pending, place, reason_words, status_line, transcript,
+    option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
 
@@ -1099,11 +1099,11 @@ impl App {
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
         let (mut top, mut last) = view(room);
-        // A card that shows its operation twice could end before the copy with
-        // nothing to show for it. The line takes a row of the transcript, so
-        // that no row counts as read under it.
+        // A card that goes on below says so, before `Enter` has to.
+        // The line takes a row of the transcript, so that no row counts as read
+        // under it.
         let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
-        if cut && request.is_some_and(shows_a_copy) {
+        if cut && request.is_some() {
             let mut more = Vec::new();
             page.line(&mut more, Style::Alert, "* More below: PageDown.");
             room = room.saturating_sub(more.len());
@@ -1209,11 +1209,6 @@ impl App {
             }
         }
     }
-}
-
-/// Whether the card of `request` shows its operation a second time.
-fn shows_a_copy(request: &Request) -> bool {
-    matches!(&request.ask, Ask::Approval { operation, .. } if may_be_reordered(operation))
 }
 
 /// Says what happened to a command.

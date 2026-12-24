@@ -533,7 +533,7 @@ pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operati
 }
 
 /// Whether any part of `operation` holds a character that a terminal may move.
-pub(crate) fn may_be_reordered(operation: &Operation) -> bool {
+fn may_be_reordered(operation: &Operation) -> bool {
     let holds = |value: &str| value.chars().any(text::reorders);
     match operation {
         Operation::Command { command, directory } => {

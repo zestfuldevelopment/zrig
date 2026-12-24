@@ -33,7 +33,7 @@ The view draws core's `State` and `Sync` and offers only the actions core's `Con
 | termion | No Windows support. |
 | termwiz | A larger surface than this view needs. |
 
-Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation`, character categories from `unicode-general-category`, and direction classes from `unicode-bidi`.
+Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation`, character categories from `unicode-general-category`, and direction classes, and nothing else, from `unicode-bidi` (MIT or Apache-2.0).
 
 ## Provider text
 
@@ -51,8 +51,8 @@ An approval is hard to take back, so it takes deliberate input.
 
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
 - The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
-- The whole request must have been scrolled into view.
-- Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered. If the card then does not fit, a line above the panel says that there is more below.
+- The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
+- Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
 - A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.

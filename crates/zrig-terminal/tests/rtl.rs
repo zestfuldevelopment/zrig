@@ -165,13 +165,29 @@ fn rig_auth_003_the_line_about_more_hides_no_row() {
     }
 }
 
-/// Without such letters a cut request looks as it always did.
+/// Any card that goes on below says so before `Enter` has to, and one that fits
+/// does not.
 #[test]
-fn rig_auth_003_no_other_request_gets_the_line_about_more() {
-    let line = "./some/long/path ".repeat(60);
-    let mut app = app(asking(command(&line)), (48, 20));
+fn rig_auth_003_every_card_that_goes_on_below_says_so() {
+    let long = "./some/long/path ".repeat(60);
+    for (line, goes_on) in [(long.as_str(), true), ("rm -r build", false)] {
+        let mut app = app(asking(command(line)), (48, 24));
+        let mut person = Person::new(&mut app);
+        person.press(&mut app, &[Key::Tab]);
+        let screen = screen_text(&app.frame());
+        assert_eq!(screen.contains(BELOW), goes_on, "{screen}");
+    }
+
+    let mut ask = questions().ask;
+    if let Ask::Question { questions } = &mut ask {
+        questions[0].prompt = "Which of these branches, and why that one? ".repeat(20);
+    }
+    let mut state = waiting();
+    state.requests = vec![request("req-1", 7, ask)];
+    let mut app = app(state, (48, 24));
     let mut person = Person::new(&mut app);
     person.press(&mut app, &[Key::Tab]);
     let screen = screen_text(&app.frame());
-    assert!(!screen.contains(BELOW), "{screen}");
+    assert!(screen.contains("question 1 of"), "{screen}");
+    assert!(screen.contains(BELOW), "{screen}");
 }
