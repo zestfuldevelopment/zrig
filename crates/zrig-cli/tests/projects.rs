@@ -263,7 +263,11 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
     home.zrig(&folder, &["stop"]).says("stopped");
     let again = home.zrig(&folder, &[]);
     assert!(again.good);
-    assert!(again.err.contains("\"approve edits\""), "{}", again.err);
+    assert!(
+        again.err.contains("Commands: zrig refuses them."),
+        "{}",
+        again.err
+    );
 
     // Another one only while nothing runs.
     let other = home.0.join("another");
@@ -417,7 +421,7 @@ fn the_folder_and_the_mode_are_read_before_the_provider_starts() {
     let program = program();
     let arguments = ["--provider", "codex", "--program", &program];
     let sep = std::path::MAIN_SEPARATOR;
-    let place = format!("the folder is ~{sep}app, and the mode is \"approve edits\"");
+    let place = format!("start Codex in ~{sep}app?");
     let runs = || home.list()[0].starts_with("running");
 
     let mut terminal = home.terminal(&folder, &arguments);
@@ -500,9 +504,9 @@ fn rig_ren_001_the_start_question_breaks_between_words() {
     let arguments = ["--provider", "codex", "--program", &program];
     // In a pipe each is one line, for whatever reads it.
     let piped = home.run(&folder, &arguments);
-    let line = piped.err.lines().next().unwrap();
-    let words: Vec<&str> = line.split_whitespace().collect();
-    assert!(words.len() > 20, "{line}");
+    let line = piped.err.lines().find(|it| it.contains("Commands: "));
+    let words: Vec<&str> = line.unwrap().split_whitespace().collect();
+    assert!(words.len() > 15, "{words:?}");
 
     let terminal = home.terminal_of(50, &folder, &arguments);
     let shown = terminal.until("Ctrl-C to leave");
@@ -521,13 +525,13 @@ fn without_a_terminal_a_provider_starts_only_with_yes() {
     let arguments = ["--provider", "codex", "--program", &program];
     for more in [&[][..], &["--plain"]] {
         let said = home.run(&folder, &[&arguments, more].concat());
-        said.refused(&["the mode is \"approve edits\"", "--yes replaces"]);
+        said.refused(&["Commands: zrig refuses them.", "--yes replaces"]);
     }
     assert!(home.kept().is_empty());
     let said = home.run(&folder, &[&["--yes"], &arguments[..]].concat());
     assert!(said.good, "{}", said.err);
     assert!(
-        said.err.contains("the mode is \"approve edits\""),
+        said.err.contains("Commands: zrig refuses them."),
         "{}",
         said.err
     );
@@ -598,20 +602,34 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     let home = Home::new("words");
     let said = home.start(&home.folder("app"), &[]);
     let here = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let words = if ["linux-aarch64", "macos-aarch64"].contains(&here.as_str()) {
-        "You approve each edit that Codex asks for, if zrig has checked your version".to_owned()
+    let edits = if ["linux-aarch64", "macos-aarch64"].contains(&here.as_str()) {
+        "Codex asks you before each. zrig refuses them if it isn't 0.179.0.".to_owned()
     } else {
-        format!(
-            "zrig refuses each edit that Codex asks for, because its approvals have not been checked on {here}"
-        )
+        format!("zrig refuses them all. They haven't been checked on {here}.")
     };
-    assert!(said.err.contains(&words), "{}", said.err);
-    let reading = "zrig refuses. Codex can't read your files here, because it needs commands for \
-                   that, and it doesn't get the project's AGENTS.md. Put what it needs to see \
-                   into your message. Your own rules";
-    assert!(said.err.contains(reading), "{}", said.err);
-    let network = "zrig tells Codex to give commands in its sandbox no network access, for now.";
-    assert!(said.err.contains(network), "{}", said.err);
+    let rows = [
+        &*format!("  Edits: {edits}"),
+        "  Commands: zrig refuses them. So Codex can't read your files or AGENTS.md: put what \
+         it needs into your message.",
+        "  Your own Codex rules and hooks can still let commands run without asking.",
+    ];
+    assert!(said.err.contains(&rows.join("\n")), "{}", said.err);
+}
+
+/// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
+#[test]
+fn what_is_read_before_a_start_has_five_rows() {
+    let home = Home::new("short");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    let terminal = home.terminal_of(80, &folder, &arguments);
+    let shown = terminal.until("Press Enter to go on");
+    let rows: Vec<&str> = shown.lines().map(str::trim_end).collect();
+    let after = rows.iter().position(|row| row.starts_with("  Program:"));
+    assert!(rows[0].starts_with("zrig: start Codex in ~"), "{shown}");
+    assert_eq!(after, Some(5), "{shown}");
+    terminal.keys("\u{3}");
 }
 
 /// Two windows wait for Enter. What the second one asked for is not lost in silence when
@@ -760,7 +778,7 @@ fn no_provider_starts_without_a_yes_because_a_host_was_just_there() {
     home.run(&folder, &["--phone"])
         .refused(&["a phone on this computer can connect", "pressed Enter"]);
     home.run(&folder, &["--program", env!("CARGO_BIN_EXE_zrig")])
-        .refused(&["The program is", "pressed Enter"]);
+        .refused(&["  Program: ", "pressed Enter"]);
     drop(host);
 
     // It is still starting when `zrig` sees it, and then ends. No phone may connect to it,
@@ -1121,7 +1139,7 @@ fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 fn named(home: &Home) -> usize {
     let files = fs::read_dir(&home.0).unwrap().map(|it| it.unwrap().path());
     let said = files.filter_map(|file| fs::read_to_string(file).ok());
-    said.filter(|it| it.contains("zrig: the folder is")).count()
+    said.filter(|it| it.contains("  Commands: ")).count()
 }
 
 /// How often somebody has said stop to the only session.

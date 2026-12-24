@@ -299,7 +299,7 @@ An allowed file change through a symbolic link to a folder outside the workspace
 
 **Not in zrig, for now.** The user's own Codex settings can let commands in the sandbox use the network, and Codex passes that on to a session that zrig opens. A command with the network can reach more than the sandbox shows, so an approval would promise too much. The adapter therefore sends `sandbox_workspace_write.network_access = false` with every session, new or resumed.
 
-This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and zrig says so before a session starts. It stays until it's decided when a session may use the network.
+This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and it is written down here. The text before a start leaves it out as long as zrig refuses commands. A mode in which commands run has to say it there. It stays until it's decided when a session may use the network.
 
 **The check behind it.** Codex reports `networkAccess` for the session. Unless that is `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
 

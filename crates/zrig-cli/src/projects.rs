@@ -27,7 +27,7 @@ fn name(folder: &Path) -> String {
 }
 
 /// Something to read before a start, on standard error. At a terminal it breaks between
-/// words, so that none is cut at the edge.
+/// words, so that none is cut at the edge. A row that belongs to the one above is set in.
 fn tell(line: &str) {
     let size = io::stderr()
         .is_terminal()
@@ -36,7 +36,12 @@ fn tell(line: &str) {
     let Some(Some((columns @ 20.., _))) = size else {
         return eprintln!("{line}");
     };
-    for row in zrig_terminal::hanging(line, usize::from(columns.min(80)), "zrig: ".len()) {
+    let indent = if line.starts_with(' ') {
+        4
+    } else {
+        "zrig: ".len()
+    };
+    for row in zrig_terminal::hanging(line, usize::from(columns.min(80)), indent) {
         eprintln!("{row}");
     }
 }
@@ -331,10 +336,20 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
             ));
         }
     }
-    let (place, rules) = (name(folder), providers::rules(&about.provider, about.mode));
-    tell(&format!("zrig: the folder is {place}, and {rules}."));
+    // Nobody has to agree again when they come back to a provider that runs. Without a
+    // terminal, a session whose provider has ended is only shown.
+    let is_start = !runs || ended.is_some() && somebody_is_there();
+    let (place, provider) = (name(folder), providers::name(&about.provider));
+    tell(&if is_start && !go.yes {
+        format!("zrig: start {provider} in {place}?")
+    } else {
+        format!("zrig: the folder is {place}.")
+    });
+    for row in providers::rules(&about.provider, about.mode) {
+        tell(&row);
+    }
     if let Some(program) = &about.program {
-        tell(&format!("zrig: The program is {}.", name(program)));
+        tell(&format!("  Program: {}", name(program)));
     }
     // The host knows best where it finds the program, but that one can be gone by now.
     let found = |about: &About| {
@@ -361,10 +376,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
              requests until the host stops.",
         );
     }
-    // Nobody has to read this again when they come back to a provider that runs. Without a
-    // terminal, a session whose provider has ended is only shown.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
-    let is_start = !runs || ended.is_some() && somebody_is_there();
     if is_start && yes.is_none() {
         yes = Some(has_read(offer.clone(), stops, seen)?);
     }
