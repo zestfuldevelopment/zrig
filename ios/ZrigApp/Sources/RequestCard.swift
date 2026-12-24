@@ -29,9 +29,13 @@ struct RequestCard: View {
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
-                    Label(refusal, systemImage: "exclamationmark.triangle")
-                        .font(.footnote.weight(.semibold))
-                        .accessibilityIdentifier("refused-\(request.id)")
+                    Label {
+                        Text(verbatim: refusal)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("refused-\(request.id)")
                 } else if request.status == .pending {
                     if approval.access == .neverSandboxed {
                         Text("This runs outside the sandbox")
@@ -79,19 +83,12 @@ struct RequestCard: View {
         return nil
     }
 
-    /// The host gave no basis. A version that zrig has not checked is named,
-    /// being the likely reason, where the request is from the run now showing.
+    /// The host gave no basis. The run's version counts only where the request
+    /// is from the run now showing.
     private var noBasis: String {
-        let cannot = "cannot tell whether this would widen access"
         let turn = view.state.turns.first { $0.id == request.turn }
         let current = turn.map { $0.run == view.state.run?.id } ?? (request.status == .pending)
-        guard current, let provider = view.state.run?.provider, !provider.isTested else {
-            return "Refused: zrig \(cannot)"
-        }
-        guard let version = provider.version else {
-            return "Refused: zrig does not know the provider's version, and \(cannot)"
-        }
-        return "Refused: zrig has not checked version \(version.text) on \(provider.host.text), and \(cannot)"
+        return noBasisRefusal(provider: current ? view.state.run?.provider : nil)
     }
 
     private func header(_ title: String) -> some View {

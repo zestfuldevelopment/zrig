@@ -34,7 +34,7 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(refused.waitForExistence(timeout: 10))
         XCTAssertEqual(
             refused.label,
-            "Refused: zrig has not checked version 9.9.9 on sample-host, "
+            "Refused: zrig has not checked version ‹9.9.9› on ‹sample-host›, "
                 + "and cannot tell whether this would widen access")
         XCTAssertFalse(app.buttons["option-r1-allow"].exists)
         attach(app, named: "sample-unchecked")
