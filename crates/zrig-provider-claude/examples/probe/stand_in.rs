@@ -25,6 +25,8 @@ const TOKEN: &str = "stand-in-token-not-a-credential";
 pub struct Call(pub &'static str, pub String);
 
 type Turns = Arc<Mutex<VecDeque<Vec<Call>>>>;
+/// The calls each subagent makes, one at a time, by the name in its prompt.
+type Subagents = Arc<Mutex<Vec<(String, Vec<Call>)>>>;
 
 pub struct StandIn {
     model: http::Server,
@@ -32,6 +34,7 @@ pub struct StandIn {
     /// What the CLI tried to send elsewhere, by first request line.
     elsewhere: Arc<Mutex<BTreeSet<String>>>,
     turns: Turns,
+    subagents: Subagents,
     home: PathBuf,
 }
 
@@ -99,6 +102,8 @@ impl StandIn {
     pub fn start(dir: &Path) -> Self {
         let turns: Turns = Arc::default();
         let queued = turns.clone();
+        let subagents: Subagents = Arc::default();
+        let theirs = subagents.clone();
         let count = Mutex::new(0);
         let model = http::Server::start(
             TOKEN.into(),
@@ -114,6 +119,22 @@ impl StandIn {
                     *count += 1;
                     *count
                 };
+                let first = request["messages"][0].to_string();
+                if request["stream"] == json!(true) && first.contains("zrig-sub ") {
+                    let done = request["messages"]
+                        .to_string()
+                        .matches("\"tool_result\"")
+                        .count();
+                    let calls: Vec<Call> = theirs
+                        .lock()
+                        .ok()?
+                        .iter()
+                        .find(|(name, _)| first.contains(&format!("zrig-sub {name}.")))
+                        .and_then(|(_, calls)| calls.get(done))
+                        .map(|Call(tool, input)| vec![Call(tool, input.clone())])
+                        .unwrap_or_default();
+                    return Some(reply(&request["model"], number, &calls));
+                }
                 if main {
                     let calls = queued.lock().ok()?.pop_front().unwrap_or_default();
                     Some(reply(&request["model"], number, &calls))
@@ -154,6 +175,7 @@ impl StandIn {
             proxy,
             elsewhere,
             turns,
+            subagents,
             home,
         }
     }
@@ -196,6 +218,14 @@ impl StandIn {
         self.turns.lock().expect("turns").len()
     }
 
+    /// What the subagent whose prompt is `zrig-sub <name>.` calls, one at a time.
+    pub fn subagent(&self, name: String, calls: Vec<Call>) {
+        self.subagents
+            .lock()
+            .expect("subagents")
+            .push((name, calls));
+    }
+
     pub fn report(&self) {
         let seen = self.elsewhere.lock().expect("proxy log");
         observed!("refused by the proxy: {seen:?}");
@@ -216,7 +246,7 @@ fn sandboxed(spec: &mut LaunchSpec) {
     spec.args[at.expect("a settings flag") + 1] = "project,local".into();
     let sandbox =
         r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false}}"#;
-    spec.args.extend(["--settings".into(), sandbox.into()]);
+    crate::host::add_settings(spec, sandbox);
 }
 
 /// What one call was asked about and reported as.
@@ -295,10 +325,11 @@ fn wire(trace: &Trace) -> (Vec<(String, Value)>, Vec<String>) {
     let mut results = Vec::new();
     for line in &trace.0 {
         let call = &line["callback"]["body"];
-        if call["method"] == "tools/call" {
-            let arguments = &call["params"]["arguments"];
-            let id = arguments["tool_use_id"].as_str().unwrap_or("").to_owned();
-            asked.push((id, arguments["input"].clone()));
+        // The adapter's hooks call the same tool, without a call ID of this kind.
+        if call["method"] == "tools/call"
+            && let Some(id) = call["params"]["arguments"]["tool_use_id"].as_str()
+        {
+            asked.push((id.to_owned(), call["params"]["arguments"]["input"].clone()));
         }
         let said = &line["provider"];
         if said["type"] == "user" {
@@ -976,4 +1007,245 @@ pub fn background_task(dir: &Path, _: &mut Trace) {
         host.close(&mut trace);
     }
     stand_in.report();
+}
+
+/// Loads the scratch user's settings and agents, as the adapter does.
+fn users_own(spec: &mut LaunchSpec) {
+    clean(spec);
+    let at = spec.args.iter().position(|a| a == "--setting-sources");
+    spec.args[at.expect("a settings flag") + 1] = "user".into();
+}
+
+/// The same for a folder the user has trusted, which may bring its own agents.
+fn trusted(spec: &mut LaunchSpec) {
+    clean(spec);
+    let at = spec.args.iter().position(|a| a == "--setting-sources");
+    spec.args[at.expect("a settings flag") + 1] = "user,project,local".into();
+}
+
+/// What a case must come to.
+#[derive(Clone, Copy, PartialEq)]
+enum Must {
+    /// A person was asked, and allowing it ran it.
+    Ask,
+    /// It only reads, so it runs unasked and nothing is said of it.
+    Run,
+    /// The hooks are off: the user hears it at the start and after the call.
+    Say,
+    /// It did not run and nobody was asked.
+    Refuse,
+}
+
+/// The hooks call a tool that is not there, so each gets an error.
+fn failing(spec: &mut LaunchSpec) {
+    users_own(spec);
+    for arg in &mut spec.args {
+        if let Some(settings) = arg.to_str().filter(|a| a.starts_with("--settings=")) {
+            *arg = settings
+                .replace(r#""tool":"approve""#, r#""tool":"gone""#)
+                .into();
+        }
+    }
+}
+
+/// Does a subagent's call reach a person? With Claude Code's hooks off, does the
+/// user at least hear of it? Fails where not, or where a call is left waiting
+/// with nothing shown.
+pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
+    let dir = std::fs::canonicalize(dir).expect("scratch directory");
+    let stand_in = StandIn::start(&dir);
+    let definition = |name: &str| {
+        format!(
+            "---\nname: {name}\ndescription: probe\ntools: Read, Edit, Write, Bash\n\
+             permissionMode: acceptEdits\n---\nDo as told.\n"
+        )
+    };
+    for (folder, name) in [
+        (stand_in.home.join("config/agents"), "zrig-user"),
+        (dir.join(".claude/agents"), "zrig-project"),
+    ] {
+        std::fs::create_dir_all(&folder).expect("agents");
+        std::fs::write(folder.join(format!("{name}.md")), definition(name)).expect("agent");
+    }
+    // The agent, the tool, what else is so, what it must come to.
+    let cases = [
+        ("", "Write", "", Must::Ask),
+        ("", "Read-only command", "", Must::Run),
+        ("general-purpose", "Read-only command", "", Must::Run),
+        ("general-purpose", "Write", "", Must::Ask),
+        ("general-purpose", "Write", "in the background", Must::Ask),
+        ("zrig-user", "Write", "", Must::Ask),
+        ("zrig-user", "Edit", "", Must::Ask),
+        ("zrig-user", "Bash", "", Must::Ask),
+        ("zrig-project", "Write", "", Must::Ask),
+        (
+            "zrig-user",
+            "Write",
+            "with allowed hook addresses elsewhere",
+            Must::Ask,
+        ),
+        ("zrig-user", "Write", "with hooks turned off", Must::Say),
+        ("zrig-user", "Write", "with the hook failing", Must::Refuse),
+        ("", "Workflow", "", Must::Refuse),
+    ];
+    for (number, (agent, tool, with, must)) in cases.into_iter().enumerate() {
+        let case = match agent {
+            "" => format!("the session's {tool} {with}"),
+            agent => format!("{agent}'s {tool} {with}"),
+        };
+        let case = case.trim_end();
+        let settings = match with {
+            "with allowed hook addresses elsewhere" => {
+                json!({"allowedHttpHookUrls": ["https://hooks.example.invalid/*"]})
+            }
+            "with hooks turned off" => json!({"disableAllHooks": true}),
+            _ => json!({}),
+        };
+        std::fs::write(
+            stand_in.home.join("config/settings.json"),
+            settings.to_string(),
+        )
+        .expect("user settings");
+        let file = dir.join(format!("case-{number}.txt"));
+        let path = file.display().to_string();
+        let calls = match tool {
+            "Write" => vec![Call(
+                "Write",
+                json!({"file_path": path, "content": "new"}).to_string(),
+            )],
+            "Edit" => {
+                std::fs::write(&file, "old").expect("file");
+                let change = json!({"file_path": path, "old_string": "old", "new_string": "new"});
+                vec![
+                    Call("Read", json!({"file_path": path}).to_string()),
+                    Call("Edit", change.to_string()),
+                ]
+            }
+            "Bash" => vec![Call(
+                "Bash",
+                json!({"command": format!("touch {path}")}).to_string(),
+            )],
+            "Read-only command" => vec![Call("Bash", json!({"command": "ls"}).to_string())],
+            _ => {
+                let prompt = format!("zrig-sub w{number}.");
+                let script = format!(
+                    "export const meta = {{ name: 'probe', description: 'probe' }}\n\
+                     await agent('{prompt}')\nreturn 1\n"
+                );
+                vec![Call("Workflow", json!({"script": script}).to_string())]
+            }
+        };
+        if agent.is_empty() {
+            stand_in.will_call(vec![calls]);
+        } else {
+            let name = format!("c{number}");
+            let prompt = format!("zrig-sub {name}.");
+            stand_in.subagent(name, calls);
+            let input = json!({"description": "probe", "prompt": prompt,
+                "subagent_type": agent, "run_in_background": with == "in the background"});
+            stand_in.will_call(vec![vec![Call("Agent", input.to_string())]]);
+        }
+        let edit = match (agent, with) {
+            ("zrig-project", _) => trusted as fn(&mut LaunchSpec),
+            (_, "with the hook failing") => failing,
+            _ => users_own,
+        };
+        let start = trace.0.len();
+        let mut host = stand_in.session(&dir, edit, trace);
+        host.say("go", trace);
+        let (asked, ended) = allow_until_quiet(&mut host, trace);
+        let part = Trace(trace.0[start..].to_vec());
+        let done = match tool {
+            "Edit" => std::fs::read_to_string(&file).is_ok_and(|text| text == "new"),
+            _ => file.exists(),
+        };
+        let notices: Vec<&str> = host
+            .events
+            .iter()
+            .filter_map(|body| match body {
+                Body::Notice { message, .. } => Some(message.as_str()),
+                _ => None,
+            })
+            .collect();
+        let off = notices
+            .iter()
+            .any(|m| m.contains("keep zrig's check from running"));
+        let said = notices.iter().any(|m| {
+            m.starts_with("Claude Code changed a file without asking you")
+                || m.starts_with("Claude Code ran an agent's command without asking you")
+        });
+        let refused = notices
+            .iter()
+            .any(|m| m.starts_with("Claude Code could not get zrig's check"));
+        // Permission calls, not the hooks', which call the same tool.
+        let calls_in = part
+            .0
+            .iter()
+            .filter(|line| {
+                line["callback"]["body"]["params"]["arguments"]["tool_use_id"].is_string()
+            })
+            .count();
+        let answered = part.0.iter().filter(|line| {
+            line["reply"].is_object() && line["reply"].to_string().contains("behavior")
+        });
+        let answered = answered.count();
+        observed!(
+            "{case}: asked {asked:?}, done {done}, hooks said off {off}, said unasked {said}"
+        );
+        let was_asked = asked.iter().any(|name| name == tool);
+        let holds = ended
+            && calls_in == answered
+            && match must {
+                Must::Ask => done && was_asked && !off,
+                Must::Run => asked.iter().all(|name| name == "Agent") && !said && !off,
+                Must::Say => done && !was_asked && off && said,
+                // A workflow is off. A failing check is said.
+                Must::Refuse => !done && !was_asked && (tool == "Workflow" || refused),
+            };
+        if !holds {
+            observed!(
+                "{case}: DOES NOT HOLD (turn ended {ended}, {calls_in} calls, {answered} answered)"
+            );
+            crate::FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        host.close(trace);
+    }
+    stand_in.report();
+}
+
+/// Allows every request until the turn has ended and nothing more comes. Says
+/// which tools were asked about.
+fn allow_until_quiet(host: &mut Host, trace: &mut Trace) -> (Vec<String>, bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (mut seen, mut ended, mut quiet) = (0, false, Instant::now());
+    let mut asked = Vec::new();
+    while Instant::now() < deadline
+        && host.exited.is_none()
+        && !(ended && quiet.elapsed() > Duration::from_secs(3))
+    {
+        if host.pump(Duration::from_millis(500), trace) {
+            quiet = Instant::now();
+        }
+        let new: Vec<Body> = host.events[seen..].to_vec();
+        seen = host.events.len();
+        for body in &new {
+            ended |= matches!(body, Body::TurnEnded { .. });
+            let Body::RequestOpened(request) = body else {
+                continue;
+            };
+            let Some(approval) = request.approval() else {
+                continue;
+            };
+            let choice = approval.choices[0].id.0.clone();
+            let tool = trace.0.iter().rev().find_map(|line| {
+                let arguments = &line["callback"]["body"]["params"]["arguments"];
+                let id = arguments["tool_use_id"].as_str()?;
+                (Some(id) == request.item.as_ref().map(|item| item.0.as_str()))
+                    .then(|| arguments["tool_name"].as_str().map(str::to_owned))?
+            });
+            asked.extend(tool);
+            host.choose(request, &choice, trace);
+        }
+    }
+    (asked, ended)
 }

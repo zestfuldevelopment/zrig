@@ -76,6 +76,14 @@ impl Judge {
         input[*field].as_str()
     }
 
+    /// Whether a write to `path` only adds to Claude Code's own notes or
+    /// plans, which it does without asking.
+    pub(crate) fn is_note(&self, path: &Path) -> bool {
+        let named = names_configuration(path, &self.config_dirs);
+        self.destinations(path)
+            .is_some_and(|real| self.is_note_edit(path, named, &real))
+    }
+
     /// What to tell the user about where a file tool writes, when that is not
     /// plainly the path it was given. `None` for any other tool.
     pub(crate) fn destination(&self, tool: &str, input: &Value) -> Option<String> {

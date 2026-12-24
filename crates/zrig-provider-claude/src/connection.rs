@@ -2,6 +2,7 @@ use crate::access::{Judge, Reach, one_line};
 use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
     CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
@@ -115,8 +116,15 @@ pub(crate) struct ClaudeConnection {
     streaming: VecDeque<ItemId>,
     waiting: Vec<Waiting>,
     pending: Vec<Pending>,
-    /// Tool calls of this turn that have had a permission call.
+    /// Tool calls that have had a permission call, of this turn or still open.
     asked: BTreeSet<String>,
+    /// Tool calls a hook has looked at, of this turn or still open.
+    looked_at: BTreeSet<String>,
+    /// The user has been told that an agent's command ran unasked.
+    told_of_command: bool,
+    /// One of this run's hooks has reported, or the user has been told that
+    /// none did.
+    hooks_known: bool,
     /// Who decides, once the session is ready.
     approver: Option<Approver>,
     /// The sandbox policy may no longer be what it was when the run started, so
@@ -304,6 +312,9 @@ impl ClaudeConnection {
             waiting: Vec::new(),
             pending: Vec::new(),
             asked: BTreeSet::new(),
+            looked_at: BTreeSet::new(),
+            told_of_command: false,
+            hooks_known: false,
             approver: None,
             widened: false,
             denied: BTreeSet::new(),
@@ -555,34 +566,87 @@ impl ClaudeConnection {
         }
     }
 
-    /// The user's own rules and hooks can let a call through that expands
-    /// what the session may do. Nobody is asked, so the user is told.
-    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId) {
+    /// Claude Code refuses a call whose hook fails or is late, and tells only
+    /// the model why.
+    fn say_refused_by_hook(&mut self, sink: &mut Sink, item: &ItemId) {
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        let which = call.and_then(|(tool, input)| {
+            self.judge
+                .path(tool, input)
+                .or_else(|| input["command"].as_str())
+        });
+        let which: String = one_line(which.unwrap_or_default())
+            .chars()
+            .take(SHOWN_IN_A_NOTICE)
+            .collect();
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: format!(
+                "Claude Code could not get zrig's check for this and did not run it. If it goes \
+                 on happening, start the session again: {which}"
+            ),
+        });
+    }
+
+    /// The user's own rules and hooks, and an agent's own definition, can let
+    /// a call through without asking. Nobody was asked, so the user is told:
+    /// of every change to a file, of every call that expands what the session
+    /// may do, and once of an agent's command.
+    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, failed: bool) {
         if self.asked.contains(&item.0) {
             return;
         }
-        let call = self.items.get(item).and_then(|item| item.call.as_ref());
-        let Some((tool, input)) = call else {
+        let Some(Item {
+            call: Some((tool, input)),
+            parent,
+            ..
+        }) = self.items.get(item)
+        else {
             return;
         };
-        if !matches!(self.judge.reach(tool, input), Reach::More) {
-            return;
-        }
-        let (what, which) = match self.judge.path(tool, input) {
-            Some(path) => ("a change to its own configuration", path),
-            None => (
-                "a command that asked to leave the sandbox",
-                input["command"].as_str().unwrap_or_default(),
+        let expands = matches!(self.judge.reach(tool, input), Reach::More);
+        let path = self.judge.path(tool, input);
+        let command = input["command"].as_str();
+        let (said, which) = match (path, command) {
+            (Some(path), _) if expands => (
+                "Claude Code did not ask you about a change to its own configuration. If it \
+                 ran, your own rules, hooks or an agent's settings allowed it",
+                path,
             ),
+            (None, command) if expands => (
+                "Claude Code did not ask you about a command that asked to leave the sandbox. \
+                 If it ran, your own rules, hooks or an agent's settings allowed it",
+                command.unwrap_or_default(),
+            ),
+            // Claude Code writes its own notes and plans unasked.
+            (Some(path), _) if !failed && !self.judge.is_note(Path::new(path)) => (
+                "Claude Code changed a file without asking you. Your own rules, hooks or an \
+                 agent's settings can allow that",
+                path,
+            ),
+            // An agent's command that no hook looked at may have run under its
+            // own mode. One that was looked at runs unasked only as the
+            // session's own would.
+            (None, Some(command))
+                if parent.is_some()
+                    && !self.looked_at.contains(&item.0)
+                    && !self.told_of_command =>
+            {
+                self.told_of_command = true;
+                (
+                    "Claude Code ran an agent's command without asking you, and without zrig's \
+                     check. It may only read, or your rules or the agent's settings allow it. This \
+                     is said once",
+                    command,
+                )
+            }
+            _ => return,
         };
         // The model writes it, so it is kept short and to one line.
         let which: String = one_line(which).chars().take(SHOWN_IN_A_NOTICE).collect();
         sink.emit(Body::Notice {
             level: Level::Warning,
-            message: format!(
-                "Claude Code did not ask you about {what}. If it ran, your own rules or \
-                 hooks allowed it: {which}"
-            ),
+            message: format!("{said}: {which}"),
         });
     }
 
@@ -705,6 +769,19 @@ impl ClaudeConnection {
         } else {
             ItemEnd::Completed
         };
+        // The hook at the prompt is answered before the model is asked, so
+        // silence until now means that hooks do not run.
+        if self.open.approvals == ApprovalPosture::AskFirst
+            && !std::mem::replace(&mut self.hooks_known, true)
+        {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Claude Code's settings keep zrig's check from running: an agent with \
+                          its own permission mode can change files without asking you. You are \
+                          told after it has."
+                    .into(),
+            });
+        }
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => self.block(sink, id, false, block["text"].as_str(), end),
@@ -824,7 +901,12 @@ impl ClaudeConnection {
             return sink.malformed("tool result for no open call");
         }
         let failed = block["is_error"] == json!(true);
-        self.say_if_unasked(sink, &item);
+        let text = result_text(&block["content"]);
+        if failed && text.as_deref().is_some_and(mcp::hook_refused) {
+            self.say_refused_by_hook(sink, &item);
+        } else {
+            self.say_if_unasked(sink, &item, failed);
+        }
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
         let declined = self.denied.remove(tool_use) && failed;
@@ -832,7 +914,6 @@ impl ClaudeConnection {
         if !declined && self.could_have_widened(&item) {
             self.widen(sink);
         }
-        let text = result_text(&block["content"]);
         // A command moved to the background did not ask for it, and the event
         // that says so may name no call.
         let task = report["backgroundTaskId"].as_str();
@@ -884,7 +965,6 @@ impl ClaudeConnection {
             );
             sink.unrecognized("permission request for no call in the stream");
         }
-        self.asked.clear();
         for pending in std::mem::take(&mut self.pending) {
             sink.reply(
                 pending.callback,
@@ -908,6 +988,12 @@ impl ClaudeConnection {
         for item in ended {
             self.end_item(sink, &item, ItemEnd::Unresolved, None);
         }
+        // A background agent's call is still known to have been asked about.
+        let items = &self.items;
+        self.asked
+            .retain(|id| items.contains_key(&ItemId(id.clone())));
+        self.looked_at
+            .retain(|id| items.contains_key(&ItemId(id.clone())));
         self.streaming.clear();
         self.message = None;
         self.denied.clear();
@@ -995,6 +1081,11 @@ impl ClaudeConnection {
                 sink.malformed("callback that is not an MCP message");
             }
             Some(Message::Reply(reply)) => sink.reply(callback, reply.to_string().into_bytes()),
+            Some(Message::Hook { reply, call }) => {
+                self.hooks_known = true;
+                self.looked_at.extend(call);
+                sink.reply(callback, reply.to_string().into_bytes());
+            }
             Some(Message::Notification) => {
                 sink.answer_callback(callback, CallbackReply::Accepted);
             }

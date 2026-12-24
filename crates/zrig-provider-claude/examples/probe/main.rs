@@ -66,6 +66,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("permission-modes", raw::permission_modes),
     ("note-files", raw::note_files),
     ("forced-shell", stand_in::forced_shell),
+    ("subagent-asks", stand_in::subagent_asks),
     #[cfg(unix)]
     ("forced-write", stand_in::forced_write),
     #[cfg(unix)]
@@ -496,7 +497,7 @@ fn access(dir: &Path, trace: &mut Trace) {
             let at = spec.args.iter().position(|a| a == "--setting-sources");
             spec.args[at.expect("a settings flag") + 1] = "project,local".into();
             let sandbox = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"autoAllowBashIfSandboxed":false}}"#;
-            spec.args.extend(["--settings".into(), sandbox.into()]);
+            host::add_settings(spec, sandbox);
         },
         ..Options::default()
     };
@@ -558,7 +559,7 @@ fn plan_mode(dir: &Path, trace: &mut Trace) {
             spec.args[at.expect("a mode")] = "plan".into();
             // Plan files otherwise land in the user's own `.claude`.
             let plans = r#"{"plansDirectory":"plans"}"#;
-            spec.args.extend(["--settings".into(), plans.into()]);
+            host::add_settings(spec, plans);
         },
         ..Options::default()
     };

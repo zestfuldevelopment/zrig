@@ -30,12 +30,20 @@ fn connect(run: u64, resume: Option<ProviderSessionId>) -> Box<dyn Connection> {
         host: TESTED_HOST.into(),
         // The paths in a trace are not on this machine.
         resolve: |path| Some(path.into()),
-        // Not the user's own folders, which the defaults name.
+        // Not the user's own folders, which the defaults name. The reduced
+        // traces keep Claude Code's plans under this one.
         config_dirs: vec![],
-        user_dir: None,
+        user_dir: Some("/work".into()),
         ..ClaudeCode::default()
     };
-    provider.connect(RunId(run), &open)
+    let mut connection = provider.connect(RunId(run), &open);
+    // The traces were recorded before the adapter added hooks. These stand for
+    // runs in which one reported at the prompt.
+    let report = json!({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params":
+        {"name": "approve", "arguments": {"zrig_event": "UserPromptSubmit"}}});
+    let body = report.to_string().into_bytes();
+    connection.receive(Input::Callback { id: 0, body }, &mut Vec::new());
+    connection
 }
 
 fn shown(bytes: &[u8]) -> Value {

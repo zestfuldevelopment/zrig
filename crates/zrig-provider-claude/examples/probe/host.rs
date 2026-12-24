@@ -39,6 +39,24 @@ pub fn command(spec: &LaunchSpec) -> Command {
     command
 }
 
+/// Adds `settings` to the launch without losing what the adapter passes there:
+/// a second `--settings` may replace the first.
+pub fn add_settings(spec: &mut LaunchSpec, settings: &str) {
+    let added: Value = serde_json::from_str(settings).expect("settings");
+    let ours = spec.args.iter_mut().find_map(|arg| {
+        let json = arg.to_str()?.strip_prefix("--settings=")?.to_owned();
+        Some((arg, serde_json::from_str::<Value>(&json).expect("settings")))
+    });
+    let Some((arg, mut merged)) = ours else {
+        spec.args.push(format!("--settings={added}").into());
+        return;
+    };
+    for (key, value) in added.as_object().expect("settings object") {
+        merged[key] = value.clone();
+    }
+    *arg = format!("--settings={merged}").into();
+}
+
 pub struct Options {
     pub resume: Option<ProviderSessionId>,
     /// Loads no settings files, so a probe does not depend on the user's.

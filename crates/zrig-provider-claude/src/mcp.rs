@@ -1,4 +1,5 @@
-//! The part of MCP that Claude Code uses to ask for permission.
+//! The part of MCP that Claude Code uses to ask for permission, and the hooks
+//! that call the same tool before a call is let through.
 
 use serde_json::{Value, json};
 
@@ -6,6 +7,40 @@ const SERVER: &str = "zrig";
 const TOOL: &str = "approve";
 /// Value for `--permission-prompt-tool`.
 pub(crate) const PROMPT_TOOL: &str = "mcp__zrig__approve";
+/// The tools whose calls change files or run commands.
+const CHECKED: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor";
+const HOOK_TIMEOUT_SECONDS: u64 = 60;
+/// The one mode in which Claude Code's own rules already ask the user.
+const ASKING: &str = "default";
+
+/// Whether `result` is Claude Code saying that a hook of ours got no usable
+/// answer, so that it did not run the call. Its wording is observed.
+pub(crate) fn hook_refused(result: &str) -> bool {
+    result.starts_with("PreToolUse:") && result.contains(&format!("[{SERVER}/"))
+}
+
+/// Inline `--settings` for this run only. An agent's definition can carry its
+/// own permission mode, such as `acceptEdits`, under which nobody is asked.
+///
+/// Both hooks call [`TOOL`], which the model is not offered, so no address and
+/// no program is needed. Before a checked call the adapter learns the mode and
+/// can insist on a question. At each prompt it only learns that hooks run.
+pub(crate) fn hooks() -> String {
+    let hook = |on_failure: &str, input: Value| {
+        // The adapter answers at once. A host that is stuck should not hold a
+        // call for Claude Code's own ten minutes.
+        json!({"type": "mcp_tool", "server": SERVER, "tool": TOOL, "onFailure": on_failure,
+            "timeout": HOOK_TIMEOUT_SECONDS, "input": input})
+    };
+    let checked = json!({"zrig_event": "${hook_event_name}", "zrig_mode": "${permission_mode}",
+        "zrig_call": "${tool_use_id}"});
+    let prompted = json!({"zrig_event": "${hook_event_name}"});
+    json!({"hooks": {
+        "PreToolUse": [{"matcher": CHECKED, "hooks": [hook("block", checked)]}],
+        "UserPromptSubmit": [{"hooks": [hook("continue", prompted)]}],
+    }})
+    .to_string()
+}
 
 /// Inline `--mcp-config`. The token is named, not included, because arguments
 /// are visible to other users. Claude Code expands the variable.
@@ -33,6 +68,12 @@ pub(crate) enum Message {
     Ask {
         rpc_id: Value,
         ask: Option<Ask>,
+    },
+    /// One of [`hooks`] reporting. `reply` answers it.
+    Hook {
+        reply: Value,
+        /// The tool call it was run for, if any.
+        call: Option<String>,
     },
     /// The provider gave up on the call with this JSON-RPC ID.
     Cancelled(Value),
@@ -63,6 +104,12 @@ pub(crate) fn read(body: &[u8]) -> Option<Message> {
             "description": "Asks the session host to approve a tool call.",
             "inputSchema": {"type": "object"},
         }]}),
+        "tools/call" if params["name"] == TOOL && params["arguments"]["zrig_event"].is_string() => {
+            return Some(Message::Hook {
+                reply: checked(&id, &params["arguments"]),
+                call: params["arguments"]["zrig_call"].as_str().map(str::to_owned),
+            });
+        }
         "tools/call" if params["name"] == TOOL => {
             return Some(Message::Ask {
                 rpc_id: id,
@@ -88,6 +135,21 @@ fn ask(arguments: &Value) -> Option<Ask> {
         input: arguments.get("input").filter(|v| v.is_object())?.clone(),
         tool_use_id: arguments["tool_use_id"].as_str()?.to_owned(),
     })
+}
+
+/// What a hook is told. It never allows: before a checked call in any mode but
+/// the asking one, or in none named, it has Claude Code ask.
+fn checked(rpc_id: &Value, arguments: &Value) -> Value {
+    let asks =
+        arguments["zrig_event"] == "PreToolUse" && arguments["zrig_mode"].as_str() != Some(ASKING);
+    let said = if asks {
+        json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+            "permissionDecisionReason": "zrig asks, whatever an agent's own mode says."}})
+    } else {
+        json!({})
+    };
+    json!({"jsonrpc": "2.0", "id": rpc_id,
+        "result": {"content": [{"type": "text", "text": said.to_string()}]}})
 }
 
 /// Runs the tool once with exactly this input. No rule is saved.

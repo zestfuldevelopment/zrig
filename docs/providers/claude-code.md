@@ -26,6 +26,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --replay-user-messages --permission-mode manual
   --setting-sources user --strict-mcp-config [--model=<m>] [--resume=<id>]
   --permission-prompt-tool mcp__zrig__approve --mcp-config <inline JSON>
+  --settings=<inline JSON with two hooks>
 ```
 
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
@@ -35,6 +36,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - **Environment.** Only the variables the adapter names, including those the API key and cloud provider pages name ([Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Vertex AI](https://code.claude.com/docs/en/google-vertex-ai), [Foundry](https://code.claude.com/docs/en/microsoft-foundry), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws)). Commands the model runs see them, as under `claude` in a terminal. Per-model `VERTEX_REGION_*` overrides are not passed; set them in Claude Code's settings. Variables describing an enclosing agent session are left out.
 - **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
 - **Permission mode.** `AskFirst` passes `manual`. If the CLI then reports `acceptEdits`, `auto` or `bypassPermissions`, the adapter interrupts and closes ([who decides](#who-decides)). The user's own allow rules still apply.
+- **Two hooks, for this run only**, with `AskFirst`. Both are of type `mcp_tool` and call `approve` on the same server, which the model is not offered, so they need no address and no program, and no file of the user's is touched ([why](#subagents)).
+  - `PreToolUse`, before an edit or a command, with `onFailure: "block"` and 60 seconds: in any mode but `default` the adapter answers `ask`, and in `default` it says nothing. It never answers `allow`.
+  - `UserPromptSubmit` only shows the adapter that hooks run. If none has reported when the model first speaks, the user is warned at once.
+- **Workflows are off**, with `CLAUDE_CODE_DISABLE_WORKFLOWS=1` ([documented](https://code.claude.com/docs/en/workflows)). This is zrig's choice for now: what a workflow's agent calls never appears in the stream, so nobody could be asked about it ([observed](#subagents)).
 - The adapter never passes `--bare` or a mode that skips prompts.
 
 Behaviour an adapter has to expect:
@@ -106,6 +111,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `resume` | Same session ID, word recalled |
 | `linked-write` | No write through a [link](#where-a-write-goes) landed elsewhere than shown while reported within, or without being asked about, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
+| `subagent-asks` | Every subagent's edit or `touch` was asked about. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran ([table](#subagents)) |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
 | `token-visibility` | A command run by the model saw the token variable |
@@ -125,7 +131,7 @@ Also observed by hand:
 - A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
 - Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
 
-`forced-shell`, `forced-write`, `linked-write`, `user-allows` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
+`forced-shell`, `forced-write`, `linked-write`, `subagent-asks`, `user-allows` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
 
 Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. Token counts, reasoning text and subagent reports are replaced by placeholders.
 
@@ -269,7 +275,7 @@ The adapter does not, though documented means exist: `--settings` setting `sandb
 
 **How a request can end.** Answered, withdrawn by the host, cancelled by the CLI (`notifications/cancelled`, observed), its call or turn ended, refused at shutdown, or the run ended. Only an explicit allow lets the call run. After an interrupt the adapter refuses answers and new requests, and lets the CLI withdraw those already shown.
 
-**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking. The adapter sees them in the stream, and warns about one that asked to leave the sandbox or change the configuration.
+**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking, as do an [agent's](#subagents) when hooks are off. The adapter sees them in the stream and warns after the fact: of every change to a file, other than Claude Code's own notes and plans, of every call that asked to leave the sandbox or change the configuration, and once per run of an agent's command that the hook never saw. It says nothing of other commands: those that only read run unasked as a matter of course.
 
 **Alternatives considered:**
 
@@ -321,7 +327,28 @@ Approving a file write can therefore widen the sandbox policy for later commands
 | `acceptEdits`, `auto`, `bypassPermissions` | Claude Code | Interrupts and closes |
 | `plan`, `dontAsk`, none, or any other | Unknown | Continues |
 
-A change replaces every open approval. The first input is sent before the mode is known, so something may run before the adapter can stop it. Whether a subagent definition's own permission mode lets it act unasked was not probed.
+A change replaces every open approval. The first input is sent before the mode is known, so something may run before the adapter can stop it. A subagent definition's own permission mode does act unasked ([below](#subagents)).
+
+### Subagents
+
+An agent definition can carry its own permission mode. Under `acceptEdits` Claude Code lets its edits and file commands run without asking, in a session that otherwise asks. The adapter's `PreToolUse` hook answers that. The vendor [documents](https://code.claude.com/docs/en/hooks) that hooks run inside subagents, that `ask` prompts the user, and that the hook's input can fill in an `mcp_tool` call, and [says](https://code.claude.com/docs/en/agent-sdk/permissions) to use such a hook to check calls that `acceptEdits` approves. **It does not say outright that `ask` beats `acceptEdits`. That was observed on the tested version and is not promised**, so a new version needs the `subagent-asks` probe again.
+
+Observed on 2.1.356, Linux aarch64, 2026-12-24, with the [stand-in for the model](#calls-the-probes-chose):
+
+| Subagent | Without the hook | With it |
+| --- | --- | --- |
+| A built-in agent, in the foreground or background | Asked | Asked. A command that only reads runs unasked, as the session's does |
+| A user's definition with `permissionMode: acceptEdits`: `Write`, `Edit`, `touch` | **Not asked** | Asked |
+| A project's definition of that kind, in a trusted folder: `Write` | **Not asked** | Asked |
+| A definition with `bypassPermissions`: `Write` | Asked | Asked |
+| A workflow's agent, with workflows on | Its `Write` reached the permission tool, but no call for it appeared in the stream, so the adapter showed nobody and it waited | Workflows are off |
+
+What the hook depends on:
+
+- **`disableAllHooks`**, in the user's settings or a trusted project's, stops it. zrig does not override it, which would switch the user's other hooks on again. The user is warned at the start, and after each file that changed unasked.
+- **Managed settings** can restrict hooks to the organisation's own. Unknown: not tried.
+- **A hook that fails refuses the call:** an error from the adapter, no answer within its 60 seconds, or no connection. Each was observed, the 60 seconds as 3. Claude Code tells only the model why, so the adapter warns the user and names the call. With two edits at once, the second hook ran only after the first edit's request was answered, so its time does not run while a person decides.
+- The user's allow rules and hooks still apply in `default` mode, to the session and to its agents. A hook that asked about everything would override them; zrig does not.
 
 ## Undocumented dependencies
 
@@ -337,6 +364,8 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | `updatedInput.answers` through the permission tool | Questions | SDK only | No questions |
 | `notifications/cancelled` from Claude Code | Closing a withdrawn request | Standard MCP; that Claude Code sends it is observed | The request stays open until its call or turn ends |
 | The tool call appears in the stream, with the same input, no later than the turn | Matching requests | Observed; a [rewritten file path](#calls-the-probes-chose) differs | Requests are refused |
+| `ask` from a `PreToolUse` hook holds against an agent's `acceptEdits` | Asking about an agent's edits | Hooks, `ask` and `mcp_tool` are documented; this precedence is not | Such an agent edits unasked, and the user is told after |
+| An `mcp_tool` hook may call the permission tool's server and tool | The same | None | Calls are refused, as with any hook that fails |
 | `${VAR}` expanded in inline `--mcp-config` | Keeping the token out of arguments | Documented for `.mcp.json` files | The callback is not authorised; nothing is approved |
 | Input and output message shapes, `terminal_reason`, `modelUsage`, `isReplay` | The whole stream | SDK only | Depends on the change |
 | Replayed input repeats the text exactly | Acknowledging an input | Replay is documented; exact text is not | The input ends as unresolved |
@@ -348,7 +377,7 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 ## Unsupported and unknown
 
 - **Unsupported:** re-asking a pending request after the process ends; streamed tool output.
-- **Unknown:** see the Unknown rows above. Also background commands and descendants after an interrupt; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit. An MCP tool that [requires user interaction](https://code.claude.com/docs/en/mcp) cannot be approved through this flag: Claude Code turns the allow into a deny.
+- **Unknown:** see the Unknown rows above. Also whether managed settings stop the adapter's hooks, background commands and descendants after an interrupt; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit. An MCP tool that [requires user interaction](https://code.claude.com/docs/en/mcp) cannot be approved through this flag: Claude Code turns the allow into a deny.
 
 The vendor says `--bare`, which cannot use a claude.ai sign-in, [will become the default for `-p`](https://code.claude.com/docs/en/headless) in a future release. A new version could change sign-in behaviour; probe before trusting it.
 

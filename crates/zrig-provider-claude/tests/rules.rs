@@ -98,7 +98,16 @@ impl Run {
         Self::connected(provider, &open)
     }
 
+    /// A run in which the adapter's hook reports, as it does at each prompt.
     fn connected(provider: ClaudeCode, open: &OpenSession) -> Self {
+        let mut run = Self::without_hooks(provider, open);
+        if open.approvals == ApprovalPosture::AskFirst {
+            run.hook(0, "UserPromptSubmit", None);
+        }
+        run
+    }
+
+    fn without_hooks(provider: ClaudeCode, open: &OpenSession) -> Self {
         let mut run = Self {
             connection: provider.connect(RunId(1), open),
             checker: Checker::default(),
@@ -116,6 +125,37 @@ impl Run {
         );
         run.take(out);
         run
+    }
+
+    /// What one of the adapter's hooks is told.
+    fn hook(&mut self, id: u64, event: &str, mode: Option<&str>) -> Value {
+        self.hook_for(id, event, mode, None)
+    }
+
+    fn hook_for(&mut self, id: u64, event: &str, mode: Option<&str>, call: Option<&str>) -> Value {
+        let mut arguments = json!({"zrig_event": event});
+        if let Some(call) = call {
+            arguments["zrig_call"] = json!(call);
+        }
+        if let Some(mode) = mode {
+            arguments["zrig_mode"] = json!(mode);
+        }
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "approve", "arguments": arguments}});
+        let mut out = Vec::new();
+        let body = body.to_string().into_bytes();
+        self.connection
+            .receive(Input::Callback { id, body }, &mut out);
+        let Some(Output::CallbackReply { id: to, reply }) = out.pop() else {
+            panic!("a hook is answered");
+        };
+        assert!(out.is_empty() && to == id, "and nothing else happens");
+        let CallbackReply::Json(reply) = reply else {
+            panic!("with JSON");
+        };
+        let reply: Value = serde_json::from_slice(&reply).expect("JSON");
+        let text = reply["result"]["content"][0]["text"].as_str();
+        serde_json::from_str(text.expect("text")).expect("a hook's answer")
     }
 
     fn reports(&mut self, subtype: &str, session: &str, version: &str, mode: &str) {
@@ -418,7 +458,11 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
         );
         assert_eq!(
             spec.set_env,
-            [(TOKEN_VARIABLE.to_owned(), "secret-token".to_owned())]
+            [
+                ("CLAUDE_CODE_DISABLE_WORKFLOWS", "1"),
+                (TOKEN_VARIABLE, "secret-token"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
         assert!(!args.contains(&"--bare"));
         assert!(!args.iter().any(|a| a.contains("skip-permissions")));
@@ -429,6 +473,21 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             "user"
         };
         assert!(args.windows(2).any(|w| w == ["--setting-sources", sources]));
+        let added = args.iter().find_map(|a| a.strip_prefix("--settings="));
+        let added: Value = serde_json::from_str(added.expect("hooks")).expect("JSON");
+        let before = &added["hooks"]["PreToolUse"][0];
+        assert_eq!(
+            before["matcher"],
+            "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor"
+        );
+        // A call that cannot be checked does not run.
+        assert_eq!(before["hooks"][0]["onFailure"], "block");
+        assert_eq!(before["hooks"][0]["timeout"], 60);
+        assert_eq!(
+            before["hooks"][0]["input"]["zrig_mode"],
+            "${permission_mode}"
+        );
+        assert_eq!(added.as_object().map(|settings| settings.len()), Some(1));
         assert!(!spec.pass_env.iter().any(|name| name == "CLAUDECODE"));
         // Each documented sign-in route needs its variables.
         for name in [
@@ -836,6 +895,159 @@ fn rig_prv_003_the_user_is_told_of_an_expansion_nobody_asked_about() {
     run.says(&result_of("t", true));
     run.calls("u", &touch());
     run.says(&result_of("u", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+fn agent_calls(run: &mut Run, id: &str, tool: &str, input: &Value) {
+    run.says(
+        &json!({"type": "assistant", "parent_tool_use_id": "agent", "message": {
+            "id": "s", "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}],
+        }}),
+    );
+}
+
+#[test]
+fn rig_auth_003_a_file_change_nobody_was_asked_about_is_said() {
+    let file = absolute("p/a.txt");
+    let edit = json!({"file_path": file, "old_string": "a", "new_string": "b"});
+    for (tool, input) in [("Write", write_to(&file)), ("Edit", edit)] {
+        let mut run = Run::start(TESTED_VERSION);
+        agent_calls(&mut run, "t", tool, &input);
+        run.says(&result_of("t", false));
+        assert!(matches!(notices(&run)[..],
+            [one] if one.starts_with("Claude Code changed a file without asking you.")
+                && one.ends_with(&file)));
+        // Every one, and the session's own as well as an agent's.
+        run.calls_tool("u", tool, &input);
+        run.says(&result_of("u", false));
+        assert_eq!(notices(&run).len(), 2);
+    }
+
+    // Not one that changed nothing, nor one that was put to the user.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("t", "Write", &write_to(&file));
+    run.says(&result_of("t", true));
+    run.calls_tool("u", "Write", &write_to(&file));
+    run.asks_tool("u", "Write", &write_to(&file));
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&result_of("u", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+#[test]
+fn rig_auth_003_an_agents_unasked_command_is_said_once() {
+    let mut run = Run::start(TESTED_VERSION);
+    // The session's own command that only reads is Claude Code's usual way.
+    run.calls("own", &json!({"command": "ls"}));
+    run.says(&result_of("own", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    // Nor one that the hook looked at: it runs unasked as the session's would.
+    agent_calls(&mut run, "seen", "Bash", &json!({"command": "ls"}));
+    run.hook_for(9, "PreToolUse", Some("default"), Some("seen"));
+    run.says(&result_of("seen", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    for id in ["a", "b"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        run.says(&result_of(id, false));
+    }
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code ran an agent's command without asking you")
+            && one.ends_with("touch x")));
+}
+
+#[test]
+fn rig_auth_003_a_call_asked_in_one_turn_is_not_reported_after_it() {
+    let mut run = Run::start(TESTED_VERSION);
+    let input = write_to(&absolute("p/a.txt"));
+    let launch = json!({"description": "d", "prompt": "p", "run_in_background": true});
+    run.calls_tool("agent", "Agent", &launch);
+    run.says(&result_of("agent", false));
+    agent_calls(&mut run, "t", "Write", &input);
+    run.asks_tool("t", "Write", &input);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(
+        &json!({"type": "result", "subtype": "success", "is_error": false,
+        "session_id": "s", "result": "", "usage": {}, "modelUsage": {}}),
+    );
+    run.says(&result_of("t", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+#[test]
+fn rig_auth_003_a_hook_insists_on_a_question_in_any_mode_but_the_asking_one() {
+    let mut run = Run::start(TESTED_VERSION);
+    // Claude Code's own rules already ask here, and a command that only reads
+    // goes on running without a question.
+    assert_eq!(run.hook(9, "PreToolUse", Some("default")), json!({}));
+    for mode in [
+        Some("acceptEdits"),
+        Some("auto"),
+        Some("bypassPermissions"),
+        Some("dontAsk"),
+        Some("plan"),
+        Some("new"),
+        Some("${permission_mode}"),
+        Some(""),
+        None,
+    ] {
+        let said = run.hook(9, "PreToolUse", mode);
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "ask", "{mode:?}");
+        assert_eq!(said["hookEventName"], "PreToolUse");
+    }
+    // At a prompt it decides nothing.
+    let at_prompt = run.hook(9, "UserPromptSubmit", Some("acceptEdits"));
+    assert_eq!(at_prompt, json!({}));
+    assert_eq!(run.requests(), []);
+}
+
+#[test]
+fn rig_auth_003_the_user_is_told_at_once_when_hooks_do_not_run() {
+    let mut run = Run::without_hooks(provider(), &open(false));
+    run.submit("go");
+    run.init("s", TESTED_VERSION);
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    run.calls("t", &touch());
+    run.calls("u", &touch());
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code's settings keep zrig's check from running")));
+}
+
+#[test]
+fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
+    // As Claude Code 2.1.356 words it for an error and for a late answer.
+    for how in ["failed", "timed out"] {
+        let said = format!(
+            "PreToolUse:Write hook error: [zrig/approve]: {how}; blocking because \
+             onFailure is \"block\""
+        );
+        let file = absolute("p/.claude/settings.json");
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("t", "Write", &write_to(&file));
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": said}]}}),
+        );
+        // It did not run, so nothing is said of it running unasked.
+        assert!(matches!(notices(&run)[..],
+            [one] if one.starts_with("Claude Code could not get zrig's check")
+                && one.ends_with(&file)));
+    }
+
+    // Another hook's refusal, or a command's own output, is not this.
+    let mut run = Run::start(TESTED_VERSION);
+    for (id, said) in [
+        ("a", "PreToolUse:Bash hook error: [./mine.sh]: no"),
+        ("b", "Exit code 1\nPreToolUse: [zrig/approve]"),
+    ] {
+        run.calls(id, &touch());
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": said}]}}),
+        );
+    }
     assert_eq!(notices(&run), Vec::<&str>::new());
 }
 
