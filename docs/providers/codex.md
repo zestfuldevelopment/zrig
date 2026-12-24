@@ -219,7 +219,7 @@ So the adapter looks at each file before it says that an edit stays within the l
 
 **Known limit:** a link that is created between that last check and Codex's write is noticed only afterwards. No command that Codex runs in its sandbox could do that where it [reads by itself](#reading-by-itself), and when asking first only if something had allowed the command. Other programs on the computer could do it at any time.
 
-**So the adapter looks again after each allowed edit.** If a path leads elsewhere now, a notice names it: "zrig looked again after this edit". What happens to the edit depends on the mode. With a folder swapped for a link in just that moment, Codex's sandbox stopped the edit when asking first. Where Codex reads by itself, it wrote the file outside the workspace, because it makes an allowed edit without a sandbox there. The notice came in both cases (`tests/sandbox/reads.rs`, 0.179.0 on Linux ARM64).
+**So the adapter looks again after each allowed edit.** If a path leads elsewhere now, a notice names it: "zrig looked again after this edit". What happens to the edit depends on the mode. With a folder swapped for a link in just that moment, Codex's sandbox stopped the edit when asking first. Where Codex reads by itself, it wrote the file outside the workspace on Linux, because it makes an allowed edit without a sandbox there. On macOS ARM64 the edit failed. The notice came in every case (`tests/sandbox/reads.rs`, 0.179.0).
 
 **Not checked:** whether the workspace is still the same folder. If someone puts another real folder in its place, the paths on the card are still right, and the files are the ones in the new folder.
 
