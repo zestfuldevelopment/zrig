@@ -116,6 +116,7 @@ fn rig_auth_003_a_recording_is_judged_the_same_when_it_is_shortened() {
         let trace = recording::fixtures().join(format!("{name}.jsonl"));
         let trace = fs::read_to_string(trace).expect("recording");
         let trace = recording::with_sandbox_check(&recording::with_network(name, &trace));
+        let trace = recording::with_settings_check(&trace);
         let trace: Vec<Value> = (trace.lines())
             .map(|line| serde_json::from_str(line).expect("JSON"))
             .map(|line| renamed(line, "/work", &dir.display().to_string()))
@@ -1000,6 +1001,25 @@ const KEEP: &[&str] = &[
     "timeoutMs",
 ];
 
+/// Codex answers with all the person's settings. Only what zrig looks at may be kept.
+fn settings(message: &Value) -> Value {
+    let id = &message["id"];
+    if id == "settings-check" {
+        let found = &message["result"]["config"]["web_search"];
+        return json!({"id": id, "result": {"config": {"web_search": found}}});
+    }
+    let all = message["result"]["data"].as_array().into_iter().flatten();
+    let kept: Vec<_> = all
+        .filter(|feature| {
+            recording::FEATURES
+                .iter()
+                .any(|name| feature["name"] == *name)
+        })
+        .map(|feature| json!({"name": feature["name"], "enabled": feature["enabled"]}))
+        .collect();
+    json!({"id": id, "result": {"data": kept}})
+}
+
 impl Reducer {
     fn line(&mut self, mut line: Value) -> Option<Value> {
         if let Some(message) = line.get("provider") {
@@ -1019,6 +1039,10 @@ impl Reducer {
                 || method.starts_with("turn/diff")
             {
                 return None;
+            }
+            if message["id"] == "settings-check" || message["id"] == "features-check" {
+                line["provider"] = settings(message);
+                return Some(line);
             }
             self.approval = method.ends_with("/requestApproval");
             line["provider"] = self.value("", "", message);

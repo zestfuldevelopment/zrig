@@ -69,7 +69,9 @@ pub fn rules(provider: &str, mode: Mode) -> String {
              doesn't get the project's AGENTS.md. Put what it needs to see into your message. \
              It can open pictures without asking, also outside this folder.",
             // What zrig does, not what comes of it: that was checked with one version.
-            ". zrig tells Codex to give commands in its sandbox no network access, for now",
+            ". zrig tells Codex to give commands in its sandbox no network access, for now. It \
+             also turns off Codex's web search, apps, plugins and image generation. MCP servers \
+             that you've set up in Codex can run without asking you",
         ),
         _ => (None, "", ""),
     };

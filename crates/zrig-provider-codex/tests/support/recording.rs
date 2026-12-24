@@ -34,6 +34,42 @@ pub fn with_sandbox_check(trace: &str) -> String {
     lines.join("\n")
 }
 
+/// The features that zrig switches off.
+pub const FEATURES: [&str; 3] = ["apps", "plugins", "image_generation"];
+
+/// Codex's answers when everything that zrig switches off is off.
+pub fn all_off() -> [Value; 2] {
+    let features = FEATURES.map(|name| json!({"name": name, "enabled": false}));
+    [
+        json!({"id": "settings-check", "result": {"config": {"web_search": "disabled"}}}),
+        json!({"id": "features-check", "result": {"data": features}}),
+    ]
+}
+
+/// Adds the questions about these to a recording from before the adapter sent them, and
+/// the answers that let a session open. All are made up. The files keep what was recorded.
+pub fn with_settings_check(trace: &str) -> String {
+    if trace.contains("config/read") {
+        return trace.to_owned();
+    }
+    let questions = [
+        json!({"host": {"id": "settings-check", "method": "config/read",
+            "params": {"cwd": "/work"}}}),
+        json!({"host": {"id": "features-check", "method": "experimentalFeature/list",
+            "params": {"limit": 1000}}}),
+    ];
+    let answers = all_off().map(|answer| json!({"provider": answer}));
+    let mut lines = Vec::new();
+    for line in trace.lines() {
+        lines.push(line.to_owned());
+        let line: Value = serde_json::from_str(line).expect("trace line");
+        if line["host"]["method"] == "account/read" {
+            lines.extend(questions.iter().chain(&answers).map(Value::to_string));
+        }
+    }
+    lines.join("\n")
+}
+
 /// Every text that is the folder `from`, or a path in it, names `to` instead.
 pub fn renamed(value: Value, from: &str, to: &str) -> Value {
     let text = |text: String| match text.strip_prefix(from) {

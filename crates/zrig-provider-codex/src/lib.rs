@@ -22,6 +22,21 @@ pub struct Codex {
     pub host: String,
 }
 
+/// Codex can run these without asking and outside its sandbox, so what it has read could
+/// leave with them. They are off for zrig's sessions, whatever the person's own settings
+/// say, and those stay as they are. `connection` opens a session only if Codex says that
+/// each of them is off.
+const OFF: [&str; 5] = [
+    "web_search=\"disabled\"",
+    // Mail or files that the person has connected to ChatGPT.
+    "features.apps=false",
+    // They can bring apps and servers of their own.
+    "features.plugins=false",
+    "features.image_generation=false",
+    // The older name for apps. In the person's settings it would win.
+    "features.connectors=false",
+];
+
 impl Default for Codex {
     fn default() -> Self {
         Self {
@@ -43,11 +58,13 @@ impl Provider for Codex {
     // Codex applies its own trust list to a directory's hooks and settings, so
     // `trusted_workspace` needs nothing here.
     fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> Option<LaunchSpec> {
+        let mut args = ["app-server", "--listen", "stdio://"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend(OFF.into_iter().flat_map(|off| ["-c".into(), off.into()]));
         Some(LaunchSpec {
             program: self.program.clone(),
-            args: ["app-server", "--listen", "stdio://"]
-                .map(OsString::from)
-                .to_vec(),
+            args,
             cwd: open.cwd.clone(),
             // The last six are for Windows, which has not been probed.
             pass_env: [

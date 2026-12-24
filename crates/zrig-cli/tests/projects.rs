@@ -567,7 +567,9 @@ fn the_words_before_the_start_are_true_on_this_computer() {
                    into your message. It can open pictures without asking, also outside this \
                    folder. Your own rules";
     assert!(said.err.contains(reading), "{}", said.err);
-    let network = "zrig tells Codex to give commands in its sandbox no network access, for now.";
+    let network = "zrig tells Codex to give commands in its sandbox no network access, for now. \
+                   It also turns off Codex's web search, apps, plugins and image generation. MCP \
+                   servers that you've set up in Codex can run without asking you.";
     assert!(said.err.contains(network), "{}", said.err);
 }
 

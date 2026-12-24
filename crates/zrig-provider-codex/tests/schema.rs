@@ -16,6 +16,8 @@ use zrig_provider_codex::{REVIEW_EVENTS, TESTED_VERSION};
 const USED: &[(&str, &str, &[&str])] = &[
     ("ClientRequest", "initialize", &["clientInfo"]),
     ("ClientRequest", "account/read", &[]),
+    ("ClientRequest", "config/read", &["cwd"]),
+    ("ClientRequest", "experimentalFeature/list", &["limit"]),
     (
         "ClientRequest",
         "command/exec",
