@@ -572,6 +572,8 @@ fn mode(approvals: ApprovalPosture) -> Option<RunMode> {
         ApprovalPosture::AskFirst => Some(RunMode::Edits),
         // The user's own configuration decides, and the host does not read it.
         ApprovalPosture::ProviderDefault => None,
+        // Views have no name for it yet.
+        ApprovalPosture::AskToEdit => None,
     }
 }
 
