@@ -109,6 +109,7 @@ An approval is hard to take back, so it takes deliberate input.
 - The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
 - Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
 - A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
+- An `Enter` that comes before all of a request has been on the screen confirms nothing: the view goes to the first row not seen and marks it, and takes the mark off the choice, so that pressing `Enter` again leads nowhere.
 - The options are the ones `offered()` in core lists. They are numbered in one order whatever the provider's: allow, deny, deny and end the turn, the narrower scope first. Nothing is marked until a person marks it, and an answer names the choice by its ID. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant; a label that only repeats our words is left out.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
@@ -177,6 +178,10 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 
 Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 
+## What zrig does not know
+
+Where the provider sends something that zrig cannot take in, the host writes a notice for each, with names that only its makers can use. The full screen says once in a session that the provider sent something that zrig doesn't know, and shows every notice in full in the details (`fixtures/text/unknown.json`, for the phone too). Plain mode has no details and prints each. Nothing is dropped: one may be the only trace of a request that zrig refused.
+
 ## Paths
 
 A path inside the session's folder is shown from there on, as `./src/main.rs`, and a command's directory that is the folder itself as "in the session's folder". That holds only where it leaves no doubt which file is meant: the path starts with the folder as it is written, has no `..` in it, and no part of it below the folder is a link. Everything else is shown whole, and so is every path in the details. A view that does not know the folder on its own machine shows every path whole.
@@ -199,6 +204,10 @@ A path inside the session's folder is shown from there on, as `./src/main.rs`, a
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
 Where a request stops waiting while a person has it on screen, typing is held back until `Esc`, so that a key meant for the answer is never sent as a message. Not so where their own `Ctrl-C` asked to stop its turn and they had not begun to answer it. Until something has been said in a session, the empty message line says how to send.
+
+A message that was never marked as ended stops being "streaming" once its turn has ended, and reads "cut off here" (`fixtures/text/cut-off.json`). Plain mode prints its last line then. A tool can go on past its turn, so this is not said of one.
+
+A command that zrig refused is its tool's line, with the whole command, and one sentence (`fixtures/text/refused.json`). The card stays in the details, and on the screen where the tool's line does not say that nothing ran, or the command holds letters that a terminal may reorder. Wherever a line can be typed, the footer names `Ctrl-J`, the key for a new line that every terminal sends, as far as it fits.
 
 A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. So it does while the view catches up after a reconnect and the last state heard had no turn running: one may run by now. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 

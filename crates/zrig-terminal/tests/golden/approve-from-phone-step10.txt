@@ -29,7 +29,7 @@ tool [completed · exit 0] command
 
 
 > _
-Ctrl-C/Ctrl-Q leave · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details · Ctrl-J new line
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

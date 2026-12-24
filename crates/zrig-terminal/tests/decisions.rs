@@ -94,7 +94,10 @@ fn an_operation_must_be_read_to_the_end_before_approval() {
     assert!(person.press(&mut app, &APPROVE).is_empty());
     assert!(shown(&mut app, person.now).contains("Read the whole request first"));
     person.press(&mut app, &[Key::PageDown; 14]);
-    assert_eq!(person.press(&mut app, &[Key::Enter]).len(), 1);
+    // The refusal took the mark off the choice: `Enter` alone decides nothing.
+    assert!(person.press(&mut app, &[Key::Enter]).is_empty());
+    let chosen = [Key::Char('1'), Key::Enter];
+    assert_eq!(person.press(&mut app, &chosen).len(), 1);
 }
 
 #[test]

@@ -141,3 +141,57 @@ fn rig_ren_001_plain_mode_says_the_sentence_for_what_was_done_before_it_looked()
     assert!(said.contains("The command deletes files"), "{said}");
     assert!(said.contains(CLOSED), "{said}");
 }
+
+/// A command that zrig refused to have run, as the host records it.
+fn refused(text: &str, outcome: Option<ItemOutcome>, access: Option<Access>) -> State {
+    let mut state = done(outcome, "once", DispatchStatus::Closed);
+    state.items[1].operation = Some(command(text));
+    let request = &mut state.requests[0];
+    request.ask = approval_of(command(text));
+    request.status = RequestStatus::Withdrawn;
+    request.decision = None;
+    request.reason = Some(WithdrawReason::ExpandsAccess);
+    if let Ask::Approval { access: given, .. } = &mut request.ask {
+        *given = access;
+    }
+    state
+}
+
+/// RIG-AUTH-003: a refused command is its tool's line, whole, and one sentence.
+#[test]
+fn rig_auth_003_a_refused_command_is_one_sentence_under_its_line() {
+    let long = format!("pip install {} --last", "package ".repeat(20));
+    for (access, why) in [
+        (None, "Refused: zrig"),
+        (
+            Some(Access::Expands),
+            "Refused: this would give the provider more access",
+        ),
+    ] {
+        let said = words(refused(&long, Some(ItemOutcome::NotRun), access));
+        assert!(said.contains(why), "{said}");
+        assert!(said.contains("--last"), "the command is cut: {said}");
+        for gone in [CARD, "refused by the host", "host declines"] {
+            assert!(!said.contains(gone), "{gone}: {said}");
+        }
+    }
+    // The card stays where the tool's line does not say that nothing ran.
+    for outcome in [
+        None,
+        Some(ItemOutcome::Completed),
+        Some(ItemOutcome::Unresolved),
+    ] {
+        let said = words(refused("make", outcome, None));
+        assert!(said.contains(CARD), "{said}");
+        assert!(!said.contains("Refused:"), "{said}");
+    }
+    // And where its letters may be shown in another order than the one that runs.
+    let turned = "mv \u{5d0} \u{5d1}";
+    let said = words(refused(turned, Some(ItemOutcome::NotRun), None));
+    assert!(said.contains(CARD), "{said}");
+    // Details have the card.
+    let mut app = app(refused("make", Some(ItemOutcome::NotRun), None), (100, 60));
+    app.key(Key::Details, Instant::now());
+    let said = screen_text(&app.frame());
+    assert!(said.contains("approval request rev"), "{said}");
+}

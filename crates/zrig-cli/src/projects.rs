@@ -26,9 +26,9 @@ fn name(folder: &Path) -> String {
     shown(folder, env::home_dir().as_deref())
 }
 
-/// Something to read before a start, on standard error. At a terminal it breaks between
-/// words, so that none is cut at the edge. A row that belongs to the one above is set in.
-fn tell(line: &str) {
+/// A sentence for a person, on standard error. At a terminal it breaks between words, so
+/// that none is cut at the edge. A row that belongs to the one above is set in.
+pub(crate) fn tell(line: &str) {
     let size = io::stderr()
         .is_terminal()
         .then(|| crossterm::terminal::size().ok());
@@ -300,7 +300,7 @@ fn left_behind(session: &Session) -> Vec<String> {
 /// How many requests the last run left open.
 fn unanswered(state: &State) -> usize {
     let open = state.requests.iter();
-    open.filter(|it| zrig_terminal::was_left_open(state, it))
+    open.filter(|it| zrig_terminal::was_unanswered(state, it))
         .count()
 }
 

@@ -63,8 +63,8 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-! It is not known whether the provider has a sandbox.
   This request got no answer before the session stopped.
+
 
 
 
@@ -103,7 +103,6 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-! It is not known whether the provider has a sandbox.
   This request got no answer before the session stopped.
 tool command
 command:
@@ -154,5 +153,23 @@ fn only_reading_and_leaving_are_possible() {
         let effect = read(interrupted()).key(key, now);
         assert!(effect.send.is_empty() && effect.detach);
         assert_eq!(effect.start_again, again, "{key:?}");
+    }
+}
+
+/// What would speak against an answer is no use to anybody any more.
+#[test]
+fn a_request_that_is_over_has_no_warnings() {
+    let warned = "MORE ACCESS";
+    let mut state = waiting();
+    let Ask::Approval { access, .. } = &mut state.requests[0].ask else {
+        unreachable!("it is one");
+    };
+    *access = Some(Access::Expands);
+    let live = screen_text(&draw(&mut app(state.clone(), (60, 30)), Instant::now()));
+    assert!(live.contains(warned), "{live}");
+    let screen = screen_text(&draw(&mut read(state.clone()), Instant::now()));
+    for shown in [screen, printed(state)] {
+        assert!(shown.contains("rm -r build"), "{shown}");
+        assert!(!shown.contains(warned), "{shown}");
     }
 }

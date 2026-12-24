@@ -495,9 +495,9 @@ fn nobody_is_asked_again_while_the_provider_runs() {
     assert_eq!(home.runs(&home.kept()[0], "run.starting"), 1);
 }
 
-/// RIG-REN-001: what is to be read before a start is not cut inside a word.
+/// RIG-REN-001: what is to be read before a start, or on leaving, is not cut inside a word.
 #[test]
-fn rig_ren_001_the_start_question_breaks_between_words() {
+fn rig_ren_001_what_is_said_around_a_view_breaks_between_words() {
     let home = Home::new("wrap");
     let folder = home.folder("app");
     let program = program();
@@ -508,12 +508,22 @@ fn rig_ren_001_the_start_question_breaks_between_words() {
     let words: Vec<&str> = line.unwrap().split_whitespace().collect();
     assert!(words.len() > 15, "{words:?}");
 
-    let terminal = home.terminal_of(50, &folder, &arguments);
+    let mut terminal = home.terminal_of(50, &folder, &arguments);
     let shown = terminal.until("Ctrl-C to leave");
     let shown: Vec<&str> = shown.split_whitespace().collect();
     let found = shown.windows(words.len()).any(|at| at == words);
     assert!(found, "{words:?}\n{shown:?}");
-    terminal.keys("\u{3}");
+
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    let left = terminal.until("host.");
+    terminal.wait();
+    let left: Vec<&str> = left.split_whitespace().collect();
+    let words =
+        "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.";
+    let words: Vec<&str> = words.split_whitespace().collect();
+    assert!(left.windows(words.len()).any(|at| at == words), "{left:?}");
 }
 
 /// RIG-AUTH-003: a pipe confirms nothing. Neither does a person who can't see the question.
