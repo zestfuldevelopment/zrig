@@ -4,7 +4,7 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use zrig_core::proto::{RequestStatus, State, WithdrawReason};
+use zrig_core::proto::{RequestStatus, State, TurnOutcome, WithdrawReason};
 use zrig_host::program::Exactly;
 use zrig_terminal::Here;
 
@@ -194,19 +194,24 @@ fn left_behind(session: &Session) -> Vec<String> {
 }
 
 /// How many requests the last run left open. A host that stopped has withdrawn them, and
-/// one that was killed could not.
+/// one that was killed could not. A provider that is stopped can still close its own just
+/// before it exits. Its turn is lost all the same.
 fn unanswered(state: &State) -> usize {
     let last = state.run.as_ref().map(|run| run.id);
-    let of_the_last = |turn| {
-        let turn = state.turns.iter().find(|it| Some(&it.id) == turn);
-        turn.is_none_or(|it| Some(it.run) == last)
-    };
-    let open = state.requests.iter().filter(|it| match it.status {
-        RequestStatus::Pending => true,
-        RequestStatus::Withdrawn => it.reason == Some(WithdrawReason::RunEnded),
-        RequestStatus::Decided => false,
+    let open = state.requests.iter().filter(|it| {
+        let mut turns = state.turns.iter();
+        let turn = turns.find(|turn| Some(&turn.id) == it.turn.as_ref());
+        let was_open = match (&it.status, &it.reason) {
+            (RequestStatus::Pending, _)
+            | (RequestStatus::Withdrawn, Some(WithdrawReason::RunEnded)) => true,
+            (RequestStatus::Withdrawn, Some(WithdrawReason::Provider)) => {
+                turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Lost))
+            }
+            _ => false,
+        };
+        was_open && turn.is_none_or(|turn| Some(turn.run) == last)
     });
-    open.filter(|it| of_the_last(it.turn.as_ref())).count()
+    open.count()
 }
 
 /// Asks what has to be asked, starts the session's host if there is none, and shows it.
@@ -738,11 +743,14 @@ mod tests {
             request
         };
         let count = |requests: &[serde_json::Value]| {
-            let turn =
-                |id: &str, run: u64| serde_json::json!({"id": id, "run": run, "interrupts": []});
+            let turn = |id: &str, run: u64, outcome: Option<&str>| serde_json::json!({"id": id, "run": run, "interrupts": [], "outcome": outcome});
             let state = serde_json::json!({
                 "actors": [], "items": [], "unsupported": [], "requests": requests,
-                "turns": [turn("old", 1), turn("last", 2)],
+                "turns": [
+                    turn("old", 1, Some("lost")),
+                    turn("last", 2, None),
+                    turn("lost", 2, Some("lost")),
+                ],
                 "run": {"id": 2, "label": "x", "status": "ended", "capabilities": {}},
             });
             unanswered(&serde_json::from_value(state).unwrap())
@@ -751,11 +759,15 @@ mod tests {
         let left = request("last", "withdrawn", Some("run_ended"));
         let killed = request("last", "pending", None);
         assert_eq!(count(&[left.clone(), killed]), 2);
+        // The provider was stopped and closed it itself, which a real Codex sometimes does.
+        let closed = request("lost", "withdrawn", Some("provider"));
+        assert_eq!(count(&[closed]), 1);
         let settled = [
             request("last", "decided", None),
             request("last", "withdrawn", Some("interrupted")),
             request("last", "withdrawn", Some("provider")),
             request("old", "withdrawn", Some("run_ended")),
+            request("old", "withdrawn", Some("provider")),
         ];
         assert_eq!(count(&settled), 0);
     }
