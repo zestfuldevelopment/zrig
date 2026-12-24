@@ -127,6 +127,8 @@ jobs:
               echo 'windows.sandbox = "unelevated"'
             else
               sw_vers
+              # What zrig can see of other programs depends on it (ZRIG-118).
+              csrutil status
             fi
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
