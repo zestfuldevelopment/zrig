@@ -241,7 +241,7 @@ Codex has tools of its own that run outside its sandbox, and some of them ask no
 
 | Setting | What it covers |
 | --- | --- |
-| `web_search = "disabled"` | Codex's web search, in both forms in which it offers it |
+| `web_search = "disabled"` | Codex's web search, in all three forms in which it offers it |
 | `features.apps = false`, `features.connectors = false` | Mail, files and other apps that the user has connected to ChatGPT |
 | `features.plugins = false` | Installed plugins, which can bring apps and MCP servers of their own |
 | `features.image_generation = false` | Generated pictures. The request goes to OpenAI, and Codex saves the picture |

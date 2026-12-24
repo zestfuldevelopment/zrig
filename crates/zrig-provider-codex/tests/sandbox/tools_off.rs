@@ -10,7 +10,8 @@ use super::*;
 use zrig_provider::{OpId, Operation, ProviderSessionId};
 
 /// Each as one kind of model gets it, and as the other does: from within its JavaScript.
-const SEARCH: [&str; 2] = ["web_search", "web__run"];
+/// The last is a form that a setting of the person's brings, a tool in a list named `web`.
+const SEARCH: [&str; 3] = ["web_search", "web__run", r#""name":"web""#];
 const APPS: &str = "codex_apps";
 const PICTURES: &str = "image_gen";
 
@@ -21,7 +22,7 @@ const SEARCHES: &str = "gpt-6.3-astra";
 /// takes that over the newer one.
 const OWN: [&str; 2] = [
     "web_search = \"live\"\n",
-    "apps = true\nplugins = true\nimage_generation = true\nconnectors = true\nimagegenext = true\n\
+    "apps = true\nplugins = true\nimage_generation = true\nconnectors = true\nimagegenext = true\nstandalone_web_search = true\n\
      enable_request_compression = false\n\
      [apps._default]\nenabled = true\n[analytics]\nenabled = false\n",
 ];
