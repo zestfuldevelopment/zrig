@@ -930,6 +930,53 @@ fn a_session_can_go_back_to_the_older_mode() {
     assert_eq!(home.mode(), "reads_and_edits");
 }
 
+/// RIG-AUTH-003: a session that `zrig new` makes has its own mode, and the rows before the
+/// start are about that one. The older session keeps the one that it had.
+#[test]
+fn another_session_in_a_folder_has_a_mode_of_its_own() {
+    let home = Home::new("newmode");
+    let folder = home.folder("app");
+    let program = program();
+    home.start(&folder, &["--mode", "edits"]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let first = home.kept().remove(0);
+    let before = fs::read(first.join("session.json")).unwrap();
+    let mode_of = |session: &Path| {
+        let about = fs::read(session.join("session.json")).unwrap();
+        let about: serde_json::Value = serde_json::from_slice(&about).unwrap();
+        about["mode"].as_str().unwrap().to_owned()
+    };
+    let new = ["new", "--provider", "codex", "--program", &program, "--yes"];
+    home.run(&folder, &[&new[..], &["--mode", "sandbox"]].concat())
+        .refused(&["no mode \"sandbox\""]);
+    let mut known = vec![first.clone()];
+    let mut cases = vec![
+        // In a script nobody reads what `zrig` says first.
+        (&[][..], "edits", asks_first(), reads_here()),
+        (&["--mode", "edits"], "edits", asks_first(), false),
+    ];
+    if reads_here() {
+        let reads = "reads_and_edits";
+        cases.push((
+            &["--mode", "reads_and_edits"],
+            reads,
+            READS.join("\n"),
+            false,
+        ));
+    }
+    for (named, mode, rows, how) in cases {
+        let said = home.run(&folder, &[&new[..], named].concat());
+        assert!(said.good && said.err.contains(&rows), "{}", said.err);
+        assert_eq!(said.err.contains(NOT_BY_YES), how, "{}", said.err);
+        let mut all = home.kept();
+        all.retain(|it| !known.contains(it));
+        assert_eq!(mode_of(&all[0]), mode);
+        known.append(&mut all);
+        home.zrig(&folder, &["stop"]).says("stopped");
+    }
+    assert_eq!(fs::read(first.join("session.json")).unwrap(), before);
+}
+
 /// RIG-AUTH-003, RIG-CFG-002: a mode is named because of what it allows, so another one
 /// never takes its place.
 #[test]
