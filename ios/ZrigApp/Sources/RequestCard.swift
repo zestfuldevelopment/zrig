@@ -25,7 +25,7 @@ struct RequestCard: View {
             case .approval(let approval):
                 header(awaited ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
-                    Text(verbatim: reason.text)
+                    Text(verbatim: Shown.text(reason.text))
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
@@ -56,7 +56,7 @@ struct RequestCard: View {
                         decide(.answers($0))
                     }
                 } else {
-                    ForEach(questions) { Text(verbatim: $0.prompt.text) }
+                    ForEach(questions) { Text(verbatim: Shown.text($0.prompt.text)) }
                 }
             }
             outcome
@@ -105,7 +105,7 @@ struct RequestCard: View {
                 decide(.option(option.id))
             } label: {
                 VStack {
-                    Text(verbatim: option.label.text)
+                    Text(verbatim: Shown.inline(option.label.text))
                     Text(option.consequence).font(.caption2)
                 }
                 .frame(maxWidth: .infinity)
@@ -144,7 +144,7 @@ struct RequestCard: View {
         case .turnEnded?: why = "the turn ended"
         case .provider?: why = "the provider closed it"
         case .runEnded?: why = "the provider run ended"
-        case let other?: why = other.rawValue
+        case let other?: why = Shown.inline(other.rawValue)
         case nil: why = "no reason given"
         }
         return "Withdrawn without an answer: \(why)"
@@ -156,11 +156,11 @@ struct RequestCard: View {
             if case .approval(let approval) = request.ask,
                 let option = approval.options.first(where: { $0.id == id })
             {
-                return option.label.text
+                return Shown.inline(option.label.text)
             }
-            return id.text
+            return Shown.inline(id.text)
         case .answers(let answers):
-            return answers.flatMap(\.values).map(\.text).joined(separator: ", ")
+            return answers.flatMap(\.values).map { Shown.inline($0.text) }.joined(separator: ", ")
         }
     }
 }
@@ -184,18 +184,18 @@ struct QuestionForm: View {
     var body: some View {
         // Answers are stored in the log, so a secret is never typed here.
         if questions.contains(where: \.secret) {
-            ForEach(questions) { Text(verbatim: $0.prompt.text) }
+            ForEach(questions) { Text(verbatim: Shown.text($0.prompt.text)) }
             Text("This asks for a secret. Answer it on the host.").font(.footnote)
         } else {
             ForEach(questions) { question in
-                Text(verbatim: question.prompt.text)
+                Text(verbatim: Shown.text(question.prompt.text))
                 ForEach(question.options, id: \.self) { option in
                     Button {
                         toggle(option, in: question)
                     } label: {
                         HStack {
                             Image(systemName: (chosen[question.id] ?? []).contains(option) ? "checkmark.circle.fill" : "circle")
-                            Text(verbatim: option.text)
+                            Text(verbatim: Shown.inline(option.text))
                         }
                     }
                     .disabled(!enabled)

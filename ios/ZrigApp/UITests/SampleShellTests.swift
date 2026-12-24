@@ -26,6 +26,19 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-decided")
     }
 
+    /// What VoiceOver reads is the element's label, so the one check serves both.
+    @MainActor
+    func testACommandToApproveShowsWhatItHolds() {
+        let app = launch("--sample-hidden")
+
+        let allow = app.buttons["option-r1-allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        let card = app.descendants(matching: .any)["request-r1"].firstMatch
+        let command = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'cargo'")).firstMatch
+        XCTAssertEqual(command.label, "cargo <U+202E>test")
+        attach(app, named: "sample-hidden")
+    }
+
     @MainActor
     func testAnApprovalWithNoBasisOnAnUncheckedVersionSaysSo() {
         let app = launch("--sample-unchecked")

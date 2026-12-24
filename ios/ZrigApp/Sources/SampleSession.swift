@@ -33,12 +33,15 @@ actor SampleSession: SessionSource {
     /// The provider's version is one that nothing was checked on, and the host
     /// gives no basis for the approval.
     private let unchecked: Bool
+    /// The command to approve holds a character that turns text around.
+    private let hidden: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
-        unchecked: Bool = false
+        unchecked: Bool = false, hidden: Bool = false
     ) {
+        self.hidden = hidden
         self.ended = ended
         self.unchecked = unchecked
         self.unsettled = unsettled
@@ -110,7 +113,7 @@ actor SampleSession: SessionSource {
         event("sample.unknown", "{}", skippable: true)
         event(
             "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"}\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo \#(hidden ? #"\u202e"# : "")test"}\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)

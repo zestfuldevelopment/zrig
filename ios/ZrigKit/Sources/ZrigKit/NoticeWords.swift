@@ -23,17 +23,11 @@ extension Settled {
     /// line of ours.
     private var what: String {
         switch command.body {
-        case .submit(let submit): "your message ‹\(quoted(submit.text.text, limit: 60))›"
+        case .submit(let submit): "your message \(Shown.quoted(submit.text.text, limit: 60))"
         case .decide: "your answer to a request"
         case .interrupt: "your interrupt"
         }
     }
-}
-
-/// One line of at most `limit` characters.
-func quoted(_ text: String, limit: Int) -> String {
-    let line = String(text.map { $0.isNewline ? "⏎" : $0 })
-    return line.count > limit ? "\(line.prefix(limit))…" : line
 }
 
 extension Reason {
@@ -68,7 +62,7 @@ extension Reason {
         case "gap": "events are missing"
         case "resync": "out of sync"
         case "closed": "not connected"
-        default: "‹\(quoted(rawValue, limit: 32))›"
+        default: Shown.quoted(rawValue, limit: 32)
         }
     }
 }

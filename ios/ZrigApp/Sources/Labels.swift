@@ -31,7 +31,7 @@ extension Checkpoint {
     }
 
     func actorName(_ id: ActorID) -> String {
-        state.actors.first { $0.id == id }?.label.text ?? id.text
+        Shown.inline(state.actors.first { $0.id == id }?.label.text ?? id.text)
     }
 
     /// What to know about the run before allowing anything.
@@ -111,7 +111,7 @@ extension Item {
         case .notRun: stoppedBy == nil ? "Not run" : "Not run, cancelled before it started"
         case .ended: "Ended, result unknown"
         case .unresolved: "Unresolved"
-        default: "Unknown outcome ‹\(outcome.rawValue)›"
+        default: "Unknown outcome ‹\(Shown.inline(outcome.rawValue))›"
         }
     }
 
