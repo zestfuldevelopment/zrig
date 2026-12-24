@@ -73,7 +73,7 @@ actor SampleSession: SessionSource {
     }
 
     private static let longer =
-        #"{"id":"beyond","label":"Allow","effect":"allow","scope":"persistent","ends_turn":true},"#
+        #"{"id":"longer","label":"Allow","effect":"allow","scope":"session","ends_turn":true},"#
 
     nonisolated func updates() -> AsyncStream<SessionUpdate> {
         AsyncStream { continuation in

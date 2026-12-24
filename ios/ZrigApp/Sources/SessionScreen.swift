@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ZrigKit
 
 // Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
@@ -34,6 +35,8 @@ struct SessionScreen: View {
     @Bindable var model: SessionModel
     /// Each change lets go of the keyboard.
     @State private var released = 0
+    /// Whether the keyboard is up.
+    @State private var typing = false
     #if DEBUG
         /// For the UI test on sample data: how often Send has run.
         @State private var sendTaps = 0
@@ -98,6 +101,12 @@ struct SessionScreen: View {
             footer
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            typing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            typing = false
+        }
         #if DEBUG
             .environment(\.recordTyping, model.record)
             // For a failed UI test: whether the screen or the box was built again.
@@ -232,6 +241,22 @@ struct SessionScreen: View {
                     .onDisappear { model.record("box goes") }
                 #endif
                 HStack {
+                    // On its side at the large text sizes, no transcript is left to
+                    // drag the keyboard away by.
+                    if low && typing {
+                        Button {
+                            #if DEBUG
+                                model.record("let go")
+                            #endif
+                            // Whichever field has it, the box or an answer's.
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                        }
+                        .accessibilityLabel("Hide keyboard")
+                        .accessibilityIdentifier("hide-keyboard")
+                    }
                     Button("Send") {
                         #if DEBUG
                             sendTaps += 1

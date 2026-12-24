@@ -125,7 +125,9 @@ release build has no way to reach a host.
   transcript shows can never be whole on it, so it counts once every part of it
   has been on screen, until the request, the option or the line's height
   changes. Until then the button says to scroll.
-- Dragging the transcript down puts the keyboard away. What was typed stays.
+- Dragging the transcript down puts the keyboard away. What was typed stays. With
+  the phone on its side there can be no transcript left to drag, so a button
+  beside Send does it too.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
 - A pending approval says when the run has no sandbox, or it is not known
