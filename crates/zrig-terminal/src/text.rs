@@ -66,6 +66,23 @@ pub(crate) fn quoted_in(text: &str, max_width: usize, measure: Measure) -> Strin
     format!("‹{}›", clip_in(&inline(text), max_width, measure))
 }
 
+/// As [`quoted_in`] for a path, whose end says the most: cut at the front.
+pub(crate) fn quoted_end(text: &str, max_width: usize, measure: Measure) -> String {
+    let shown = inline(text);
+    if width(&shown, measure) <= max_width {
+        return format!("‹{shown}›");
+    }
+    let room = max_width.saturating_sub(width("…", measure));
+    let mut from = shown.len();
+    for (at, _) in shown.grapheme_indices(true).rev() {
+        if width(&shown[at..], measure) > room {
+            break;
+        }
+        from = at;
+    }
+    format!("‹…{}›", &shown[from..])
+}
+
 /// The last thing done before writing a row: whatever slipped past the
 /// functions above still cannot act on the terminal.
 pub(crate) fn scrub(row: &str) -> std::borrow::Cow<'_, str> {

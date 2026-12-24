@@ -50,6 +50,8 @@ If a phone may connect, `phone.json` in the session directory, which only the us
 
 The demo is in `zrig/scripted` beside `sessions`, with the scripted provider's own count in `scripted.provider.txt`. That provider waits 3 s before each step, long enough to leave in the middle of a turn. `zrig demo` says on standard error that the provider is scripted. The line at the top of the screen names the provider of the run, so nobody takes what the script shows for real work.
 
+The line at the top also ends with the folder that the run works in, where the run names it (RIG-SES-003): quoted like any text from outside, and cut at the front, because the end says the most. With less than 16 columns left for a longer name, the folder has the next row to itself. Plain mode says it once, and again if a later run works elsewhere. The demo names none.
+
 A host starts a provider only when it starts itself, and no view can start another run. So once a run has ended, however it ended, the view names the way to a new one: leave, run `zrig stop`, then `zrig` (RIG-LIFE-001). It also says that the new start doesn't know this conversation: the session is kept, and the new provider run begins without it. It says "if `zrig` started this host", because `zrig stop` ends no other, and it says it only while the view is current. A lost turn asks for the message again only while sending is offered.
 
 The program that opens a view hands it the commands that start over (`Here`): `zrig stop` and `zrig` for the session of a folder, `zrig demo stop` and `zrig demo` for the demo. A view names only commands it was handed. `zrig attach` hands over none, because who started that host is not known.

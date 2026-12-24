@@ -1,4 +1,4 @@
-zrig · connected · idle · ‹Fake provider›
+zrig · connected · idle · ‹Fake provider› · ‹…07><U+001B>[31m; rm -rf /›
 ! The provider is starting.
 you:
 │ Call the project Kiwi.

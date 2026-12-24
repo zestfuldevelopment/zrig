@@ -11,7 +11,7 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Can, Entry, Here, Page, Row, Style, effect_words, fresh_start_rows, item_heading,
+    Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
     message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
     request_rows, resolution_rows, state_banners, text_status, timeline, tool_name, tool_status,
     turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
@@ -79,6 +79,8 @@ pub struct Plain {
     ended: Option<EndSaid>,
     /// Where the conversation last said that the provider began anew.
     fresh_start: Option<u64>,
+    /// The folder that was said last.
+    folder: Option<String>,
     unsupported: HashSet<(String, bool)>,
     offered: String,
     /// The state has been current at least once.
@@ -117,6 +119,7 @@ impl Plain {
             said_unknown_sandbox: false,
             ended: None,
             fresh_start: None,
+            folder: None,
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
@@ -307,6 +310,16 @@ impl Plain {
                 can,
             )
         };
+        // Said once, and again if a later run works elsewhere.
+        if !loading
+            && let Some(at) = folder(self.client.state())
+            && self.folder.as_deref() != Some(at)
+        {
+            self.folder = Some(at.to_owned());
+            let room = page.width.saturating_sub(12);
+            let at = text::quoted_end(at, room, page.measure);
+            page.line(&mut head, Style::Chrome, &format!("* Folder: {at}"));
+        }
         if !loading {
             // Warnings about the run stay, so being current again is its own news.
             let behind = *self.client.sync() != Sync::Live;

@@ -1168,14 +1168,14 @@ impl App {
         let state = self.client.state();
         // Before anything arrives there is no state to warn about.
         let sync = (!self.client.connecting()).then(|| self.client.sync());
-        let mut head = vec![status_line(
+        let mut head = status_line(
             page,
             state,
             sync,
             self.client.cursor(),
             self.client.session(),
             self.details,
-        )];
+        );
         if let Some(sync) = sync {
             let can = Can::of(&self.client, "Ctrl-C tries again.");
             head.extend(banners(page, &self.here, state, sync, can));

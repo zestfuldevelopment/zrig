@@ -21,6 +21,8 @@ pub const MIN_WIDTH: usize = 24;
 
 /// Cap on a quoted identifier or name inside our own line.
 pub(crate) const NAME_WIDTH: usize = 48;
+/// Columns a long folder needs to stay on the top line.
+const FOLDER_WIDTH: usize = 16;
 /// Kinds of unsupported event listed before the rest are only counted.
 const UNSUPPORTED_SHOWN: usize = 3;
 
@@ -189,7 +191,7 @@ pub(crate) fn status_line(
     cursor: Option<&Cursor>,
     session: &SessionId,
     details: bool,
-) -> Row {
+) -> Vec<Row> {
     let Some(sync) = sync else {
         let mut out = Vec::new();
         page.line(
@@ -197,7 +199,7 @@ pub(crate) fn status_line(
             Style::Chrome,
             "zrig · connecting to the session host",
         );
-        return out.remove(0);
+        return out;
     };
     let link = match sync {
         Sync::Live => "connected",
@@ -240,9 +242,37 @@ pub(crate) fn status_line(
     if let Some(run) = &state.run {
         words.push_str(&format!(" · {}", text::quoted(&run.label, 32)));
     }
+    // Last, and cut at the front to what is left, so that the folder's own name stays.
+    // With too little left it has a row to itself.
+    let mut below = None;
+    if let Some(folder) = folder(state) {
+        let wide = |text: &str| width(text, page.measure);
+        let room = page.width.saturating_sub(wide(&words) + wide(" · ‹›"));
+        if room >= FOLDER_WIDTH || wide(&text::inline(folder)) <= room {
+            let folder = text::quoted_end(folder, room, page.measure);
+            words.push_str(&format!(" · {folder}"));
+        } else {
+            below = Some(folder_line(page, folder));
+        }
+    }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);
-    out.remove(0)
+    if let Some(below) = below {
+        page.line(&mut out, Style::Chrome, &below);
+    }
+    out
+}
+
+/// Where the latest run works, if it says.
+pub(crate) fn folder(state: &State) -> Option<&str> {
+    let folder = state.run.as_ref()?.directory.as_deref()?;
+    (!folder.is_empty()).then_some(folder)
+}
+
+/// The folder on a row of its own.
+pub(crate) fn folder_line(page: Page, folder: &str) -> String {
+    let room = page.width.saturating_sub(width("  in ‹›", page.measure));
+    format!("  in {}", text::quoted_end(folder, room, page.measure))
 }
 
 fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
