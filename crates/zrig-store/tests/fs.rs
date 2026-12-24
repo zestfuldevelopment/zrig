@@ -321,6 +321,9 @@ fn a_directory_that_others_can_open_is_not_read() {
     drop(Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap());
     let open_to_all = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(&dir, open_to_all).unwrap();
-    let refused = Copied::of(&dir);
-    assert!(matches!(refused, Err(StoreError::Insecure { .. })));
+    let refused = || matches!(Copied::of(&dir), Err(StoreError::Insecure { .. }));
+    assert!(refused());
+    // That comes before anything in it is looked for.
+    std::fs::remove_file(dir.join("lock")).unwrap();
+    assert!(refused());
 }
