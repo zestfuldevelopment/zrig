@@ -1,6 +1,6 @@
 zrig · catching up · was waiting for an answer · ‹Fake provider›
 ! CATCHING UP: newer state has not arrived. Actions are off.
-Asks before each edit.
+Asks before edits, except what your own rules or hooks allow.
 ! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.

@@ -1,5 +1,5 @@
 zrig · connected · idle · ‹Scripted provider›
-Asks before each edit.
+Asks before edits, except what your own rules or hooks allow.
 ! Interrupt acknowledged; the turn was interrupted.
 you:
 │ run the tests
