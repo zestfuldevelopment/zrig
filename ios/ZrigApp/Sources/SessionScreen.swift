@@ -2,7 +2,8 @@ import SwiftUI
 import ZrigKit
 
 // Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
-// never parsed as markup or turned into a control (RIG-REN-002).
+// never parsed as markup or turned into a control (RIG-REN-002). It goes through
+// `Shown` first, so that nothing in it is hidden or turns the text around.
 
 /// Items and requests, merged in the order they were committed.
 private enum Entry: Identifiable {
@@ -60,7 +61,7 @@ struct SessionScreen: View {
                     }
                     ForEach(view.state.unsupported, id: \.first) { unsupported in
                         Label {
-                            Text(verbatim: "Unsupported event: \(unsupported.kind) (\(unsupported.count))")
+                            Text(verbatim: "Unsupported event: \(Shown.inline(unsupported.kind.text)) (\(unsupported.count))")
                         } icon: {
                             Image(systemName: "questionmark.diamond")
                         }
@@ -105,7 +106,7 @@ struct SessionScreen: View {
             // The host's own name for what is behind the session, so that a
             // scripted provider is not taken for a real one.
             if let run = view.state.run {
-                Text(verbatim: run.label.text)
+                Text(verbatim: Shown.inline(run.label.text))
                     .font(.caption2)
                     .lineLimit(1)
                     .accessibilityIdentifier("provider")
@@ -116,7 +117,7 @@ struct SessionScreen: View {
             if view.state.run?.status == .ended {
                 Text("The provider has stopped").font(.caption2)
                 if let detail = view.state.run?.detail {
-                    Text(verbatim: detail.text).font(.caption2)
+                    Text(verbatim: Shown.text(detail.text)).font(.caption2)
                 }
             }
             if let provider = view.state.run?.provider, !provider.isTested {

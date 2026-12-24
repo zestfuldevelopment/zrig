@@ -724,5 +724,5 @@ func refusalWithNoBasis() {
             == "Refused: zrig has not checked version ‹\(String(repeating: "9", count: 24))…› on ‹linux›, and \(cannot)")
     #expect(
         said("1\nAllow once", on: "li\r\nnux")
-            == "Refused: zrig has not checked version ‹1⏎Allow once› on ‹li⏎nux›, and \(cannot)")
+            == "Refused: zrig has not checked version ‹1<U+000A>Allow once› on ‹li<U+000D><U+000A>nux›, and \(cannot)")
 }

@@ -16,7 +16,7 @@ struct ItemRow: View {
                 Text(verbatim: speaker)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text(verbatim: item.text.text)
+                Text(verbatim: Shown.text(item.text.text))
                     .foregroundStyle(item.kind == .reasoning ? .secondary : .primary)
                 if let label = item.cutLabel {
                     Text(verbatim: label).font(.caption2)
@@ -35,12 +35,13 @@ struct ItemRow: View {
         case .agentMessage: "Assistant"
         case .reasoning: "Reasoning"
         case .notice: "Notice"
-        default: item.kind.rawValue
+        default: Shown.inline(item.kind.rawValue)
         }
     }
 }
 
-/// What a tool does or asks to do, shown exactly.
+/// What a tool does or asks to do, shown exactly: nothing is left out, and what
+/// would not show is spelled out.
 struct OperationView: View {
     let operation: ToolOperation
 
@@ -48,21 +49,21 @@ struct OperationView: View {
         VStack(alignment: .leading, spacing: 4) {
             switch operation {
             case .command(let command, let directory):
-                Text(verbatim: command.text)
+                Text(verbatim: Shown.exact(command.text))
                 if let directory {
-                    Text(verbatim: "in \(directory)").foregroundStyle(.secondary)
+                    Text(verbatim: "in \(Shown.exact(directory.text))").foregroundStyle(.secondary)
                 }
             case .fileChange(let changes):
                 ForEach(changes, id: \.self) { change in
-                    Text(verbatim: "\(change.change) \(change.path)").bold()
+                    Text(verbatim: "\(Shown.exact(change.change.text)) \(Shown.exact(change.path.text))").bold()
                     if let movedTo = change.movedTo {
-                        Text(verbatim: "moves to \(movedTo)").bold()
+                        Text(verbatim: "moves to \(Shown.exact(movedTo.text))").bold()
                     }
-                    Text(verbatim: change.diff.text)
+                    Text(verbatim: Shown.exact(change.diff.text))
                 }
             case .tool(let name, let input):
-                Text(verbatim: name.text).bold()
-                Text(verbatim: input.text)
+                Text(verbatim: Shown.exact(name.text)).bold()
+                Text(verbatim: Shown.exact(input.text))
             }
         }
         .font(.system(.footnote, design: .monospaced))
@@ -82,14 +83,14 @@ struct ToolCard: View {
                 case .command(_, let directory):
                     // The command itself is on the card already.
                     if let directory {
-                        Text(verbatim: "in \(directory)").font(.system(.footnote, design: .monospaced))
+                        Text(verbatim: "in \(Shown.exact(directory.text))").font(.system(.footnote, design: .monospaced))
                     }
                 case let operation?: OperationView(operation: operation)
                 case nil: EmptyView()
                 }
                 if !item.text.text.isEmpty {
                     Divider()
-                    Text(verbatim: item.text.text)
+                    Text(verbatim: Shown.text(item.text.text))
                         .font(.system(.footnote, design: .monospaced))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -111,7 +112,7 @@ struct ToolCard: View {
                 }
                 // All of it: a shortened command can hide what matters.
                 if case .command(let command, _) = item.operation {
-                    Text(verbatim: command.text).font(.system(.footnote, design: .monospaced))
+                    Text(verbatim: Shown.exact(command.text)).font(.system(.footnote, design: .monospaced))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -133,7 +134,7 @@ struct ToolCard: View {
         switch item.operation {
         case .command: "Command"
         case .fileChange: "File changes"
-        case .tool(let name, _): name.text
+        case .tool(let name, _): Shown.exact(name.text)
         case nil: "Tool"
         }
     }

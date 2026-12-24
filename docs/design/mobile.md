@@ -93,6 +93,10 @@ release build has no way to reach a host.
 
 - Text from the host is drawn verbatim. Controls come only from typed requests
   and the checkpoint's actions (RIG-REN-002).
+- It is drawn by the terminal's rules: hidden characters and those that change
+  the direction of text are spelled out, as `<U+202E>`, and in what is approved
+  nothing is dropped. What is sent and compared is unchanged (RIG-AUTH-003).
+  `fixtures/text/untrusted.json` holds the examples.
 - The banner shows the run's label as the host sends it, so that whoever holds the
   phone can tell which provider is behind the session, such as a scripted one.
 - A message of only white space cannot be sent, as in the terminal.

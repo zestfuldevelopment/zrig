@@ -367,3 +367,35 @@ func sharedRawText() throws {
         }
     }
 }
+
+// The table that says how text from outside is drawn, here as in the terminal.
+
+private struct Drawn: Decodable {
+    var name: String
+    var `in`: String
+    var exact: [String]
+    var lines: [String]
+    var inline: String
+}
+
+@Test("RIG-AUTH-003, RIG-REN-001: text from outside is drawn as the shared table says")
+func drawnAsTheTableSays() throws {
+    let file = try #require(sharedPath("ZRIG_TEXT_TABLE", "fixtures/text/untrusted.json"))
+    let cases = try JSONDecoder().decode([Drawn].self, from: Data(contentsOf: file))
+    try #require(!cases.isEmpty)
+    for each in cases {
+        // By scalar: Swift's `==` on String would take two spellings as one.
+        func scalars(_ lines: [String]) -> [[Unicode.Scalar]] { lines.map { Array($0.unicodeScalars) } }
+        #expect(scalars(Shown.exactLines(each.in)) == scalars(each.exact), "\(each.name): exact")
+        #expect(scalars(Shown.lines(each.in)) == scalars(each.lines), "\(each.name): lines")
+        #expect(scalars([Shown.inline(each.in)]) == scalars([each.inline]), "\(each.name): inline")
+    }
+}
+
+@Test("RIG-REN-001: a quoted name is one line of at most the characters asked for")
+func quotedNames() {
+    #expect(Shown.quoted("ab", limit: 2) == "‹ab›")
+    #expect(Shown.quoted("abc", limit: 2) == "‹ab…›")
+    #expect(Shown.quoted("a\nb", limit: 20) == "‹a<U+000A>b›")
+}
+
