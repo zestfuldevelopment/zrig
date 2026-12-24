@@ -256,6 +256,8 @@ func divergedIsUnknown() async throws {
     // Said once the client is live again, and not before.
     let catchingUp = try await harness.until { $0.attaches == 2 }
     #expect(catchingUp.notices.isEmpty)
+    // The view is told, so that no card keeps what was typed for the old history.
+    #expect(catchingUp.history == live.history + 1)
     // The old request is still shown while the state loads. A tap counts for nothing.
     #expect(await harness.client.send(allow, on: live.view) == false)
     try second.write(
