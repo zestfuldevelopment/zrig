@@ -19,6 +19,12 @@ func json(_ text: String) throws -> JSONValue {
     try StrictJSON.parse(Data(text.utf8))
 }
 
+/// The body of an event. A request gets the digest that its host would send.
+func withDigest(_ body: String) throws -> String {
+    guard let ask = try json(body)["ask"] else { return body }
+    return body.replacingOccurrences(of: #""digest":"d""#, with: #""digest":"\#(ask.digest)""#)
+}
+
 func frame(_ text: String) throws -> HostFrame {
     try HostFrame(parsing: Data(text.utf8))
 }

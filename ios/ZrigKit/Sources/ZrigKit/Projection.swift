@@ -377,6 +377,8 @@ extension SessionState {
             if turn.outcome != nil { return .turnEnded }
         }
         guard let run, run.status == .ready else { return .notReady }
+        // First, because what was not read in full cannot be judged either.
+        guard request.isUnderstood else { return .unsupportedRequest }
         return run.blocks(request.ask)
     }
 }
