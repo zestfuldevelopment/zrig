@@ -189,6 +189,18 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "largest-text-approval")
     }
 
+    /// Joiners that emoji and some scripts need stay, and nothing of these messages is
+    /// spelled out. Whether they read well is for the picture.
+    @MainActor
+    func testEmojiAndRightToLeftMessagesStayAsWritten() {
+        let app = launch("--sample-scripts")
+        for text in ["Emoji: 👨‍👩‍👧 👩🏽‍💻 🏳️‍🌈", "سلام، می‌خواهم ۱۲۳", "שלום עולם, בדיקה 123"] {
+            let message = app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        attach(app, named: "sample-scripts")
+    }
+
     private static let largest = [
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
     ]
