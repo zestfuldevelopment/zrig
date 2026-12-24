@@ -690,6 +690,11 @@ impl CodexConnection {
     /// Within the sandbox only where probes showed that an allowed operation stayed in
     /// the sandbox. Under other policies Codex uses the same request, with no
     /// marker, to ask to run a command outside it.
+    /// With this policy, Codex asked before it started anything.
+    fn asks_first(&self) -> bool {
+        self.policy.as_deref() == Some("untrusted")
+    }
+
     fn access(&self, subject: &Subject, params: &Value) -> Access {
         const PLAIN: &[&str] = &[
             "availableDecisions",
@@ -738,10 +743,12 @@ impl CodexConnection {
             }
             Subject::OtherTool { .. } => false,
         };
-        let asks_first = self.policy.as_deref() == Some("untrusted");
         match &self.version {
             Some(version)
-                if self.sandbox_state() == Sandbox::Active && asks_first && plain && inside =>
+                if self.sandbox_state() == Sandbox::Active
+                    && self.asks_first()
+                    && plain
+                    && inside =>
             {
                 Access::Within(Basis::ProbedCase(Probed {
                     provider_version: version.clone(),
@@ -847,7 +854,7 @@ impl CodexConnection {
             // May arrive after the turn has ended.
             ("item/completed", _, Some(item)) if self.items.remove(&item).is_some() => {
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
-                sink.emit(item_ended(item, &params["item"]));
+                sink.emit(item_ended(item, &params["item"], self.asks_first()));
             }
             (
                 "item/agentMessage/delta"
@@ -1143,7 +1150,7 @@ fn file_change(changes: &Value) -> ItemKind {
     }
 }
 
-fn item_ended(id: ItemId, item: &Value) -> Body {
+fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
     let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
     Body::ItemEnded {
         item: id,
@@ -1151,6 +1158,9 @@ fn item_ended(id: ItemId, item: &Value) -> Body {
             // Messages have no status.
             Some("completed") | None => ItemEnd::Completed,
             Some("failed") => ItemEnd::Failed,
+            // Otherwise Codex can start a change and ask only when the sandbox stops it.
+            // Refused then, it is `declined` too, with a part of it done.
+            Some("declined") if !asks_first && item["type"] == "fileChange" => ItemEnd::Ended,
             // The answer or an interrupt came before it ran. A command that failed in the
             // sandbox and was not allowed a second try is `failed`.
             Some("declined") => ItemEnd::NotRun,

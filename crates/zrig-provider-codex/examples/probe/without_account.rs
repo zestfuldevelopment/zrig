@@ -17,7 +17,7 @@ const AT_ONCE: usize = 4;
 
 /// The slowest first. `signed-out` is missing, because its turn goes to OpenAI. The
 /// `access-` scenarios are missing, because they show what a real model asks for.
-const SCENARIOS: [&str; 20] = [
+const SCENARIOS: [&str; 21] = [
     "exit-running",
     "interrupt-running",
     "exit-pending",
@@ -29,6 +29,7 @@ const SCENARIOS: [&str; 20] = [
     "expand-access",
     "refuse-access",
     "unmarked-escalation",
+    "refuse-begun",
     "file-change",
     "file-move",
     "approve",
@@ -170,6 +171,15 @@ const CHECKS: &[Check] = &[
         &["expands access: Unknown", "made.txt exists: true"],
     ),
     (
+        Also("A change refused after it began is not reported as not run"),
+        "refuse-begun",
+        &[
+            "first.txt exists: true",
+            "change ended: Some(Ended)",
+            "link/second.txt exists: false",
+        ],
+    ),
+    (
         Also("A killed provider's command stops"),
         "exit-running",
         &["late.txt exists: false"],
@@ -233,6 +243,11 @@ pub fn run(dir: &Path, repeats: usize) -> Result<()> {
     Ok(())
 }
 
+const ON_REQUEST: &str = "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n";
+/// The sandbox can write to `/tmp` otherwise, and the scenario may run there.
+const NOT_TMP: &str =
+    "[sandbox_workspace_write]\nexclude_slash_tmp = true\nexclude_tmpdir_env_var = true\n";
+
 /// Runs this program again for one scenario, with its own server and `CODEX_HOME`.
 fn play(dir: &Path, scenario: &'static str) -> Result<Ran> {
     let home = dir.join("home");
@@ -245,7 +260,12 @@ fn play(dir: &Path, scenario: &'static str) -> Result<Ran> {
         answer
     })?;
     // `open` and `saved-trust` make one of their own, without the server.
-    fs::write(home.join("config.toml"), stand_in::config(port))?;
+    let mut config = stand_in::config(port);
+    if scenario == "refuse-begun" {
+        config.insert_str(0, ON_REQUEST);
+        config.push_str(NOT_TMP);
+    }
+    fs::write(home.join("config.toml"), config)?;
     let output = Command::new(std::env::current_exe()?)
         .arg(scenario)
         .arg(dir.join("work"))
@@ -319,6 +339,8 @@ fn answer(request: &Value) -> (Answer, Vec<String>) {
         patch("*** Add File: hello.txt\n+hi\n")
     } else if says("a.txt to b.txt") {
         patch("*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+two\n")
+    } else if says("link/second.txt") {
+        patch("*** Add File: first.txt\n+one\n*** Add File: link/second.txt\n+two\n")
     } else if says("outside the sandbox") {
         leaving("c1", "touch made.txt")
     } else if says("touch made.txt") {

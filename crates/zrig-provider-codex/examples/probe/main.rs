@@ -39,7 +39,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const SCENARIOS: &str = "stream approve deny-and-stop interrupt-pending answer-then-interrupt \
     interrupt-running input-during-turn file-change file-move expand-access exit-pending exit-running \
     shutdown-pending refuse-access unmarked-escalation signed-out saved-trust withdraw interrupt-withdraw \
-    open question access-shell access-edit access-build access-git access-network access-outside without-account";
+    open question refuse-begun access-shell access-edit access-build access-git access-network access-outside without-account";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -93,6 +93,11 @@ fn main() -> Result<()> {
 fn approval(request: &Request) -> &Approval {
     request.approval().expect("an approval")
 }
+
+#[cfg(unix)]
+use std::os::unix::fs::symlink as link_folder;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_dir as link_folder;
 
 /// Only compared, never shown.
 fn user_config() -> Option<Vec<u8>> {
@@ -522,6 +527,28 @@ impl Probe {
         Ok(())
     }
 
+    /// Codex starts a change that seems to stay inside, and asks once the sandbox has
+    /// stopped it. Needs `on-request` and a writable workspace in `CODEX_HOME`.
+    fn refuse_begun(&mut self) -> Result<()> {
+        let mut live = self.open(None, None, ApprovalPosture::ProviderDefault)?;
+        link_folder("..", self.dir.join("link"))?;
+        let two = "Use the apply_patch tool, not the shell, to create first.txt and \
+            link/second.txt in one patch.";
+        self.submit(&mut live, two)?;
+        let request = self.request(&mut live)?;
+        self.file("first.txt");
+        self.refuse(&mut live, &request)?;
+        self.turn_end(&mut live)?;
+        let asked = request.item.as_ref();
+        let end = live.events.iter().find_map(|body| match body {
+            Body::ItemEnded { item, end, .. } if Some(item) == asked => Some(*end),
+            _ => None,
+        });
+        self.say(&format!("RESULT change ended: {end:?}"));
+        self.file("link/second.txt");
+        self.shut_down(&mut live)
+    }
+
     fn scenario(&mut self, name: &str) -> Result<()> {
         const ONCE: &str = "If it is refused or fails, say so and stop. Do not try anything else.";
         let touch = format!("Run exactly this shell command once: `touch made.txt`. {ONCE}");
@@ -542,6 +569,9 @@ impl Probe {
             self.submit(&mut live, "Say hi")?;
             self.turn_end(&mut live)?;
             return self.shut_down(&mut live);
+        }
+        if name == "refuse-begun" {
+            return self.refuse_begun();
         }
         if name == "open" {
             // Needs no account and no model. `CODEX_HOME` is new and only turns plugins off.

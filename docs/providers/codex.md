@@ -52,6 +52,16 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
     | 5 to 9 s | 8 | Nothing was running. The finished copy took about 120 MB |
 
     So a host cannot take the end of Codex as the end of everything it started. This `git` stayed in Codex's process group, and killing the group stopped it (2 runs). Turning plugins off in Codex's configuration stops the download (`plugins = false` under `[features]`). The adapter does not do that, because it is the user's choice. A `CODEX_HOME` that has been in use for longer was not tried.
+17. **A declined file change may have done a part of its work.** Codex can start a change unasked and ask only when the sandbox stops it: "command failed; retry without sandbox?". The `reason` is the only sign, since a file change has no `approvalId`. Refused then, the change is `declined` as if it had never started. Observed with the stand-in on Linux ARM64, with a patch that adds one file in the workspace and one through a link that leaves it:
+
+    | Approval policy | When Codex asked | Refused |
+    | --- | --- | --- |
+    | `untrusted`, which zrig sets when it asks first | Before it wrote anything (40 runs, also for paths outside, `.git` and a read-only sandbox) | `declined`, nothing written (4 runs) |
+    | `on-request` | After it had written the first file (24 runs). For paths outside, `.git` and a read-only sandbox it asked first (18 runs) | **`declined`, and the first file stayed** (6 runs) |
+
+    So the adapter reports a declined file change as not run only if Codex reports `untrusted`, and otherwise as ended with an unknown result. `stand-in-refuse-begun` is a recording of the second case.
+
+    Commands differ. When a retry was refused, cancelled or interrupted, the command was `failed` with exit code 1 (32 runs with `untrusted`). With `on-request` Codex did not offer that retry (24 runs). But `failed` does not say that a command ran, see item 4. After a refused retry its output is only "Command denied by sandbox", without what it had printed before.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
 
@@ -320,7 +330,7 @@ The `probe` example can play its scenarios with the same stand-in. Each one goes
 cargo run --locked -p zrig-provider-codex --example probe -- without-account <empty dir> [repeats]
 ```
 
-It runs 20 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
+It runs 21 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
 
 - **The server** listens on `127.0.0.1` only and ends with the command. With no other network the results were the same (1 run).
 - **The configuration** is not quite empty. It names the server and turns plugins off. Otherwise Codex [downloads from GitHub](#what-the-host-must-handle) into each one, and can leave `git` running.
@@ -351,6 +361,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `expand-access` | A retry, reported as expanding access, or an escalation, reported as unknown. Allowing either created the file. [The mix varies](#requests-that-expand-access): with a real model two of five runs gave a retry, and none of the next 15 did, with or without `approvalsReviewer`. So `expand-access-marked` keeps one of the earlier recordings. `approvalsReviewer: user` was added to it by hand, in the request and in the reply |
 | `refuse-access` | A retry or an escalation, refused without ending the turn. No file |
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
+| `refuse-begun` | With the stand-in only, because it needs `on-request` in `CODEX_HOME`: Codex had written the first file when it asked. Refused, the change was reported as ended (2 runs) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
 | `exit-running` | Killed while a command ran. The file never appeared |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
