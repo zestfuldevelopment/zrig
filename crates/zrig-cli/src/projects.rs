@@ -4,7 +4,7 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use crate::sessions::{Found, Mode, Session, is_wide, shown};
+use crate::sessions::{Found, Mode, Named, Place, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
 fn refused(words: impl Into<String>) -> io::Error {
@@ -53,12 +53,15 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
         (Found::Replaced(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
-            let question = format!(
-                "{} is not the folder that this session was for: that one had the same name. \
-                 Go on with the old session here?",
-                name(&folder)
-            );
-            agreed(&question)?;
+            let host = if background::running(&session.directory) {
+                " Its host still runs in the old one and is ended then."
+            } else {
+                ""
+            };
+            agreed(&format!(
+                "{} Go on with the old session here?{host}",
+                is_another(&session)
+            ))?;
             not_by_accident(&folder)?;
             Next::Take(session)
         }
@@ -100,7 +103,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     next.fits(&go)?;
     let mut session = match next {
         Next::Open(session) => session,
-        Next::Take(session) => sessions.move_to(&session, &folder)?,
+        Next::Take(session) => {
+            background::stop(&session.directory)?;
+            sessions.move_to(&session, &folder)?
+        }
         Next::Make(provider) => {
             let session = sessions.make(&folder, &provider, go.program.clone())?;
             // Somebody else may have been faster.
@@ -147,10 +153,10 @@ enum Next {
 }
 
 impl Next {
-    /// Whether a host runs. It keeps the folder, the phone and the program that it was
+    /// Whether a host runs here already. It keeps the phone and the program that it was
     /// started with, so this fails if somebody asks for another.
     fn fits(&self, go: &Go) -> io::Result<bool> {
-        let (Self::Open(session) | Self::Take(session)) = self else {
+        let Self::Open(session) = self else {
             return Ok(false);
         };
         if !background::running(&session.directory) {
@@ -162,8 +168,7 @@ impl Next {
                  stop`, and then `zrig --phone`",
             ));
         }
-        let other_program = go.program.is_some() && session.about.program != go.program;
-        if other_program || matches!(self, Self::Take(_)) {
+        if go.program.is_some() && session.about.program != go.program {
             return Err(must_stop(session));
         }
         Ok(true)
@@ -200,7 +205,8 @@ fn nothing_here(folder: &Path, around: Option<&Session>, gone: &[Session]) -> St
         words += &format!("\nThere is a session in {folder}. Go there to return to it.");
     }
     if !gone.is_empty() {
-        words += "\nThese sessions have a folder that is not there any more:";
+        words +=
+            "\nThe folders of these sessions are not there any more, or another one has the path:";
         for session in gone {
             words += &format!("\n  {}", name(&session.about.folder));
         }
@@ -275,13 +281,29 @@ fn agreed(question: &str) -> io::Result<()> {
     }
 }
 
-/// The session of `folder`, or of the one that the person is in.
-fn chosen(folder: Option<&Path>) -> io::Result<Option<Session>> {
-    let folder = match folder {
-        Some(folder) => folder.to_owned(),
-        None => env::current_dir()?,
-    };
-    background::sessions()?.named(&folder)
+/// The folder that a person names, or the one that they are in.
+fn chosen(folder: Option<&Path>) -> io::Result<PathBuf> {
+    folder.map_or_else(env::current_dir, |folder| Ok(folder.to_owned()))
+}
+
+/// The session for that very folder, and not for another one that had its path.
+fn its_session(folder: Option<&Path>) -> io::Result<Session> {
+    match background::sessions()?.named(&chosen(folder)?)? {
+        Some(Named::Its(session)) => Ok(session),
+        Some(Named::Another(session)) => Err(refused(format!(
+            "{} If that one has another name now, go there. `zrig` asks whether the session \
+             goes on here",
+            is_another(&session)
+        ))),
+        None => Err(no_session(folder)),
+    }
+}
+
+fn is_another(session: &Session) -> String {
+    format!(
+        "{} is not the folder that this session was for: that one had the same name.",
+        name(&session.about.folder)
+    )
 }
 
 fn no_session(folder: Option<&Path>) -> io::Error {
@@ -292,12 +314,11 @@ fn no_session(folder: Option<&Path>) -> io::Error {
 }
 
 pub fn stop(folder: Option<&Path>) -> io::Result<()> {
-    let session = chosen(folder)?.ok_or_else(|| no_session(folder))?;
-    say_stopped(background::stop(&session.directory)?)
+    say_stopped(background::stop(&its_session(folder)?.directory)?)
 }
 
 pub fn phone(folder: Option<&Path>) -> io::Result<()> {
-    let session = chosen(folder)?.ok_or_else(|| no_session(folder))?;
+    let session = its_session(folder)?;
     let Some(file) = background::phone(&session.directory) else {
         return Err(refused(if background::running(&session.directory) {
             "no phone may connect to this session. Use `zrig stop`, and then `zrig --phone`"
@@ -320,10 +341,10 @@ pub fn list() -> io::Result<()> {
         } else {
             "stopped"
         };
-        let gone = if session.about.folder.is_dir() {
-            ""
-        } else {
-            "   (the folder is gone)"
+        let gone = match session.place() {
+            Place::Same => "",
+            Place::Another => "   (another folder has this name now)",
+            Place::Nothing => "   (the folder is gone)",
         };
         let folder = name(&session.about.folder);
         writeln!(out, "{state}  {:8}  {folder}{gone}", provider_of(session))?;
@@ -336,17 +357,25 @@ pub fn list() -> io::Result<()> {
 
 /// Goes on in this folder with the session of one that is not there any more.
 pub fn move_here(old: &Path) -> io::Result<()> {
-    if old.exists() {
-        return Err(refused(format!(
-            "{} is still there, so its session stays there",
-            name(old)
-        )));
-    }
-    let session = chosen(Some(old))?.ok_or_else(|| no_session(Some(old)))?;
+    let session = match background::sessions()?.named(old)? {
+        // By the folder itself: another one can have its path now.
+        Some(Named::Its(_)) if old.exists() => {
+            return Err(refused(format!(
+                "{} is still there, so its session stays there",
+                name(old)
+            )));
+        }
+        Some(Named::Its(session) | Named::Another(session)) => session,
+        None => return Err(no_session(Some(old))),
+    };
     if background::running(&session.directory) {
+        // Another folder's name would not lead to this session.
+        let which = match session.place() {
+            Place::Another => String::new(),
+            _ => format!(" \"{}\"", old.display()),
+        };
         return Err(refused(format!(
-            "the host of this session still works with the old path. Use `zrig stop \"{}\"` first",
-            old.display()
+            "the host of this session still works with the old path. Use `zrig stop{which}` first"
         )));
     }
     let folder: PathBuf = env::current_dir()?;

@@ -80,6 +80,35 @@ pub struct Session {
     pub about: About,
 }
 
+/// What is at the path of a session's folder now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Same,
+    /// Another folder, which has the same path.
+    Another,
+    Nothing,
+}
+
+impl Session {
+    pub fn place(&self) -> Place {
+        let folder = &self.about.folder;
+        match Identity::of(folder) {
+            _ if !folder.is_dir() => Place::Nothing,
+            Ok(now) if !self.about.identity.may_be(&now) => Place::Another,
+            _ => Place::Same,
+        }
+    }
+}
+
+/// The session that a person means with a folder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Named {
+    /// It is for this folder, also if that has another name now or is gone.
+    Its(Session),
+    /// It was for a folder that had the same path.
+    Another(Session),
+}
+
 /// What there is for a folder.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
@@ -89,8 +118,8 @@ pub enum Found {
     Nothing {
         /// The session of the nearest folder around this one.
         around: Option<Session>,
-        /// Sessions whose folder is not there any more. If one of them seems to be
-        /// this folder under its old name, it comes first.
+        /// Sessions whose folder is not at its path any more, also if another one is. If
+        /// one of them seems to be this folder under its old name, it comes first.
         gone: Vec<Session>,
         /// Sessions that cannot be read, and why. Each could be this folder's.
         unreadable: Vec<String>,
@@ -156,7 +185,7 @@ impl Sessions {
             });
         }
         let around = folder.ancestors().skip(1).find_map(of);
-        let gone = sessions.iter().filter(|it| !it.about.folder.exists());
+        let gone = sessions.iter().filter(|it| it.place() != Place::Same);
         let mut gone: Vec<Session> = gone.cloned().collect();
         gone.sort_by_key(|it| it.about.identity != now);
         Ok(Found::Nothing {
@@ -202,11 +231,17 @@ impl Sessions {
     }
 
     /// The session of `folder` as a person names it. The folder may be gone.
-    pub fn named(&self, folder: &Path) -> io::Result<Option<Session>> {
+    pub fn named(&self, folder: &Path) -> io::Result<Option<Named>> {
         if folder.exists() {
             return Ok(match self.find(folder)? {
-                Found::Session(session) | Found::Replaced(session) => Some(session),
-                Found::Nothing { .. } => None,
+                Found::Session(session) => Some(Named::Its(session)),
+                Found::Replaced(session) => Some(Named::Another(session)),
+                Found::Nothing { gone, .. } => {
+                    let now = Identity::of(folder)?;
+                    let mut gone = gone.into_iter();
+                    let same = gone.find(|it| it.about.identity == now && now.created.is_some());
+                    same.map(Named::Its)
+                }
             });
         }
         let whole = std::path::absolute(folder)?;
@@ -217,7 +252,9 @@ impl Sessions {
             .map(|(it, name)| it.join(name));
         let (sessions, _) = self.all()?;
         let mut sessions = sessions.into_iter();
-        Ok(sessions.find(|it| it.about.folder == whole || Some(&it.about.folder) == real.as_ref()))
+        let its =
+            sessions.find(|it| it.about.folder == whole || Some(&it.about.folder) == real.as_ref());
+        Ok(its.map(Named::Its))
     }
 
     /// The session whose files are in `directory`.

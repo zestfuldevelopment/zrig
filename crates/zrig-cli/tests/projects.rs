@@ -139,6 +139,12 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        // A renamed folder is found only from inside.
+        for folder in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            if folder.path().is_dir() {
+                self.zrig(&folder.path(), &["stop"]);
+            }
+        }
         for session in self.kept() {
             let about = fs::read(session.join("session.json")).unwrap_or_default();
             let Ok(about) = serde_json::from_slice::<serde_json::Value>(&about) else {
@@ -484,6 +490,70 @@ fn a_window_that_waited_is_told_what_the_running_host_lacks() {
         assert_eq!(home.kept().len(), 1);
         home.zrig(&folder, &["stop"]).says("stopped");
     }
+}
+
+/// RIG-SES-003: a folder that has the path of another one never reaches its session, and
+/// the other one still does.
+#[cfg(unix)]
+#[test]
+fn a_replaced_folder_reaches_the_session_only_after_a_yes() {
+    let home = Home::new("other");
+    let (folder, renamed) = (home.folder("app"), home.0.join("renamed"));
+    home.start(&folder, &["--phone"]);
+    let replace = || {
+        fs::rename(&folder, &renamed).unwrap();
+        home.folder("app");
+    };
+    replace();
+    let file = home.kept()[0].join("session.json");
+    let before = fs::read(&file).unwrap();
+    for command in ["phone", "stop"] {
+        let words = ["app is not the folder that this session was for"];
+        home.zrig(&folder, &[command]).refused(&words);
+        home.zrig(&home.0, &[command, "app"]).refused(&words);
+    }
+    let list = home.list();
+    assert!(list[0].starts_with("running"), "{list:?}");
+    assert!(
+        list[0].contains("another folder has this name now"),
+        "{list:?}"
+    );
+
+    // The folder itself has another name now.
+    home.zrig(&renamed, &["phone"]).says("phone.json");
+    home.zrig(&renamed, &["move", "../app"])
+        .refused(&["Use `zrig stop` first"]);
+    home.zrig(&renamed, &[])
+        .refused(&["no session", "zrig move", "app"]);
+    home.zrig(&renamed, &["stop"]).says("stopped");
+    assert_eq!(fs::read(&file).unwrap(), before);
+    home.zrig(&renamed, &["move", "../app"]).says("goes on in");
+    home.zrig(&folder, &["stop"]).refused(&["no session"]);
+
+    // The old host cannot be stopped from here in any other way.
+    fs::rename(&folder, home.0.join("spare")).unwrap();
+    fs::rename(&renamed, &folder).unwrap();
+    home.zrig(&folder, &["move", "../renamed"])
+        .says("goes on in");
+    home.start(&folder, &[]);
+    replace();
+    let mut terminal = home.terminal(&folder, &[]);
+    terminal.until("is ended then. Type yes to do so");
+    assert!(home.list()[0].starts_with("running"));
+    terminal.keys("yes\r");
+    terminal.until("Press Enter to go on");
+    assert!(home.list()[0].contains("another folder has this name now"));
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    let list = home.list();
+    assert!(
+        list[0].starts_with("running") && !list[0].contains("another"),
+        "{list:?}"
+    );
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    terminal.wait();
+    assert_eq!(home.kept().len(), 1);
 }
 
 /// RIG-SES-002: a session whose host has ended does not go on.
