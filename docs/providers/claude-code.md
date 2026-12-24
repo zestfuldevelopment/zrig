@@ -224,7 +224,7 @@ When the real path is not the path sent, the request's reason gives the real one
 
 **A second name is seen only on Unix.** Elsewhere the adapter cannot tell that a file has one, so this has to be settled before another system's evidence is accepted.
 
-`linked-write` checks this with the stand-in. The model reads and then writes through each link, and everything asked about is allowed. Observed on 2.1.356 and 2.1.357, Linux aarch64, 2026-12-24, with a sandbox on and with none:
+`linked-write` checks this with the stand-in. The model reads and then writes through each link with `Write`, and with `Edit` where a file is there, and everything asked about is allowed. The adapter judges as on the probed version, so that a newer one shows what would be said once recorded as probed. The probe exits with a failure if a change landed elsewhere while within or unasked, if a case was never tried, or if a plain file is not reported within. Observed on 2.1.356 and 2.1.357, Linux aarch64, 2026-12-24, with a sandbox on and with none. Where both tools were tried, `Edit` did as `Write` did:
 
 | What the path goes through | Claude Code | zrig, on the probed version |
 | --- | --- | --- |

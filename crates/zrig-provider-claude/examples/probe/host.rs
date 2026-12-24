@@ -16,7 +16,7 @@ use zrig_provider::{
     Input, LaunchSpec, OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request,
     RunId, TurnId,
 };
-use zrig_provider_claude::{ClaudeCode, resolve_path};
+use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, resolve_path};
 
 pub const MODEL: &str = "haiku";
 
@@ -51,6 +51,9 @@ pub struct Options {
     pub env: Vec<(String, String)>,
     /// Claude Code's configuration directory, where it is not the user's.
     pub config_dir: Option<PathBuf>,
+    /// Has the adapter judge as on the probed version and host, to show what
+    /// it would say once these are recorded as probed.
+    pub as_probed: bool,
 }
 
 impl Default for Options {
@@ -62,6 +65,7 @@ impl Default for Options {
             edit: |_| {},
             env: Vec::new(),
             config_dir: None,
+            as_probed: false,
         }
     }
 }
@@ -79,6 +83,17 @@ pub struct Host {
     seen: usize,
     next_op: u32,
     pub exited: Option<Exit>,
+    as_probed: bool,
+}
+
+/// The line, with the version a run says it is replaced by the probed one.
+fn probed_version(line: Vec<u8>) -> Vec<u8> {
+    let mut said = parsed(&line);
+    if said["type"] != "system" || said["subtype"] != "init" {
+        return line;
+    }
+    said["claude_code_version"] = json!(TESTED_VERSION);
+    format!("{said}\n").into_bytes()
 }
 
 /// Everything recorded across the runs of one probe.
@@ -104,6 +119,9 @@ impl Host {
             resolve: resolve_path,
             ..ClaudeCode::default()
         };
+        if options.as_probed {
+            provider.host = TESTED_HOST.into();
+        }
         if let Some(dir) = options.config_dir {
             provider.config_dirs = vec![dir.clone()];
             provider.user_dir = Some(dir);
@@ -173,6 +191,7 @@ impl Host {
             seen: 0,
             next_op: 1,
             exited: None,
+            as_probed: options.as_probed,
         };
         let mut out = Vec::new();
         host.connection.start(&mut out);
@@ -246,7 +265,11 @@ impl Host {
         let input = match from {
             From::Stdout(line) => {
                 trace.0.push(json!({"provider": parsed(&line)}));
-                Input::Stdout(line)
+                Input::Stdout(if self.as_probed {
+                    probed_version(line)
+                } else {
+                    line
+                })
             }
             From::Callback(id, body, reply) => {
                 trace
