@@ -22,5 +22,5 @@ pub use layout::{GUTTER, Here, MIN_WIDTH, Row, Style};
 pub use paint::paint;
 pub use plain::{HELP, Line, Plain};
 pub use run::{Deliver, Incoming, Session, can_be_interactive, interactive, plain};
-pub use text::Measure;
+pub use text::{Measure, hanging};
 pub use zrig_core;

@@ -114,13 +114,17 @@ impl Home {
     }
 
     fn terminal(&self, folder: &Path, arguments: &[&str]) -> Terminal {
+        self.terminal_of(200, folder, arguments)
+    }
+
+    fn terminal_of(&self, columns: u16, folder: &Path, arguments: &[&str]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
         command.args(arguments);
         command.cwd(folder);
         for (name, value) in self.variables() {
             command.env(name, value);
         }
-        Terminal::run(command, 200, 34)
+        Terminal::run(command, columns, 34)
     }
 
     /// Where the sessions are kept.
@@ -371,6 +375,27 @@ fn the_folder_and_the_mode_are_read_before_the_provider_starts() {
     terminal.keys("yes\r");
     terminal.until("The provider exited");
     assert!(runs());
+}
+
+/// RIG-REN-001: what is to be read before a start is not cut inside a word.
+#[test]
+fn rig_ren_001_the_start_question_breaks_between_words() {
+    let home = Home::new("wrap");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    // In a pipe each is one line, for whatever reads it.
+    let piped = home.run(&folder, &arguments);
+    let line = piped.err.lines().next().unwrap();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert!(words.len() > 20, "{line}");
+
+    let terminal = home.terminal_of(50, &folder, &arguments);
+    let shown = terminal.until("Ctrl-C to leave");
+    let shown: Vec<&str> = shown.split_whitespace().collect();
+    let found = shown.windows(words.len()).any(|at| at == words);
+    assert!(found, "{words:?}\n{shown:?}");
+    terminal.keys("\u{3}");
 }
 
 /// RIG-AUTH-003: a pipe confirms nothing. Neither does a person who can't see the question.

@@ -18,6 +18,21 @@ fn name(folder: &Path) -> String {
     shown(folder, env::home_dir().as_deref())
 }
 
+/// Something to read before a start, on standard error. At a terminal it breaks between
+/// words, so that none is cut at the edge.
+fn tell(line: &str) {
+    let size = io::stderr()
+        .is_terminal()
+        .then(|| crossterm::terminal::size().ok());
+    // Narrower than this, breaking it helps nobody. Much wider is hard to read.
+    let Some(Some((columns @ 20.., _))) = size else {
+        return eprintln!("{line}");
+    };
+    for row in zrig_terminal::hanging(line, usize::from(columns.min(80)), "zrig: ".len()) {
+        eprintln!("{row}");
+    }
+}
+
 /// How a person starts this session's provider.
 fn provider_of(session: &Session) -> &str {
     &session.about.provider
@@ -102,9 +117,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     };
     about.program = go.program.clone().or(about.program);
     let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
-    eprintln!("zrig: the folder is {place}, and {rules}.");
+    tell(&format!("zrig: the folder is {place}, and {rules}."));
     if let Some(program) = &about.program {
-        eprintln!("zrig: The program is {}.", name(program));
+        tell(&format!("zrig: The program is {}.", name(program)));
     }
     let phone = go.phone;
     let offer = Offer {
@@ -113,9 +128,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         since,
     };
     if phone {
-        eprintln!(
+        tell(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
-             requests until the host stops."
+             requests until the host stops.",
         );
     }
     // Nobody has to read this again when they come back.
