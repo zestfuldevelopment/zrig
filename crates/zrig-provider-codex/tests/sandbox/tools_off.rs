@@ -470,6 +470,20 @@ fn rig_auth_003_no_mcp_server_runs_where_codex_reads_by_itself() {
                 approvals == ApprovalPosture::AskToEdit,
                 "{label}: {events:?}"
             );
+            // Nor one that the person sets up while the session runs.
+            let later = case.outside.join("later");
+            let now = fs::read_to_string(&config).expect("configuration");
+            let added = format!(
+                "{now}\n[mcp_servers.later_url]\nurl = {service:?}\n\
+                 [mcp_servers.later]\ncommand = \"touch\"\nargs = [{later:?}]\n"
+            );
+            fs::write(&config, added).expect("configuration");
+            for _ in 0..2 {
+                let events = one_turn(&mut session);
+                assert_eq!(used(), (false, false, false), "{label}: {events:?}");
+                assert!(!later.exists(), "{label}: {events:?}");
+            }
+            fs::write(&config, now).expect("configuration");
             println!("no MCP server: {label}");
         }
     }
