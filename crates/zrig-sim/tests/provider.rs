@@ -155,7 +155,7 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
                     input_closed = true;
                     process.close_input(now);
                 }
-                Output::CallbackReply { .. } => panic!("seed {seed}: no callback was made"),
+                Output::WriteSide(_) | Output::CloseSide | Output::UnshownWait(_) | Output::Kill => panic!("seed {seed}: no side channel was offered"),
                 Output::Event(event) => {
                     let checked = checker.observe(&event);
                     assert_eq!(checked, Ok(()), "seed {seed}, step {step}");

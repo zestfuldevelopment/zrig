@@ -5,16 +5,19 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
-    CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
-    Input, ItemEnd, ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation,
-    Output, Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox,
-    Scope, StoppedBy, Subject, TurnEnd, TurnId,
+    Capability, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame, Input,
+    ItemEnd, ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation, Output,
+    Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope,
+    StoppedBy, Subject, TurnEnd, TurnId,
 };
 
 /// Claude Code stops a command and what hangs from it. A process that has cut
 /// itself loose goes on, observed with `setsid` in a subshell.
 const STOPPED: &str = "Claude Code stopped the command. Something it had started to run on its \
                        own may still be running.";
+
+/// Calls that wait at once, shown or not. Any more are refused.
+const OPEN_CALLS: usize = 64;
 
 /// Bounds one message. A tool result can hold a whole file.
 const LINE_LIMIT: usize = 32 * 1024 * 1024;
@@ -41,7 +44,6 @@ const IGNORED: &[&str] = &[
 /// A permission call not yet shown. It waits for the tool call it names to
 /// appear in the stream.
 struct Waiting {
-    callback: u64,
     rpc_id: Value,
     ask: Ask,
 }
@@ -53,7 +55,6 @@ struct Pending {
     request: Request,
     /// How many times it has been replaced.
     replaced: u32,
-    callback: u64,
     rpc_id: Value,
     tool_use_id: String,
     input: Value,
@@ -105,6 +106,11 @@ pub(crate) struct ClaudeConnection {
     /// The interrupt sent to stop a session that was not the one asked for.
     abandoned: Option<String>,
     framer: LineFramer,
+    side_framer: LineFramer,
+    /// Nothing more on the side channel is read or answered.
+    side_lost: bool,
+    /// Whether the host was last told that a call waits which no event shows.
+    said_unshown: bool,
     session: Option<String>,
     turn: Option<TurnId>,
     next_turn: u64,
@@ -246,12 +252,10 @@ impl Sink<'_> {
         self.out.push(Output::Write(bytes));
     }
 
-    fn answer_callback(&mut self, id: u64, reply: CallbackReply) {
-        self.out.push(Output::CallbackReply { id, reply });
-    }
-
-    fn reply(&mut self, id: u64, body: Vec<u8>) {
-        self.answer_callback(id, CallbackReply::Json(body));
+    /// One message to the program on the side channel.
+    fn reply(&mut self, mut message: Vec<u8>) {
+        message.push(b'\n');
+        self.out.push(Output::WriteSide(message));
     }
 
     fn reject(&mut self, op: OpId, reason: Rejection, message: impl Into<String>) {
@@ -303,50 +307,13 @@ impl Connection for ClaudeConnection {
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
-        if self.ended || self.closing {
-            return sink.reject(op, Rejection::NotReady, "the provider is closed");
-        }
-        match operation {
-            Operation::Submit { text } => {
-                sink.write(
-                    &json!({"type": "user", "parent_tool_use_id": null, "message": {
-                        "role": "user", "content": [{"type": "text", "text": text}],
-                    }}),
-                );
-                self.submitted.push_back((op, text));
-            }
-            Operation::Answer { request, answer } => {
-                self.answer(&mut sink, op, &request, &answer);
-            }
-            Operation::Interrupt { turn } => {
-                if self.turn.as_ref() != Some(&turn) {
-                    return sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
-                }
-                let id = self.control(&mut sink, "interrupt");
-                self.interrupts.insert(id, op);
-                self.interrupting = true;
-                let shown = self.pending.iter().map(|p| p.tool_use_id.clone());
-                let waiting = self.waiting.iter().map(|w| w.ask.tool_use_id.clone());
-                for call in shown.chain(waiting).collect::<Vec<_>>() {
-                    self.marks.entry(call).or_default().unanswered = true;
-                }
-                self.refuse_waiting(&mut sink, "The turn is interrupted.");
-            }
-            Operation::Withdraw { request } => self.withdraw(&mut sink, op, &request),
-            // Claude Code confirms neither this nor an answer.
-            Operation::Shutdown => {
-                self.close(&mut sink);
-                sink.emit(Body::OpSent { op });
-            }
-        }
+        self.operation(&mut sink, op, operation);
+        self.say_if_unshown(&mut sink);
     }
 
     fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
         if self.ended {
-            if let Input::Callback { id, .. } = input {
-                sink.answer_callback(id, CallbackReply::Refused);
-            }
             return;
         }
         match input {
@@ -361,13 +328,54 @@ impl Connection for ClaudeConnection {
                     }
                 }
             }
-            Input::Callback { id, body } => self.callback(&mut sink, id, &body),
-            Input::Exited(exit) => self.finish(&mut sink, exit),
+            Input::Side(bytes) => self.side(&mut sink, &bytes),
+            Input::SideClosed => self.lose_side(&mut sink),
+            Input::Exited(exit) => return self.finish(&mut sink, exit),
         }
+        self.say_if_unshown(&mut sink);
     }
 }
 
 impl ClaudeConnection {
+    fn operation(&mut self, sink: &mut Sink, op: OpId, operation: Operation) {
+        if self.ended || self.closing {
+            return sink.reject(op, Rejection::NotReady, "the provider is closed");
+        }
+        match operation {
+            Operation::Submit { text } => {
+                sink.write(
+                    &json!({"type": "user", "parent_tool_use_id": null, "message": {
+                        "role": "user", "content": [{"type": "text", "text": text}],
+                    }}),
+                );
+                self.submitted.push_back((op, text));
+            }
+            Operation::Answer { request, answer } => {
+                self.answer(sink, op, &request, &answer);
+            }
+            Operation::Interrupt { turn } => {
+                if self.turn.as_ref() != Some(&turn) {
+                    return sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
+                }
+                let id = self.control(sink, "interrupt");
+                self.interrupts.insert(id, op);
+                self.interrupting = true;
+                let shown = self.pending.iter().map(|p| p.tool_use_id.clone());
+                let waiting = self.waiting.iter().map(|w| w.ask.tool_use_id.clone());
+                for call in shown.chain(waiting).collect::<Vec<_>>() {
+                    self.marks.entry(call).or_default().unanswered = true;
+                }
+                self.refuse_waiting(sink, "The turn is interrupted.");
+            }
+            Operation::Withdraw { request } => self.withdraw(sink, op, &request),
+            // Claude Code confirms neither this nor an answer.
+            Operation::Shutdown => {
+                self.close(sink);
+                sink.emit(Body::OpSent { op });
+            }
+        }
+    }
+
     pub(crate) fn new(
         run: RunId,
         open: OpenSession,
@@ -387,6 +395,9 @@ impl ClaudeConnection {
             judge,
             abandoned: None,
             framer: LineFramer::new(LINE_LIMIT),
+            side_framer: LineFramer::new(LINE_LIMIT),
+            side_lost: false,
+            said_unshown: false,
             session: None,
             turn: None,
             next_turn: 0,
@@ -1142,24 +1153,12 @@ impl ClaudeConnection {
         let turn = self.ensure_turn(sink);
         for waiting in std::mem::take(&mut self.waiting) {
             let call = &waiting.ask.tool_use_id;
-            self.refuse(
-                sink,
-                call,
-                waiting.callback,
-                &waiting.rpc_id,
-                "The turn ended.",
-            );
+            self.refuse(sink, call, &waiting.rpc_id, "The turn ended.");
             sink.unrecognized("permission request for no call in the stream");
         }
         for pending in std::mem::take(&mut self.pending) {
             let call = &pending.tool_use_id;
-            self.refuse(
-                sink,
-                call,
-                pending.callback,
-                &pending.rpc_id,
-                "The turn ended.",
-            );
+            self.refuse(sink, call, &pending.rpc_id, "The turn ended.");
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::WithoutAnswer,
@@ -1327,38 +1326,49 @@ impl ClaudeConnection {
         }
     }
 
-    fn callback(&mut self, sink: &mut Sink, callback: u64, body: &[u8]) {
-        match mcp::read(body) {
-            None => {
-                sink.answer_callback(callback, CallbackReply::Refused);
-                sink.malformed("callback that is not an MCP message");
+    fn side(&mut self, sink: &mut Sink, bytes: &[u8]) {
+        for frame in self.side_framer.push(bytes) {
+            if self.side_lost {
+                return;
             }
-            Some(Message::Reply(reply)) => sink.reply(callback, reply.to_string().into_bytes()),
+            // Without the line's ID nothing can answer it, and Claude Code would
+            // wait for as long as it gives a permission call.
+            let message = match frame {
+                Frame::Bad(detail) => Err(detail),
+                Frame::Line(line) => serde_json::from_str::<Value>(&line)
+                    .map_err(|error| format!("not JSON on the side channel: {error}")),
+            };
+            match message {
+                Ok(message) => self.side_message(sink, &message),
+                Err(detail) => {
+                    sink.malformed(detail);
+                    sink.out.push(Output::CloseSide);
+                    self.lose_side(sink);
+                }
+            }
+        }
+    }
+
+    fn side_message(&mut self, sink: &mut Sink, message: &Value) {
+        match mcp::read(message) {
+            None => sink.malformed("side channel line that is not an MCP message"),
+            Some(Message::Reply(reply)) => sink.reply(reply.to_string().into_bytes()),
             Some(Message::Hook { reply, call }) => {
                 self.hooks_known = true;
                 if let Some(call) = call {
                     self.marks.entry(call).or_default().looked_at = true;
                 }
-                sink.reply(callback, reply.to_string().into_bytes());
+                sink.reply(reply.to_string().into_bytes());
             }
-            Some(Message::Notification) => {
-                sink.answer_callback(callback, CallbackReply::Accepted);
-            }
+            Some(Message::Notification) => {}
             Some(Message::Cancelled(rpc_id)) => {
-                sink.answer_callback(callback, CallbackReply::Accepted);
                 if let Some(at) = self.waiting.iter().position(|w| w.rpc_id == rpc_id) {
                     let waiting = self.waiting.remove(at);
-                    sink.reply(
-                        waiting.callback,
-                        mcp::deny(&waiting.rpc_id, "The call was cancelled."),
-                    );
+                    sink.reply(mcp::deny(&waiting.rpc_id, "The call was cancelled."));
                 }
                 if let Some(at) = self.pending.iter().position(|p| p.rpc_id == rpc_id) {
                     let pending = self.pending.remove(at);
-                    sink.reply(
-                        pending.callback,
-                        mcp::deny(&pending.rpc_id, "The call was cancelled."),
-                    );
+                    sink.reply(mcp::deny(&pending.rpc_id, "The call was cancelled."));
                     sink.emit(Body::RequestClosed {
                         request: pending.id,
                         close: RequestClose::WithoutAnswer,
@@ -1366,60 +1376,102 @@ impl ClaudeConnection {
                 }
             }
             Some(Message::Ask { rpc_id, ask: None }) => {
-                sink.reply(
-                    callback,
-                    mcp::deny(&rpc_id, "The request was not understood."),
-                );
+                sink.reply(mcp::deny(&rpc_id, "The request was not understood."));
                 sink.unrecognized("permission request refused");
             }
             Some(Message::Ask {
                 rpc_id,
                 ask: Some(ask),
-            }) => self.permission_call(sink, callback, rpc_id, ask),
+            }) => self.permission_call(sink, rpc_id, ask),
         }
     }
 
-    fn permission_call(&mut self, sink: &mut Sink, callback: u64, rpc_id: Value, ask: Ask) {
+    /// Nothing on the side channel can be answered any more. Claude Code would
+    /// start the program again, and whatever then took zrig's place would be
+    /// obeyed, so the run does not go on.
+    fn lose_side(&mut self, sink: &mut Sink) {
+        if std::mem::replace(&mut self.side_lost, true) {
+            return;
+        }
+        self.waiting.clear();
+        for pending in std::mem::take(&mut self.pending) {
+            sink.emit(Body::RequestClosed {
+                request: pending.id,
+                close: RequestClose::WithoutAnswer,
+            });
+        }
+        // While the host is closing the session, Claude Code ends it itself.
+        if std::mem::replace(&mut self.closing, true) {
+            return;
+        }
+        for capability in [
+            Capability::CommandApproval,
+            Capability::FileChangeApproval,
+            Capability::Question,
+        ] {
+            self.capabilities
+                .withdraw(capability, "the side channel closed");
+        }
+        sink.emit(Body::CapabilitiesChanged {
+            support: self.capabilities.support_by_capability(),
+        });
+        let go_on = if self.said_resumable {
+            " Resume the session to go on."
+        } else {
+            ""
+        };
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: format!(
+                "The channel that Claude Code asks you on has closed, so nothing more can be \
+                 approved. Another program could take its place, so zrig ends this run.{go_on}"
+            ),
+        });
+        sink.out.push(Output::Kill);
+    }
+
+    fn say_if_unshown(&mut self, sink: &mut Sink) {
+        let unshown = !self.waiting.is_empty();
+        if std::mem::replace(&mut self.said_unshown, unshown) != unshown {
+            sink.out.push(Output::UnshownWait(unshown));
+        }
+    }
+
+    fn permission_call(&mut self, sink: &mut Sink, rpc_id: Value, ask: Ask) {
         // A prompt about a network host, not a tool call. No call in the stream
         // would ever match it, and the turn would wait. It is refused first, so
         // that no call counts as asked about on its account.
         if ask.tool == "SandboxNetworkAccess" {
-            sink.reply(
-                callback,
-                mcp::deny(&rpc_id, "Network prompts are not shown."),
-            );
+            sink.reply(mcp::deny(&rpc_id, "Network prompts are not shown."));
             return sink.unrecognized("sandbox network prompt refused");
         }
         // One call is asked about once. A second may be forged, and changes
         // nothing.
         let mark = self.marks.entry(ask.tool_use_id.clone()).or_default();
         if !matches!(mark.request, Asked::Not) {
-            sink.reply(
-                callback,
-                mcp::deny(&rpc_id, "This call was already asked about."),
-            );
+            sink.reply(mcp::deny(&rpc_id, "This call was already asked about."));
             return sink.unrecognized("second permission request for one call");
         }
         let call = &ask.tool_use_id;
         if self.closing {
             let why = "The host is closing the session.";
-            return self.refuse(sink, call, callback, &rpc_id, why);
+            return self.refuse(sink, call, &rpc_id, why);
         }
         if self.interrupting {
             let why = "The turn is interrupted.";
-            return self.refuse(sink, call, callback, &rpc_id, why);
+            return self.refuse(sink, call, &rpc_id, why);
         }
         if self.approver.is_none() {
             let why = "The session is not ready.";
-            self.refuse(sink, call, callback, &rpc_id, why);
+            self.refuse(sink, call, &rpc_id, why);
             return sink.unrecognized("permission request before the session began");
         }
+        if self.waiting.len() + self.pending.len() >= OPEN_CALLS {
+            let why = "Too many requests are open.";
+            return self.refuse(sink, call, &rpc_id, why);
+        }
         mark.request = Asked::Held;
-        self.waiting.push(Waiting {
-            callback,
-            rpc_id,
-            ask,
-        });
+        self.waiting.push(Waiting { rpc_id, ask });
         self.show_waiting(sink);
     }
 
@@ -1479,18 +1531,14 @@ impl ClaudeConnection {
                      differs from the call."
                 .to_owned(),
         };
-        sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, &why));
+        sink.reply(mcp::deny(&waiting.rpc_id, &why));
         sink.unrecognized("permission request that differs from its call");
         let mark = self.marks.entry(waiting.ask.tool_use_id).or_default();
         mark.request.refuse(&why, true);
     }
 
     fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
-        let Waiting {
-            callback,
-            rpc_id,
-            ask,
-        } = waiting;
+        let Waiting { rpc_id, ask } = waiting;
         let mark = self.marks.entry(ask.tool_use_id.clone()).or_default();
         mark.request = Asked::Shown;
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
@@ -1558,7 +1606,6 @@ impl ClaudeConnection {
             id,
             request,
             replaced: 0,
-            callback,
             rpc_id,
             tool_use_id: ask.tool_use_id,
             input: ask.input,
@@ -1619,7 +1666,7 @@ impl ClaudeConnection {
             );
         };
         let pending = self.pending.remove(at);
-        sink.reply(pending.callback, body);
+        sink.reply(body);
         sink.emit(Body::RequestClosed {
             request: pending.id,
             close: RequestClose::AfterAnswer,
@@ -1674,7 +1721,7 @@ impl ClaudeConnection {
         let pending = self.pending.remove(at);
         let why = "The request was withdrawn without a decision.";
         let call = &pending.tool_use_id;
-        self.refuse(sink, call, pending.callback, &pending.rpc_id, why);
+        self.refuse(sink, call, &pending.rpc_id, why);
         sink.emit(Body::RequestClosed {
             request: pending.id,
             close: RequestClose::WithoutAnswer,
@@ -1691,8 +1738,8 @@ impl ClaudeConnection {
     }
 
     /// Refuses a request, and notes it on its call.
-    fn refuse(&mut self, sink: &mut Sink, call: &str, callback: u64, rpc_id: &Value, why: &str) {
-        sink.reply(callback, mcp::deny(rpc_id, why));
+    fn refuse(&mut self, sink: &mut Sink, call: &str, rpc_id: &Value, why: &str) {
+        sink.reply(mcp::deny(rpc_id, why));
         let mark = self.marks.entry(call.to_owned()).or_default();
         mark.request.refuse(why, false);
     }
@@ -1701,7 +1748,7 @@ impl ClaudeConnection {
     fn refuse_waiting(&mut self, sink: &mut Sink, why: &str) {
         for waiting in std::mem::take(&mut self.waiting) {
             let call = &waiting.ask.tool_use_id;
-            self.refuse(sink, call, waiting.callback, &waiting.rpc_id, why);
+            self.refuse(sink, call, &waiting.rpc_id, why);
         }
     }
 
@@ -1714,17 +1761,11 @@ impl ClaudeConnection {
             .position(|w| w.ask.tool_use_id == tool_use)
         {
             let waiting = self.waiting.remove(at);
-            sink.reply(
-                waiting.callback,
-                mcp::deny(&waiting.rpc_id, "The call has ended."),
-            );
+            sink.reply(mcp::deny(&waiting.rpc_id, "The call has ended."));
         }
         if let Some(at) = self.pending.iter().position(|p| p.tool_use_id == tool_use) {
             let pending = self.pending.remove(at);
-            sink.reply(
-                pending.callback,
-                mcp::deny(&pending.rpc_id, "The call has ended."),
-            );
+            sink.reply(mcp::deny(&pending.rpc_id, "The call has ended."));
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::WithoutAnswer,
@@ -1740,7 +1781,7 @@ impl ClaudeConnection {
         for pending in std::mem::take(&mut self.pending) {
             let why = "The host is closing the session.";
             let call = &pending.tool_use_id;
-            self.refuse(sink, call, pending.callback, &pending.rpc_id, why);
+            self.refuse(sink, call, &pending.rpc_id, why);
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::WithoutAnswer,
@@ -1761,11 +1802,8 @@ impl ClaudeConnection {
         for op in unresolved {
             sink.emit(Body::OpUnresolved { op });
         }
-        for waiting in std::mem::take(&mut self.waiting) {
-            sink.answer_callback(waiting.callback, CallbackReply::Refused);
-        }
+        self.waiting.clear();
         for pending in std::mem::take(&mut self.pending) {
-            sink.answer_callback(pending.callback, CallbackReply::Refused);
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::RunEnded,

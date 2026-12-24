@@ -63,7 +63,7 @@ impl Provider for Fake {
         }
     }
 
-    fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, _: Option<&SideChannel>) -> Option<LaunchSpec> {
         let resume = open.resume.iter();
         Some(LaunchSpec {
             program: "fake-provider".into(),
@@ -768,10 +768,8 @@ impl Connection for Adapter {
                     }
                 }
             }
-            Input::Callback { id, .. } => out.push(Output::CallbackReply {
-                id,
-                reply: CallbackReply::Refused,
-            }),
+            // This provider has no side channel.
+            Input::Side(_) | Input::SideClosed => {}
             Input::Exited(exit) => self.exited(out, exit),
         }
     }

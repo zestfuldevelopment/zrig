@@ -106,8 +106,8 @@ impl Provider for Scripted {
     fn capabilities(&self) -> CapabilityRecord {
         self.adapter().capabilities()
     }
-    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec> {
-        let mut spec = self.adapter().launch(open, callback)?;
+    fn launch(&self, open: &OpenSession, side: Option<&SideChannel>) -> Option<LaunchSpec> {
+        let mut spec = self.adapter().launch(open, side)?;
         spec.program = self.program.clone().into();
         spec.args.splice(0..0, self.args.iter().cloned());
         // Windows starts nothing without it.

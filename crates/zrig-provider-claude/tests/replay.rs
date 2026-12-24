@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
-    ApprovalPosture, Body, CallbackReply, Checker, Connection, Event, Exit, Input, OpId,
-    OpenSession, Operation, Output, Provider, ProviderSessionId, RunId,
+    ApprovalPosture, Body, Checker, Connection, Event, Exit, Input, OpId, OpenSession, Operation,
+    Output, Provider, ProviderSessionId, RunId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST};
 
@@ -41,8 +41,8 @@ fn connect(run: u64, resume: Option<ProviderSessionId>) -> Box<dyn Connection> {
     // runs in which one reported at the prompt.
     let report = json!({"jsonrpc": "2.0", "id": 0, "method": "tools/call", "params":
         {"name": "approve", "arguments": {"zrig_event": "UserPromptSubmit"}}});
-    let body = report.to_string().into_bytes();
-    connection.receive(Input::Callback { id: 0, body }, &mut Vec::new());
+    let line = format!("{report}\n").into_bytes();
+    connection.receive(Input::Side(line), &mut Vec::new());
     connection
 }
 
@@ -66,14 +66,11 @@ impl Replay {
             match output {
                 Output::Write(bytes) => self.asked.push(json!({"host": shown(&bytes)})),
                 Output::CloseInput => self.asked.push(json!({"close_input": true})),
-                Output::CallbackReply { id, reply } => {
-                    let body = match reply {
-                        CallbackReply::Json(body) => Some(shown(&body)),
-                        CallbackReply::Accepted => Some(json!("")),
-                        CallbackReply::Refused => None,
-                    };
-                    self.asked.push(json!({"reply": {"id": id, "body": body}}));
-                }
+                Output::WriteSide(bytes) => self.asked.push(json!({"reply": shown(&bytes)})),
+                Output::CloseSide => self.asked.push(json!({"close_side": true})),
+                Output::Kill => self.asked.push(json!({"kill": true})),
+                // What a host does with this takes its clock, and no trace has one.
+                Output::UnshownWait(_) => {}
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     if let Body::SessionReady { session, .. } = &event.body {
@@ -93,6 +90,24 @@ impl Replay {
     }
 }
 
+/// The traces recorded so far were made while permission calls came as HTTP
+/// requests. The messages in them are what comes over the side channel, so they
+/// are read as that. The numbers of the requests are gone, and so is a reply
+/// that only said that a message was taken. To be removed when the traces are
+/// recorded again.
+fn over_the_side_channel(mut line: Value) -> Option<Value> {
+    if let Some(callback) = line.get_mut("callback") {
+        return Some(json!({"side": callback["body"].take()}));
+    }
+    match line.get_mut("reply") {
+        Some(reply) if reply.get("body").is_some() => {
+            let body = reply["body"].take();
+            (!body.is_null() && body != json!("")).then(|| json!({"reply": body}))
+        }
+        _ => Some(line),
+    }
+}
+
 /// Replays one trace, delivering provider output `chunk` bytes at a time.
 /// Adjacent provider messages are joined, so chunks also span messages.
 fn replay(trace: &str, chunk: usize) -> Vec<Event> {
@@ -106,6 +121,9 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     let mut unread = Vec::new();
     for line in trace.lines() {
         let line: Value = serde_json::from_str(line).expect("trace line");
+        let Some(line) = over_the_side_channel(line) else {
+            continue;
+        };
         if let Some(message) = line.get("provider") {
             unread.extend(format!("{message}\n").bytes());
             continue;
@@ -131,11 +149,8 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
             replay.checker.operated(&op).expect("new operation");
             connection.operate(op, operation, &mut out);
             replay.take(out);
-        } else if let Some(callback) = line.get("callback") {
-            replay.receive(Input::Callback {
-                id: callback["id"].as_u64().expect("callback ID"),
-                body: callback["body"].to_string().into_bytes(),
-            });
+        } else if let Some(message) = line.get("side") {
+            replay.receive(Input::Side(format!("{message}\n").into_bytes()));
         } else if let Some(exit) = line.get("exit") {
             let exit: Exit = serde_json::from_value(exit.clone()).expect("exit");
             replay.receive(Input::Exited(exit));

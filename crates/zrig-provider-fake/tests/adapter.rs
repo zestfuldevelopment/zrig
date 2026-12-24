@@ -110,7 +110,10 @@ impl Run {
                     self.input_closed = true;
                     self.process.close_input(self.now);
                 }
-                Output::CallbackReply { .. } => panic!("no callback was made"),
+                Output::WriteSide(_)
+                | Output::CloseSide
+                | Output::UnshownWait(_)
+                | Output::Kill => panic!("no side channel was offered"),
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     self.seen.push(event.body);

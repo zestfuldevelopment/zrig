@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use zrig_core::{Call, Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
-    Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
-    OpId, Operation, Output, Request, RequestId, Sandbox,
+    Access, Approver, Ask, Body, CapabilityRecord, Connection, Event, Exit, Input, OpId, Operation,
+    Output, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -96,10 +96,6 @@ pub enum Act {
     Write(Vec<u8>),
     /// After all earlier writes.
     CloseInput,
-    Reply {
-        id: u64,
-        reply: CallbackReply,
-    },
     /// Stop the process now, without waiting for writes.
     Kill,
     /// For the session.
@@ -392,9 +388,9 @@ impl<B: Bridge> Run<B> {
                     self.kill_soon();
                     self.acts.push_back(Act::CloseInput);
                 }
-                Output::CallbackReply { id, reply } => {
-                    self.acts.push_back(Act::Reply { id, reply });
-                }
+                Output::Kill => self.acts.push_back(Act::Kill),
+                // Only for a side channel, and no provider with one is started.
+                Output::WriteSide(_) | Output::CloseSide | Output::UnshownWait(_) => {}
                 Output::Event(event) => self.event(event),
             }
         }

@@ -852,7 +852,10 @@ impl Adapted {
                         events.push(event.body);
                     }
                     Output::CloseInput => done = true,
-                    Output::CallbackReply { .. } => panic!("no callback was made"),
+                    Output::WriteSide(_)
+                    | Output::CloseSide
+                    | Output::UnshownWait(_)
+                    | Output::Kill => panic!("no side channel was offered"),
                 }
             }
             if done {

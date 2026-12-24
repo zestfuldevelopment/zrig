@@ -1,7 +1,8 @@
-//! Two small providers that share almost nothing, behind one host that does not
-//! know which it has. `Plain` has no process, session ID, approvals, resume or
+//! Small providers that share almost nothing, behind one host that does not know
+//! which it has. `Plain` has no process, session ID, approvals, resume or
 //! receipts. `Asking` has all of them, needs a "cancelled" reply for each open
-//! request, changes a request while it is open, and loses a capability.
+//! request, changes a request while it is open, and loses a capability. `Calling`
+//! asks over a side channel and cannot safely run without it.
 
 use std::collections::{BTreeMap, VecDeque};
 use zrig_provider::*;
@@ -42,6 +43,13 @@ impl Host {
         host
     }
 
+    /// What arrives from whatever the provider started.
+    fn receive(&mut self, input: Input) {
+        let mut out = Vec::new();
+        self.connection.receive(input, &mut out);
+        self.perform(out);
+    }
+
     fn operate(&mut self, op: &str, operation: Operation) {
         self.checker.operated(&op.into()).expect("new operation");
         let mut out = Vec::new();
@@ -69,7 +77,18 @@ impl Host {
                     self.connection
                         .receive(Input::Exited(Exit { code: None }), &mut out);
                 }
-                Output::CallbackReply { .. } => panic!("no callback was made"),
+                Output::WriteSide(bytes) => {
+                    let line = String::from_utf8(bytes).expect("text");
+                    self.sent.push(format!("side: {}", line.trim_end()));
+                }
+                Output::CloseSide => self.connection.receive(Input::SideClosed, &mut out),
+                // No clock here, so nothing lasts.
+                Output::UnshownWait(_) => {}
+                Output::Kill => {
+                    self.sent.push("killed".into());
+                    self.connection
+                        .receive(Input::Exited(Exit { code: None }), &mut out);
+                }
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     self.events.push(event.body);
@@ -149,7 +168,7 @@ impl Provider for Fake {
         })
     }
 
-    fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, _: Option<&SideChannel>) -> Option<LaunchSpec> {
         self.full.then(|| LaunchSpec {
             program: "asking".into(),
             args: Vec::new(),
@@ -315,7 +334,7 @@ impl Connection for FakeConnection {
     fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
         let bytes = match input {
             Input::Stdout(bytes) => bytes,
-            Input::Callback { .. } => panic!("no callback was offered"),
+            Input::Side(_) | Input::SideClosed => panic!("no side channel was offered"),
             Input::Exited(exit) => {
                 if let Some(op) = self.submitted.take() {
                     self.emit(out, Body::OpUnresolved { op });
@@ -522,4 +541,223 @@ fn a_capability_can_be_lost_during_a_run() {
         }
     ));
     host.finish();
+}
+
+struct Calling;
+
+impl Provider for Calling {
+    fn capabilities(&self) -> CapabilityRecord {
+        record(&[Capability::CommandApproval])
+    }
+
+    fn needs_side_channel(&self) -> bool {
+        true
+    }
+
+    fn launch(&self, open: &OpenSession, side: Option<&SideChannel>) -> Option<LaunchSpec> {
+        side.map(|side| LaunchSpec {
+            program: "calling".into(),
+            args: vec![side.program.clone()],
+            cwd: open.cwd.clone(),
+            pass_env: Vec::new(),
+            set_env: side.set_env.clone(),
+        })
+    }
+
+    fn connect(&self, run: RunId, _: &OpenSession) -> Box<dyn Connection> {
+        Box::new(CallingConnection {
+            run,
+            capabilities: self.capabilities(),
+            framer: LineFramer::new(16),
+            request: None,
+        })
+    }
+}
+
+struct CallingConnection {
+    run: RunId,
+    capabilities: CapabilityRecord,
+    framer: LineFramer,
+    request: Option<RequestId>,
+}
+
+impl CallingConnection {
+    fn emit(&self, out: &mut Vec<Output>, body: Body) {
+        out.push(Output::Event(Event {
+            run: self.run,
+            body,
+        }));
+    }
+
+    fn close_request(&mut self, out: &mut Vec<Output>, close: RequestClose) {
+        if let Some(request) = self.request.take() {
+            self.emit(out, Body::RequestClosed { request, close });
+        }
+    }
+
+    fn lose_side(&mut self, out: &mut Vec<Output>) {
+        self.close_request(out, RequestClose::WithoutAnswer);
+        self.capabilities
+            .withdraw(Capability::CommandApproval, "the side channel closed");
+        let support = self.capabilities.support_by_capability();
+        self.emit(out, Body::CapabilitiesChanged { support });
+        out.push(Output::Kill);
+    }
+}
+
+impl Connection for CallingConnection {
+    fn run(&self) -> RunId {
+        self.run
+    }
+
+    fn capabilities(&self) -> &CapabilityRecord {
+        &self.capabilities
+    }
+
+    fn start(&mut self, out: &mut Vec<Output>) {
+        let ready = Body::SessionReady {
+            session: None,
+            resumed: false,
+            provider_version: None,
+            sandbox: Sandbox::Unknown,
+            approver: Approver::Unknown,
+        };
+        self.emit(out, ready);
+    }
+
+    fn opening(&self) -> bool {
+        false
+    }
+
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        match operation {
+            Operation::Answer { request, .. } if self.request.as_ref() == Some(&request) => {
+                out.push(Output::WriteSide(b"allow\n".to_vec()));
+                self.emit(out, Body::OpSent { op });
+                self.close_request(out, RequestClose::AfterAnswer);
+            }
+            // Refused before the input is closed, and nothing is allowed after.
+            Operation::Shutdown => {
+                if self.request.is_some() {
+                    out.push(Output::WriteSide(b"deny\n".to_vec()));
+                    self.close_request(out, RequestClose::WithoutAnswer);
+                }
+                self.emit(out, Body::OpSent { op });
+                out.push(Output::CloseInput);
+            }
+            _ => {
+                let reason = Rejection::RequestNotPending;
+                let message = String::new();
+                self.emit(
+                    out,
+                    Body::OpRejected {
+                        op,
+                        reason,
+                        message,
+                    },
+                );
+            }
+        }
+    }
+
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        match input {
+            Input::Side(bytes) => {
+                for frame in self.framer.push(&bytes) {
+                    if frame != Frame::Line("ask".into()) {
+                        out.push(Output::CloseSide);
+                        continue;
+                    }
+                    let id = RequestId(format!("{}-r1", self.run.0));
+                    self.request = Some(id.clone());
+                    let command = "make".into();
+                    let request = Request {
+                        id,
+                        turn: None,
+                        item: None,
+                        reason: None,
+                        ask: Ask::Approval(Approval {
+                            subject: Subject::Command { command, cwd: None },
+                            access: Access::Unknown,
+                            choices: vec![Choice {
+                                id: ChoiceId("allow".into()),
+                                label: "Allow once".into(),
+                                allows: true,
+                                scope: Scope::Once,
+                                ends_turn: false,
+                            }],
+                        }),
+                    };
+                    self.emit(out, Body::RequestOpened(request));
+                }
+            }
+            Input::SideClosed => self.lose_side(out),
+            Input::Exited(exit) => {
+                self.close_request(out, RequestClose::RunEnded);
+                let resumable = None;
+                self.emit(out, Body::RunEnded { exit, resumable });
+            }
+            Input::Stdout(_) => {}
+        }
+    }
+}
+
+fn allow() -> Operation {
+    Operation::Answer {
+        request: "1-r1".into(),
+        answer: Answer::Choice(ChoiceId("allow".into())),
+    }
+}
+
+/// A host that has a request from the side channel, one byte at a time.
+fn called() -> Host {
+    let mut host = Host::open(&Calling, |_| vec![], None);
+    for byte in *b"ask\n" {
+        assert!(host.events.len() == 1, "nothing before the whole line");
+        host.receive(Input::Side(vec![byte]));
+    }
+    host
+}
+
+#[test]
+fn rig_prv_001_a_provider_that_asks_over_a_side_channel_fits_the_same_host() {
+    let mut host = called();
+    host.operate("allow", allow());
+    assert!(matches!(host.outcome("allow"), Body::OpSent { .. }));
+    let (_, sent) = host.finish();
+    assert_eq!(sent, ["side: allow"]);
+}
+
+#[test]
+fn rig_auth_003_a_request_dies_with_the_side_channel() {
+    // Closed from outside, and by the adapter on a line it cannot read.
+    for input in [Input::SideClosed, Input::Side(b"nonsense\n".to_vec())] {
+        let mut host = called();
+        host.receive(input);
+        assert!(host.events.contains(&Body::RequestClosed {
+            request: "1-r1".into(),
+            close: RequestClose::WithoutAnswer,
+        }));
+        let support = host.connection.capabilities();
+        assert_eq!(
+            support.support(Capability::CommandApproval),
+            Support::Unsupported
+        );
+        assert_eq!(host.sent, ["killed"]);
+        assert!(matches!(host.events.last(), Some(Body::RunEnded { .. })));
+        host.operate("allow", allow());
+        assert!(matches!(host.outcome("allow"), Body::OpRejected { .. }));
+        assert_eq!(host.sent, ["killed"]);
+    }
+}
+
+#[test]
+fn rig_prv_004_a_shutdown_refuses_on_the_side_channel_before_the_input_closes() {
+    let mut host = called();
+    host.operate("shutdown", Operation::Shutdown);
+    assert_eq!(host.sent, ["side: deny"]);
+    assert!(matches!(host.events.last(), Some(Body::RunEnded { .. })));
+    host.operate("allow", allow());
+    assert!(matches!(host.outcome("allow"), Body::OpRejected { .. }));
+    assert_eq!(host.sent, ["side: deny"]);
 }

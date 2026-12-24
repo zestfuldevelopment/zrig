@@ -125,7 +125,10 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                     written.push(message);
                 }
                 Output::CloseInput => (input_closed, opening) = (true, false),
-                Output::CallbackReply { .. } => panic!("no callback was made"),
+                Output::WriteSide(_)
+                | Output::CloseSide
+                | Output::UnshownWait(_)
+                | Output::Kill => panic!("no side channel was offered"),
                 Output::Event(event) => {
                     checker.observe(&event).expect("event rules");
                     if let Body::SessionReady { session: id, .. } = &event.body {
@@ -314,7 +317,8 @@ fn split(out: Vec<Output>) -> (Vec<Body>, Vec<Value>) {
         match output {
             Output::Event(event) => events.push(event.body),
             Output::Write(bytes) => written.push(serde_json::from_slice(&bytes).expect("JSON")),
-            Output::CloseInput | Output::CallbackReply { .. } => {}
+            Output::CloseInput => {}
+            Output::WriteSide(_) | Output::CloseSide | Output::UnshownWait(_) | Output::Kill => {}
         }
     }
     (events, written)
@@ -1660,7 +1664,10 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
                                 panic!("{name} cut at {cut}: {violation:?}")
                             });
                         }
-                        Output::CallbackReply { .. } => panic!("no callback was made"),
+                        Output::WriteSide(_)
+                        | Output::CloseSide
+                        | Output::UnshownWait(_)
+                        | Output::Kill => panic!("no side channel was offered"),
                     }
                 }
                 closed == 0 && !ready

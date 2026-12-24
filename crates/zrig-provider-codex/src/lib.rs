@@ -10,7 +10,8 @@ pub use capabilities::{TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
 
 use std::ffi::OsString;
 use zrig_provider::{
-    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId, current_host,
+    CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId, SideChannel,
+    current_host,
 };
 
 #[derive(Clone, Debug)]
@@ -37,7 +38,7 @@ impl Provider for Codex {
 
     // Codex applies its own trust list to a directory's hooks and settings, so
     // `trusted_workspace` needs nothing here.
-    fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, _side: Option<&SideChannel>) -> Option<LaunchSpec> {
         Some(LaunchSpec {
             program: self.program.clone(),
             args: ["app-server", "--listen", "stdio://"]

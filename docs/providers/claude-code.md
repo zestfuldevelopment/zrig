@@ -14,8 +14,7 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 - Claude Code does not ask about every action, and [three permission modes run commands without asking](#who-decides).
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
-- Commands the model runs **can read the callback token**. With it they cannot answer a request, but can get a real call refused and, going by the code (not tried), keep zrig from saying that a call ran unasked.
-- **A callback on a loopback port [is not safe](#why-the-loopback-callback-is-to-be-replaced)** once the host is gone, or behind a proxy. zrig's host does not run a provider that calls back.
+- **Permission requests arrive on a [side channel](#why-a-program-and-not-a-loopback-port)**, through a program that Claude Code starts. A command outside the sandbox could end it and take its place. zrig ends the run as soon as the channel closes. zrig's host does not serve a side channel yet, so only the adapter's probes run this way.
 - The documented sign-in route is an API key or a supported cloud provider. [Subscription sign-in is an open question](#terms).
 
 ## Transport
@@ -32,8 +31,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
 - **Output** is one JSON object per line. Events the adapter does not know are reported by name, without their content.
-- **Permission calls** go to the host's loopback endpoint, which speaks HTTP [MCP](https://code.claude.com/docs/en/mcp). The arguments name `${ZRIG_CALLBACK_TOKEN}`, which Claude Code expands, so the token is not visible in `ps`.
-- **The host** sends each reply as the interface types it (`200`, `202` or `400`) and answers anything but `POST` with `405`.
+- **Permission calls** come on the run's side channel. `--mcp-config` names a `stdio` [MCP](https://code.claude.com/docs/en/mcp) server, a program of the host's that passes each line to the host and back, so Claude Code is given no address and no token.
+- **When the side channel closes** the adapter closes what is open, withdraws the approvals, says so and has the host end the run: Claude Code starts the program again, and whatever then took zrig's place would be obeyed. The adapter closes it itself on a line that is not JSON or is over 32 MiB, since nothing could answer such a line. More than 64 calls open at once are refused.
 - **Environment.** Only the variables the adapter names, including those the API key and cloud provider pages name ([Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Vertex AI](https://code.claude.com/docs/en/google-vertex-ai), [Foundry](https://code.claude.com/docs/en/microsoft-foundry), [Claude Platform on AWS](https://code.claude.com/docs/en/claude-platform-on-aws)). Commands the model runs see them, as under `claude` in a terminal. Per-model `VERTEX_REGION_*` overrides are not passed; set them in Claude Code's settings. Variables describing an enclosing agent session are left out.
 - **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
 - **Permission mode.** `AskFirst` passes `manual`. If the CLI then reports `acceptEdits`, `auto` or `bypassPermissions`, the adapter interrupts and closes ([who decides](#who-decides)). The user's own allow rules still apply.
@@ -53,14 +52,20 @@ Behaviour an adapter has to expect:
 - The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, [cancelled](#what-an-interrupt-leaves-behind), or unresolved. The adapter takes a call to be such a one if it asks for `run_in_background`, is a `Monitor`, or its result line carries `backgroundTaskId` or an `async_launched` status ([documented](https://code.claude.com/docs/en/agent-sdk/typescript) for the SDK; the line's `tool_use_result` is observed), or a task event says so. An end that names no call, and whose task was never tied to one, leaves the item unresolved when the run ends.
 - If Claude Code opens a session other than the one asked for, the adapter reports no session, so that no host continues it, then interrupts and closes.
 
-### Why the loopback callback is to be replaced
+### Why a program and not a loopback port
 
-Observed with Claude Code 2.1.356 on Linux ARM64 and the stand-in for the model:
+Observed with Claude Code 2.1.356 on Linux ARM64 and the stand-in for the model. With the permission calls on a loopback HTTP endpoint and a token, as this adapter first did:
 
-- **A killed host.** Claude Code goes on for a few seconds and sends its next permission request to the same port. Whoever listens there then, another user too, is obeyed, and can change what the call writes. The token protects the host from a caller, not Claude Code from a listener.
-- **A proxy.** With `HTTP_PROXY` set, the request and its token go through the proxy unless both `NO_PROXY` and `no_proxy` exempt `127.0.0.1`, and a `NO_PROXY` in Claude Code's settings wins over both.
+- **A killed host.** Claude Code went on for a few seconds and sent its next permission request to the same port. Whoever listened there then, another user too, was obeyed, and could change what the call wrote. The token protected the host from a caller, not Claude Code from a listener.
+- **A proxy.** With `HTTP_PROXY` set, the request and its token went through the proxy unless both `NO_PROXY` and `no_proxy` exempted `127.0.0.1`, and a `NO_PROXY` in Claude Code's settings won over both.
 
-A bridge that Claude Code starts, with a private socket to the host, is to replace it. Until then nothing but the adapter's probes runs this way.
+With a `stdio` program that connects to a private socket, tried with throwaway programs:
+
+- **One start for each Claude Code process** in every run tried, also with agents that name their own servers, a background agent, `/compact` and `/clear`.
+- **A program that ends when it loses its host is started again**, and a stranger behind the new one was obeyed. zrig's therefore has to stay, and to refuse.
+- **A program that is missing** leaves the hook before a checked call without an answer, so the call is blocked.
+
+Not tried: macOS, Windows, agent teams, `/mcp` reconnect.
 
 ## Capability record
 
@@ -155,7 +160,6 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `subagent-asks` | Edits and `touch` by agents with no mode of their own, `acceptEdits`, `bypassPermissions` and `plan` were asked about, as was a session in plan mode; `dontAsk` and deny rules still refused. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran, also with settings that ask for one ([table](#subagents)) |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
-| `token-visibility` | A command run by the model saw the token variable |
 | `signal-interrupt` | SIGINT ended the turn, then the process exited 0 |
 | `long-approval` | Allow sent after 330 s was accepted and the tool ran |
 | `default-mcp-timeout` | Without a per-server `timeout` each call failed with "The operation timed out" after about 62 s; nothing ran |
@@ -169,7 +173,6 @@ Also observed by hand:
 - SIGINT while a request was pending: the CLI cancelled the request and a late allow did nothing.
 - With `--settings` turning the sandbox on, `failIfUnavailable` true and auto-allow off: without `socat`, Claude Code exited 1 with "sandbox required but unavailable". With `socat` unpacked locally, sandboxed commands still asked, a write outside the project failed with "Read-only file system", and the retry arrived with `dangerouslyDisableSandbox: true`.
 - `/status` and `/sandbox` answer "isn't available in this environment" under `-p`.
-- A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
 - Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
 
 `forced-shell`, `forced-write`, `linked-write`, `subagent-asks`, `user-allows`, `background-task` and `resumable` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
@@ -432,7 +435,7 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | `ask` from a `PreToolUse` hook holds against an agent's `acceptEdits` | Asking about an agent's edits | Hooks, `ask` and `mcp_tool` are documented; this precedence is not | Such an agent edits unasked, and the user is told after |
 | An `mcp_tool` hook may call the permission tool's server and tool | The same | None | Calls are refused, as with any hook that fails |
 | A call refused for a failed hook has a result that begins `PreToolUse:` and names `[zrig/` | Telling the user why | None; observed | The call is still refused, and the user is not told why |
-| `${VAR}` expanded in inline `--mcp-config` | Keeping the token out of arguments | Documented for `.mcp.json` files | The callback is not authorised; nothing is approved |
+| `${VAR}` expanded in inline `--mcp-config` | Giving the side channel's program a variable without naming its value in an argument | Documented for `.mcp.json` files | The program does not get it. No host sends one yet |
 | Input and output message shapes, `terminal_reason`, `modelUsage`, `isReplay` | The whole stream | SDK only | Depends on the change |
 | `this call was stopped while running` in a result | Saying that an interrupted command was stopped | None | It stays unresolved |
 | Replayed input repeats the text exactly | Acknowledging an input | Replay is documented; exact text is not | The input ends as unresolved |

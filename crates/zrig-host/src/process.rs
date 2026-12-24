@@ -249,8 +249,6 @@ where
             match act {
                 Act::Write(bytes) => drop(to_write.send(Some(bytes))),
                 Act::CloseInput => drop(to_write.send(None)),
-                // Only a provider with a callback gets here, and none is started.
-                Act::Reply { .. } => {}
                 Act::Kill => child.kill(),
                 Act::Report(signal) => {
                     if !report(signal) {
@@ -356,7 +354,7 @@ fn task_run(task: &Task) -> u64 {
 }
 
 fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Provided, Program), String> {
-    if provider.needs_callback() {
+    if provider.needs_side_channel() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
     let Some(spec) = provider.launch(open, None) else {

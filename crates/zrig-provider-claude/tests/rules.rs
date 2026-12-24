@@ -2,12 +2,17 @@
 
 use serde_json::{Value, json};
 use zrig_provider::{
-    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
-    Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession,
-    Operation, Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose,
-    RequestId, RunId, SignIn, StoppedBy, Subject, Support, TurnEnd, TurnId,
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Capability, Checker,
+    ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession, Operation, Output,
+    Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId,
+    SideChannel, SignIn, StoppedBy, Subject, Support, TurnEnd, TurnId,
 };
-use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
+use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, resolve_path};
+
+/// One message from the program on the side channel.
+fn side(message: &Value) -> Input {
+    Input::Side(format!("{message}\n").into_bytes())
+}
 
 fn open(trusted: bool) -> OpenSession {
     OpenSession {
@@ -45,6 +50,8 @@ struct Run {
     events: Vec<Body>,
     replies: Vec<(u64, Option<Value>)>,
     writes: Vec<Value>,
+    /// What else the host was told to do.
+    ordered: Vec<Output>,
     next_op: u32,
     next_callback: u64,
 }
@@ -114,6 +121,7 @@ impl Run {
             events: Vec::new(),
             replies: Vec::new(),
             writes: Vec::new(),
+            ordered: Vec::new(),
             next_op: 0,
             next_callback: 0,
         };
@@ -143,17 +151,13 @@ impl Run {
         let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
             "params": {"name": "approve", "arguments": arguments}});
         let mut out = Vec::new();
-        let body = body.to_string().into_bytes();
-        self.connection
-            .receive(Input::Callback { id, body }, &mut out);
-        let Some(Output::CallbackReply { id: to, reply }) = out.pop() else {
+        self.connection.receive(side(&body), &mut out);
+        let Some(Output::WriteSide(reply)) = out.pop() else {
             panic!("a hook is answered");
         };
-        assert!(out.is_empty() && to == id, "and nothing else happens");
-        let CallbackReply::Json(reply) = reply else {
-            panic!("with JSON");
-        };
+        assert!(out.is_empty(), "and nothing else happens");
         let reply: Value = serde_json::from_slice(&reply).expect("JSON");
+        assert_eq!(reply["id"], json!(id));
         let text = reply["result"]["content"][0]["text"].as_str();
         serde_json::from_str(text.expect("text")).expect("a hook's answer")
     }
@@ -177,16 +181,16 @@ impl Run {
                         .push(serde_json::from_slice(&bytes).expect("JSON"));
                 }
                 Output::CloseInput => self.writes.push(json!("closed")),
-                Output::CallbackReply { id, reply } => {
-                    let decision = match reply {
-                        CallbackReply::Json(body) => {
-                            let reply: Value = serde_json::from_slice(&body).unwrap_or_default();
-                            let text = reply["result"]["content"][0]["text"].as_str();
-                            text.and_then(|t| serde_json::from_str(t).ok())
-                        }
-                        CallbackReply::Accepted | CallbackReply::Refused => None,
-                    };
+                Output::WriteSide(bytes) => {
+                    assert_eq!(bytes.last(), Some(&b'\n'), "one message on a line");
+                    let reply: Value = serde_json::from_slice(&bytes).expect("JSON");
+                    let text = reply["result"]["content"][0]["text"].as_str();
+                    let decision = text.and_then(|t| serde_json::from_str(t).ok());
+                    let id = reply["id"].as_u64().expect("the ID that was asked with");
                     self.replies.push((id, decision));
+                }
+                other @ (Output::CloseSide | Output::UnshownWait(_) | Output::Kill) => {
+                    self.ordered.push(other);
                 }
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
@@ -227,7 +231,7 @@ impl Run {
         }}));
     }
 
-    /// A permission call, returning its callback ID.
+    /// A permission call, returning its JSON-RPC ID.
     fn asks(&mut self, id: &str, input: &Value) -> u64 {
         self.asks_tool(id, "Bash", input)
     }
@@ -238,12 +242,9 @@ impl Run {
             "params": {"name": "approve", "arguments":
                 {"tool_name": tool, "tool_use_id": id, "input": input}}});
         let mut out = Vec::new();
-        let callback = self.next_callback;
-        let body = body.to_string().into_bytes();
-        self.connection
-            .receive(Input::Callback { id: callback, body }, &mut out);
+        self.connection.receive(side(&body), &mut out);
         self.take(out);
-        callback
+        self.next_callback
     }
 
     fn requests(&self) -> Vec<Request> {
@@ -449,25 +450,39 @@ fn rig_prv_003_nothing_stays_answerable_after_shutdown_or_exit() {
 
 #[test]
 fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
-    let callback = Callback {
-        url: "http://127.0.0.1:1/mcp".into(),
-        token: "secret-token".into(),
+    let channel = SideChannel {
+        program: "/opt/zrig/bin/zrig".into(),
+        args: vec!["bridge".into(), "/run/zrig/1".into()],
+        set_env: vec![("ZRIG_SIDE_KEY".into(), "secret-key".into())],
     };
     for trusted in [false, true] {
         let spec = provider()
-            .launch(&open(trusted), Some(&callback))
+            .launch(&open(trusted), Some(&channel))
             .expect("a command");
         let args: Vec<&str> = spec.args.iter().filter_map(|a| a.to_str()).collect();
-        assert!(!args.iter().any(|a| a.contains("secret-token")));
+        assert!(!args.iter().any(|a| a.contains("secret-key")));
+        let at = args.iter().position(|a| *a == "--mcp-config");
+        let config: Value = serde_json::from_str(args[at.expect("the server") + 1]).expect("JSON");
+        assert_eq!(
+            config,
+            json!({"mcpServers": {"zrig": {
+                "type": "stdio",
+                "command": "/opt/zrig/bin/zrig",
+                "args": ["bridge", "/run/zrig/1"],
+                "env": {"ZRIG_SIDE_KEY": "${ZRIG_SIDE_KEY}"},
+                "timeout": 86_400_000,
+            }}})
+        );
+        let shown = format!("{spec:?} {channel:?}");
         assert!(
-            args.iter()
-                .any(|a| a.contains(&format!("${{{TOKEN_VARIABLE}}}")))
+            shown.contains("ZRIG_SIDE_KEY") && !shown.contains("secret-key"),
+            "{shown}"
         );
         assert_eq!(
             spec.set_env,
             [
                 ("CLAUDE_CODE_DISABLE_WORKFLOWS", "1"),
-                (TOKEN_VARIABLE, "secret-token"),
+                ("ZRIG_SIDE_KEY", "secret-key"),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
@@ -513,7 +528,7 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
     // Where the user's own settings are in charge, only workflows are off.
     let mut own = open(false);
     own.approvals = ApprovalPosture::ProviderDefault;
-    let spec = provider().launch(&own, Some(&callback)).expect("a command");
+    let spec = provider().launch(&own, Some(&channel)).expect("a command");
     let added: Vec<&str> = spec
         .args
         .iter()
@@ -521,7 +536,7 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
         .collect();
     assert_eq!(added, [r#"{"disableWorkflows":true}"#]);
     let set: Vec<&str> = spec.set_env.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(set, ["CLAUDE_CODE_DISABLE_WORKFLOWS", TOKEN_VARIABLE]);
+    assert_eq!(set, ["CLAUDE_CODE_DISABLE_WORKFLOWS", "ZRIG_SIDE_KEY"]);
 }
 
 #[test]
@@ -2837,4 +2852,130 @@ fn rig_cmd_003_an_error_flag_that_says_neither_is_never_read_as_success() {
         let end = turn_ended(&run).expect("the turn ended");
         assert_eq!(end == TurnEnd::Completed, succeeded, "{flag:?}");
     }
+}
+
+const APPROVING: [Capability; 3] = [
+    Capability::CommandApproval,
+    Capability::FileChangeApproval,
+    Capability::Question,
+];
+
+impl Run {
+    fn gets(&mut self, input: Input) {
+        let mut out = Vec::new();
+        self.connection.receive(input, &mut out);
+        self.take(out);
+    }
+
+    fn killed(&self) -> bool {
+        self.ordered.contains(&Output::Kill)
+    }
+}
+
+#[test]
+fn rig_auth_003_a_run_that_lost_its_side_channel_takes_no_answer_and_is_ended() {
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t1", &touch());
+    let replies = run.replies.len();
+    run.gets(Input::SideClosed);
+    assert!(run.events.contains(&Body::RequestClosed {
+        request: request.id.clone(),
+        close: RequestClose::WithoutAnswer,
+    }));
+    for capability in APPROVING {
+        let record = run.connection.capabilities();
+        assert_eq!(record.support(capability), Support::Unsupported);
+    }
+    let changed = |body: &Body| {
+        matches!(body, Body::CapabilitiesChanged { support }
+        if APPROVING.iter().all(|c| support[c] == Support::Unsupported))
+    };
+    assert!(run.events.iter().any(changed));
+    let said = notices(&run);
+    assert!(
+        said.iter().any(|m| m.contains("zrig ends this run")),
+        "{said:?}"
+    );
+    assert!(run.killed() && run.replies.len() == replies);
+    // Nothing more is taken, from the person or from whatever writes there now.
+    let op = run.answer(&request.id, "allow");
+    assert!(run.rejected(&op, Rejection::NotReady));
+    run.asks("t2", &touch());
+    run.gets(Input::SideClosed);
+    assert_eq!(run.replies.len(), replies);
+    let kills = run.ordered.iter().filter(|o| **o == Output::Kill).count();
+    assert_eq!(kills, 1);
+    run.exits(137);
+    assert!(matches!(run.events.last(), Some(Body::RunEnded { .. })));
+}
+
+#[test]
+fn rig_prv_004_closing_the_side_channel_at_a_shutdown_is_expected() {
+    let mut run = Run::start(TESTED_VERSION);
+    let (asked, request) = run.request("t1", &touch());
+    run.operate(Operation::Shutdown);
+    assert!(run.denied(asked), "refused before the input is closed");
+    run.gets(Input::SideClosed);
+    assert!(!run.killed());
+    let support = run.connection.capabilities();
+    assert_ne!(
+        support.support(Capability::CommandApproval),
+        Support::Unsupported
+    );
+    assert!(run.events.iter().any(|body| matches!(body,
+        Body::RequestClosed { request: closed, .. } if *closed == request.id)));
+}
+
+#[test]
+fn rig_auth_003_a_line_that_nothing_can_answer_closes_the_side_channel() {
+    for bytes in [b"not JSON\n".to_vec(), vec![b'x'; 33 * 1024 * 1024]] {
+        let mut run = Run::start(TESTED_VERSION);
+        let (_, request) = run.request("t1", &touch());
+        run.gets(Input::Side(bytes));
+        assert_eq!(run.ordered.first(), Some(&Output::CloseSide));
+        assert!(run.killed());
+        assert!(run.events.contains(&Body::RequestClosed {
+            request: request.id,
+            close: RequestClose::WithoutAnswer,
+        }));
+    }
+}
+
+#[test]
+fn rig_prv_001_side_channel_reads_may_be_split_anywhere() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t", &touch());
+    let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params":
+        {"name": "approve", "arguments":
+            {"tool_name": "Bash", "tool_use_id": "t", "input": touch()}}});
+    for byte in format!("{call}\n").bytes() {
+        assert!(run.requests().is_empty());
+        run.gets(Input::Side(vec![byte]));
+    }
+    assert_eq!(run.requests().len(), 1);
+}
+
+#[test]
+fn rig_auth_003_a_call_that_waits_unshown_is_told_to_the_host() {
+    let mut run = Run::start(TESTED_VERSION);
+    // Asked before the stream shows the call: nothing for anyone to answer.
+    run.asks("t", &touch());
+    assert_eq!(run.ordered, [Output::UnshownWait(true)]);
+    run.calls("t", &touch());
+    assert_eq!(
+        run.ordered,
+        [Output::UnshownWait(true), Output::UnshownWait(false)]
+    );
+    assert_eq!(run.requests().len(), 1);
+}
+
+#[test]
+fn rig_auth_003_more_calls_than_are_kept_are_refused() {
+    let mut run = Run::start(TESTED_VERSION);
+    let held: Vec<u64> = (0..64)
+        .map(|n| run.asks(&format!("t{n}"), &touch()))
+        .collect();
+    let over = run.asks("over", &touch());
+    assert!(run.denied(over));
+    assert!(!held.iter().any(|id| run.denied(*id)));
 }

@@ -23,8 +23,8 @@ use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
 use zrig_proto::*;
 use zrig_provider::{
-    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
-    RunId,
+    ApprovalPosture, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId,
+    SideChannel,
 };
 use zrig_store::FsDisk;
 
@@ -191,10 +191,10 @@ impl Provider for Plain {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
-    fn needs_callback(&self) -> bool {
+    fn needs_side_channel(&self) -> bool {
         self.does == "callback"
     }
-    fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, _: Option<&SideChannel>) -> Option<LaunchSpec> {
         let heard = self.heard.to_str().unwrap().to_owned();
         let args = match self.does {
             // For a shell, because Rust cannot close its input without unsafe code.

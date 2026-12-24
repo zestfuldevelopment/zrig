@@ -4,11 +4,11 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path};
 use zrig_provider::{
-    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
-    CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
-    ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation, Output, Probed,
-    ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
-    Subject, TurnEnd, TurnId,
+    Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CapabilityRecord,
+    Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd, ItemId, ItemKind,
+    Level, Limit, LineFramer, OpId, OpenSession, Operation, Output, Probed, ProviderSessionId,
+    Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn, Subject, TurnEnd,
+    TurnId,
 };
 
 /// Bounds one message. Resume asks for no history, so messages stay small.
@@ -228,12 +228,8 @@ impl Connection for CodexConnection {
                     }
                 }
             }
-            Input::Callback { id, .. } => {
-                sink.out.push(Output::CallbackReply {
-                    id,
-                    reply: CallbackReply::Refused,
-                });
-                sink.malformed("callback, which this provider does not use");
+            Input::Side(_) | Input::SideClosed => {
+                sink.malformed("side channel, which this provider does not use");
             }
             Input::Exited(exit) => self.finish(&mut sink, exit),
         }
