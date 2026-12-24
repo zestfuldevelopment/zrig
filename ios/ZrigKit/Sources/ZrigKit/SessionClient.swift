@@ -82,7 +82,7 @@ public actor SessionClient: SessionSource {
         continuation?.yield(
             SessionUpdate(
                 view: view, problem: problem, notices: notices, sending: sending,
-                attaches: attaches, behind: behind))
+                attaches: attaches, behind: behind, history: replica.history))
     }
 
     /// Closed for a reason that only a person may try past.

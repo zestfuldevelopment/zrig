@@ -234,6 +234,30 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-withdrawn-while-typing")
     }
 
+    /// RIG-CMD-002: after the host's history changed, the same request ID can name
+    /// another question, so nothing typed for the old one stands under it.
+    @MainActor
+    func testAHalfWrittenAnswerStaysWithItsHistory() {
+        warmUpKeyboard()
+        let app = launch("--sample-vanishing")
+
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        focus(field, in: app)
+        field.typeText("1")
+        assertHolds(field, "1")
+        let answer = app.buttons["answer-r2"]
+        XCTAssertTrue(answer.isEnabled)
+
+        tapCounted(app.buttons["sample-history"])
+        // The same card, with the same ID and revision, and nothing in it.
+        let unanswered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: answer)
+        XCTAssertEqual(XCTWaiter().wait(for: [unanswered], timeout: 10), .completed, "The typed answer stayed")
+        let value = field.value as? String
+        XCTAssertTrue(value == nil || value == "" || value == "Other answer", value ?? "")
+        attach(app, named: "sample-another-history")
+    }
+
     /// RIG-CMD-001: a command that was refused, and one of which nobody knows,
     /// are said in plain words and stay until the person dismisses them.
     @MainActor

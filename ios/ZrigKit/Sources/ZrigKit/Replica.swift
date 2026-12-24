@@ -150,6 +150,11 @@ public struct Replica: Sendable {
     }
 
     public private(set) var sync = SyncStatus.closed(.disconnected)
+    /// Goes up with each attach whose answer does not confirm the position. What
+    /// follows may then be another history, in which the ID of a request names
+    /// something else. Whatever a view keeps about one belongs to the history it
+    /// was made in.
+    public private(set) var history = 0
     private var outbox = Outbox()
 
     public init(session: SessionID) {
@@ -402,6 +407,7 @@ public struct Replica: Sendable {
         let confirmed = named && attached.next != .diverged
         continues = confirmed
         if !confirmed {
+            history += 1
             // Nothing from another history counts against this one.
             events = [:]
             ends = [:]

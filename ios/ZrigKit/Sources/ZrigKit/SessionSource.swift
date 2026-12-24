@@ -29,10 +29,13 @@ public struct SessionUpdate: Equatable, Sendable {
     /// said this client was the last time.
     public var attaches: Int
     public var behind: UInt64
+    /// `Replica.history`: when it changes, nothing that the person had chosen or
+    /// typed for a request still stands.
+    public var history: Int
 
     public init(
         view: Checkpoint = Checkpoint(), problem: CommandProblem? = nil, notices: [Settled] = [],
-        sending: Bool = false, attaches: Int = 0, behind: UInt64 = 0
+        sending: Bool = false, attaches: Int = 0, behind: UInt64 = 0, history: Int = 0
     ) {
         self.view = view
         self.problem = problem
@@ -40,6 +43,7 @@ public struct SessionUpdate: Equatable, Sendable {
         self.sending = sending
         self.attaches = attaches
         self.behind = behind
+        self.history = history
     }
 }
 
