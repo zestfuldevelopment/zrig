@@ -277,9 +277,12 @@ final class SampleShellTests: XCTestCase {
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         let allow = app.buttons["option-r1-longer"]
-        // To the end, then upward through the card, without reaching the keyboard.
-        for _ in 0..<6 { drag(from: low, to: high) }
-        for _ in 0..<40 where !(allow.exists && allow.isEnabled) { drag(from: high, to: low) }
+        // Up to the button, to its top, then on down through it, where the line is, as a
+        // reader would. No drag reaches the keyboard. What a lazy stack builds can make
+        // the transcript jump, so this steers by where the button is.
+        for _ in 0..<30 where !allow.exists { drag(from: high, to: low) }
+        for _ in 0..<20 where allow.exists && allow.frame.minY < shown.minY { drag(from: high, to: low) }
+        for _ in 0..<20 where !(allow.exists && allow.isEnabled) { drag(from: low, to: high) }
         XCTAssertTrue(allow.exists && allow.isEnabled, "Allow never became available\n" + app.debugDescription)
         XCTAssertTrue(app.keyboards.firstMatch.exists, "a drag inside the transcript put the keyboard away")
         attach(app, named: "largest-text-tall-consequence")
