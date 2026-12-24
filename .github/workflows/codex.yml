@@ -157,3 +157,11 @@ jobs:
           codex --version
           cargo test --locked -p zrig-provider-codex --test schema -- --ignored 2>&1 | tee "$RUNNER_TEMP/schema.log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/schema.log"
+
+      # Fails if an operation does not do what the capability record says. The scenarios
+      # use Unix commands and choose no Windows sandbox, so they cannot run on Windows.
+      - name: Compare the operations with what the adapter says
+        if: runner.os != 'Windows'
+        run: |
+          mkdir "$RUNNER_TEMP/scenarios"
+          cargo run --locked -p zrig-provider-codex --example probe -- without-account "$RUNNER_TEMP/scenarios"

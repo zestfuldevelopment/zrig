@@ -6,7 +6,9 @@ Everything marked observed was seen with codex-cli 0.179.0 over stdio on Linux 7
 
 ## Capability record
 
-The adapter reports the same record in code. If Codex reports another version, or runs on another host, every entry becomes unknown.
+The adapter reports the same record in code. If Codex reports another version, or runs on another host than Linux ARM64 or macOS ARM64, every entry becomes unknown.
+
+**On macOS ARM64 the evidence is smaller.** The sandbox tests passed there, on macOS 26.7.3, and so did all 21 scenarios that need no account, with every operation as in the table. Both ran with a local server in place of the model and without an account. So being signed in, real token counts and what a real model asks for were not observed on a Mac. The adapter's entries for it say so.
 
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
@@ -23,7 +25,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
 | Token usage | Supported | Documented | Observed. |
 
-Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
+Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket transports, API key and cloud provider sign-in, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
 
 ## What the host must handle
 
@@ -260,7 +262,7 @@ If the command fails, the adapter reports the sandbox as unknown, treats no requ
 - On Ubuntu 24.04 before the set-up, the failing check and a failing command in a session were seen in different runs, on the same kind of runner. The commands failed in [run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300).
 - A sandbox that stops working later in the session is not noticed.
 - If Codex never answers the check, the session does not open. The same holds for its other replies at the start.
-- On a Mac the adapter runs the same check and passes on a failure. The sandbox still counts as unknown there, because what it stops has not been observed on a Mac through the adapter.
+- On a Mac the adapter runs the same check. With the test inside another sandbox, Codex's own did not start, and the adapter said so ([run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
 - Windows is not checked.
 
 ### What a user can still allow
@@ -302,20 +304,22 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 ### Other systems
 
-The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-23 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51381681372](https://github.com/zestfuldevelopment/zrig/actions/runs/51381681372), commit 462ceb9).
+The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-24 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
 
 | System | Tests | Set-up that the result counts for |
 | --- | --- | --- |
-| Ubuntu 24.04, ARM64 and x86-64 | 11 | `bubblewrap` 0.9.0-1ubuntu0.3 and the AppArmor profile `bwrap-userns-restrict` from `apparmor-profiles` 4.0.1really4.0.1-0ubuntu0.24.04.9 |
-| macOS 26.7.3, ARM64 | 11 | None needed |
-| Windows Server 2025, x86-64 | 9 | `windows.sandbox = "unelevated"` |
+| Ubuntu 24.04, ARM64 and x86-64 | 25 | `bubblewrap` 0.9.0-1ubuntu0.3 and the AppArmor profile `bwrap-userns-restrict` from `apparmor-profiles` 4.0.1really4.0.1-0ubuntu0.24.04.9 |
+| macOS 26.7.3, ARM64 | 25 | None needed |
+| Windows Server 2025, x86-64 | 12 | `windows.sandbox = "unelevated"` |
 
 **Without that set-up** ([run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300)):
 
 - **Ubuntu 24.04:** Codex reported a writable workspace, but its sandbox could not start, and no sandboxed command ran.
 - **Windows:** Codex gave a read-only sandbox when asked for a writable workspace. See [below](#windows-without-a-chosen-sandbox).
 
-**What this does not show:** the tests check where commands can write, not whether they can reach the network. The two tests with a rule of the user's own are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions and other Codex versions were not tried. The adapter still treats only Linux ARM64 as probed, so its capability record is unchanged.
+**What this does not show:** the tests check where commands can write, not whether they can reach the network. The tests with links, with a rule of the user's own and with a write to `/tmp` are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions, other versions of macOS and other Codex versions were not tried.
+
+**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet.
 
 ### Windows without a chosen sandbox
 
@@ -390,7 +394,7 @@ The part that approving edits rests on can run alone, in about 20 s:
 cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored file_changes
 ```
 
-Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64 and on Ubuntu 24.04, ARM64 and x86-64 (5 of 5 runs each, [run 51509934432](https://github.com/zestfuldevelopment/zrig/actions/runs/51509934432)). They have not run on macOS.
+Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64, on Ubuntu 24.04, ARM64 and x86-64, and on macOS ARM64 (5 of 5 runs each on GitHub, [run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
 
 **Which way the model edits** depends on its name. In 0.179.0, `gpt-5.5` has `apply_patch` as a tool of its own. The other 11 models on Codex's list, the default `gpt-6.3-astra` among them, only have `exec`, which runs a script that calls `apply_patch` or a shell. So the cases also make each edit from such a script. The names came from `model/list` and the tools from Codex's requests to the stand-in, without an account.
 
@@ -413,7 +417,7 @@ It runs 21 scenarios twice, four at a time, in about 25 s. It prints a line for 
 - **Not shown:** being signed in, real token counts, a question that reaches the adapter, and what a real model does.
 - **Left out:** `signed-out`, because its turn goes to OpenAI, and the `access-` scenarios, because they show what a real model asks for.
 
-Observed only with codex-cli 0.179.0 on Linux ARM64.
+Observed only with codex-cli 0.179.0, on Linux ARM64, Linux x86-64 and macOS ARM64. The scenarios use Unix commands and choose no Windows sandbox, so they do not run on Windows.
 
 ## Reproduce
 

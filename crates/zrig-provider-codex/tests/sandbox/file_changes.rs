@@ -161,11 +161,11 @@ fn seen_in(cwd: &str, call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> See
     let call = call.to_string().replace("OUT", outside);
     case.main([vec![serde_json::from_str(&call).expect("call")]]);
 
-    // Judged as on the tested host, so that the case shows the same on every system.
-    let codex = zrig_provider_codex::Codex {
-        host: TESTED_HOST.into(),
-        ..Default::default()
-    };
+    let mut codex = zrig_provider_codex::Codex::default();
+    if !TESTED_HOSTS.contains(&codex.host.as_str()) {
+        // Judged as on a tested host, so that the case shows the same on every system.
+        codex.host = TESTED_HOSTS[0].into();
+    }
     let mut adapted = Adapted::start(&case, &codex, &case.root.join(cwd));
     let opened = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let active = |body: &Body| matches!(body, Body::SessionReady { sandbox, .. } if *sandbox == Sandbox::Active);

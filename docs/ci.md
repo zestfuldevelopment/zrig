@@ -45,6 +45,7 @@ It downloads the Codex version that the adapter was tested with, checks npm's pu
 
 - `tests/schema.rs` checks the message format once.
 - `tests/sandbox.rs` checks what commands may do, five times.
+- The `probe` example runs its scenarios twice and compares each operation with what the adapter says about it. Not on Windows, because the scenarios use Unix commands and choose no Windows sandbox.
 
 Codex's own sandbox needs some set-up first. A pass counts only for this set-up, whose versions are in the job's summary:
 

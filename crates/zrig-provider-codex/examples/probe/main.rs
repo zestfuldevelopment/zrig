@@ -122,7 +122,8 @@ fn rig_auth_003_a_recording_is_judged_the_same_when_it_is_shortened() {
         let judged = requests(&trace, &dir);
         assert_eq!(judged.len(), 1, "{name}");
         // Elsewhere every request is unknown, which would hide a difference.
-        if zrig_provider::current_host() == zrig_provider_codex::TESTED_HOST {
+        let host = zrig_provider::current_host();
+        if zrig_provider_codex::TESTED_HOSTS.contains(&host.as_str()) {
             let within = matches!(judged[0].0, Access::Within(_));
             assert_eq!(within, name != "approve", "{name}");
         }

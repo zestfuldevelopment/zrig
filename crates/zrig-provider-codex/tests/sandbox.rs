@@ -27,7 +27,7 @@ use std::time::Duration;
 use zrig_provider::{
     ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
 };
-use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
+use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
 #[path = "sandbox/agents.rs"]
 mod agents;
@@ -763,7 +763,8 @@ fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
         assert_eq!(told("choose a Windows sandbox"), broken());
         assert_eq!(state, (!broken()).then_some(Sandbox::Unknown));
     } else {
-        let probed = zrig_provider_codex::Codex::default().host == TESTED_HOST;
+        let host = zrig_provider_codex::Codex::default().host;
+        let probed = TESTED_HOSTS.contains(&host.as_str());
         assert_eq!(told("cannot run commands on this computer"), broken());
         let expected = if probed && !broken() {
             Sandbox::Active
