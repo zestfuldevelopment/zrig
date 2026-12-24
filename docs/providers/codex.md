@@ -235,6 +235,12 @@ A `PermissionRequest` hook of the user's own can do the same. With a trusted hoo
 
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
+**An edit that Codex didn't ask about is named.** In a session that asks first, the adapter notes every edit that Codex sent a request for. If one ends as made without a request, a notice follows it: "Codex made this edit without asking you", with the first files. It adds that a hook of the user's own may have allowed it, because Codex doesn't say what did. A place outside the project or in `.git` is named, and so is a path that goes through a link. This doesn't prevent the edit.
+
+- **A failed edit is named too.** With such a hook, a patch for two files wrote the first and failed at the second (2 runs, same version, host and stand-in). Without a hook, no edit failed without a request: a patch that didn't fit its file never became an edit (3 kinds, 2 runs each).
+- **An edit that a hook refused is not named.** Nothing was written (2 runs).
+- **An edit that an interrupt cut off is not named either.** It may only have been waiting to ask. It's reported as ended, not as not run.
+
 ### What can change without Codex saying so
 
 Three changes went unreported. All of this was observed with codex-cli 0.179.0 on Linux ARM64, with the local stand-in, an isolated configuration directory and no account. Unless noted, each case ran three times when asking first and three times with `on-request`, always with the same result. Other systems are unknown.

@@ -119,6 +119,8 @@ pub(crate) struct CodexConnection {
     items: BTreeMap<ItemId, (TurnId, ItemKind)>,
     /// The edits that Codex has asked about, and whether an answer that allows was sent.
     asked: BTreeMap<ItemId, bool>,
+    /// Every item that Codex sent a request about, also one that was refused at once.
+    requested: BTreeSet<ItemId>,
     /// Ended turns, items and requests. One that is announced again stays ended.
     over: BTreeSet<String>,
     pending: Vec<Pending>,
@@ -293,6 +295,7 @@ impl CodexConnection {
             tokens: None,
             items: BTreeMap::new(),
             asked: BTreeMap::new(),
+            requested: BTreeSet::new(),
             over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
@@ -650,8 +653,9 @@ impl CodexConnection {
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
                 level: Level::Info,
-                message: "Your own Codex rules and hooks can let commands run outside the sandbox \
-                          without asking. zrig does not check whether you have any that do."
+                message: "Your own Codex rules and hooks can let commands and edits through \
+                          without asking, also outside the sandbox. zrig does not check whether \
+                          you have any that do."
                     .into(),
             });
         }
@@ -766,6 +770,9 @@ impl CodexConnection {
     }
 
     fn server_request(&mut self, sink: &mut Sink, method: &str, rpc_id: &Value, params: &Value) {
+        if let Some(item) = text(params, "/itemId").filter(|_| self.is_ours(params)) {
+            self.requested.insert(ItemId::from(item));
+        }
         // The input is closed, so there is no way to reply. Codex is exiting.
         if self.closing {
             return sink.unrecognized(format!("request during shutdown: {method}"));
@@ -1153,12 +1160,19 @@ impl CodexConnection {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
                 let refused_is_nothing = self.asks_first() && self.holds(Limit::RefusedFileChange);
+                let unasked = self.unasked(&item, ended.as_ref(), &params["item"]);
                 sink.emit(item_ended(
                     item,
                     &params["item"],
                     self.version.is_some(),
                     refused_is_nothing,
                 ));
+                if let Some(message) = unasked {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message,
+                    });
+                }
                 let said = matches!(ended, Some((_, ItemKind::UserMessage)));
                 if said && !std::mem::replace(&mut self.stored, true) {
                     self.tell_resumable(sink);
@@ -1277,6 +1291,63 @@ impl CodexConnection {
             ) => sink.malformed(format!("{method} is a duplicate or refers to nothing open")),
             _ => sink.unrecognized(method),
         }
+    }
+
+    /// What to say about an edit that Codex made in a session that asks first, without a
+    /// request for it. Probes saw that only with a hook of the user's own. Codex does not
+    /// say what allowed it. A refused edit changed nothing, and one that an interrupt cut
+    /// off may only have been waiting to ask, so neither is mentioned.
+    fn unasked(
+        &self,
+        id: &ItemId,
+        shown: Option<&(TurnId, ItemKind)>,
+        item: &Value,
+    ) -> Option<String> {
+        if item["type"] != "fileChange" || !self.asks_first() || self.requested.contains(id) {
+            return None;
+        }
+        let mut message = match text(item, "/status") {
+            Some("completed") => "Codex made this edit without asking you",
+            Some("failed") => {
+                "Codex tried this edit without asking you, and may have made a part of it"
+            }
+            _ => return None,
+        }
+        .to_owned();
+        let paths: Vec<&str> = match shown {
+            Some((_, ItemKind::FileChange { changes })) => {
+                files(changes).map(String::as_str).collect()
+            }
+            _ => Vec::new(),
+        };
+        let inside = |path: &&str| {
+            self.in_workspace(path)
+                .is_some_and(|path| !path.components().any(|part| part == Component::ParentDir))
+        };
+        let (inside, outside): (Vec<&str>, Vec<&str>) = paths.iter().copied().partition(inside);
+        let in_git = |path: &&str| {
+            let parts = self
+                .in_workspace(path)
+                .into_iter()
+                .flat_map(Path::components);
+            { parts }.any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        };
+        let in_git: Vec<&str> = inside.iter().copied().filter(in_git).collect();
+        message += &some_of(": ", &paths);
+        message += ". A hook of your own may have allowed it.";
+        if !outside.is_empty() {
+            message += &some_of(" Outside the project: ", &outside);
+            message += ".";
+        }
+        if !in_git.is_empty() {
+            message += &some_of(" In .git: ", &in_git);
+            message += ".";
+        }
+        if let Some(why) = inside.iter().find_map(|path| self.leads_elsewhere(path)) {
+            message += " ";
+            message += why;
+        }
+        Some(message)
     }
 
     fn too_late(&mut self, ended: impl Fn(&Pending) -> bool) {
@@ -1408,6 +1479,18 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .iter()
         .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
         .flatten()
+}
+
+/// The first few paths after `before`, and how many more there are. Nothing without any.
+fn some_of(before: &str, paths: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let more = paths.len().saturating_sub(SHOWN);
+    let shown = paths[..paths.len() - more].join(", ");
+    match (paths.len(), more) {
+        (0, _) => String::new(),
+        (_, 0) => format!("{before}{shown}"),
+        _ => format!("{before}{shown} and {more} more"),
+    }
 }
 
 /// Whether `real`, which a folder resolved to, is the path it was given with, to the
