@@ -44,8 +44,8 @@ blocked_in_ci = "not blocked: CI runs it in that step"
 
 [[omitted_tests]]
 file = "crates/zrig-host/tests/process.rs"
-reason = "a_provider is a helper process, not a test of its own"
-runs_on = "every test run: the other tests in the file start it as the provider"
+reason = "a_provider and, on Windows, a_host_that_is_killed are helper processes, not tests of their own"
+runs_on = "every test run: the other tests in the file start them"
 blocked_in_ci = "not blocked: CI runs it through those tests"
 
 [[omitted_tests]]

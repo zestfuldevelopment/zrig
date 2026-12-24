@@ -110,7 +110,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | --- | --- |
 | Can't be started | The run ends as `not_started`, with the reason |
 | Has not opened the session yet | The run stays `starting`, and messages are refused. Its adapter says so with `opening`. After 30 seconds the host tells the session once that this takes long. Nothing is stopped or started again. A provider that says nothing before its first message is ready at once. |
-| Exits | The run ends as `exited`, with its code. The output is read to its end first, for up to 1 second. |
+| Exits | The run ends as `exited`, with its code. The output is read to its end first, for up to 1 second. What it leaves running is then stopped. |
 | Doesn't exit when it is asked to | It is killed after 5 seconds |
 | Closes its output and goes on | The same |
 | Says more than a run may add | It is stopped |
@@ -120,7 +120,16 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 **A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
-On Unix, the process leads a group of its own, so its children are killed with it. After a provider has exited by itself, its children go on, on every system. On Windows they also go on after a kill. The process gets only the environment variables that its adapter names.
+**Nothing that a provider started goes on without it,** whether it was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish.
+
+| | How | What it doesn't reach |
+| --- | --- | --- |
+| Unix | The provider leads a process group of its own, and the host kills the whole group. After an exit it does so before it collects the exit status, because until then the group's ID can't pass to somebody else. | A process that has made a group or a session of its own |
+| Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. | A process that somebody else starts for the provider, such as a service |
+
+**If the host itself crashes,** Windows ends the job, and with it the provider and all that it started. On Unix the provider's input closes, and it is up to the provider to exit. What it started can go on there.
+
+The process gets only the environment variables that its adapter names.
 
 **Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
 
@@ -151,7 +160,7 @@ The tests are `tests/run.rs` for one run without I/O, `tests/opening.rs` for a p
 **Not covered:**
 
 - A provider that calls back, such as Claude Code, is refused.
-- On Windows, processes that the provider started go on after it was killed.
+- On Unix, a process that has left the provider's group goes on after the provider has ended.
 - The provider's `PATH` keeps the folders in the project, because its tools can be there. If the provider is a script, its interpreter, such as `node`, can come from such a folder too.
 - A user cannot set the path of a provider's program yet.
 - What the provider writes to its standard error is discarded.
