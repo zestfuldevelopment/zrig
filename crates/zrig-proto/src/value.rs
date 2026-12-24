@@ -258,6 +258,9 @@ open_enum! {
     RunMode {
         /// To ask before it changes files.
         Edits = "edits",
+        /// The same, but its commands run without asking, in a sandbox that cannot write and has
+        /// no network. So it reads by itself, also outside the project.
+        ReadsAndEdits = "reads_and_edits",
         /// To change files and run commands in its sandbox without asking.
         Sandbox = "sandbox",
     }
