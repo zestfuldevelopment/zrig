@@ -1367,6 +1367,11 @@ fn what_an_adapter_reports_adds_up_for_each_turn() {
     let (_, twice, partial) = total("c", numbers, false);
     assert_eq!((twice, partial), ([Some(2), None, Some(6), None], true));
 
+    // Or it has every number and says that they are not all of it.
+    let numbers = [Some(1), Some(2), Some(3), Some(4)];
+    assert!(!total("f", numbers, false).2);
+    assert!(total("f", numbers, true).2);
+
     // The largest number does not turn into a small one.
     let largest = [Some(u64::MAX); 4];
     assert_eq!(total("d", largest, false).1, largest);
