@@ -134,8 +134,8 @@ pub(crate) struct ClaudeConnection {
     /// Interrupt control requests not yet answered.
     interrupts: BTreeMap<String, OpId>,
     interrupting: bool,
-    /// The reset time of the limit last reported in this turn.
-    limit: Option<Option<u64>>,
+    /// A reached limit has been reported in this turn.
+    limit_reported: bool,
     /// The session's totals at the last result of this run that gave them.
     total: Option<Total>,
     /// The last result's totals cannot be subtracted from, so the next turn's
@@ -381,7 +381,7 @@ impl ClaudeConnection {
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
             interrupting: false,
-            limit: None,
+            limit_reported: false,
             closing: false,
             ended: false,
         }
@@ -1123,8 +1123,6 @@ impl ClaudeConnection {
         self.streaming.clear();
         self.message = None;
 
-        self.usage(sink, message, subtype, turn.clone());
-
         let terminal = message["terminal_reason"].as_str().unwrap_or_default();
         let end = if terminal.starts_with("aborted") {
             TurnEnd::Interrupted
@@ -1139,12 +1137,15 @@ impl ClaudeConnection {
         } else {
             TurnEnd::Completed
         };
+        // Only a turn that ran to its end has surely reported every call.
+        let whole = end == TurnEnd::Completed && matches!(terminal, "" | "completed");
+        self.usage(sink, message, whole, turn.clone());
         self.turn = None;
         self.interrupting = false;
         if end == TurnEnd::Completed {
             self.say_resumable(sink);
         }
-        self.limit = None;
+        self.limit_reported = false;
         sink.emit(Body::TurnEnded { turn, end });
     }
 
@@ -1164,7 +1165,7 @@ impl ClaudeConnection {
     }
 
     /// Reports what the turn that this result ends has used.
-    fn usage(&mut self, sink: &mut Sink, message: &Value, subtype: &str, turn: TurnId) {
+    fn usage(&mut self, sink: &mut Sink, message: &Value, whole: bool, turn: TurnId) {
         // `usage` covers this turn but not its subagents. `modelUsage` covers
         // them, as a total for the whole session, so it gives the turn's share
         // once an earlier total is known. A resumed session has none at first.
@@ -1197,33 +1198,31 @@ impl ClaudeConnection {
                 !matches!(tool.as_str(), "Bash" | "PowerShell" | "Monitor")
             })
         });
+        // Claude Code gave a cost that cannot be passed on, or be worked out.
+        let cost_lost = cost.is_none() && !message["total_cost_usd"].is_null();
         sink.emit(Body::Usage {
             turn,
             input_tokens,
             cached_input_tokens,
             output_tokens,
             estimated_cost_usd_micros: cost,
-            partial: share.is_none() || subtype != "success" || agent_running,
+            partial: share.is_none() || !whole || cost_lost || agent_running,
         });
     }
 
-    /// Only an outright rejection is passed on, and of it only the reset time,
-    /// which is in Unix seconds. The message also holds identifiers.
+    /// Only an outright rejection is passed on, once in a turn, and of it only
+    /// the reset time, which is in Unix seconds. The message also holds
+    /// identifiers.
     fn rate_limit(&mut self, sink: &mut Sink, info: &Value) {
-        match info["status"].as_str() {
-            Some("rejected") => {
-                // Another unit, such as milliseconds, would give a wild date.
-                let resets_at = info["resetsAt"]
-                    .as_u64()
-                    .filter(|at| (1_000_000_000..100_000_000_000).contains(at));
-                if self.limit != Some(resets_at) {
-                    self.limit = Some(resets_at);
-                    sink.emit(Body::LimitReached { resets_at });
-                }
-            }
-            Some("allowed" | "allowed_warning") => self.limit = None,
-            _ => {}
+        if info["status"] != json!("rejected") || self.limit_reported {
+            return;
         }
+        // Another unit, such as milliseconds, would give a wild date.
+        let resets_at = info["resetsAt"]
+            .as_u64()
+            .filter(|at| (1_000_000_000..100_000_000_000).contains(at));
+        self.limit_reported = true;
+        sink.emit(Body::LimitReached { resets_at });
     }
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
@@ -1842,6 +1841,10 @@ fn answered(questions: &[(String, bool)], fields: &BTreeMap<String, Vec<String>>
 
 type Reported = (Option<u64>, Option<u64>, Option<u64>);
 
+/// The largest number that every client holds exactly. What is past it is not
+/// reported.
+const EXACT: u64 = (1 << 53) - 1;
+
 /// Claude Code reports cached input apart from the rest.
 #[derive(Clone, Copy, Default)]
 struct Tokens {
@@ -1852,17 +1855,28 @@ struct Tokens {
 }
 
 impl Tokens {
-    /// The session total, summed over the models it used.
+    /// The session total, summed over the models it used. `None` also where it
+    /// is past [`EXACT`].
     fn session(models: &Value) -> Option<Self> {
         let models = models.as_object().filter(|models| !models.is_empty())?;
         models.values().try_fold(Self::default(), |sum, model| {
             Some(Self {
-                fresh: sum.fresh + model["inputTokens"].as_u64()?,
-                read: sum.read + model["cacheReadInputTokens"].as_u64()?,
-                written: sum.written + model["cacheCreationInputTokens"].as_u64()?,
-                output: sum.output + model["outputTokens"].as_u64()?,
+                fresh: sum.fresh.checked_add(model["inputTokens"].as_u64()?)?,
+                read: sum
+                    .read
+                    .checked_add(model["cacheReadInputTokens"].as_u64()?)?,
+                written: sum
+                    .written
+                    .checked_add(model["cacheCreationInputTokens"].as_u64()?)?,
+                output: sum.output.checked_add(model["outputTokens"].as_u64()?)?,
             })
+            .filter(|sum| sum.input().is_some_and(|input| input <= EXACT) && sum.output <= EXACT)
         })
+    }
+
+    /// All input, cached or not.
+    fn input(self) -> Option<u64> {
+        self.fresh.checked_add(self.read)?.checked_add(self.written)
     }
 
     /// `None` if a total went backwards.
@@ -1877,18 +1891,20 @@ impl Tokens {
 
     /// Input, the cached part of it, and output.
     fn reported(self) -> Reported {
-        let input = self.fresh + self.read + self.written;
-        (Some(input), Some(self.read), Some(self.output))
+        (self.input(), Some(self.read), Some(self.output))
     }
 
     /// From one result's `usage`, where a count may be missing.
     fn turn(usage: &Value) -> Option<Reported> {
         usage.as_object()?;
-        let count = |key: &str| usage[key].as_u64();
+        let exact = |count: &u64| *count <= EXACT;
+        let count = |key: &str| usage[key].as_u64().filter(exact);
         let read = count("cache_read_input_tokens");
-        let input = count("input_tokens").map(|fresh| {
-            fresh + read.unwrap_or(0) + count("cache_creation_input_tokens").unwrap_or(0)
-        });
+        // Three counts that are each exact cannot overflow.
+        let written = count("cache_creation_input_tokens").unwrap_or(0);
+        let input = count("input_tokens")
+            .map(|fresh| fresh + read.unwrap_or(0) + written)
+            .filter(exact);
         Some((input, read, count("output_tokens")))
     }
 }
@@ -1913,21 +1929,23 @@ impl Total {
     };
 
     /// What was used since `before`, and its cost if both say one. `None` if a
-    /// count went backwards.
+    /// count or the cost went backwards.
     fn since(self, before: Self) -> Option<(Tokens, Option<u64>)> {
-        let cost = self.cost.zip(before.cost);
-        let cost = cost.and_then(|(now, before)| now.checked_sub(before));
+        let cost = match self.cost.zip(before.cost) {
+            Some((now, before)) => Some(now.checked_sub(before)?),
+            None => None,
+        };
         Some((self.tokens.since(before.tokens)?, cost))
     }
 }
 
-/// Dollars as a whole number of millionths.
+/// Dollars as a whole number of millionths. `None` also where that is past
+/// [`EXACT`].
 fn micros(dollars: &Value) -> Option<u64> {
     let dollars = dollars.as_f64().filter(|d| d.is_finite() && *d >= 0.0)?;
-    // Out of range saturates, and no session costs that much.
+    let micros = (dollars * 1e6).round();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let micros = (dollars * 1e6).round() as u64;
-    Some(micros)
+    (micros < (EXACT + 1) as f64).then_some(micros as u64)
 }
 
 fn result_text(content: &Value) -> Option<String> {

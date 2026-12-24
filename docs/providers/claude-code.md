@@ -92,15 +92,16 @@ So a host that dies during a new session's first turn has not been told of it, t
 
 Each turn's tokens and Claude Code's own cost estimate are reported (RIG-COST-001). A turn's share is what the session's totals, `modelUsage` and `total_cost_usd`, grew by. A turn is marked **partial**, so that no view takes its numbers for the whole, when:
 
-- there is no earlier total to subtract: the first turn of a resumed run, or the turn after a result without totals or with smaller ones. The numbers are then the turn's own `usage`, which leaves out subagents, and there is no cost
-- the turn did not succeed, so a call that was cut off may be missing
+- there is no earlier total to subtract: the first turn of a resumed run, or the turn after a result without totals, or with a smaller count or cost than before. The numbers are then the turn's own `usage`, which leaves out subagents, and there is no cost
+- the turn did not run to its end (it failed, was interrupted, or gives a `terminal_reason` other than `completed`), so a call that was cut off may be missing
+- a count or a cost is past what a number holds exactly (2^53), or a cost was given that nothing sound can be subtracted from. That number is then left out
 - an agent is still running in the background
 
 The cost is [computed by Claude Code on the machine](https://code.claude.com/docs/en/agent-sdk/cost-tracking) and is an estimate. On a subscription it isn't the bill. It can be priced from list prices, from an organisation's rates or by a guess (`costBasis`), so it is not "the API price".
 
 `usage-shape` records names and types, never values. Observed with 2.1.356, Linux aarch64, a claude.ai sign-in, 2026-12-24, over two turns: the second result's totals had grown by at least the second turn's own output. A `rate_limit_event` arrived with `status`, `resetsAt` and `rateLimitType`, as the SDK's types have them (`resetsAt` read as Unix seconds fell within eight days; the types give no unit), fields about extra usage, and two groups those types lack, `unifiedWindows` and `usageScopes`. **Keys under `usageScopes` are identifiers.** Only the ordinary case was seen: what a near or reached limit looks like is unknown.
 
-**A reached limit** is reported when `status` is `rejected`, a value [documented in the SDK's types](https://code.claude.com/docs/en/agent-sdk/typescript) and **never seen by us**. A missing or other status shows nothing, `allowed_warning` included. Of the message only `resetsAt` is passed on, and only where it reads as Unix seconds; the rest, identifiers among it, is dropped. A turn may go on afterwards, so the line says that a limit is reached and nothing about the work.
+**A reached limit** is reported when `status` is `rejected`, a value [documented in the SDK's types](https://code.claude.com/docs/en/agent-sdk/typescript) and **never seen by us**. A missing or other status shows nothing, `allowed_warning` included. Of the message only `resetsAt` is passed on, and only where it reads as Unix seconds; the rest, identifiers among it, is dropped. It is reported once in a turn. A turn may go on afterwards, so the line says that a limit is reached and nothing about the work.
 
 ## Probes
 

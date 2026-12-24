@@ -2363,6 +2363,91 @@ fn rig_cost_001_a_turn_that_did_not_succeed_is_partial() {
     );
 }
 
+/// Between two ordinary turns comes an odd one: what it reports, and what the
+/// turn after it then reports. A turn's own `usage` says 7 and 7.
+#[test]
+fn rig_cost_001_nothing_odd_looks_whole_or_spoils_the_next_turn() {
+    const HUGE: u64 = u64::MAX;
+    // Ten more tokens each way and a cent: whole, or not.
+    let whole = (Some(10), Some(10), Some(10_000), false);
+    let cut = (Some(10), Some(10), Some(10_000), true);
+    // Nothing to subtract from: the turn's own numbers, and no cost.
+    let own = (Some(7), Some(7), None, true);
+    let no_cost = (Some(10), Some(10), None, true);
+    let odd = |change: &dyn Fn(&mut Value)| {
+        let mut result = spent("success", 20, 0.02);
+        change(&mut result);
+        result
+    };
+    let field = |name: &str, value: Value| odd(&|result| result[name] = value.clone());
+    let mut table = vec![
+        ("ordinary", odd(&|_| ()), whole, whole),
+        ("is_error", field("is_error", json!(true)), cut, whole),
+        (
+            "deferred",
+            field("stop_reason", json!("tool_deferred")),
+            cut,
+            whole,
+        ),
+    ];
+    for subtype in [
+        "error_during_execution",
+        "error_max_turns",
+        "error_max_budget_usd",
+        "error_max_structured_output_retries",
+    ] {
+        table.push((subtype, field("subtype", json!(subtype)), cut, whole));
+    }
+    // What the SDK names besides `completed`, each on a result that still calls
+    // itself a success.
+    for reason in [
+        "max_turns",
+        "tool_deferred",
+        "aborted_streaming",
+        "aborted_tools",
+        "hook_stopped",
+        "stop_hook_prevented",
+        "background_requested",
+        "blocking_limit",
+        "rapid_refill_breaker",
+        "prompt_too_long",
+        "image_error",
+        "model_error",
+        "api_error",
+        "malformed_tool_use_exhausted",
+        "budget_exhausted",
+        "structured_output_retry_exhausted",
+        "tool_deferred_unavailable",
+        "turn_setup_failed",
+    ] {
+        table.push((reason, field("terminal_reason", json!(reason)), cut, whole));
+    }
+    for (name, total, usage) in [
+        ("the largest number", HUGE, HUGE),
+        ("just past exact", 1 << 53, 1 << 53),
+    ] {
+        let result = odd(&|result| {
+            result["modelUsage"]["m"]["inputTokens"] = json!(total);
+            result["modelUsage"]["m"]["cacheReadInputTokens"] = json!(1);
+            result["usage"]["input_tokens"] = json!(usage);
+            result["usage"]["cache_read_input_tokens"] = json!(1);
+        });
+        table.push((name, result, (None, Some(7), None, true), own));
+    }
+    table.extend([
+        ("fewer tokens", spent("success", 5, 0.02), own, own),
+        ("a smaller cost", spent("success", 20, 0.001), own, own),
+        ("a huge cost", spent("success", 20, 1e30), no_cost, no_cost),
+    ]);
+    for (name, result, then, after) in table {
+        let mut run = Run::start(TESTED_VERSION);
+        run.says(&spent("success", 10, 0.01));
+        turn_ends(&mut run, &result);
+        turn_ends(&mut run, &spent("success", 30, 0.03));
+        assert_eq!(used(&run)[1..], [then, after], "{name}");
+    }
+}
+
 #[test]
 fn rig_cost_001_no_turn_is_counted_twice() {
     let mut run = Run::start(TESTED_VERSION);
@@ -2421,14 +2506,20 @@ fn rig_cost_001_only_a_rejection_reports_a_limit() {
     run.says(&json!({"type": "rate_limit_event"}));
     assert_eq!(reported(&run), []);
 
+    // Once in a turn, whatever another window then says.
     run.says(&limit(json!("rejected"), time.clone()));
     run.says(&limit(json!("rejected"), time.clone()));
-    assert_eq!(reported(&run), [Some(1_800_000_000)], "once");
+    run.says(&limit(json!("allowed"), time.clone()));
+    run.says(&limit(json!("rejected"), json!(1_900_000_000)));
+    assert_eq!(reported(&run), [Some(1_800_000_000)]);
     // A time that cannot be read as seconds is left out.
-    for unreadable in [json!(1_800_000_000_000_u64), json!(OTHER), Value::Null] {
-        run.says(&limit(json!("rejected"), unreadable));
+    let unreadable = [json!(1_800_000_000_000_u64), json!(OTHER), Value::Null];
+    for time in unreadable {
+        run.says(&finished());
+        run.submit("more");
+        run.says(&limit(json!("rejected"), time));
     }
-    assert_eq!(reported(&run), [Some(1_800_000_000), None]);
+    assert_eq!(reported(&run), [Some(1_800_000_000), None, None, None]);
 
     let shown = serde_json::to_string(&run.events).expect("events");
     assert!(!shown.contains(OTHER), "{shown}");
