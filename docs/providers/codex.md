@@ -233,6 +233,8 @@ App Server does not say whether such rules exist. `config/read` with its layers,
 
 A `PermissionRequest` hook of the user's own can do the same. With a trusted hook that allows everything, a call with `require_escalated` wrote outside the workspace and Codex sent no request (6 runs, same version, host and stand-in, in a session that asks first). `hooks/list` does list hooks, but not what they decide.
 
+**Such a hook lets edits through too.** With a trusted hook that allows everything, Codex added a file in the workspace, one outside it and one in `.git`, and sent no request (3 runs each, same version, host and stand-in, in a session that asks first). A rule that allows `apply_patch` did not have that effect: Codex still asked (3 runs).
+
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
 ### What can change without Codex saying so

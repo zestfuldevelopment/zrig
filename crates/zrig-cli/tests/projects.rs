@@ -264,7 +264,7 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
     let again = home.zrig(&folder, &[]);
     assert!(again.good);
     assert!(
-        again.err.contains("Commands: zrig refuses them."),
+        again.err.contains("Commands: zrig refuses them"),
         "{}",
         again.err
     );
@@ -535,13 +535,13 @@ fn without_a_terminal_a_provider_starts_only_with_yes() {
     let arguments = ["--provider", "codex", "--program", &program];
     for more in [&[][..], &["--plain"]] {
         let said = home.run(&folder, &[&arguments, more].concat());
-        said.refused(&["Commands: zrig refuses them.", "--yes replaces"]);
+        said.refused(&["Commands: zrig refuses them", "--yes replaces"]);
     }
     assert!(home.kept().is_empty());
     let said = home.run(&folder, &[&["--yes"], &arguments[..]].concat());
     assert!(said.good, "{}", said.err);
     assert!(
-        said.err.contains("Commands: zrig refuses them."),
+        said.err.contains("Commands: zrig refuses them"),
         "{}",
         said.err
     );
@@ -619,9 +619,9 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     };
     let rows = [
         &*format!("  Edits: {edits}"),
-        "  Commands: zrig refuses them. So Codex can't read your files or AGENTS.md: put what \
-         it needs into your message.",
-        "  Your own Codex rules and hooks can still let commands run without asking.",
+        "  Commands: zrig refuses them, so Codex can't read your files. It doesn't get the \
+         project's AGENTS.md either: put what it needs into your message.",
+        "  Your own Codex rules and hooks can let edits and commands through unasked.",
     ];
     assert!(said.err.contains(&rows.join("\n")), "{}", said.err);
 }

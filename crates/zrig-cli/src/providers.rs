@@ -63,11 +63,13 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
             // It has no other tool for that, and a refusal reaches the model without a reason.
-            // It leaves AGENTS.md out because zrig opens every project as untrusted. Whether
-            // there is one depends on the person's settings, so this is always said.
-            " So Codex can't read your files or AGENTS.md: put what it needs into your message.",
+            // It leaves the project's AGENTS.md out because zrig opens every project as
+            // untrusted, and gets the person's own. Whether there is one depends on the
+            // person's settings, so this is always said.
+            ", so Codex can't read your files. It doesn't get the project's AGENTS.md either: \
+             put what it needs into your message.",
         ),
-        _ => (None, ""),
+        _ => (None, "."),
     };
     let provider = name(provider);
     let edits = match tested {
@@ -81,9 +83,9 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         // A mode in which commands run has to say what zrig does about the network.
         Mode::Edits => vec![
             format!("  Edits: {edits}"),
-            format!("  Commands: zrig refuses them.{reading}"),
+            format!("  Commands: zrig refuses them{reading}"),
             format!(
-                "  Your own {provider} rules and hooks can still let commands run without asking."
+                "  Your own {provider} rules and hooks can let edits and commands through unasked."
             ),
         ],
     }
