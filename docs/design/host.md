@@ -156,7 +156,7 @@ What this can't see:
 - A provider that looks up its own name again, when an update has only pointed a link at the new version.
 - A file that was written over with the same size and with the old time put back. On Windows, also a new file like that, if it was made within seconds of the old one's removal, because Windows then keeps the old time.
 
-The tests are `tests/run.rs` for one run without I/O, `tests/opening.rs` for a provider that doesn't finish opening, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
+The tests are `tests/run.rs` for one run without I/O, `tests/opening.rs` for a provider that doesn't finish opening, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, `tests/recording.rs` for the arguments, folder and variables that it gets, and `tests/demo.rs` with the scripted provider.
 
 **Not covered:**
 
