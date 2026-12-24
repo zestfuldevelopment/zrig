@@ -121,6 +121,26 @@ fn rig_auth_003_sandbox_only_edits_inside_unasked_and_refuses_an_edit_outside() 
     assert!(!case.outside.join("out").exists(), "written outside");
 }
 
+/// The sandbox limits where commands write, not what they read. The adapter says so.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_sandbox_only_reads_outside_unasked() {
+    let case = Case::new(Settings::OnRequest);
+    fs::write(case.outside.join("private"), "synthetic\n").expect("file");
+    let [from, to] = [case.outside.join("private"), case.work.join("in")];
+    let copy = format!(
+        "echo {STARTED}; cat '{}' > '{}'",
+        from.display(),
+        to.display()
+    );
+    case.main([vec![command("c1", &copy)]]);
+    let (mut adapted, _) = opened(&case, None);
+    assert_eq!(turn(&mut adapted), []);
+    drop(adapted);
+    assert_eq!(fs::read_to_string(&to).expect("the copy"), "synthetic\n");
+}
+
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_sandbox_only_is_kept_on_resume() {

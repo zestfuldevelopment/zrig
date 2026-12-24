@@ -50,6 +50,7 @@ fn rig_auth_003_sandbox_only_names_its_policy_and_opens_after_the_check() {
     assert!(projects.values().all(|it| it["trust_level"] == "untrusted"));
     assert!(is_ready(&events) && !closed, "{events:?}");
     assert!(is_told(&events, "in its sandbox without asking"));
+    assert!(is_told(&events, "read files outside the workspace"));
     assert!(is_told(&events, "Your own Codex rules and hooks"));
 }
 

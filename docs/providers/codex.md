@@ -266,6 +266,7 @@ Observed through the adapter, with codex-cli 0.179.0 on Linux ARM64 and the loca
 | What the model did | Request | Result |
 | --- | --- | --- |
 | Wrote in the workspace, with a command and with an edit | None | Written |
+| Copied a file from outside into the workspace | None | **Read and copied** |
 | Wrote outside, with a command | None | The sandbox stopped it |
 | The same command, asking to leave the sandbox | One, refused | Nothing written |
 | Edited a file outside the workspace | One, refused | Nothing written |
@@ -277,7 +278,17 @@ The adapter closes the session and says why, instead of falling back to other se
 - Codex reports another policy, sandbox or reviewer than the one asked for,
 - the sandbox does not start, or the check gives no result.
 
-**What it does not promise:** the sandbox also lets Codex write in [temporary folders](#which-file-an-edit-reaches), and [the user's own rules and hooks](#the-users-own-rules-and-hooks-let-commands-out-unasked) can let commands out. The adapter says both when the session opens.
+**What it does not promise:** the sandbox does not limit what commands read. Codex can read other files that the user can read, and what it reads goes to the model. The sandbox also lets it write in [temporary folders](#which-file-an-edit-reaches), and [the user's own rules and hooks](#the-users-own-rules-and-hooks-let-commands-out-unasked) can let commands out. The adapter says all of this when the session opens.
+
+**The two modes side by side.** The same calls sent to App Server directly, every request refused (2 runs each, same version, host and stand-in):
+
+| Command | Asks first | Works in the sandbox |
+| --- | --- | --- |
+| `ls -a`, `git status` | Asked, so refused | Ran unasked |
+| Reads a file outside the workspace, with `cat` or Python | Asked, so refused | **Ran unasked and got the content** |
+| `curl` to a server on this computer | Asked, so refused | Ran unasked, did not reach the server |
+
+When asking first, Codex therefore cannot even list or read files with a command.
 
 No host offers this choice yet (ZRIG-44).
 

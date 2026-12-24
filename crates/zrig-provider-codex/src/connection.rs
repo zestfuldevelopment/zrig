@@ -589,7 +589,8 @@ impl CodexConnection {
                 level: Level::Info,
                 message:
                     "Codex changes files and runs commands in its sandbox without asking. The \
-                          sandbox also lets it write in temporary folders outside the workspace."
+                          sandbox also lets it read files outside the workspace and write in \
+                          temporary folders."
                         .into(),
             });
         }
