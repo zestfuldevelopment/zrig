@@ -252,6 +252,9 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
             reason: ResyncReason::Invalid,
         } => "! OUT OF SYNC: the host sent something that does not fit. Loading again.",
         Sync::Closed { reason } => match reason {
+            CloseReason::Disconnected if !received => {
+                "! DISCONNECTED: nothing can be sent. Trying to reconnect."
+            }
             CloseReason::Disconnected => {
                 "! DISCONNECTED: this is the last state received. Nothing can be sent. Trying to \
                  reconnect."
@@ -285,6 +288,17 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
     if let Some(run) = &state.run {
         match run.status {
             RunStatus::Ready => {}
+            // Not every host is one that `zrig stop` ends, and the provider starts over
+            // without what it knew.
+            RunStatus::Starting if run.delayed => {
+                let words = tense(
+                    current,
+                    "! The provider has not finished starting. It may still do so. If `zrig` \
+                     started this host, you can start over: leave, run `zrig stop`, then `zrig`.",
+                    "! The provider had not finished starting.",
+                );
+                page.say(out, Style::Alert, words);
+            }
             RunStatus::Starting => {
                 let words = tense(
                     current,

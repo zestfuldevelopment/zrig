@@ -8,6 +8,9 @@ pub use crate::wire::About;
 use crate::wire::{FromProcess, ToProcess};
 use crate::{Micros, OnInterrupt};
 
+/// A delay that does not end.
+pub const NEVER: Micros = Micros::MAX;
+
 /// How one provider behaves, in every run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -18,7 +21,7 @@ pub struct Plan {
     /// Whether it confirms what it was sent.
     pub confirms: bool,
     pub on_interrupt: OnInterrupt,
-    /// How long it takes to say that it is ready.
+    /// How long it takes to say that it is ready. [`NEVER`] if it never does.
     pub start_after: Micros,
     /// How long it goes on after its input was closed.
     pub exit_after: Micros,
@@ -249,9 +252,11 @@ impl Process {
     }
 
     fn after(&mut self, delay: Micros, due: Due) {
-        if self.exit.is_none() {
+        if self.exit.is_none()
+            && let Some(at) = self.now.checked_add(delay)
+        {
             self.planned += 1;
-            self.due.insert((self.now + delay, self.planned), due);
+            self.due.insert((at, self.planned), due);
         }
     }
 

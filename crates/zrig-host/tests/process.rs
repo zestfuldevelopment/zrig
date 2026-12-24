@@ -9,11 +9,12 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use plain::{Silent, Words};
+use plain::{HELD as KEPT, Holding, OPEN, Silent, TURN, Words};
 
 use support::running::{Remote, random_ids};
 use support::within;
 use tokio::time::{Instant, sleep, timeout};
+use zrig_bridge::Bridge;
 use zrig_client::connect::Target;
 use zrig_core::{Replica, Session, Sync};
 use zrig_host::host::{Host, Limits, stored_events};
@@ -51,7 +52,15 @@ fn a_provider() {
         }
     };
     match does.as_str() {
-        "hang" => endless(),
+        "hang" | "never opens" => endless(),
+        // Until the test lets it go on.
+        "opens late" => {
+            println!("{TURN}");
+            while !heard.with_file_name("open").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{OPEN}");
+        }
         "environment" => {
             // Cargo sets the first one for every test. The second one was named.
             for name in ["CARGO_MANIFEST_DIR", "PATH"] {
@@ -181,8 +190,15 @@ impl Provider for Plain {
         })
     }
     fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
+        if self.does == "opens late" {
+            return Holding::new(Silent {
+                tells: true,
+                ..Silent::default()
+            });
+        }
         Box::new(Silent {
             loud: true,
+            waits: self.does == "never opens",
             sticks: self.does == "stuck",
             ..Silent::default()
         })
@@ -202,6 +218,15 @@ impl Test {
 
     async fn start_as(does: &'static str, program: PathBuf) -> Self {
         let root = tempfile::tempdir().unwrap();
+        Self::start_in(root, does, program, |_, _| Words).await
+    }
+
+    async fn start_in<B: run::Bridge + 'static>(
+        root: tempfile::TempDir,
+        does: &'static str,
+        program: PathBuf,
+        bridge: fn(RunId, &CapabilityRecord) -> B,
+    ) -> Self {
         let directory = root.path().join("s");
         let disk = FsDisk::open(&directory).unwrap();
         let host: Host<Session, _> =
@@ -213,7 +238,7 @@ impl Test {
                 program,
                 heard: root.path().join("heard"),
             },
-            bridge: |_, _: &_| Words,
+            bridge,
             open: OpenSession {
                 cwd: root.path().to_owned(),
                 resume: None,
@@ -226,6 +251,11 @@ impl Test {
             limits: match does {
                 "hang" | "parent" | "holder" | "stuck" => run::Limits {
                     news: 300,
+                    exit: 300,
+                    ..Default::default()
+                },
+                "never opens" => run::Limits {
+                    open: 300,
                     exit: 300,
                     ..Default::default()
                 },
@@ -365,6 +395,92 @@ async fn a_provider_that_exits_leaves_the_host_usable() {
             .iter()
             .all(|(_, status)| *status != DispatchStatus::Pending)
     );
+}
+
+/// RIG-OBS-001: with a real process and the real clock. `tests/opening.rs` has the rest.
+#[tokio::test]
+async fn a_provider_that_never_opens_is_shown_as_slow_and_can_be_stopped() {
+    let test = Test::start("never opens").await;
+    let mut view = test.view();
+    view.until("that it takes long", |replica, _| {
+        let run = replica.state().run.as_ref();
+        run.is_some_and(|run| run.delayed && run.status == RunStatus::Starting)
+    })
+    .await;
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start"], "it was started once and got nothing");
+    assert!(has_ended(&state, 1));
+    assert!(!state.run.unwrap().delayed);
+}
+
+/// RIG-AUTH-003, RIG-CMD-001: the program is replaced while the provider still opens the
+/// session, with or without a message that waits for that. An early turn makes the run
+/// ready, or else the message would be refused. The person knows about the new program
+/// before the provider gets the message.
+#[tokio::test]
+async fn a_program_that_is_replaced_before_the_session_opens_is_known_before_a_message_goes_out() {
+    for waits in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("provider.exe");
+        let this = std::env::current_exe().unwrap();
+        if std::fs::hard_link(&this, &program).is_err() {
+            std::fs::copy(&this, &program).unwrap();
+        }
+        let test = Test::start_in(root, "opens late", program.clone(), Bridge::new).await;
+        let mut view = test.view();
+        view.until("the early turn", |replica, _| is_ready(replica.state(), 1))
+            .await;
+        if waits {
+            view.submit("c1", "hello");
+            view.until("that the adapter keeps it", |replica, _| {
+                says(replica.state(), KEPT)
+            })
+            .await;
+        }
+        // A program that is gone counts as another one. Windows lets it be moved away.
+        std::fs::rename(&program, program.with_extension("old")).unwrap();
+        std::fs::write(test.root.path().join("open"), "").unwrap();
+        if !waits {
+            view.until("an open session", |replica, _| {
+                let run = replica.state().run.as_ref();
+                run.is_some_and(|run| run.sandbox == Some(Sandbox::Active))
+            })
+            .await;
+            view.submit("c1", "hello");
+        }
+        view.until("that it was sent", |replica, _| {
+            let sent = sent(replica.state());
+            sent.iter().any(|(_, it)| *it == DispatchStatus::Sent)
+        })
+        .await;
+        let directory = test.directory();
+        // The files have to outlive it.
+        let Test { root, hosted, .. } = test;
+        timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+        let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
+        assert_eq!(heard, "start\nhello\n");
+
+        // What a view knew at that moment.
+        let mut state = State::default();
+        let mut disk = FsDisk::open(&directory).unwrap();
+        let mut trusted = false;
+        let mut was_sent = false;
+        for event in stored_events(&mut disk).unwrap() {
+            zrig_core::apply(&mut state, &event);
+            let sandbox = state.run.as_ref().and_then(|run| run.sandbox.as_ref());
+            trusted |= sandbox == Some(&Sandbox::Active);
+            was_sent = sent(&state)
+                .iter()
+                .any(|(_, it)| *it == DispatchStatus::Sent);
+            if was_sent {
+                break;
+            }
+        }
+        assert!(was_sent);
+        assert!(says(&state, "program file has changed"), "waits: {waits}");
+        assert_eq!(state.run.unwrap().sandbox, None, "waits: {waits}");
+        assert_eq!(trusted, !waits, "the new program's sandbox never counts");
+    }
 }
 
 /// It reads nothing, so a long message gets stuck on its way. RIG-CMD-004.

@@ -37,6 +37,8 @@ impl Host {
         let mut out = Vec::new();
         host.connection.start(&mut out);
         host.perform(out);
+        // Both are open at once, or have given up.
+        assert!(!host.connection.opening());
         host
     }
 
@@ -265,6 +267,11 @@ impl Connection for FakeConnection {
             approver: Approver::Unknown,
         };
         self.emit(out, ready);
+    }
+
+    /// It is open as soon as it was started.
+    fn opening(&self) -> bool {
+        false
     }
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {

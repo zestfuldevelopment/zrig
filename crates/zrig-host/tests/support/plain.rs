@@ -9,6 +9,9 @@ use zrig_host::run::Bridge;
 use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome, RunEnd};
 use zrig_provider::*;
 
+pub const TURN: &str = "works on an early turn";
+pub const OPEN: &str = "opens the session";
+
 /// A message at which the adapter panics.
 pub const BUG: &str = "planted bug";
 
@@ -17,10 +20,15 @@ pub struct Silent {
     pub record: CapabilityRecord,
     /// Shows all output as notices.
     pub loud: bool,
+    /// Says that the provider owes an answer, which never comes.
+    pub waits: bool,
     /// Never comes back when it is asked to shut down.
     pub sticks: bool,
     /// Says nothing when the provider has exited, as an adapter with a bug might.
     pub forgets_the_exit: bool,
+    /// Its program says when it works on a turn and when it opens the session, in the words
+    /// [`TURN`] and [`OPEN`].
+    pub tells: bool,
     /// What it does with its next input.
     pub next: Rc<RefCell<Vec<Output>>>,
 }
@@ -39,8 +47,10 @@ impl Default for Silent {
         Self {
             record,
             loud: false,
+            waits: false,
             sticks: false,
             forgets_the_exit: false,
+            tells: false,
             next: Rc::default(),
         }
     }
@@ -54,6 +64,9 @@ impl Connection for Silent {
         &self.record
     }
     fn start(&mut self, _: &mut Vec<Output>) {}
+    fn opening(&self) -> bool {
+        self.waits
+    }
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         if operation == Operation::Shutdown {
             if self.sticks {
@@ -65,7 +78,9 @@ impl Connection for Silent {
             return;
         }
         // The provider closes the request later, when the test says so.
-        if let Operation::Answer { .. } | Operation::Withdraw { .. } = operation {
+        if let Operation::Answer { .. } | Operation::Withdraw { .. } | Operation::Interrupt { .. } =
+            operation
+        {
             out.push(Output::Write(format!("{op}\n").into_bytes()));
             out.push(event(Body::OpSent { op }));
             return;
@@ -79,6 +94,18 @@ impl Connection for Silent {
     }
     fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
         out.append(&mut self.next.borrow_mut());
+        if let (Input::Stdout(bytes), true) = (&input, self.tells) {
+            let text = String::from_utf8_lossy(bytes);
+            if text.contains(TURN) {
+                let turn = || "early".into();
+                let end = TurnEnd::Completed;
+                out.push(event(Body::TurnStarted { turn: turn() }));
+                out.push(event(Body::TurnEnded { turn: turn(), end }));
+            }
+            if text.contains(OPEN) {
+                out.push(session_ready());
+            }
+        }
         match input {
             Input::Exited(_) if self.forgets_the_exit => {}
             Input::Exited(exit) => out.push(event(Body::RunEnded {
@@ -94,9 +121,77 @@ impl Connection for Silent {
     }
 }
 
+/// What [`Holding`] says when it keeps a message.
+pub const HELD: &str = "kept until the session opens";
+
+/// An adapter that keeps every early message, and hands all of them over when the
+/// session opens. That is at the first `SessionReady` from the inner one. It says so when
+/// it keeps one.
+pub struct Holding {
+    inner: Silent,
+    open: bool,
+    held: Vec<(OpId, Operation)>,
+}
+
+impl Holding {
+    pub fn new(inner: Silent) -> Box<Self> {
+        let (open, held) = (false, vec![]);
+        Box::new(Self { inner, open, held })
+    }
+}
+
+impl Connection for Holding {
+    fn run(&self) -> RunId {
+        self.inner.run()
+    }
+    fn capabilities(&self) -> &CapabilityRecord {
+        self.inner.capabilities()
+    }
+    fn start(&mut self, _: &mut Vec<Output>) {}
+    fn opening(&self) -> bool {
+        !self.open
+    }
+    fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
+        if !self.open && matches!(operation, Operation::Submit { .. }) {
+            self.held.push((op, operation));
+            out.push(event(Body::Notice {
+                level: Level::Info,
+                message: HELD.into(),
+            }));
+        } else {
+            self.inner.operate(op, operation, out);
+        }
+    }
+    fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
+        self.inner.receive(input, out);
+        let opens = |output: &Output| {
+            let Output::Event(event) = output else {
+                return false;
+            };
+            event.run == self.run() && matches!(event.body, Body::SessionReady { .. })
+        };
+        if !self.open && out.iter().any(opens) {
+            self.open = true;
+            for (op, operation) in std::mem::take(&mut self.held) {
+                self.inner.operate(op, operation, out);
+            }
+        }
+    }
+}
+
 pub fn event(body: Body) -> Output {
     let run = RunId(1);
     Output::Event(Event { run, body })
+}
+
+pub fn session_ready() -> Output {
+    event(Body::SessionReady {
+        session: None,
+        resumed: false,
+        provider_version: None,
+        sandbox: Sandbox::Active,
+        approver: Approver::User,
+    })
 }
 
 /// Knows only what these tests need.

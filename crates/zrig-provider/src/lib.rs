@@ -49,7 +49,8 @@
 //!   evidence that the provider acted on the answer.
 //! - [`Operation::Submit`] is valid as soon as the connection has started. Some
 //!   providers say nothing until they get input, so a host must not wait for
-//!   [`Body::SessionReady`] first. An adapter that is not ready holds the input.
+//!   [`Body::SessionReady`] first, unless [`Connection::opening`] says that it is on
+//!   its way. An adapter that is not ready holds the input.
 //! - On [`Operation::Shutdown`] the adapter withdraws every open request before
 //!   it closes the provider's input. Closing the input alone may leave a request
 //!   that can still be allowed. It takes no answers after that.
@@ -174,6 +175,16 @@ pub trait Connection {
 
     /// Call once, after the process has started or the stream is connected.
     fn start(&mut self, out: &mut Vec<Output>);
+
+    /// Whether the provider still owes an answer before the session is open. The
+    /// host asks once, after [`start`](Self::start). True until
+    /// [`Body::SessionReady`], and false once the adapter gives up or the run ends.
+    /// Always false for a provider that says nothing before its first message, since
+    /// waiting for it would never end.
+    ///
+    /// Until then the adapter holds messages. Anything else it hands on or rejects at
+    /// once, because the host waits for news about that from the start.
+    fn opening(&self) -> bool;
 
     /// `op` is chosen by the host and must be unique within the run.
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>);

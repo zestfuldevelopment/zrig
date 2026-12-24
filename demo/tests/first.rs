@@ -30,7 +30,7 @@ fn rig_ses_001_rig_evt_002_the_first_demonstration_is_met() {
     );
 }
 
-/// The run is ready before the provider has counted its own start.
+/// The host and both clients are there before the provider has counted its own start.
 #[test]
 fn rig_ses_001_a_provider_that_starts_late_is_still_counted_once() {
     let program = Path::new(env!("CARGO_BIN_EXE_zrig-demo"));

@@ -167,6 +167,11 @@ impl Connection for CodexConnection {
         self.request(&mut sink, "initialize", params, Sent::Initialize);
     }
 
+    /// Codex owes the thread, and then the answer to the sandbox check if there is one.
+    fn opening(&self) -> bool {
+        !self.closing && !self.ended && (self.thread.is_none() || self.checking.is_some())
+    }
+
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
         if self.ended || self.closing {

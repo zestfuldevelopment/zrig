@@ -200,12 +200,23 @@ fn rig_ren_001_the_run_and_the_turn_are_told_as_they_stood() {
         state.items = vec![tool("t1", 2, "cargo build")];
         state
     };
+    let slow = {
+        let mut state = starting.clone();
+        state.run.as_mut().unwrap().delayed = true;
+        state
+    };
     let undelivered = |status| decided(waiting(), "once", "phone", status);
     let cases = [
         (
             starting,
             "The provider is starting.",
             "The provider was starting.",
+        ),
+        // Advice on what to do is only good for what goes on now.
+        (
+            slow,
+            "you can start over",
+            "The provider had not finished starting.",
         ),
         (
             lost,
@@ -277,13 +288,35 @@ fn rig_ren_001_an_answer_on_its_way_is_not_said_to_be_awaited() {
 
 /// Before anything has arrived there is nothing that was last received.
 #[test]
-fn rig_ren_001_a_refusal_before_anything_arrived_claims_nothing() {
-    let mut app = App::new(client(), (80, 24));
-    app.receive(closed(CloseReason::Unauthorized));
-    let screen = told(&mut app);
-    assert!(screen.contains("REFUSED"), "{screen}");
-    assert!(!screen.contains("last state received"), "{screen}");
-    assert!(!screen.contains("idle"), "{screen}");
+fn rig_ren_001_a_close_before_anything_arrived_claims_nothing() {
+    for reason in every_way_of_closing() {
+        let mut app = App::new(client(), (80, 24));
+        let mut printer = Plain::new(client(), 80);
+        // A connection that drops is noticed here, not told by the host.
+        let rows = if reason == CloseReason::Disconnected {
+            app.disconnected();
+            printer.disconnected()
+        } else {
+            app.receive(closed(reason.clone()));
+            print(&mut printer, closed(reason.clone()), Instant::now()).0
+        };
+        assert!(matches!(app.client().sync(), Sync::Closed { .. }));
+        let banner = match reason {
+            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
+            CloseReason::Disconnected => "! DISCONNECTED: nothing can be sent.",
+            _ => "! ",
+        };
+        let screen = told(&mut app);
+        assert!(screen.contains("zrig ·"), "{reason:?}: {screen}");
+        for text in [screen, rows.join(" ")] {
+            assert!(text.contains(banner), "{reason:?}: {text}");
+            assert!(
+                !text.to_lowercase().contains("last state received"),
+                "{reason:?}: {text}"
+            );
+            assert!(!text.contains("idle"), "{reason:?}: {text}");
+        }
+    }
 }
 
 #[test]
