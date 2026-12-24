@@ -293,6 +293,10 @@ final class SampleShellTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
 
         focus(composer, in: app)
+        // Upright they have the whole width, so this is how wide their words are.
+        let buttons = [app.buttons["send"], app.buttons["interrupt"]]
+        assertFullSize(buttons, in: app)
+        let whole = buttons.map(\.frame.width)
         XCUIDevice.shared.orientation = .landscapeLeft
         let window = app.windows.firstMatch
         for _ in 0..<20 where window.frame.width <= window.frame.height { Thread.sleep(forTimeInterval: 0.5) }
@@ -302,6 +306,11 @@ final class SampleShellTests: XCTestCase {
         // What VoiceOver says for it: the button shows only a picture.
         XCTAssertEqual(hide.label, "Hide keyboard")
         attach(app, named: "largest-text-landscape-keyboard")
+        // Beside the box no word is cut short, which would make its button narrower.
+        for (button, width) in zip(buttons, whole) {
+            XCTAssertGreaterThanOrEqual(button.frame.width, width - 1, app.debugDescription)
+        }
+        assertFullSize(buttons, in: app)
         hide.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
@@ -344,6 +353,7 @@ final class SampleShellTests: XCTestCase {
         assertHolds(composer, "one\ntwo\nthree")
         let keyboard = app.keyboards.firstMatch.frame
         attach(app, named: "largest-text-keyboard")
+        assertFullSize([app.buttons["send"], app.buttons["interrupt"]], in: app)
         for button in [app.buttons["send"], app.buttons["interrupt"]] {
             XCTAssertLessThanOrEqual(button.frame.maxY, keyboard.minY, app.debugDescription)
             XCTAssertGreaterThanOrEqual(button.frame.minY, composer.frame.maxY, app.debugDescription)
@@ -865,8 +875,20 @@ final class SampleShellTests: XCTestCase {
     }
 
     @MainActor
+    private func assertFullSize(
+        _ buttons: [XCUIElement], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // A line of the largest text is about 63 points high. A button that is lower
+        // has its words drawn smaller than the person asked for.
+        for button in buttons {
+            XCTAssertGreaterThan(button.frame.height, 60, app.debugDescription, file: file, line: line)
+        }
+    }
+
+    @MainActor
     private func attach(_ app: XCUIApplication, named name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        // The whole screen: a picture of the app alone comes out cut off on its side.
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)

@@ -286,6 +286,14 @@ struct SessionScreen: View {
                     .disabled(interruptible == nil)
                     .accessibilityIdentifier("interrupt")
                 }
+                // No word on a button is cut short. On its side the buttons take the
+                // width they need and the box has the rest. Where even the whole width
+                // is too narrow, their words shrink to fit. They never do for want of
+                // height: they keep a whole line, and the words above give way.
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(low ? 1 : 0)
             }
         }
         .padding(.horizontal)
