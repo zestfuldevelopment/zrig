@@ -85,7 +85,9 @@ fn rig_auth_003_each_mode_opens_only_with_its_own_settings() {
                 for sandbox in sandboxes {
                     let mut connection = connect(1, resume, mode);
                     connection.start(&mut Vec::new());
-                    let reply = opened(policy, sandbox);
+                    let mut reply = opened(policy, sandbox);
+                    // Always the right one, so that only the other two can be the reason.
+                    reply["result"]["activePermissionProfile"] = json!({"id": "zrig-reads"});
                     let (events, _) = feed(&mut *connection, &[agent(), reply]);
                     let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
                     let expected = (policy, sandbox) == agreed(mode);
