@@ -14,6 +14,18 @@ struct ZrigApp: App {
         WindowGroup {
             SessionScreen(model: model)
                 .task { await model.follow() }
+                #if DEBUG
+                    // Throwaway for ZRIG-48: says so if the main thread stopped.
+                    .task {
+                        var last = ContinuousClock.now
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            let gap = ContinuousClock.now - last
+                            if gap > .milliseconds(1500) { model.record("main stalled \(gap)") }
+                            last = .now
+                        }
+                    }
+                #endif
                 .onChange(of: phase) { _, phase in
                     #if DEBUG
                         // For a failed UI test: whether the app went inactive.

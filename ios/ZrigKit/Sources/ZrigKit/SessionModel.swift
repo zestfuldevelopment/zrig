@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 /// What the screen shows and does. It is here, and not in the app, so that the
@@ -23,8 +24,9 @@ public final class SessionModel {
 
         public func record(_ event: String) {
             guard isSample else { return }
-            let age = (ContinuousClock.now - made).components
-            let ms = age.seconds * 1000 + age.attoseconds / 1_000_000_000_000_000
+            // Throwaway for ZRIG-48: the clock the test reads, so a tap and what
+            // the app was asked can be told apart in time.
+            let ms = Int(Date().timeIntervalSince1970 * 1000)
             sampleHistory = Array((sampleHistory + ["\(ms) \(event)"]).suffix(200))
         }
     #endif

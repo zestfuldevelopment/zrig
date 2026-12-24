@@ -93,6 +93,29 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(record.contains(" draft[teh]"), record)
     }
 
+    /// Throwaway for ZRIG-48, never merged: whether "--" is handed to the app
+    /// later than two other signs of the numbers page.
+    @MainActor
+    func testSignStalls() {
+        warmUpKeyboard()
+        let signs = ["-", "?", "!"]
+        let first = Int(ProcessInfo.processInfo.environment["ZRIG_FIRST"] ?? "") ?? 0
+        for number in 0..<6 {
+            let sign = signs[(first + number) % 3]
+            print("ZRIG-TRIAL: \(number) \(sign)")
+            let app = launch("--sample-vanishing")
+            let field = app.textFields["Other answer"]
+            XCTAssertTrue(field.waitForExistence(timeout: 30))
+            focus(field, in: app)
+            tapKeys("teh ls \(sign)\(sign) a", in: app)
+            let last = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value ENDSWITH 'a'"), object: field)
+            _ = XCTWaiter().wait(for: [last], timeout: 120)
+            print("ZRIG-RECORD: \(number) \(history(app))")
+            app.terminate()
+        }
+    }
+
     @MainActor
     func testAnAnswerFieldCorrectsNothingTyped() {
         warmUpKeyboard()
@@ -387,6 +410,7 @@ final class SampleShellTests: XCTestCase {
                 ? key.waitForExistence(timeout: numbers ? 5 : 30) : key.exists
             if !there { app.keys["more"].firstMatch.tap() }
             XCTAssertTrue(key.waitForExistence(timeout: 30), "No key for \"\(character)\"")
+            print("ZRIG-TAP: [\(character)] \(Int(Date().timeIntervalSince1970 * 1000))")
             key.tap()
             // A space on the numbers page brings the letters back, not always at
             // once. A sign looked for before then is found there, and is gone
