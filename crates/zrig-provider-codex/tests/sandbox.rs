@@ -253,6 +253,7 @@ struct Codex {
     messages: Receiver<Value>,
     waiting: VecDeque<Value>,
     next_id: u64,
+    home: PathBuf,
 }
 
 impl Drop for Codex {
@@ -260,6 +261,28 @@ impl Drop for Codex {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Where a Codex with this folder writes its errors, to show if it goes silent.
+const ERRORS: &str = "stderr.log";
+
+fn errors(home: &Path) -> fs::File {
+    let mut log = fs::OpenOptions::new();
+    log.create(true).append(true);
+    log.open(home.join(ERRORS)).expect("log")
+}
+
+/// What is left to tell about a Codex that sent nothing more: whether it still runs, and
+/// the end of what it wrote about errors. The folder and everything in it are made up.
+fn silent(child: &mut Child, home: &Path) -> String {
+    // A process that is ending has a moment to do so.
+    std::thread::sleep(Duration::from_secs(1));
+    let ended = child.try_wait();
+    let said = fs::read(home.join(ERRORS)).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    let mut last: Vec<_> = said.lines().rev().take(40).collect();
+    last.reverse();
+    format!("process {ended:?}, its errors:\n{}", last.join("\n"))
 }
 
 impl Codex {
@@ -276,7 +299,7 @@ impl Codex {
             .env("NO_PROXY", "127.0.0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors(home))
             .spawn()
             .expect("codex starts")
     }
@@ -300,6 +323,7 @@ impl Codex {
             messages,
             waiting: VecDeque::new(),
             next_id: 0,
+            home: home.to_owned(),
         };
         let info = json!({"clientInfo": {"name": "zrig-test", "version": "0"}});
         codex.request("initialize", &info);
@@ -317,7 +341,7 @@ impl Codex {
         let id = self.next_id;
         self.send(&json!({"id": id, "method": method, "params": params}));
         loop {
-            let message = self.messages.recv_timeout(STEP).expect("a reply");
+            let message = self.receive("a reply");
             if message["id"] == id && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{method}: {message}");
                 return message["result"].clone();
@@ -327,10 +351,14 @@ impl Codex {
     }
 
     fn next(&mut self) -> Value {
-        self.waiting.pop_front().unwrap_or_else(|| {
-            self.messages
-                .recv_timeout(STEP)
-                .expect("a message before the turn ends")
+        let waiting = self.waiting.pop_front();
+        waiting.unwrap_or_else(|| self.receive("a message before the turn ends"))
+    }
+
+    fn receive(&mut self, awaited: &str) -> Value {
+        self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
+            let left = silent(&mut self.child, &self.home);
+            panic!("no {awaited} ({why})\n{left}")
         })
     }
 }
@@ -821,6 +849,7 @@ struct Adapted {
     input: ChildStdin,
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
+    home: PathBuf,
 }
 
 impl Drop for Adapted {
@@ -864,6 +893,7 @@ impl Adapted {
             input,
             output,
             out,
+            home: case.home.clone(),
         }
     }
 
@@ -875,7 +905,12 @@ impl Adapted {
         loop {
             for output in std::mem::take(&mut self.out) {
                 match output {
-                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Write(bytes) => {
+                        if let Err(why) = self.input.write_all(&bytes) {
+                            let left = silent(&mut self.child, &self.home);
+                            panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
+                        }
+                    }
                     Output::Event(event) => {
                         done |= last(&event.body);
                         events.push(event.body);
@@ -888,7 +923,10 @@ impl Adapted {
                 return events;
             }
             let bytes = self.output.recv_timeout(STEP);
-            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            let bytes = bytes.unwrap_or_else(|why| {
+                let left = silent(&mut self.child, &self.home);
+                panic!("Codex went silent ({why}): {events:?}\n{left}")
+            });
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
