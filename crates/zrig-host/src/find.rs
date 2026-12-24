@@ -28,6 +28,17 @@ enum Place {
 pub enum NotFound {
     /// Neither a plain name nor an absolute path.
     Relative(PathBuf),
+    /// Nothing is at this absolute path.
+    Gone(PathBuf),
+    /// Something is there, but it is no program that this user can start.
+    NoProgram(PathBuf),
+    /// A script whose interpreter the project would choose.
+    Interpreter {
+        script: PathBuf,
+        interpreter: PathBuf,
+        /// `None` if the interpreter depends on the working directory.
+        project: Option<PathBuf>,
+    },
     Nowhere {
         name: OsString,
         folders: Folders,
@@ -62,20 +73,18 @@ impl Folders {
         }
     }
 
-    /// The whole path of a program. An absolute path is taken as it is, because
-    /// somebody has chosen that very file.
+    /// The whole path of a program. An absolute path is not searched for and may be in
+    /// the project, because somebody has chosen that very file.
     pub fn find(&self, program: &OsStr) -> Result<PathBuf, NotFound> {
         let path = Path::new(program);
         if path.is_absolute() {
-            return Ok(path.to_owned());
+            return match can_start(path) {
+                true => self.with_its_interpreter(path.to_owned()),
+                false if path.exists() => Err(NotFound::NoProgram(path.to_owned())),
+                false => Err(NotFound::Gone(path.to_owned())),
+            };
         }
-        let mut parts = path.components();
-        // The comparison refuses `name/` and `./name`, which have the same parts.
-        let is_name = matches!(
-            (parts.next(), parts.next()),
-            (Some(Component::Normal(name)), None) if name == program
-        );
-        if !is_name {
+        if !is_name(program) {
             return Err(NotFound::Relative(path.to_owned()));
         }
         let mut folders = self.clone();
@@ -87,7 +96,8 @@ impl Folders {
             if let Some(found) = found.into_iter().find(|it| can_start(it)) {
                 let project = self.project.as_ref();
                 if !project.is_some_and(|it| leads_into(&found, it)) {
-                    return Ok(found);
+                    // Not the next one: that would be another program than expected.
+                    return self.with_its_interpreter(found);
                 }
                 *place = Place::InProject;
             }
@@ -100,10 +110,50 @@ impl Folders {
     /// keeps the folders in the project, where its tools can be. `None` if nothing is
     /// left, because an empty `PATH` means the working directory.
     pub fn path(&self) -> Option<OsString> {
+        let path = std::env::join_paths(self.passed_on()).ok()?;
+        (!path.is_empty()).then_some(path)
+    }
+
+    fn passed_on(&self) -> impl Iterator<Item = &Path> {
         let kept = self.all.iter();
         let kept = kept.filter(|(_, place)| *place != Place::NotAbsolute);
-        let path = std::env::join_paths(kept.map(|(folder, _)| folder)).ok()?;
-        (!path.is_empty()).then_some(path)
+        kept.map(|(folder, _)| &**folder)
+    }
+
+    /// A script gets the `PATH` above, so the project could choose what runs it. Only
+    /// what decides the start counts, not what the script does later.
+    fn with_its_interpreter(&self, program: PathBuf) -> Result<PathBuf, NotFound> {
+        for wanted in interpreters(&program) {
+            let (interpreter, project) = match wanted {
+                Wanted::At(path) if !path.is_absolute() => (path, None),
+                Wanted::At(path) => match self.around(&path) {
+                    Some(project) => (path, Some(project)),
+                    None => continue,
+                },
+                Wanted::Named(name) => {
+                    let places = self.passed_on().flat_map(|it| run_by_name(it, &name));
+                    let first = places.into_iter().find(|it| can_start(it));
+                    match first.and_then(|it| Some((self.around(&it)?, it))) {
+                        Some((project, it)) => (it, Some(project)),
+                        None => continue,
+                    }
+                }
+            };
+            return Err(NotFound::Interpreter {
+                script: program,
+                interpreter,
+                project: project.map(Path::to_owned),
+            });
+        }
+        Ok(program)
+    }
+
+    /// The project, if it has this file or if a link leads from one to the other.
+    fn around(&self, file: &Path) -> Option<&Path> {
+        let project = self.project.as_deref()?;
+        let folder = file.parent();
+        let inside = leads_into(file, project) || folder.is_some_and(|it| leads_into(it, project));
+        inside.then_some(project)
     }
 }
 
@@ -157,6 +207,109 @@ fn is_same(one: &Path, other: &Path) -> bool {
     one == other
 }
 
+/// Whether it is a name and no path. `name/` and `./name` have the same parts as a name,
+/// so it is compared as well.
+fn is_name(text: &OsStr) -> bool {
+    let mut parts = Path::new(text).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(name)), None) if name == text
+    )
+}
+
+/// What a script says about the program that runs it.
+enum Wanted {
+    At(PathBuf),
+    /// To be looked for in `PATH`.
+    Named(OsString),
+}
+
+/// From the first line, as the system reads it. After `env`, every word counts, because
+/// its options and variables can come before the name.
+#[cfg(unix)]
+fn interpreters(program: &Path) -> Vec<Wanted> {
+    use std::os::unix::ffi::OsStrExt;
+    // Linux reads 256 bytes, macOS 512. What cannot be read is no script.
+    let start = start_of(program, 512);
+    let line = start.strip_prefix(b"#!").unwrap_or_default();
+    let line = line.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let mut words = line.split(u8::is_ascii_whitespace);
+    let Some(first) = words.find(|word| !word.is_empty()) else {
+        return Vec::new();
+    };
+    let first = PathBuf::from(OsStr::from_bytes(first));
+    let is_env = first.file_name() == Some("env".as_ref());
+    let mut wanted = vec![Wanted::At(first)];
+    for word in words.filter(|_| is_env) {
+        // `-S` can be written together with the first word that it splits off.
+        let options = [&b"-S"[..], b"-vS", b"--split-string="];
+        let rest = options.iter().find_map(|it| word.strip_prefix(*it));
+        let word = rest.unwrap_or(word);
+        let quote = |byte: &u8| matches!(byte, b'"' | b'\'');
+        let word: Vec<u8> = word.iter().copied().filter(|it| !quote(it)).collect();
+        let word = OsStr::from_bytes(&word);
+        if is_name(word) {
+            wanted.push(Wanted::Named(word.to_owned()));
+        } else if !word.is_empty() && !word.as_bytes().contains(&b'=') {
+            wanted.push(Wanted::At(word.into()));
+        }
+    }
+    wanted
+}
+
+/// npm writes the same few lines for every program: the `node` beside the script if there
+/// is one, or else the one in `PATH`. Other command scripts are not looked into.
+#[cfg(windows)]
+fn interpreters(program: &Path) -> Vec<Wanted> {
+    let is_script = program.extension().is_some_and(|ending| {
+        ending.eq_ignore_ascii_case("cmd") || ending.eq_ignore_ascii_case("bat")
+    });
+    if !is_script {
+        return Vec::new();
+    }
+    let start = start_of(program, 4096);
+    let start = String::from_utf8_lossy(&start);
+    let folder = program.parent().unwrap_or(program);
+    let set = start.lines().filter_map(|line| {
+        let line = line.trim();
+        line.strip_prefix("SET \"_prog=")?.strip_suffix('"')
+    });
+    let mut wanted = Vec::new();
+    for value in set {
+        if let Some(beside) = value.strip_prefix("%dp0%\\") {
+            let beside = folder.join(beside);
+            if beside.exists() {
+                return vec![Wanted::At(beside)];
+            }
+        } else if is_name(value.as_ref()) {
+            wanted.push(Wanted::Named(value.into()));
+        } else {
+            wanted.push(Wanted::At(value.into()));
+        }
+    }
+    wanted
+}
+
+/// Nothing if it cannot be read.
+fn start_of(file: &Path, most: u64) -> Vec<u8> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    let read = std::fs::File::open(file).and_then(|it| it.take(most).read_to_end(&mut start));
+    read.map(|_| start).unwrap_or_default()
+}
+
+/// The files that a script can mean with a name.
+#[cfg(unix)]
+fn run_by_name(folder: &Path, name: &OsStr) -> Vec<PathBuf> {
+    candidates(folder, name)
+}
+
+/// `cmd` takes any ending in `PATHEXT`, such as `.vbs`. The scripts of npm take out `.js`.
+#[cfg(windows)]
+fn run_by_name(folder: &Path, name: &OsStr) -> Vec<PathBuf> {
+    with_endings(folder, name, |ending| ending != ".js")
+}
+
 #[cfg(unix)]
 fn candidates(folder: &Path, name: &OsStr) -> Vec<PathBuf> {
     vec![folder.join(name)]
@@ -172,10 +325,17 @@ fn can_start(place: &Path) -> bool {
 /// has such an ending is taken as it is.
 #[cfg(windows)]
 fn candidates(folder: &Path, name: &OsStr) -> Vec<PathBuf> {
-    const CAN_START: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+    with_endings(folder, name, |ending| CAN_START.contains(&ending))
+}
+
+#[cfg(windows)]
+const CAN_START: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
+
+#[cfg(windows)]
+fn with_endings(folder: &Path, name: &OsStr, counts: impl Fn(&str) -> bool) -> Vec<PathBuf> {
     let endings = std::env::var("PATHEXT").unwrap_or_default().to_lowercase();
     let mut endings: Vec<&str> = endings.split(';').map(str::trim).collect();
-    endings.retain(|ending| CAN_START.contains(ending));
+    endings.retain(|ending| ending.starts_with('.') && counts(ending));
     if endings.is_empty() {
         endings = CAN_START.to_vec();
     }
@@ -202,6 +362,26 @@ impl fmt::Display for NotFound {
             Self::Relative(path) => {
                 let path = path.display();
                 return write!(f, "\"{path}\" is neither a name nor an absolute path.");
+            }
+            Self::Gone(path) => return write!(f, "\"{}\" is not there.", path.display()),
+            Self::NoProgram(path) => {
+                let path = path.display();
+                return write!(f, "\"{path}\" is not a program that you can start.");
+            }
+            Self::Interpreter {
+                script,
+                interpreter,
+                project,
+            } => {
+                let (script, interpreter) = (script.display(), interpreter.display());
+                write!(
+                    f,
+                    "\"{script}\" is a script. It would be run by \"{interpreter}\", "
+                )?;
+                return match project {
+                    Some(it) => write!(f, "which is in the project \"{}\".", it.display()),
+                    None => write!(f, "which depends on the working directory."),
+                };
             }
             Self::Nowhere { name, folders } => (name, folders),
         };

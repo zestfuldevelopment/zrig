@@ -181,6 +181,8 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
     let gone = folder.join("gone");
     start(gone.to_str().unwrap()).refused(&["--program needs the whole path", "gone"]);
     start(folder.to_str().unwrap()).refused(&["--program needs the whole path"]);
+    #[cfg(unix)]
+    start(folder.join("codex").to_str().unwrap()).refused(&["not a program that you can start"]);
     assert_eq!(home.kept(), [""; 0].map(PathBuf::from));
 
     // The session keeps it.
@@ -203,6 +205,14 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
     home.zrig(&folder, &["stop"]).says("stopped");
     assert!(home.zrig(&folder, &["--program", other]).good);
     assert!(!about().contains(&named));
+
+    // The session can still be read without it, and zrig says what is missing.
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::remove_file(other).unwrap();
+    let said = home.zrig(&folder, &[]);
+    assert!(said.good, "{}", said.err);
+    assert!(said.err.contains("another\" is not there"), "{}", said.err);
+    assert!(said.err.contains("--program <path>"), "{}", said.err);
 }
 
 #[test]

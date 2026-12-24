@@ -39,6 +39,11 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         )));
     }
     let folder = env::current_dir()?;
+    if let Some(program) = go.program.as_deref()
+        && let Some(why) = providers::missing("", Some(program), &folder)
+    {
+        return Err(refused(why));
+    }
     let sessions = background::sessions()?;
     // First what has to be asked, and only then anything is written.
     let next = match (sessions.find(&folder)?, &go.provider) {

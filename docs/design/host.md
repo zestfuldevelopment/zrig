@@ -137,10 +137,16 @@ The process gets only the environment variables that its adapter names.
 - It searches the folders of its own `PATH` in their order and starts the first match by its whole path. Two kinds of folder are left out:
   - Entries that are empty or relative, because they depend on the working directory, which is the project.
   - Folders in the project, such as `node_modules/.bin`. The project is the outermost repository around the working directory, or the working directory itself if there is none. An empty `.git` does not make a repository. Links are followed, for a folder and for the program in it. A folder that has the user's home folder in it never counts as the project, because the user's own programs are there.
-- An absolute path is taken as it is, also in the project, because somebody has chosen that very file. A relative one, such as `./codex`, is refused.
+- An absolute path counts also in the project, because somebody has chosen that very file. It has to be a program that the user can start. A relative one, such as `./codex`, is refused.
+- A script is refused if the project would choose what runs it: its interpreter is given by a relative path, is in the project, or the first one in `PATH` is there. Codex from npm is such a script and starts with `#!/usr/bin/env node`. The reason names the file. This is checked at every start, also for an absolute path, and the search does not go on to the next match, which would be another program than expected.
+  - Only what decides the start counts. On Unix that is the first line, with every word after `env`. On Windows it is the line `SET "_prog=…"` in the command scripts that npm writes.
 - On Windows, a name matches with the endings `.com`, `.exe`, `.bat` and `.cmd`, in the order of `PATHEXT`.
-- If the provider gets `PATH`, it gets the absolute folders only. It is often a script that looks for its interpreter there. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.
+- If the provider gets `PATH`, it gets the absolute folders, also those in the project. Without them, a command that the provider runs would take the system's `python` instead of the one of an active virtual environment, and nobody would notice. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.
 - If nothing is found, the run ends as `not_started`. The reason names the folders that were searched and those that were left out.
+- **Known limits:** if `PATH` has a folder in the project, these can still come from there:
+  - a program that the provider itself looks up by its name, such as `git`
+  - an interpreter that a script calls further down, such as `exec node "$0"` after `#!/bin/sh`, or that another command script on Windows calls
+  - the interpreter of an interpreter that is a script itself
 
 **If the program is replaced during a run (RIG-AUTH-003),** for example by an update, zrig no longer knows what its sandbox limits. A provider can start its own program again for the sandbox of a command, and that is then another program than the one that described itself.
 
