@@ -477,11 +477,16 @@ impl CodexConnection {
         }
     }
 
-    /// Whether a harmless command can show that the sandbox starts. Only probed on
-    /// Linux.
+    /// Whether a harmless command can show that the sandbox starts. On Windows it was
+    /// not tried. The result alone never makes a sandbox count as active: that also
+    /// needs [`Limit::Sandbox`].
     fn can_check_sandbox(&self) -> bool {
         matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"))
-            && self.host.starts_with("linux")
+            && (self.host.starts_with("linux") || self.is_mac())
+    }
+
+    fn is_mac(&self) -> bool {
+        self.host.starts_with("macos")
     }
 
     /// Codex reports a sandbox even where it cannot start. Its own warning only says
@@ -496,6 +501,11 @@ impl CodexConnection {
             Some(124) | None => {
                 "zrig could not check whether Codex's sandbox starts on this computer. Commands \
                  may fail. You can still talk to Codex."
+            }
+            // Its sandbox is part of macOS, so there is nothing to set up.
+            Some(_) if self.is_mac() => {
+                "Codex cannot run commands on this computer, because its sandbox does not start. You \
+                 can still talk to Codex. This can happen when zrig itself runs inside a sandbox."
             }
             Some(_) => {
                 "Codex cannot run commands on this computer, because its sandbox does not start. You \
