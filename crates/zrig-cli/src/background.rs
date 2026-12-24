@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_core::Session;
-use zrig_core::proto::{RunEnd, State};
+use zrig_core::proto::RunEnd;
+use zrig_host::host::{HostError, Stored};
 use zrig_host::process::{Over, Runs};
 use zrig_host::program::Exactly;
 use zrig_host::service::{self, Error};
 use zrig_host::{demo, host};
-use zrig_store::FsDisk;
+use zrig_store::Copied;
 
 use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
@@ -90,12 +91,11 @@ pub fn running(directory: &Path) -> io::Result<bool> {
 
 /// What the session in `directory` has stored, if anything. It has no host, and nothing is
 /// changed.
-pub fn look(directory: &Path) -> Result<Option<State>, Box<dyn std::error::Error>> {
-    // Without a lock no host has ever been here, and opening makes one.
-    if !directory.join("lock").exists() {
-        return Ok(None);
+pub fn look(directory: &Path) -> Result<Option<Stored>, HostError> {
+    match Copied::of(directory)? {
+        Some(mut copied) => host::look::<Session, _>(&mut copied),
+        None => Ok(None),
     }
-    Ok(host::look::<Session, _>(&mut FsDisk::open(directory)?)?)
 }
 
 /// The run of a host that goes on without a provider.

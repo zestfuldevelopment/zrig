@@ -166,7 +166,7 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
 fn left_behind(session: &Session) -> Vec<String> {
     let number = session.about.number;
     let state = match background::look(&session.directory) {
-        Ok(state) => state.unwrap_or_default(),
+        Ok(stored) => stored.map(|it| it.state).unwrap_or_default(),
         Err(why) => {
             return vec![format!(
                 "it is not known whether a request in session {number} was left without an \

@@ -1067,17 +1067,41 @@ fn replay<L: Logic>(
     Ok((ledger, logic))
 }
 
-/// The state of a session without a host, read without changing any file. `None` if
-/// nothing has been stored yet. A session that has lost events is an error, because what
-/// is left can look complete.
-pub fn look<L: Logic, D: Disk>(disk: &mut D) -> Result<Option<State>, HostError> {
+/// What is stored of a session, for somebody who shows it without a host. It has no keys
+/// and no commands.
+#[derive(Clone, Debug)]
+pub struct Stored {
+    pub session: SessionId,
+    /// The last event, and where it is.
+    pub cursor: Cursor,
+    pub event: EventId,
+    pub state: State,
+}
+
+/// Reads a session without a host and without changing any file. `None` if nothing has been
+/// stored yet. A session that has lost events is an error, because what is left can look
+/// complete.
+pub fn look<L: Logic, D: Disk>(disk: &mut D) -> Result<Option<Stored>, HostError> {
     let recovery = zrig_store::read(disk)?;
     if let Status::Lost { first_lost } = recovery.status {
         let words = format!("what was stored from record {first_lost} on is lost");
         return Err(HostError::Unreadable(words));
     }
     let (ledger, logic) = replay::<L>(&recovery, |_| {})?;
-    Ok(ledger.map(|_| logic.state().clone()))
+    let last = ledger.and_then(|it| Some((it.session, it.head, it.last?)));
+    let Some(((session, sequence, event), incarnation)) = last.zip(recovery.incarnation) else {
+        return Ok(None);
+    };
+    let incarnation = IncarnationId::new(incarnation.to_string()).expect("hexadecimal is valid");
+    Ok(Some(Stored {
+        session,
+        cursor: Cursor {
+            incarnation,
+            sequence,
+        },
+        event,
+        state: logic.state().clone(),
+    }))
 }
 
 /// The events in a stored session, without opening a host. For a checker that
