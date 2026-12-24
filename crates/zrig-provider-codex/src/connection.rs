@@ -828,7 +828,7 @@ impl CodexConnection {
         // Whoever opened the session gave the real folder. Where a link led at some
         // earlier time is not compared, because a run that resumes cannot know it.
         match self.open.cwd.canonicalize() {
-            Ok(real) if real == self.open.cwd => {}
+            Ok(real) if usual(&real) == usual(&self.open.cwd) => {}
             Ok(_) => return Some("The path of the workspace folder goes through a link."),
             Err(_) => return UNCLEAR,
         }
@@ -1149,6 +1149,12 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .flatten()
 }
 
+/// On Windows a resolved path begins with `\\?\`, and nobody writes it like that.
+fn usual(path: &Path) -> &Path {
+    let rest = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
+    rest.map_or(path, Path::new)
+}
+
 /// Whether the folder has an entry with exactly this name. A file system that ignores
 /// case, or that knows short names, also finds a file under a name that is not its own.
 /// `None` when the folder cannot be read.
@@ -1294,5 +1300,16 @@ mod tests {
         std::fs::remove_dir_all(&folder).expect("removed");
         assert_eq!(listed, [Some(true), Some(false), Some(false)]);
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn rig_auth_003_both_forms_of_a_windows_path_are_the_same_folder() {
+        for (path, expected) in [
+            (r"\\?\C:\app", r"C:\app"),
+            (r"C:\app", r"C:\app"),
+            ("/app", "/app"),
+        ] {
+            assert_eq!(usual(Path::new(path)), Path::new(expected));
+        }
     }
 }

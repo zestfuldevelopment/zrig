@@ -4,7 +4,6 @@ use super::*;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use zrig_provider::Request;
 
@@ -16,8 +15,7 @@ impl Place {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("links-{}-{next}", std::process::id());
-        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
-        let place = Self(tmp.expect("folder").join(name));
+        let place = Self(resolved_tmp().join(name));
         fs::create_dir_all(place.at("work/sub")).expect("folder");
         fs::create_dir(place.at("outside")).expect("folder");
         fs::write(place.at("work/a"), "a").expect("file");
@@ -156,6 +154,21 @@ fn rig_auth_003_a_file_found_under_another_spelling_is_unknown() {
     };
     for name in ["A", "SUB/n"] {
         place.says(&[&format!("work/{name}")], &access);
+    }
+}
+
+/// On Windows a resolved path has another form than the one that people use.
+#[test]
+fn rig_auth_003_a_workspace_may_be_given_in_the_resolved_form() {
+    let place = Place::new();
+    let work = place.at("work");
+    for cwd in [work.canonicalize().expect("folder"), work] {
+        let path = cwd.join("new");
+        let (_, request) = place.asks(
+            cwd.to_str().expect("UTF-8 path"),
+            &[path.to_str().expect("UTF-8 path")],
+        );
+        assert_eq!(request.approval().expect("approval").access, within());
     }
 }
 

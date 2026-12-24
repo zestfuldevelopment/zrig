@@ -15,8 +15,7 @@ struct AtWork {
 
 /// The empty folder, with no link in its path.
 fn real() -> PathBuf {
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
-    tmp.expect("folder").join("replay-work")
+    resolved_tmp().join("replay-work")
 }
 
 /// Connects in the empty folder instead of `/work`.
