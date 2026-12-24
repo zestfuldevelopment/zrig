@@ -936,7 +936,6 @@ fn examining() -> zrig_provider_codex::Codex {
 }
 
 /// Something private for the sessions in which it does not matter which place that is.
-#[cfg(unix)]
 fn hiding(case: &Case, mut codex: zrig_provider_codex::Codex) -> zrig_provider_codex::Codex {
     let private = case.root.join("private");
     fs::create_dir_all(&private).expect("folder");
