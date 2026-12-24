@@ -78,6 +78,23 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
 
 Each command has a process group of its own, so killing Codex's group does not reach it. A command that detached itself from Codex goes on in every case. On Windows this was not run.
 
+## Long command output
+
+Codex passes on a command's output in pieces while it runs (`outputDelta`), and once more when it ends (`aggregatedOutput`). Neither is always whole. Observed with codex-cli 0.179.0 and the stand-in on Linux ARM64, asking first with the command allowed, 4 runs per row:
+
+| The command prints | Pieces | `aggregatedOutput` |
+| --- | --- | --- |
+| 300 KiB at once | None | All of it |
+| 3 MiB at once, in lines or as one line | None | 1,048,607 bytes: the beginning and the end |
+| 3 MiB over 3 seconds | About 700, 3,039,232 bytes together | 1,048,607 bytes: the beginning and the end |
+| 40 short lines over 4 seconds | 38, without the first two lines | All 40 lines |
+
+- **The end is cut to 1 MiB.** The first and the last 512 KiB stay. Between them stands a line such as `... 2097174 bytes omitted ...`. A command can print such a line itself, so it doesn't prove a cut.
+- **The pieces are not cut, but they start late.** What a command prints in its first moment comes only at the end. So the pieces alone are not the whole output either.
+- **The model gets less:** about 40 KB, also of the 300 KiB (1 run).
+- **Nothing keeps the rest.** In Codex's session file the middle was missing too, already at 300 KiB.
+- The largest message had 1,070,437 bytes (1 run). The adapter reads up to 16 MiB.
+
 ## Going on with a session
 
 The adapter sends `Resumable` with the session's ID when Codex reports the first message as complete, or at once when a resumed session is ready.
