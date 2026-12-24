@@ -1,8 +1,9 @@
 //! RIG-CMD-003, RIG-REN-001: what the terminal says about a command that someone
 //! interrupts while it runs, after everything that a real provider reported.
 //!
-//! One provider lets the command run on, and says later how it ended. The other one does
-//! not say enough to tell whether it has ended. Both recordings are from Linux ARM64. The
+//! One provider lets the command run on, and says later how it ended. The other one says
+//! that it stopped the command, or that the command never started. The recordings are from
+//! Linux ARM64. The
 //! replay test of each adapter shows that it reports the events that are read here. They
 //! go through the bridge, the session and the view, as in a host.
 
@@ -293,6 +294,7 @@ fn expect(name: &str, expected: &[(&str, &str, &str)]) {
 
 const REQUESTED: &str = "requested, not acknowledged; the turn has not ended.";
 const ACKNOWLEDGED: &str = "acknowledged; the turn has not ended.";
+const INTERRUPTED: &str = "acknowledged; the turn was interrupted.";
 const MAY_RUN: &str = "acknowledged; the turn was interrupted; tools may still be running.";
 
 /// The command went on for about six seconds after the turn, and nothing was stopped.
@@ -317,10 +319,9 @@ fn a_command_that_outlives_its_turn_is_said_to_run_until_it_has_completed() {
     );
 }
 
-/// The command was stopped, but the provider's events leave open whether it was. So the
-/// view does not say that it was, and goes on warning.
+/// The provider says that it stopped the command while it ran.
 #[test]
-fn a_command_whose_end_the_provider_leaves_open_stays_unresolved() {
+fn a_command_the_provider_says_it_stopped_is_shown_as_stopped() {
     expect(
         "interrupt-tool",
         &[
@@ -330,8 +331,8 @@ fn a_command_whose_end_the_provider_leaves_open_stays_unresolved() {
             ("a person allows it", "running", ""),
             ("a person interrupts", "running", REQUESTED),
             ("op_acknowledged", "running", ACKNOWLEDGED),
-            ("item_ended", "outcome unresolved", ACKNOWLEDGED),
-            ("turn_ended", "outcome unresolved", MAY_RUN),
+            ("item_ended", "stopped by a person", ACKNOWLEDGED),
+            ("turn_ended", "stopped by a person", INTERRUPTED),
         ],
     );
 }

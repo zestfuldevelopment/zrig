@@ -57,6 +57,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("exit-pending", exit_pending),
     ("resume", resume),
     ("resumable", stand_in::resumable),
+    ("stopped", stand_in::stopped),
     ("token-visibility", token_visibility),
     ("signal-interrupt", signal_interrupt),
     ("long-approval", long_approval),

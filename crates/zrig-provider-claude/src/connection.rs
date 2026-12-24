@@ -8,8 +8,13 @@ use zrig_provider::{
     CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
     Input, ItemEnd, ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation,
     Output, Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox,
-    Scope, Subject, TurnEnd, TurnId,
+    Scope, StoppedBy, Subject, TurnEnd, TurnId,
 };
+
+/// Claude Code stops a command and what hangs from it. A process that has cut
+/// itself loose goes on, observed with `setsid` in a subshell.
+const STOPPED: &str = "Claude Code stopped the command. Something it had started to run on its \
+                       own may still be running.";
 
 /// Bounds one message. A tool result can hold a whole file.
 const LINE_LIMIT: usize = 32 * 1024 * 1024;
@@ -155,6 +160,9 @@ struct Mark {
     /// A hook of this run looked at it.
     looked_at: bool,
     request: Asked,
+    /// Its request was still unanswered at a person's interrupt. It was never
+    /// allowed, so the call never ran.
+    unanswered: bool,
 }
 
 /// What has become of Claude Code's permission request for a call. It only
@@ -202,6 +210,13 @@ impl Asked {
     fn shown(&self) -> bool {
         matches!(self, Self::Shown | Self::Refused { .. })
     }
+}
+
+fn say_stopped(sink: &mut Sink) {
+    sink.emit(Body::Notice {
+        level: Level::Warning,
+        message: STOPPED.into(),
+    });
 }
 
 /// The adapter's outputs for one call, stamped with the run.
@@ -303,6 +318,11 @@ impl Connection for ClaudeConnection {
                 let id = self.control(&mut sink, "interrupt");
                 self.interrupts.insert(id, op);
                 self.interrupting = true;
+                let shown = self.pending.iter().map(|p| p.tool_use_id.clone());
+                let waiting = self.waiting.iter().map(|w| w.ask.tool_use_id.clone());
+                for call in shown.chain(waiting).collect::<Vec<_>>() {
+                    self.marks.entry(call).or_default().unanswered = true;
+                }
                 self.refuse_waiting(&mut sink, "The turn is interrupted.");
             }
             Operation::Withdraw { request } => self.withdraw(&mut sink, op, &request),
@@ -502,6 +522,18 @@ impl ClaudeConnection {
         let Some(item) = item else {
             return;
         };
+        // With a `reason` the task was not stopped: its process was lost. Only
+        // a probed version is known to name one.
+        let was_stopped = message["reason"].is_null()
+            && self.capabilities.is_fully_observed()
+            && self.is_bash(&item);
+        let end = match message["status"].as_str() {
+            Some("completed") => ItemEnd::Completed,
+            Some("failed") => ItemEnd::Failed,
+            Some("stopped") if was_stopped => ItemEnd::Cancelled(StoppedBy::Unknown),
+            // Stopped part way, or a status not known here.
+            _ => ItemEnd::Unresolved,
+        };
         let Some(background) = self
             .items
             .get_mut(&item)
@@ -509,13 +541,10 @@ impl ClaudeConnection {
         else {
             return;
         };
-        let end = match message["status"].as_str() {
-            Some("completed") => ItemEnd::Completed,
-            Some("failed") => ItemEnd::Failed,
-            // Stopped part way, or a status not known here.
-            _ => ItemEnd::Unresolved,
-        };
         let summary = message["summary"].as_str().map(str::to_owned);
+        if matches!(end, ItemEnd::Cancelled(_)) {
+            say_stopped(sink);
+        }
         if background.launched {
             self.end_item(sink, &item, end, summary);
         } else {
@@ -1063,7 +1092,24 @@ impl ClaudeConnection {
             }
             return;
         }
-        let end = if declined {
+        let unanswered = self.marks.get(tool_use).is_some_and(|m| m.unanswered);
+        // What Claude Code says of a call that a person interrupted. The words
+        // are observed, not documented. A command's own output starts with its
+        // exit code, so cannot pass for them.
+        let rejected = text.as_deref().filter(|text| {
+            failed
+                && self.capabilities.is_fully_observed()
+                && text.starts_with("The user doesn't want to proceed with this tool use.")
+        });
+        // It adds that a call was stopped while it ran, seen of shell commands.
+        let ran = rejected.is_some_and(|text| text.contains("this call was stopped while running"));
+        let stopped = ran && self.abandoned.is_none() && self.is_bash(&item);
+        let end = if stopped && self.interrupting {
+            ItemEnd::Cancelled(StoppedBy::Person)
+        } else if rejected.is_some() && unanswered && !ran {
+            // Nobody had allowed it.
+            ItemEnd::CancelledBeforeStart(StoppedBy::Person)
+        } else if declined {
             ItemEnd::NotRun
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
@@ -1073,6 +1119,9 @@ impl ClaudeConnection {
         } else {
             ItemEnd::Completed
         };
+        if matches!(end, ItemEnd::Cancelled(_)) {
+            say_stopped(sink);
+        }
         self.end_item(sink, &item, end, text);
     }
 
@@ -1147,7 +1196,21 @@ impl ClaudeConnection {
             self.say_resumable(sink);
         }
         self.limit_reported = false;
+        self.forget_unanswered();
         sink.emit(Body::TurnEnded { turn, end });
+    }
+
+    /// Said of one interrupt only: from here a request may be allowed again.
+    fn forget_unanswered(&mut self) {
+        for mark in self.marks.values_mut() {
+            mark.unanswered = false;
+        }
+    }
+
+    /// Stopping is only seen to stop a shell command.
+    fn is_bash(&self, item: &ItemId) -> bool {
+        let call = self.items.get(item).and_then(|item| item.call.as_ref());
+        call.is_some_and(|(tool, _)| tool == "Bash")
     }
 
     fn outlives_turn(&self, item: &ItemId) -> bool {
@@ -1238,6 +1301,7 @@ impl ClaudeConnection {
             Some("success") => sink.emit(Body::OpAcknowledged { op, turn: None }),
             Some("error") => {
                 self.interrupting = false;
+                self.forget_unanswered();
                 let message = response["error"].as_str().unwrap_or("no message");
                 sink.reject(op, Rejection::Provider, message);
             }

@@ -5,7 +5,7 @@ use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
     Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession,
     Operation, Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose,
-    RequestId, RunId, SignIn, Subject, Support, TurnId,
+    RequestId, RunId, SignIn, StoppedBy, Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
 
@@ -693,7 +693,8 @@ fn rig_cmd_003_a_background_command_ends_when_its_task_does() {
     for (status, end) in [
         ("completed", ItemEnd::Completed),
         ("failed", ItemEnd::Failed),
-        ("stopped", ItemEnd::Unresolved),
+        ("stopped", ItemEnd::Cancelled(StoppedBy::Unknown)),
+        ("killed", ItemEnd::Unresolved),
     ] {
         let mut run = Run::start(TESTED_VERSION);
         run.calls("t1", &background());
@@ -2198,6 +2199,75 @@ fn rig_auth_003_a_call_is_not_run_only_where_zrig_refused_it_and_the_result_show
     }
 }
 
+/// What Claude Code 2.1.356 puts in the result of a call at an interrupt. It
+/// adds the second part only for one that was running.
+const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was \
+    rejected. STOP what you are doing.";
+const WHILE_RUNNING: &str = " Correction to the text above: this call was stopped while running, \
+    not refused before it ran. It may have run in part or in full.";
+
+fn interrupted_result(run: &mut Run, id: &str, content: &str) {
+    run.says(
+        &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": content}]}}),
+    );
+}
+
+/// A call that was allowed, then interrupted, and what it ended as.
+fn interrupted(version: &str, tool: &str, input: &Value, content: &str) -> Vec<ItemEnd> {
+    let mut run = Run::start(version);
+    run.calls_tool("t", tool, input);
+    run.asks_tool("t", tool, input);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.operate(Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    });
+    interrupted_result(&mut run, "t", content);
+    ended(&run)
+}
+
+#[test]
+fn rig_cmd_003_a_command_is_cancelled_where_claude_code_says_it_was_stopped_running() {
+    let running = format!("{REJECTED}{WHILE_RUNNING}");
+    let file = write_to(&absolute("p/a.txt"));
+    let cancelled = [ItemEnd::Cancelled(StoppedBy::Person)];
+    assert_eq!(
+        interrupted(TESTED_VERSION, "Bash", &touch(), &running),
+        cancelled
+    );
+    // With it goes a word about what the command may have left running.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t", &touch());
+    run.operate(Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    });
+    interrupted_result(&mut run, "t", &running);
+    assert_eq!(ended(&run), cancelled);
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code stopped the command")));
+    for (version, tool, input, content) in [
+        // It was allowed, so it may have run: the words are all there is.
+        (TESTED_VERSION, "Bash", &touch(), REJECTED),
+        // A command's own output starts with its exit code.
+        (
+            TESTED_VERSION,
+            "Bash",
+            &touch(),
+            &format!("Exit code 1\n{running}"),
+        ),
+        // Seen only of shell commands, and only on the probed version.
+        (TESTED_VERSION, "Write", &file, &running),
+        ("9.9.9", "Bash", &touch(), &running),
+    ] {
+        assert_eq!(
+            interrupted(version, tool, input, content),
+            [ItemEnd::Unresolved],
+            "{version} {tool} {content}"
+        );
+    }
+}
+
 #[test]
 fn rig_auth_003_a_second_request_does_not_change_what_became_of_a_call() {
     // Refused, then asked about again: still refused with the same words.
@@ -2476,6 +2546,81 @@ fn rig_cost_001_nothing_odd_looks_whole_or_spoils_the_next_turn() {
 }
 
 #[test]
+fn rig_cmd_003_a_call_nobody_answered_is_cancelled_before_it_started() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("shown", &touch());
+    run.asks("shown", &touch());
+    run.operate(Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    });
+    // Claude Code withdraws its request before it reports the call.
+    interrupted_result(&mut run, "shown", REJECTED);
+    assert_eq!(
+        ended(&run),
+        [ItemEnd::CancelledBeforeStart(StoppedBy::Person)]
+    );
+
+    // Where something else let the call go on while the request was open, what
+    // Claude Code says of it counts.
+    let running = format!("{REJECTED}{WHILE_RUNNING}");
+    for (version, content, expected) in [
+        (
+            TESTED_VERSION,
+            running.as_str(),
+            ItemEnd::Cancelled(StoppedBy::Person),
+        ),
+        (TESTED_VERSION, "Exit code 1\nboom", ItemEnd::Unresolved),
+        ("9.9.9", REJECTED, ItemEnd::Unresolved),
+    ] {
+        let mut run = Run::start(version);
+        run.calls("t", &touch());
+        run.asks("t", &touch());
+        run.operate(Operation::Interrupt {
+            turn: TurnId("1-t1".into()),
+        });
+        interrupted_result(&mut run, "t", content);
+        assert_eq!(ended(&run), [expected], "{version} {content}");
+    }
+}
+
+#[test]
+fn rig_cmd_003_a_request_that_can_be_allowed_again_is_no_longer_unanswered() {
+    let interrupt = Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    };
+    // Claude Code could not interrupt, so the request is still there to allow.
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t", &touch());
+    run.operate(interrupt.clone());
+    let id = run.writes.last().expect("sent")["request_id"].clone();
+    run.says(&json!({"type": "control_response",
+        "response": {"subtype": "error", "request_id": id}}));
+    run.answer(&request.id, "allow");
+    interrupted_result(&mut run, "t", REJECTED);
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+
+    // A background agent's request is still there after the turn.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("a", "Agent", &json!({"prompt": "go"}));
+    run.says(&task(
+        "task_started",
+        "a",
+        &json!({"is_backgrounded": true}),
+    ));
+    run.says(&result_of("a", false));
+    run.says(&json!({"type": "assistant", "parent_tool_use_id": "a", "message": {
+        "id": "s", "content": [{"type": "tool_use", "id": "c", "name": "Bash", "input": touch()}],
+    }}));
+    run.asks("c", &touch());
+    let request = run.requests().pop().expect("a request");
+    run.operate(interrupt);
+    run.says(&finished());
+    run.answer(&request.id, "allow");
+    run.says(&result_saying("c", Some("a"), REJECTED));
+    assert_eq!(ended(&run).last(), Some(&ItemEnd::Failed));
+}
+
+#[test]
 fn rig_cost_001_no_turn_is_counted_twice() {
     let mut run = Run::start(TESTED_VERSION);
     run.says(&spent("success", 10, 0.01));
@@ -2572,5 +2717,57 @@ fn rig_cost_001_an_agent_still_running_makes_a_turn_partial() {
             [(Some(10), Some(10), Some(10_000), partial)],
             "{tool}"
         );
+    }
+}
+
+#[test]
+fn rig_cmd_003_a_background_task_lost_with_its_process_was_not_stopped() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t1", &background());
+    run.says(&task(
+        "task_started",
+        "t1",
+        &json!({"is_backgrounded": true}),
+    ));
+    run.says(&result_of("t1", false));
+    run.says(&task(
+        "task_notification",
+        "t1",
+        &json!({"status": "stopped", "reason": "worker_restart"}),
+    ));
+    assert_eq!(ended(&run), [ItemEnd::Unresolved]);
+}
+
+#[test]
+fn rig_cmd_003_an_interrupt_the_adapter_made_is_not_a_persons() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls("t", &touch());
+    // The session ends because Claude Code may now approve by itself.
+    run.says(&json!({"type": "system", "subtype": "status", "permissionMode": "auto"}));
+    interrupted_result(&mut run, "t", &format!("{REJECTED}{WHILE_RUNNING}"));
+    assert_eq!(ended(&run), [ItemEnd::Unresolved]);
+}
+
+#[test]
+fn rig_cmd_003_only_a_shell_task_of_a_probed_version_is_said_to_be_stopped() {
+    let agent = json!({"prompt": "go", "run_in_background": true});
+    for (version, tool, input) in [
+        (TESTED_VERSION, "Agent", &agent),
+        ("9.9.9", "Bash", &background()),
+    ] {
+        let mut run = Run::start(version);
+        run.calls_tool("t1", tool, input);
+        run.says(&task(
+            "task_started",
+            "t1",
+            &json!({"is_backgrounded": true}),
+        ));
+        run.says(&result_of("t1", false));
+        run.says(&task(
+            "task_notification",
+            "t1",
+            &json!({"status": "stopped"}),
+        ));
+        assert_eq!(ended(&run), [ItemEnd::Unresolved], "{version} {tool}");
     }
 }

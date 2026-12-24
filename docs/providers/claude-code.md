@@ -48,7 +48,7 @@ Behaviour an adapter has to expect:
 - Nothing is printed until the first input, but control requests are answered. `system/init` then repeats at the start of **every** turn.
 - One model message arrives as several `assistant` events with the same `message.id`, one per content block.
 - A non-zero exit can follow an interrupted turn. It is not by itself a crash.
-- The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, or unresolved. The adapter takes a call to be such a one if it asks for `run_in_background`, is a `Monitor`, or its result line carries `backgroundTaskId` or an `async_launched` status ([documented](https://code.claude.com/docs/en/agent-sdk/typescript) for the SDK; the line's `tool_use_result` is observed), or a task event says so. An end that names no call, and whose task was never tied to one, leaves the item unresolved when the run ends.
+- The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, [cancelled](#what-an-interrupt-leaves-behind), or unresolved. The adapter takes a call to be such a one if it asks for `run_in_background`, is a `Monitor`, or its result line carries `backgroundTaskId` or an `async_launched` status ([documented](https://code.claude.com/docs/en/agent-sdk/typescript) for the SDK; the line's `tool_use_result` is observed), or a task event says so. An end that names no call, and whose task was never tied to one, leaves the item unresolved when the run ends.
 - If Claude Code opens a session other than the one asked for, the adapter reports no session, so that no host continues it, then interrupts and closes.
 
 ## Capability record
@@ -60,7 +60,7 @@ Behaviour an adapter has to expect:
 | Streamed text | Supported | Documented | Partial message events |
 | Streamed tool output | Unsupported | Observed | A result arrives once, when the tool ends |
 | Interrupt | Supported | **Observed, undocumented** | `control_request` `interrupt`; the process stays |
-| Interrupt stops a running command | Supported | **Observed, undocumented** | One foreground command. Its result claims the call was rejected, so the adapter reports the outcome as unresolved. Background commands were not probed |
+| Interrupt stops a running command | Supported | **Observed, undocumented** | A foreground command, told apart by words in its result ([details](#what-an-interrupt-leaves-behind)). A process that cuts itself loose runs on |
 | Sign-in state | Supported | Documented | The exit code of `claude auth status`. The reply also holds email and organisation; nothing is read from it |
 | Command approval | **Unknown** | **Arguments observed, undocumented** | A command is [never reported as staying within](#why-a-missing-mark-does-not-count), so a host declines each one asked about. File edits await review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
 | File change approval | **Unknown** | **Arguments observed, undocumented** | Awaits the same review. Arrives as a tool with its raw input, not as a diff. `Write` and `Edit` probed |
@@ -132,6 +132,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `interrupt` | Turn interrupted, the same process ran another turn |
 | `interrupt-pending` | A late answer was refused, the tool did not run, the process later exited 1 |
 | `interrupt-tool` | `sleep 10; touch` interrupted: the file never appeared |
+| `stopped` | With a [stand-in for the model](#calls-the-probes-chose): every command reported as cancelled had stopped, except a process that had cut itself loose ([table](#what-an-interrupt-leaves-behind)) |
 | `input-during-turn` | One turn answered both inputs |
 | `shutdown-pending` | The request was refused before input closed. The tool did not run |
 | `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
@@ -386,6 +387,22 @@ What the hook depends on:
 - **A session in plan mode** is left to Claude Code, which asks. Without `useAutoModeDuringPlan: false` the stand-in session's command went to the safety check, which the stand-in does not have, and nobody was asked. Agents in such a session were not probed: starting one needs the check.
 - **An agent with `permissionMode: auto`** is answered with `ask`, so what its safety check would have refused may go to the user instead. Not probed.
 
+## What an interrupt leaves behind
+
+Claude Code 2.1.356 on Linux ARM64, probes `stopped-shapes` (what it reports) and `stopped` (what it reports, against what is on disk afterwards), both with a [stand-in for the model](#calls-the-probes-chose). Every command wrote a file if it was let run on.
+
+| Case | What Claude Code said | Ran on | The adapter reports |
+| --- | --- | --- | --- |
+| Running command, interrupted. Also one that ignored `INT`, `TERM` and `HUP`, and one with a `setsid` child | The call was rejected, "this call was stopped while running" | No | Cancelled, by a person |
+| Command that started a process from a subshell with `setsid`, interrupted | The same | **That process did** | Cancelled, with a warning that something may still be running |
+| Request still open at the interrupt | The call was rejected, with no such words | No | Cancelled before it started, by a person |
+| Background command, stopped with `TaskStop` | `task_notification`, status `stopped`, no `reason` | No | Cancelled, by nobody it can name |
+
+- **The words are not documented.** The adapter takes them only from a shell command, on a probed version, after a person's interrupt, and only where the result begins with the rejection. A command's own output begins with its exit code. Anything else that was allowed stays unresolved.
+- **`interrupted` does not help.** The SDK reference gives a shell result an `interrupted` field. For an interrupted call the line's `tool_use_result` was only the text `User rejected tool use`, and on a command that ended by itself the field was `false`. It was never seen `true`.
+- **A lost task was not stopped.** The SDK reference gives `task_notification` a `reason`, `worker_restart` or `unfinished_at_resume`, for a task that ended with its process. With a `reason` the item stays unresolved. A bare `stopped` is believed only of a shell command on a probed version.
+- **Not checked:** other tools and agents stopped part way, which stay unresolved; macOS and Windows; an interrupt of another session's work.
+
 ## Undocumented dependencies
 
 Checked against the vendor's pages on 2026-12-22. "SDK only" means documented for the Agent SDK, not for the CLI this adapter drives.
@@ -405,6 +422,7 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | A call refused for a failed hook has a result that begins `PreToolUse:` and names `[zrig/` | Telling the user why | None; observed | The call is still refused, and the user is not told why |
 | `${VAR}` expanded in inline `--mcp-config` | Keeping the token out of arguments | Documented for `.mcp.json` files | The callback is not authorised; nothing is approved |
 | Input and output message shapes, `terminal_reason`, `modelUsage`, `isReplay` | The whole stream | SDK only | Depends on the change |
+| `this call was stopped while running` in a result | Saying that an interrupted command was stopped | None | It stays unresolved |
 | Replayed input repeats the text exactly | Acknowledging an input | Replay is documented; exact text is not | The input ends as unresolved |
 | Input added during a turn joins it | `InputDuringTurn` | Observed | It would start its own turn |
 | The text `[Request interrupted by user` | Not reporting an echo as unrecognised | None | An extra event |
@@ -414,7 +432,7 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 ## Unsupported and unknown
 
 - **Unsupported:** re-asking a pending request after the process ends; streamed tool output.
-- **Unknown:** see the Unknown rows above. Also whether managed settings stop the adapter's hooks, background commands and descendants after an interrupt; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit. An MCP tool that [requires user interaction](https://code.claude.com/docs/en/mcp) cannot be approved through this flag: Claude Code turns the allow into a deny.
+- **Unknown:** see the Unknown rows above. Also whether managed settings stop the adapter's hooks, what an interrupt does to background commands and agents; whether another local session can send messages into a `-p` run (`system/init` reports a messaging socket); resume from a different directory; behaviour at a plan's usage limit. An MCP tool that [requires user interaction](https://code.claude.com/docs/en/mcp) cannot be approved through this flag: Claude Code turns the allow into a deny.
 
 The vendor says `--bare`, which cannot use a claude.ai sign-in, [will become the default for `-p`](https://code.claude.com/docs/en/headless) in a future release. A new version could change sign-in behaviour; probe before trusting it.
 
