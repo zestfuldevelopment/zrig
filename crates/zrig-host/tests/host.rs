@@ -12,9 +12,9 @@ use sha2::Sha256;
 use support::stand_in::{self, StandIn};
 use support::*;
 use zrig_client::auth::{Bytes32, Key};
-use zrig_core::{Signal, Task};
+use zrig_core::{Session, Signal, Task};
 use zrig_host::host::{
-    Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, stored_events,
+    Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, look, stored_events,
 };
 use zrig_proto::*;
 
@@ -687,6 +687,65 @@ fn check_key(limits: Limits) {
     let world = World::open(disk, 2, limits).unwrap();
     assert_eq!(world.host.keys().get(&actor("tablet")).copied(), Some(key));
     assert_eq!(world.host.keys().get(&actor("phone")).copied(), None);
+}
+
+/// Before and after compaction, and with a tail that was never synced.
+#[test]
+fn a_session_without_a_host_can_be_looked_at_and_stays_as_it_is() {
+    let look = |disk: &MemDisk| look::<Session, _>(&mut disk.clone());
+    let content = |disk: &MemDisk| {
+        let files = disk.files().into_iter();
+        let files = files.map(|(name, _)| (disk.content(&name), name));
+        files.collect::<Vec<_>>()
+    };
+    let empty = MemDisk::default();
+    assert!(look(&empty).unwrap().is_none());
+    assert_eq!(content(&empty), []);
+    for limits in [Limits::default(), small()] {
+        let disk = MemDisk::default();
+        let mut world = World::open(disk.clone(), 1, limits).unwrap();
+        two_views(&mut world);
+        for signals in [ready(), turn_with_tool(), approval(), output("x")] {
+            world.provider(signals).unwrap();
+            world.pump().unwrap();
+        }
+        world.assert_converged(&["terminal", "phone"]);
+        let shown = world.clients["phone"].replica.state().clone();
+        drop(world);
+        let snapshot = zrig_store::read(&mut disk.clone()).unwrap().snapshot;
+        assert_eq!(snapshot.is_some(), limits.records_per_snapshot == 4);
+        let before = content(&disk);
+        let state = look(&disk).unwrap().unwrap();
+        assert_eq!(state, shown);
+        assert_eq!(state.requests[0].status, RequestStatus::Pending);
+        assert_eq!(content(&disk), before);
+    }
+}
+
+#[test]
+fn a_session_that_has_lost_events_is_not_taken_for_a_whole_one() {
+    let disk = MemDisk::default();
+    let mut first = world(&disk, 1);
+    first.start_run(1).unwrap();
+    first.provider(ready()).unwrap();
+    first.pump().unwrap();
+    let log = "log-00000000000000000001";
+    let intact = disk.content(log).len();
+    for signals in [turn_with_tool(), output("x")] {
+        first.provider(signals).unwrap();
+        first.pump().unwrap();
+    }
+    drop(first);
+    let torn = disk.fork();
+    disk.corrupt(log, |content| content[intact + 60] ^= 1);
+    let before = disk.content(log);
+    let lost = look::<Session, _>(&mut disk.clone()).unwrap_err();
+    assert!(lost.to_string().contains("is lost"), "{lost}");
+    assert_eq!(disk.content(log), before);
+    // A last record that was cut off is another matter: nobody has seen it.
+    torn.corrupt(log, |content| content.extend([1, 2, 3]));
+    let state = look::<Session, _>(&mut torn.clone()).unwrap().unwrap();
+    assert_eq!(state.items.len(), 1);
 }
 
 /// Lost history may have held a revocation, so devices have to pair again. This
