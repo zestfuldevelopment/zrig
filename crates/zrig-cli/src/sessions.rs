@@ -1,0 +1,641 @@
+//! Which folder has which session. Each session belongs to one folder and one provider.
+//!
+//! Every session has a directory with a short random name. In it, next to the log, is
+//! `session.json`, which says what the session is for. Nothing is kept in the project.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+
+const FORMAT: u64 = 1;
+const ABOUT: &str = "session.json";
+
+/// What `session.json` says. A member that this version does not know could be about what
+/// the provider may do, so it is refused and not passed over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct About {
+    format: u64,
+    /// The whole path, with links resolved.
+    pub folder: PathBuf,
+    identity: Identity,
+    pub provider: String,
+    pub mode: Mode,
+    /// The provider's program, if the person named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
+}
+
+/// What the provider may do. It stays with the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// The person approves each edit. What else the provider asks for is refused.
+    Edits,
+}
+
+/// Tells a folder from another one that was made later under the same name. A device
+/// number is left out, because it can change when the computer starts again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Identity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<u64>,
+    /// In nanoseconds since 1970, if the file system keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<u64>,
+}
+
+impl Identity {
+    fn of(folder: &Path) -> io::Result<Self> {
+        let data = fs::metadata(folder)?;
+        #[cfg(unix)]
+        let number = Some(std::os::unix::fs::MetadataExt::ino(&data));
+        #[cfg(not(unix))]
+        let number = None;
+        let created = data.created().ok();
+        let created = created.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let created = created.and_then(|at| u64::try_from(at.as_nanos()).ok());
+        Ok(Self { number, created })
+    }
+
+    /// Compares what both of them know.
+    fn may_be(&self, other: &Self) -> bool {
+        let agree =
+            |one: Option<u64>, two: Option<u64>| one.is_none() || two.is_none() || one == two;
+        agree(self.number, other.number) && agree(self.created, other.created)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// Where the log and the host's files are.
+    pub directory: PathBuf,
+    pub about: About,
+}
+
+/// What there is for a folder.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    Session(Session),
+    /// The folder of this session had the same path, but was another one.
+    Replaced(Session),
+    Nothing {
+        /// The session of the nearest folder around this one.
+        around: Option<Session>,
+        /// Sessions whose folder is not there any more. If one of them seems to be
+        /// this folder under its old name, it comes first.
+        gone: Vec<Session>,
+        /// Sessions that cannot be read, and why. Each could be this folder's.
+        unreadable: Vec<String>,
+    },
+}
+
+pub struct Sessions {
+    root: PathBuf,
+}
+
+impl Sessions {
+    /// `root` is made when the first session is.
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// Every session, and what is wrong with those that cannot be read.
+    pub fn all(&self) -> io::Result<(Vec<Session>, Vec<String>)> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(error) => return Err(error),
+        };
+        let (mut sessions, mut unreadable) = (Vec::new(), Vec::new());
+        for entry in entries {
+            let directory = entry?.path();
+            let file = directory.join(ABOUT);
+            match fs::read(&file) {
+                Ok(content) => match read(&content) {
+                    Ok(about) => sessions.push(Session { directory, about }),
+                    Err(why) => unreadable.push(format!("{}: {why}", file.display())),
+                },
+                // Not a session, or one that was not finished.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(error) => unreadable.push(format!("{}: {error}", file.display())),
+            }
+        }
+        sessions.sort_by(|one, two| one.about.folder.cmp(&two.about.folder));
+        unreadable.sort();
+        Ok((sessions, unreadable))
+    }
+
+    /// What there is for `folder`, which has to exist.
+    pub fn find(&self, folder: &Path) -> io::Result<Found> {
+        let folder = real(folder)?;
+        let now = Identity::of(&folder)?;
+        let (sessions, unreadable) = self.all()?;
+        let of = |folder: &Path| {
+            let mut sessions = sessions.iter();
+            sessions
+                .find(|it| is_same(&it.about.folder, folder))
+                .cloned()
+        };
+        if let Some(session) = of(&folder) {
+            return Ok(if session.about.identity.may_be(&now) {
+                Found::Session(session)
+            } else {
+                Found::Replaced(session)
+            });
+        }
+        let around = folder.ancestors().skip(1).find_map(of);
+        let gone = sessions.iter().filter(|it| !it.about.folder.exists());
+        let mut gone: Vec<Session> = gone.cloned().collect();
+        gone.sort_by_key(|it| it.about.identity != now);
+        Ok(Found::Nothing {
+            around,
+            gone,
+            unreadable,
+        })
+    }
+
+    /// Makes a session for `folder`, or returns the one that somebody else has just made.
+    /// If a session cannot be read, the caller has asked whether it is this folder's.
+    pub fn make(
+        &self,
+        folder: &Path,
+        provider: &str,
+        program: Option<PathBuf>,
+    ) -> io::Result<Session> {
+        let _alone = self.lock()?;
+        match self.find(folder)? {
+            Found::Nothing { .. } => {}
+            Found::Session(session) | Found::Replaced(session) => return Ok(session),
+        }
+        let folder = real(folder)?;
+        let about = About {
+            format: FORMAT,
+            identity: Identity::of(&folder)?,
+            folder,
+            provider: provider.to_owned(),
+            mode: Mode::Edits,
+            program,
+        };
+        let random = zrig_host::listen::random()?.0;
+        let name: String = random[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let directory = self.root.join(name);
+        room_for_a_socket(&directory)?;
+        private_directory(&directory)?;
+        let session = Session { directory, about };
+        write(&session)?;
+        Ok(session)
+    }
+
+    /// The session of `folder` as a person names it. The folder may be gone.
+    pub fn named(&self, folder: &Path) -> io::Result<Option<Session>> {
+        if folder.exists() {
+            return Ok(match self.find(folder)? {
+                Found::Session(session) | Found::Replaced(session) => Some(session),
+                Found::Nothing { .. } => None,
+            });
+        }
+        let whole = std::path::absolute(folder)?;
+        // Links around it still lead to the path that was noted.
+        let around = whole.parent().and_then(|it| real(it).ok());
+        let real = around
+            .zip(whole.file_name())
+            .map(|(it, name)| it.join(name));
+        let (sessions, _) = self.all()?;
+        let mut sessions = sessions.into_iter();
+        Ok(sessions.find(|it| it.about.folder == whole || Some(&it.about.folder) == real.as_ref()))
+    }
+
+    /// The session whose files are in `directory`.
+    pub fn at(directory: &Path) -> io::Result<Session> {
+        let about = read(&fs::read(directory.join(ABOUT))?).map_err(io::Error::other)?;
+        let directory = directory.to_owned();
+        Ok(Session { directory, about })
+    }
+
+    /// The caller has made sure that no host runs there.
+    pub fn use_program(&self, session: &Session, program: PathBuf) -> io::Result<Session> {
+        let _alone = self.lock()?;
+        let mut session = session.clone();
+        session.about.program = Some(program);
+        write(&session)?;
+        Ok(session)
+    }
+
+    /// Notes that `folder` is the session's from now on. The caller has made sure that
+    /// no host runs there.
+    pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
+        let _alone = self.lock()?;
+        match self.find(folder)? {
+            Found::Session(other) | Found::Replaced(other)
+                if other.directory != session.directory =>
+            {
+                let words = format!("{} has a session of its own", folder.display());
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, words));
+            }
+            _ => {}
+        }
+        let mut session = session.clone();
+        session.about.folder = real(folder)?;
+        session.about.identity = Identity::of(&session.about.folder)?;
+        write(&session)?;
+        Ok(session)
+    }
+
+    /// Only one process at a time makes or moves a session.
+    fn lock(&self) -> io::Result<File> {
+        private_directory(&self.root)?;
+        // Windows locks only a file that may be read or written, not just appended to.
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+}
+
+/// Unix takes only about a hundred bytes for the path of a socket, and the host puts one
+/// into the session's directory.
+fn room_for_a_socket(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if std::os::unix::net::SocketAddr::from_pathname(directory.join("sock")).is_err() {
+        let words = format!(
+            "the path of {} is too long for a host. Set XDG_STATE_HOME to a folder with a \
+             shorter path",
+            directory.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidFilename, words));
+    }
+    let _ = directory;
+    Ok(())
+}
+
+/// The version first: what another version wrote may look different in every other way.
+fn read(content: &[u8]) -> Result<About, String> {
+    #[derive(Deserialize)]
+    struct Version {
+        format: u64,
+    }
+    let unreadable = |error: serde_json::Error| format!("this zrig cannot use it: {error}");
+    let Version { format } = serde_json::from_slice(content).map_err(unreadable)?;
+    if format != FORMAT {
+        return Err(format!(
+            "it has format {format}, and this zrig reads only {FORMAT}"
+        ));
+    }
+    serde_json::from_slice(content).map_err(unreadable)
+}
+
+/// Whole or not at all, and for this user only.
+fn write(session: &Session) -> io::Result<()> {
+    let new = session.directory.join("session.new");
+    let _ = fs::remove_file(&new);
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&new)?;
+    file.write_all(&serde_json::to_vec(&session.about)?)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(new, session.directory.join(ABOUT))
+}
+
+pub fn private_directory(directory: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(directory)
+}
+
+/// The path without links. Only one that can be written down and shown is taken.
+fn real(folder: &Path) -> io::Result<PathBuf> {
+    let folder = plain(folder.canonicalize()?);
+    if folder.to_str().is_none() {
+        let words = "the folder's path is not valid Unicode, so zrig cannot keep a session for it";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, words));
+    }
+    Ok(folder)
+}
+
+/// On Windows, a path without links comes as `\\?\C:\app`. Many programs cannot work
+/// there, and nobody writes it like that.
+fn plain(path: PathBuf) -> PathBuf {
+    let text = path.to_str().and_then(|it| it.strip_prefix(r"\\?\"));
+    match text {
+        // Longer ones exist only in the other form.
+        Some(text) if cfg!(windows) && text.get(1..3) == Some(r":\") && text.len() < 248 => {
+            text.into()
+        }
+        _ => path,
+    }
+}
+
+/// Whether both paths lead to one folder now. On some systems `App` and `app` do.
+fn is_same(one: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| path.metadata().map(|it| (it.dev(), it.ino())).ok();
+        id(one).is_some_and(|one| Some(one) == id(other))
+    }
+    #[cfg(not(unix))]
+    {
+        // A real path has the names as they are on the disk.
+        let real = |path: &Path| path.canonicalize().ok();
+        real(one).is_some_and(|one| Some(one) == real(other))
+    }
+}
+
+/// Whether a provider in `folder` could work on more than a project: the home folder,
+/// whatever is around it, and the top of a drive.
+pub fn is_wide(folder: &Path, home: Option<&Path>) -> io::Result<bool> {
+    let folder = folder.canonicalize()?;
+    let home = home.and_then(|home| home.canonicalize().ok());
+    let around_home = home.is_some_and(|home| home.ancestors().any(|it| is_same(it, &folder)));
+    Ok(around_home || folder.parent().is_none())
+}
+
+/// The path as people see it, and as the log and a phone get it: without the name of
+/// the account.
+pub fn shown(folder: &Path, home: Option<&Path>) -> String {
+    let real = home.and_then(|home| real(home).ok());
+    let inside = [real.as_deref(), home]
+        .into_iter()
+        .flatten()
+        .find_map(|home| folder.strip_prefix(home).ok());
+    let path = match inside {
+        Some(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
+        Some(rest) => Path::new("~").join(rest),
+        None => folder.to_owned(),
+    };
+    harmless(&path.display().to_string())
+}
+
+/// A name can hold characters that move the cursor or turn the text around.
+fn harmless(text: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let mut out = String::new();
+    for c in text.chars() {
+        if hidden(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Computer {
+        root: tempfile::TempDir,
+        sessions: Sessions,
+    }
+
+    impl Computer {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let sessions = Sessions::new(root.path().join("state/zrig/sessions"));
+            Self { root, sessions }
+        }
+
+        fn folder(&self, name: &str) -> PathBuf {
+            let folder = self.root.path().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            folder
+        }
+
+        fn make(&self, folder: &Path) -> Session {
+            self.sessions.make(folder, "one", None).unwrap()
+        }
+
+        fn found(&self, folder: &Path) -> Found {
+            self.sessions.find(folder).unwrap()
+        }
+    }
+
+    const NOTHING: Found = Found::Nothing {
+        around: None,
+        gone: vec![],
+        unreadable: vec![],
+    };
+
+    #[test]
+    fn rig_ses_003_two_folders_of_one_name_have_two_sessions() {
+        let computer = Computer::new();
+        let (one, two) = (computer.folder("a/app"), computer.folder("b/app"));
+        assert_eq!(computer.found(&one), NOTHING);
+        let first = computer.make(&one);
+        assert_eq!(computer.found(&two), NOTHING);
+        let second = computer.make(&two);
+        assert_ne!(first.directory, second.directory);
+        assert_eq!(computer.found(&one), Found::Session(first.clone()));
+        assert_eq!(computer.found(&two), Found::Session(second));
+        // A second call makes no second session, whatever it asks for.
+        let again = computer.sessions.make(&one, "two", None).unwrap();
+        assert_eq!(again, first);
+        assert_eq!(first.directory.file_name().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn rig_ses_003_folders_with_odd_names_keep_theirs() {
+        let computer = Computer::new();
+        let names = ["it's größer 日本", "a  b", "-x", "$HOME", "~"];
+        let made: Vec<_> = names.map(|name| computer.folder(name)).into();
+        let sessions: Vec<_> = made.iter().map(|folder| computer.make(folder)).collect();
+        for (folder, session) in made.iter().zip(&sessions) {
+            assert_eq!(computer.found(folder), Found::Session(session.clone()));
+            assert_eq!(session.about.folder, real(folder).unwrap());
+        }
+        assert_eq!(computer.sessions.all().unwrap().0.len(), names.len());
+    }
+
+    /// On a disk that does not tell `App` from `app`, both are one folder.
+    #[test]
+    fn rig_ses_003_one_folder_has_one_session_however_it_is_written() {
+        let computer = Computer::new();
+        let folder = computer.folder("App/inside");
+        let session = computer.make(&folder);
+        let dots = folder.join("..").join("inside");
+        assert_eq!(computer.found(&dots), Found::Session(session.clone()));
+        let other = computer.root.path().join("aPP/INSIDE");
+        if other.exists() {
+            assert_eq!(computer.found(&other), Found::Session(session.clone()));
+            assert_eq!(computer.make(&other), session);
+        } else {
+            #[cfg(any(target_os = "macos", windows))]
+            panic!("this disk tells them apart, so nothing was tried");
+            #[cfg(not(any(target_os = "macos", windows)))]
+            assert_eq!(computer.found(&computer.folder("aPP/INSIDE")), NOTHING);
+        }
+        #[cfg(unix)]
+        {
+            let link = computer.root.path().join("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            assert_eq!(computer.found(&link), Found::Session(session));
+        }
+    }
+
+    #[test]
+    fn rig_ses_003_many_at_once_make_one_session() {
+        let computer = Computer::new();
+        let folder = computer.folder("app");
+        let made: Vec<Session> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| computer.make(&folder)))
+                .collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        assert!(made.iter().all(|one| *one == made[0]));
+        assert_eq!(computer.sessions.all().unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn rig_ses_003_a_folder_inside_is_told_of_the_session_and_does_not_get_it() {
+        let computer = Computer::new();
+        let (outer, inner) = (computer.folder("app"), computer.folder("app/src/deep"));
+        let session = computer.make(&outer);
+        let Found::Nothing { around, gone, .. } = computer.found(&inner) else {
+            panic!("it has none");
+        };
+        assert_eq!((around, gone), (Some(session), vec![]));
+    }
+
+    #[test]
+    fn rig_ses_003_a_renamed_folder_gets_its_session_only_when_asked() {
+        let computer = Computer::new();
+        let (old, new) = (computer.folder("old"), computer.root.path().join("new"));
+        // Windows can tell them apart only by the time, which moves in steps of up to 16 ms.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let lost = computer.folder("another");
+        let (session, other) = (computer.make(&old), computer.make(&lost));
+        fs::remove_dir(&lost).unwrap();
+        fs::rename(&old, &new).unwrap();
+        let Found::Nothing {
+            around: None, gone, ..
+        } = computer.found(&new)
+        else {
+            panic!("nobody has said that it is the same");
+        };
+        // Both could be meant. The one that it seems to be comes first.
+        assert_eq!(gone, [session.clone(), other]);
+        let moved = computer.sessions.move_to(&session, &new).unwrap();
+        assert_eq!(moved.directory, session.directory);
+        assert_eq!(moved.about.provider, session.about.provider);
+        assert_eq!(computer.found(&new), Found::Session(moved.clone()));
+
+        // A folder with a session of its own keeps that one.
+        let taken = computer.folder("taken");
+        let its = computer.make(&taken);
+        let refused = computer.sessions.move_to(&moved, &taken).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(computer.found(&taken), Found::Session(its));
+        assert_eq!(computer.found(&new), Found::Session(moved));
+    }
+
+    #[test]
+    fn rig_ses_003_another_folder_under_the_old_name_is_noticed() {
+        let computer = Computer::new();
+        let folder = computer.folder("app");
+        let session = computer.make(&folder);
+        // Kept, so that its number and time are not used again.
+        fs::rename(&folder, computer.root.path().join("before")).unwrap();
+        let folder = computer.folder("app");
+        if cfg!(windows) {
+            // The system gives a name that was just used its old time of creation.
+            return;
+        }
+        assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
+        let kept = computer.sessions.move_to(&session, &folder).unwrap();
+        assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    #[test]
+    fn rig_cfg_002_an_unknown_version_is_refused_and_left_alone() {
+        let computer = Computer::new();
+        let folder = computer.folder("app");
+        let file = computer.make(&folder).directory.join(ABOUT);
+        let whole = fs::read_to_string(&file).unwrap();
+        assert!(whole.contains("\"mode\":\"edits\""), "{whole}");
+        for (content, word) in [
+            (r#"{"format":2,"place":"elsewhere"}"#, "format 2"),
+            (r#"{"format":1}"#, "missing"),
+            ("", "cannot use it"),
+            (&whole.replace("\"edits\"", "\"all\""), "`all`"),
+            (&whole.replace("\"mode\"", "\"modes\""), "`modes`"),
+        ] {
+            fs::write(&file, content).unwrap();
+            let Found::Nothing { unreadable, .. } = computer.found(&folder) else {
+                panic!("it cannot be read");
+            };
+            assert_eq!(unreadable.len(), 1);
+            assert!(unreadable[0].contains(word), "{unreadable:?}");
+            assert!(unreadable[0].contains(file.to_str().unwrap()));
+            assert_eq!(fs::read_to_string(&file).unwrap(), content);
+            let (sessions, unreadable) = computer.sessions.all().unwrap();
+            assert_eq!((sessions.len(), unreadable.len()), (0, 1));
+        }
+    }
+
+    #[test]
+    fn a_folder_is_too_wide_from_the_home_folder_up() {
+        let computer = Computer::new();
+        let home = computer.folder("people/me");
+        let project = computer.folder("people/me/app");
+        let wide = |folder: &Path| is_wide(folder, Some(&home)).unwrap();
+        assert!(!wide(&project));
+        assert!(!wide(&computer.folder("people/you")));
+        assert!(wide(&home));
+        assert!(wide(&computer.folder("people")));
+        assert!(wide(home.ancestors().last().unwrap()));
+        let root = project.canonicalize().unwrap();
+        assert!(is_wide(root.ancestors().last().unwrap(), None).unwrap());
+    }
+
+    #[test]
+    fn a_path_is_shown_without_the_name_of_the_account() {
+        let computer = Computer::new();
+        let home = computer.folder("me");
+        let project = real(&computer.folder("me/work/app")).unwrap();
+        let expected = Path::new("~").join("work").join("app");
+        assert_eq!(shown(&project, Some(&home)), expected.display().to_string());
+        assert_eq!(shown(&real(&home).unwrap(), Some(&home)), "~");
+        let other = real(&computer.folder("mean")).unwrap();
+        assert_eq!(shown(&other, Some(&home)), other.display().to_string());
+        assert_eq!(
+            shown(Path::new("/a\u{1b}[2J\u{202e}b"), None),
+            "/a\\u{1b}[2J\\u{202e}b"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_what_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let computer = Computer::new();
+        let session = computer.make(&computer.folder("app"));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&session.directory), 0o700);
+        assert_eq!(mode(&session.directory.join(ABOUT)), 0o600);
+        assert_eq!(mode(&computer.sessions.root), 0o700);
+    }
+}

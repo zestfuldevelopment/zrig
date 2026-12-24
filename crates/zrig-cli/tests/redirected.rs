@@ -47,7 +47,7 @@ impl Home {
     }
 
     fn stop(&self) -> String {
-        let out = self.zrig(&["stop"]).output().unwrap();
+        let out = self.zrig(&["demo", "stop"]).output().unwrap();
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     }
@@ -55,7 +55,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = self.zrig(&["stop"]).stdout(Stdio::null()).status();
+        let _ = self.zrig(&["demo", "stop"]).stdout(Stdio::null()).status();
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -71,7 +71,7 @@ struct Run {
 
 impl Run {
     fn start(home: &Home) -> Self {
-        let mut child = home.zrig(&[]).spawn().unwrap();
+        let mut child = home.zrig(&["demo"]).spawn().unwrap();
         let input = child.stdin.take().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         Self {
@@ -172,7 +172,7 @@ fn stop_ends_the_host_and_keeps_the_session() {
 #[test]
 fn a_phone_is_told_how_to_reach_the_running_host() {
     let home = Home::new("phone");
-    let ask = || home.zrig(&["phone"]).output().unwrap();
+    let ask = || home.zrig(&["demo", "phone"]).output().unwrap();
     assert!(!ask().status.success());
 
     let mut run = Run::start(&home);
@@ -224,7 +224,7 @@ fn what_a_killed_host_left_is_not_taken_for_a_running_one() {
         fs::write(path, bytes).unwrap();
     }
 
-    let asked = home.zrig(&["phone"]).output().unwrap();
+    let asked = home.zrig(&["demo", "phone"]).output().unwrap();
     assert!(!asked.status.success());
     assert!(asked.stdout.is_empty());
     assert!(home.stop().contains("no host is running"));
@@ -233,7 +233,7 @@ fn what_a_killed_host_left_is_not_taken_for_a_running_one() {
 #[test]
 fn zrig_says_that_no_ai_takes_part() {
     let home = Home::new("scripted");
-    let mut child = home.zrig(&[]).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = home.zrig(&["demo"]).stderr(Stdio::piped()).spawn().unwrap();
     // One line only: on Windows the host may hold this pipe open too. The
     // reader is kept, because `zrig` writes here once more as it leaves.
     let mut said = BufReader::new(child.stderr.take().unwrap());
@@ -247,7 +247,7 @@ fn zrig_says_that_no_ai_takes_part() {
 #[test]
 fn a_closed_reader_is_not_an_error() {
     let home = Home::new("closed");
-    let mut child = home.zrig(&[]).spawn().unwrap();
+    let mut child = home.zrig(&["demo"]).spawn().unwrap();
     drop(child.stdout.take());
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
