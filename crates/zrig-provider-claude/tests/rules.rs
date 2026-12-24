@@ -1626,6 +1626,16 @@ fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
     }
 }
 
+/// Only Unix says that a file has a second name, so elsewhere no edit is vouched
+/// for on the strength of there being no sandbox.
+fn edit_without_a_sandbox() -> Access {
+    if cfg!(unix) {
+        Access::Within(Basis::NoSandbox)
+    } else {
+        Access::Unknown
+    }
+}
+
 /// A session whose first `system/init` says this of the sandbox.
 fn saying(version: &str, sandbox: &Value) -> Run {
     let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, None);
@@ -1668,7 +1678,7 @@ fn rig_auth_003_with_no_sandbox_a_call_is_allowed_as_running_without_one() {
         assert_eq!(sandboxes(&run()), [Sandbox::Inactive], "{version}");
         for (tool, input, expected) in [
             ("Bash", &command, none.clone()),
-            ("Write", &plain(), none.clone()),
+            ("Write", &plain(), edit_without_a_sandbox()),
             ("Bash", &marked, Access::Expands),
             ("Write", &settings, Access::Expands),
             // What could not be judged still cannot.
@@ -1711,7 +1721,7 @@ fn rig_auth_003_a_plan_file_needs_a_probed_version() {
     let home = absolute("home/.claude");
     let note = write_to(&format!("{home}/plans/a.md"));
     for (version, expected) in [
-        (TESTED_VERSION, Access::Within(Basis::NoSandbox)),
+        (TESTED_VERSION, edit_without_a_sandbox()),
         ("9.9.9", Access::Unknown),
     ] {
         let provider = ClaudeCode {

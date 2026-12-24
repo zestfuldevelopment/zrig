@@ -172,12 +172,12 @@ So the adapter asks for no settings, declares the sandbox `unknown` unless [Clau
 
 So it says whether a sandbox runs, not what the settings ask for. **The adapter uses only `false`.** Anything else, `true` included, leaves the sandbox `unknown`, because calling a sandbox active on an undocumented field could make a request look safer than it is. A wrong `false` asks the user to allow more than the call gets.
 
-With `false` the session has no sandbox, and there is no limit to expand. This needs no probed version or host:
+With `false` the session has no sandbox, and there is no limit to expand. This needs no probed version or host. A file edit does need Linux or macOS, because only there does the adapter see that a file has a second name; on Windows it stays unknown:
 
 | Request | Access reported |
 | --- | --- |
 | A `Bash` command with the probed fields and without the flag, naming neither `.claude` nor `.mcp.json` | No sandbox |
-| The probed `Write` or `Edit` of any other file, at the path shown | No sandbox |
+| The probed `Write` or `Edit` of any other file, at the path shown | No sandbox; **unknown** on Windows |
 | The same for one of the user's own plan or memory files | No sandbox on a probed version and host, otherwise **unknown**: that they are not configuration was only probed |
 | What asks for more, as below | **Expands** |
 | Everything else | **Unknown** |

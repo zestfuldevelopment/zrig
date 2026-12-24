@@ -619,9 +619,12 @@ impl ClaudeConnection {
             Reach::More => return Access::Expands,
             // With no sandbox there is no limit to expand, on any version.
             Reach::Unmarked if no_sandbox => return Access::Within(Basis::NoSandbox),
-            // That plan and memory files are not configuration was only probed.
+            // A second name of a file is only seen on Unix, and that plan and
+            // memory files are not configuration was only probed.
             Reach::Outside if no_sandbox => {
-                return if self.capabilities.is_probed() || !self.judge.excepted(tool, input) {
+                let shown = cfg!(unix)
+                    && (self.capabilities.is_probed() || !self.judge.excepted(tool, input));
+                return if shown {
                     Access::Within(Basis::NoSandbox)
                 } else {
                     Access::Unknown
