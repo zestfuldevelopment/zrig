@@ -20,7 +20,7 @@ pub struct Program {
 
 /// One file of a program, in a form that can be handed to another process and compared
 /// there. A person's yes to a start names it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Exactly(String);
 

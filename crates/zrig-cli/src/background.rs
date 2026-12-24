@@ -37,6 +37,9 @@ const LOOK: Duration = Duration::from_millis(50);
 /// How long a running host may take to see that it is asked for another run.
 const NOTICE: Duration = Duration::from_secs(2);
 const STOPPED: &str = "the host was asked to stop while it started, so none was started again";
+/// What somebody has agreed to are the rules of the zrig that asked them.
+const REPLACED: &str = "zrig itself has been replaced since this command began, by an update for \
+                        example, so nothing was started. Try again";
 /// How a host ends if another one has the directory.
 const IN_USE: u8 = 3;
 
@@ -89,6 +92,8 @@ pub struct Ended {
     /// The host's ID.
     host: String,
     over: hold::Over,
+    /// This zrig cannot tell by which rules that host would start the provider again.
+    pub is_of_another_zrig: bool,
 }
 
 impl Ended {
@@ -111,9 +116,21 @@ impl Ended {
 pub fn ended(directory: &Path) -> io::Result<Option<Ended>> {
     let host = hold::current(directory)?.filter(|host| !host.stop);
     Ok(host.and_then(|host| {
+        let is_of_another_zrig = !hold::is_this_zrig(&host.zrig);
         let (host, over) = (host.id, host.over?);
-        Some(Ended { host, over })
+        Some(Ended {
+            host,
+            over,
+            is_of_another_zrig,
+        })
     }))
+}
+
+/// Whether a host goes on in `directory` that goes by the rules of another zrig, such as one
+/// from before an update.
+pub fn is_of_another_zrig(directory: &Path) -> io::Result<bool> {
+    let host = hold::current(directory)?.filter(|host| !host.stop);
+    Ok(host.is_some_and(|host| !hold::is_this_zrig(&host.zrig)))
 }
 
 /// What somebody is asked to agree to: everything that decides what starts, and where. It is
@@ -223,6 +240,7 @@ pub fn start_session(directory: &Path, Yes(offer): &Yes) -> io::Result<Started> 
         wanted.serves.clone().into(),
         wanted.since.to_string().into(),
         offer.program.as_str().into(),
+        hold::this_zrig().as_str().into(),
     ];
     arguments.extend(wanted.phone.then(|| WITH_PHONE.into()));
     let started = start(directory, &wanted, Some(&arguments))?;
@@ -403,6 +421,9 @@ fn read_again(log: &mut File) -> io::Result<String> {
 
 /// If another one is faster, this one ends with [`IN_USE`]. What it says is in the file.
 fn spawn(directory: &Path, parent: &Path, arguments: &[OsString]) -> io::Result<(Child, File)> {
+    if !hold::is_this_zrig(&Exactly::of(env::current_exe().ok().as_deref())) {
+        return Err(io::Error::other(REPLACED));
+    }
     let log = new_log(directory)?;
     let mut command = Command::new(env::current_exe()?);
     command
@@ -460,13 +481,18 @@ pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
         [rest @ .., word] if word == WITH_PHONE => (rest, true),
         _ => (rest, false),
     };
-    let [directory, agreed, since, program] = rest else {
+    let [directory, agreed, since, program, zrig] = rest else {
         return None;
     };
     let (directory, agreed) = (Path::new(directory), agreed.to_str()?);
     let since = number(since)?;
     let program = Exactly::from(program.to_str()?.to_owned());
+    let zrig = Exactly::from(zrig.to_str()?.to_owned());
     (word == SERVE).then(|| {
+        if !hold::is_this_zrig(&zrig) {
+            eprintln!("{REPLACED}");
+            return ExitCode::FAILURE;
+        }
         until_stopped(directory, since, agreed, |asked, ready| {
             let session = Sessions::to_serve(directory, agreed);
             let session = session.map_err(|error| Error::Other(error.into()))?;
@@ -1015,6 +1041,18 @@ mod tests {
         let _host = take(&directory).unwrap();
         let ended = until_stopped(&directory, 1, "", |_, _| panic!("it serves"));
         assert_eq!(ended, ExitCode::from(IN_USE));
+    }
+
+    /// RIG-AUTH-003: the last moment at which an update can come.
+    #[test]
+    fn a_host_ends_if_another_zrig_has_asked_for_the_yes() {
+        let (_root, directory) = directory();
+        let path = directory.to_str().unwrap();
+        for zrig in ["", "1 2 3 4 /another/zrig"] {
+            let arguments = [SERVE, path, "", "0", "", zrig].map(OsString::from);
+            assert_eq!(serve(&arguments), Some(ExitCode::FAILURE));
+        }
+        assert!(hold::last(&directory).unwrap().is_none());
     }
 
     /// RIG-SES-003: one with another program, or for the folder that has the path now.

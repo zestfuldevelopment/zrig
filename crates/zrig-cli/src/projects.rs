@@ -140,7 +140,20 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
     }
     let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
-    if !only_read {
+    let is_anothers = match (&next, &ended) {
+        (_, Some(ended)) => ended.is_of_another_zrig,
+        (Next::Open(session), None) if runs => background::is_of_another_zrig(&session.directory)?,
+        _ => false,
+    };
+    if is_anothers && !only_read {
+        eprintln!("zrig: the folder is {place}.");
+        let words = is_from_another_zrig(&about.provider);
+        // Nobody can agree to rules that this zrig does not know.
+        if ended.is_some() && go.yes {
+            return Err(refused(format!("nothing was started. {words}")));
+        }
+        eprintln!("zrig: {words}.");
+    } else if !only_read {
         eprintln!("zrig: the folder is {place}, and {rules}.");
     }
     if let Some(program) = about.program.as_ref().filter(|_| !only_read) {
@@ -162,7 +175,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     };
     // A host that goes on lets in whom it was started for.
     let lets_in = match (&next, &ended) {
-        (Next::Open(session), Some(_)) => background::phone(&session.directory)?.is_ok(),
+        (Next::Open(session), Some(_)) if !is_anothers => {
+            background::phone(&session.directory)?.is_ok()
+        }
         _ => false,
     };
     if go.phone || lets_in {
@@ -175,7 +190,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     // Nobody has to read this again when they come back to a provider that runs. Without a
     // terminal, a session whose provider has ended is only shown.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
-    let is_start = !runs || ended.is_some() && somebody_is_there();
+    let is_start = !runs || ended.is_some() && !is_anothers && somebody_is_there();
     if only_read {
         // No provider starts, so there is nothing to agree to.
         yes = (!runs).then(|| Yes(offer.clone()));
@@ -226,6 +241,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             break started;
         }
         eprintln!("zrig: the host that ran here has ended in the meantime.");
+        // This zrig starts the next one, by its own rules.
+        if is_anothers && !only_read {
+            eprintln!("zrig: the folder is {place}, and {rules}.");
+        }
         // The last yes was for another start than the one that follows now.
         let last = yes.as_ref().map_or(&offer, |Yes(offer)| offer);
         let offer = Offer {
@@ -242,6 +261,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     };
     if started == Started::Another {
         return Err(has_changed(&folder));
+    }
+    // Another window was faster, and it had another zrig.
+    if !is_anothers && !only_read && background::is_of_another_zrig(&session.directory)? {
+        eprintln!("zrig: {}.", is_from_another_zrig(&session.about.provider));
     }
     let here = Here {
         // Among zrig's files, it would only be refused again.
@@ -325,6 +348,16 @@ fn keeps_its_provider(session: &Session, asked: Option<&str>) -> io::Result<()> 
         "this folder has a session with {its}, and it stays with that provider. `zrig` returns \
          to it"
     )))
+}
+
+/// Such as one from before an update. It would start the provider by its own rules.
+fn is_from_another_zrig(provider: &str) -> String {
+    let provider = providers::name(provider);
+    format!(
+        "the host of this session is from another version of zrig, and this one can't tell by \
+         which rules {provider} works there. `zrig stop`, then `zrig`, starts {provider} by the \
+         rules of this one"
+    )
 }
 
 fn must_stop(session: &Session) -> io::Error {

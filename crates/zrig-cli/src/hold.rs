@@ -19,6 +19,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,19 @@ use zrig_host::program::Exactly;
 
 /// Everybody holds the lock on what a host says only for a moment.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The file that this process was started from. The first call notes it, so that an update
+/// after that counts.
+pub fn this_zrig() -> &'static Exactly {
+    static THIS: LazyLock<Exactly> =
+        LazyLock::new(|| Exactly::of(std::env::current_exe().ok().as_deref()));
+    &THIS
+}
+
+/// Another file can be another version, which goes by other rules for a provider.
+pub fn is_this_zrig(one: &Exactly) -> bool {
+    !one.as_str().is_empty() && one == this_zrig()
+}
 
 /// What the host that runs now says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +55,9 @@ pub struct Host {
     /// What it was started for: the digest that it has compared with its session.
     #[serde(default)]
     pub serves: String,
+    /// Which zrig it is. An earlier one does not say so.
+    #[serde(default)]
+    pub zrig: Exactly,
     /// How often somebody has said stop here, to this host or to any before it.
     #[serde(default)]
     pub stops: u64,
@@ -109,6 +126,7 @@ impl Hold {
             phone: false,
             stop: false,
             serves: serves.to_owned(),
+            zrig: this_zrig().clone(),
             stops,
             over: None,
             again: None,

@@ -1810,6 +1810,90 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
     }
 }
 
+/// Another file with the same program, as an update brings one.
+fn another_zrig(home: &Home) -> PathBuf {
+    let another = home
+        .0
+        .join(if cfg!(windows) { "zrig2.exe" } else { "zrig2" });
+    let new = home.0.join("zrig2.new");
+    fs::copy(env!("CARGO_BIN_EXE_zrig"), &new).unwrap();
+    fs::rename(new, &another).unwrap();
+    another
+}
+
+/// RIG-AUTH-003: a host from before an update starts the provider by its own rules, and
+/// nobody is asked to agree to others.
+#[test]
+fn a_host_of_another_zrig_is_not_asked_for_a_run() {
+    let home = Home::new("another");
+    let folder = home.folder("app");
+    let (another, program) = (another_zrig(&home), program());
+    let by_another = |arguments: &[&str]| {
+        let mut child = Command::new(&another)
+            .args(arguments)
+            .current_dir(&folder)
+            .envs(home.variables())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(b"detach\n");
+        assert!(child.wait().unwrap().success());
+    };
+    by_another(&["--provider", "codex", "--program", &program, "--yes"]);
+    let session = home.kept().remove(0);
+    home.until_ended(&session, 1);
+
+    const WORDS: &str = "is from another version of zrig";
+    const RULES: &str = "You approve each edit";
+    let shown = home.run(&folder, &[]);
+    assert!(shown.good && shown.err.contains(WORDS), "{}", shown.err);
+    assert!(!shown.err.contains(RULES), "{}", shown.err);
+    home.zrig(&folder, &[])
+        .refused(&["nothing was started", WORDS, "`zrig stop`, then `zrig`"]);
+    #[cfg(unix)]
+    {
+        let mut terminal = home.terminal(&folder, &[]);
+        terminal.until("The provider exited");
+        terminal.keys(CTRL_Q);
+        terminal.until("the session goes on");
+        terminal.wait();
+        assert!(!terminal.text().contains("Press Enter"));
+    }
+    assert_eq!(home.runs(&session, "run.starting"), 1);
+    // Its own zrig knows the rules.
+    by_another(&["--yes"]);
+    home.until_ended(&session, 2);
+
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let started = home.zrig(&folder, &[]);
+    assert!(started.good, "{}", started.err);
+    assert!(started.err.contains(RULES) && !started.err.contains(WORDS));
+    home.until_ended(&session, 3);
+}
+
+/// RIG-AUTH-003: an update while somebody reads the rules.
+#[cfg(unix)]
+#[test]
+fn a_zrig_that_is_replaced_after_the_question_starts_nothing() {
+    let home = Home::new("replaced");
+    let folder = home.folder("app");
+    let program = program();
+    let mut command = CommandBuilder::new(another_zrig(&home));
+    command.args(["--provider", "codex", "--program", &program]);
+    command.cwd(&folder);
+    for (name, value) in home.variables() {
+        command.env(name, value);
+    }
+    let terminal = Terminal::run(command, 200, 34);
+    terminal.until("Press Enter to go on");
+    another_zrig(&home);
+    terminal.keys("\r");
+    terminal.until("zrig itself has been replaced");
+    assert!(!home.list()[0].starts_with("running"));
+}
+
 /// RIG-AUTH-003: if the project holds the files of zrig, a command of the provider could pass
 /// for the person. So no provider starts there, also for a session that is there already.
 #[test]
