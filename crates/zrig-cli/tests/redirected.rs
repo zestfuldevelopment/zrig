@@ -154,8 +154,9 @@ fn an_interrupt_leaves_plain_mode_and_says_that_the_session_goes_on() {
         line.clear();
         assert!(out.read_line(&mut line).unwrap() > 0, "it ended");
     }
-    let sent = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+    // The shell's own `kill`: these tests start no other program.
+    let sent = Command::new("sh")
+        .args(["-c", &format!("kill -INT {}", child.id())])
         .status();
     assert!(sent.unwrap().success());
     assert_eq!(child.wait().unwrap().code(), Some(130));
