@@ -54,27 +54,29 @@ impl Place {
         changes: Value,
         reason: Option<&str>,
     ) -> (Box<dyn Connection>, Request) {
-        self.asks_in(cwd, None, changes, reason)
+        self.asks_in(ApprovalPosture::AskFirst, cwd, None, changes, reason)
     }
 
     fn asks_in(
         &self,
+        approvals: ApprovalPosture,
         cwd: &str,
         resume: Option<&str>,
         changes: Value,
         reason: Option<&str>,
     ) -> (Box<dyn Connection>, Request) {
+        let (policy, sandbox) = agreed(approvals);
         let open = OpenSession {
             cwd: self.at(cwd),
             resume: resume.map(Into::into),
-            approvals: ApprovalPosture::AskFirst,
+            approvals,
             trusted_workspace: false,
         };
         let mut connection = codex().connect(RunId(1), &open);
         connection.start(&mut Vec::new());
         let messages = [
             json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}}),
-            opened("untrusted", "workspaceWrite"),
+            opened(policy, sandbox),
             json!({"method": "turn/started",
                 "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
             json!({"method": "item/started", "params": {"threadId": "thread-1",
@@ -302,7 +304,13 @@ fn rig_auth_003_a_workspace_replaced_by_a_link_before_a_resume_is_unknown() {
     let resumes = || {
         let change = json!([{"path": place.at("work/a"), "kind": {"type": "update"},
             "diff": "x"}]);
-        let (_, request) = place.asks_in("work", Some("thread-1"), change, None);
+        let (_, request) = place.asks_in(
+            ApprovalPosture::AskFirst,
+            "work",
+            Some("thread-1"),
+            change,
+            None,
+        );
         request.approval().expect("approval").access.clone()
     };
     assert_eq!(resumes(), within());
@@ -452,5 +460,58 @@ fn rig_auth_003_an_edit_without_a_request_says_that_a_path_is_a_link() {
         let last = said.last().expect("a notice");
         assert!(last.contains("without asking you"), "{said:?}");
         assert_eq!(last.contains("goes through a link"), link, "{said:?}");
+    }
+}
+
+/// Something can put a link in the way after the answer was checked. zrig looks again when
+/// the edit has ended, also one that an interrupt cut off (RIG-AUTH-003).
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_allowed_edit_is_looked_at_again() {
+    for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::AskToEdit] {
+        for (status, allow, swap, warns) in [
+            ("completed", true, true, true),
+            ("failed", true, true, true),
+            ("interrupted", true, true, true),
+            ("completed", true, false, false),
+            ("declined", false, true, false),
+        ] {
+            let label = format!("{approvals:?} {status} {allow} {swap}");
+            let place = Place::new();
+            let path = place.at("work/sub/n");
+            let change = json!([{"path": path, "kind": {"type": "add"}, "diff": "x"}]);
+            let (mut connection, request) =
+                place.asks_in(approvals, "work", None, change.clone(), None);
+            let approval = request.approval().expect("approval");
+            assert_eq!(approval.access, within(), "{label}");
+            let mut choices = approval.choices.iter();
+            let choice = choices.find(|choice| choice.allows == allow && !choice.ends_turn);
+            let answer = Operation::Answer {
+                request: request.id.clone(),
+                answer: Answer::Choice(choice.expect("a choice").id.clone()),
+            };
+            let (events, written) = operate(&mut *connection, "answer", answer);
+            assert_eq!((events.len(), written.len()), (0, 1), "{label}");
+            if swap {
+                fs::remove_dir(place.at("work/sub")).expect("folder");
+                place.link("outside", "sub");
+            }
+            let end = if status == "interrupted" {
+                json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+                    "turn": {"id": "turn-1", "status": status}}})
+            } else {
+                json!({"method": "item/completed", "params": {"threadId": "thread-1",
+                    "turnId": "turn-1", "item": {"id": "file-1", "type": "fileChange",
+                        "changes": change, "status": status}}})
+            };
+            let (events, _) = feed(&mut *connection, &[end]);
+            let said = notices(&events);
+            assert_eq!(said.len(), usize::from(warns), "{label}: {events:?}");
+            for message in said {
+                let words = ["looked again", "work/sub/n", "goes through a link"];
+                let all = words.iter().all(|word| message.contains(word));
+                assert!(all, "{label}: {message}");
+            }
+        }
     }
 }
