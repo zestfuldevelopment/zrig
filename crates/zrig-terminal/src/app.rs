@@ -814,24 +814,27 @@ impl App {
         }
     }
 
-    /// What the conversation keeps of the lines about our commands: each once
-    /// something has come after it, or it has left the foot. Before that it
-    /// would stand twice in sight and read as two.
+    /// What the conversation keeps of the lines about our commands: each one,
+    /// unless it is at the foot of this screen with nothing after it, where a
+    /// second copy would read as a second event. So no redraw has a line in
+    /// neither place.
     fn record_rows(&self, page: Page) -> Vec<(Spot, Vec<Row>)> {
-        let newest = newest(self.client.state());
+        let state = self.client.state();
+        let newest = newest(state);
         let mut kept = Vec::new();
-        for told in &self.told {
-            if told.foot == Foot::Shown && newest <= told.stay.after {
+        for (i, told) in self.told.iter().enumerate() {
+            if self.laid_told.contains(&i) && newest <= told.stay.after {
                 continue;
             }
             let mut rows = Vec::new();
             let spot = match &told.note {
-                // Its question shows the answer that counted.
-                Note::Lost(id) => {
+                // Its question shows the answer that counted. A new history
+                // need not hold the question.
+                Note::Lost(id) if state.requests.iter().any(|r| r.id == *id) => {
                     page.say(&mut rows, Style::Alert, &format!("  {LOST}"));
                     Spot::Request(id.clone())
                 }
-                Note::Rejected(_) | Note::Refused(..) => {
+                Note::Lost(_) | Note::Rejected(_) | Note::Refused(..) => {
                     note_rows(page, &self.client, &told.note, &mut rows);
                     Spot::After(told.stay.after)
                 }
