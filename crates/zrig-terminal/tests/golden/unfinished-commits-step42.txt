@@ -1,12 +1,12 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 notice:
 │ one
 notice:
 │ two
 notice:
 │ three
-
 
 
 

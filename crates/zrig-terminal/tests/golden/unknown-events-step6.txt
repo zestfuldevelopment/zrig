@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 ! unsupported event ×1 · actions off ‹future.rule›
 ! unsupported event ×2 ‹future.note›
 ! unsupported event ×1 ‹item.added›
@@ -7,7 +8,6 @@ item ‹future_kind›:
 │ Shown as text
 notice:
 │ Still shown
-
 
 
 

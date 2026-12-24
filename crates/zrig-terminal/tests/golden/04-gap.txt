@@ -1,5 +1,6 @@
 zrig · missing events · was waiting for an answer · ‹Fake provi…
 ! GAP: events are missing. Actions are off until they arrive.
+! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant:
@@ -11,8 +12,7 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-
-
+! It is not known whether the provider has a sandbox.
 
 
 

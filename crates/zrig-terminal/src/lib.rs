@@ -9,6 +9,7 @@ mod paint;
 mod plain;
 mod run;
 mod text;
+mod usage;
 
 pub use app::{App, Effect, Key, REQUEST_DWELL, SELECTION_DWELL, Screen};
 pub use client::{Client, Note, Reaction};

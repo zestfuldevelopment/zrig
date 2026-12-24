@@ -1,4 +1,5 @@
 === 01-empty
+! It is not known whether the provider has a sandbox.
 > you can now: say
 === 02-streaming
 you:
@@ -15,6 +16,7 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
+! It is not known whether the provider has a sandbox.
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›
   to answer: answer 1 <choice>
@@ -52,6 +54,9 @@ output:
 === 10-unresolved
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
+  `interrupt` tries again. If `zrig` started this host, you
+  can end it: leave, then run `zrig stop`. Commands that are
+  running may go on. A new start doesn't know this conversation.
 ! Dispatches unresolved: 1. They are not sent again.
 request 1: unresolved whether the provider has it; it is not
   sent again
@@ -71,6 +76,7 @@ tool [outcome unresolved] command
 > you can now: nothing
 === 12-unsupported
 * State is current again.
+! It is not known whether the provider has a sandbox.
 ! unsupported event ×3 · actions off ‹example.new-event›
 === 13-questions
 == request 2 ==
@@ -96,6 +102,7 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
+! It is not known whether the provider has a sandbox.
 ! zrig cannot tell whether this widens access, so it cannot be
    allowed. The host declines it.
 > you can now: interrupt
@@ -123,7 +130,8 @@ diff:
 === 16-closed-and-tried-again
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.
+! It is not known whether the provider has a sandbox.
 request 1: the provider closed the request; that does not show
    it used the answer
 > you can now: nothing
@@ -132,4 +140,4 @@ request 1: the provider closed the request; that does not show
   sent. This is the last state received.
 ! Interrupt requested, not acknowledged; the turn had not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.

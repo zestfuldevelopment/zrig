@@ -1,0 +1,323 @@
+{
+ "about": "The line with what a session has used (RIG-COST-001), the same words in every view. `total` is the sum over the turns as `total_usage` in the session protocol gives it, or null before a turn has ended. `provider` is the label of the latest run, or null without a run. It is drawn as `inline` in untrusted.json. If that is longer than 48 Unicode scalar values, its first 47 are kept and '\u2026' follows. With no label, or one that is blank when drawn, it is 'the provider'. `current` is false when the view does not have all that the host has said, and then no number is whole. Left out, it is true. A number that nobody reported is said to be not reported and is never 0. With the input known and no cache number, the bracket says that the cache number was not reported. A cost of one cent or more is shown in cents: the nearest if the sum is whole, else the one below. A smaller cost is shown as it is.",
+ "cases": [
+  {
+   "name": "all four known and whole",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 12300,
+     "whole": true
+    },
+    "cached_input_tokens": {
+     "value": 8000,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 1200,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 140000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 12,300 tokens in (8,000 of them from the cache), 1,200 out. Cost: about $0.14, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "nothing whole: at least, and the cost is not rounded up",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 12300,
+     "whole": false
+    },
+    "cached_input_tokens": {
+     "value": 8000,
+     "whole": false
+    },
+    "output_tokens": {
+     "value": 1200,
+     "whole": false
+    },
+    "estimated_cost_usd_micros": {
+     "value": 149999,
+     "whole": false
+    }
+   },
+   "words": "Used so far: at least 12,300 tokens in (at least 8,000 of them from the cache), at least 1,200 out. Cost: at least $0.14, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "only one number is not whole",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 500,
+     "whole": false
+    },
+    "cached_input_tokens": {
+     "value": 0,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 40,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 20000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: at least 500 tokens in (0 of them from the cache), 40 out. Cost: about $0.02, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "a measured zero is 0",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 0,
+     "whole": true
+    },
+    "cached_input_tokens": {
+     "value": 0,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 0,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 0,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 0 tokens in (0 of them from the cache), 0 out. Cost: about $0.00, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "a turn has ended and nothing was reported",
+   "provider": "Example Provider",
+   "total": {},
+   "words": "Used so far: tokens not reported. Cost: not reported."
+  },
+  {
+   "name": "only the output was reported",
+   "provider": "Example Provider",
+   "total": {
+    "output_tokens": {
+     "value": 25,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens in not reported, 25 out. Cost: not reported."
+  },
+  {
+   "name": "no output was reported",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 700,
+     "whole": true
+    },
+    "cached_input_tokens": {
+     "value": 100,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 700 tokens in (100 of them from the cache), tokens out not reported. Cost: not reported."
+  },
+  {
+   "name": "no cache number was reported",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 700,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 30,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 30000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 700 tokens in (from the cache: not reported), 30 out. Cost: about $0.03, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "cached input without the whole input",
+   "provider": "Example Provider",
+   "total": {
+    "cached_input_tokens": {
+     "value": 100,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 30,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens in not reported (100 from the cache), 30 out. Cost: not reported."
+  },
+  {
+   "name": "the cost was not reported",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 10,
+     "whole": true
+    },
+    "cached_input_tokens": {
+     "value": 0,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 5,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 10 tokens in (0 of them from the cache), 5 out. Cost: not reported."
+  },
+  {
+   "name": "only the cost was reported",
+   "provider": "Example Provider",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 250000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.25, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "one token",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 1,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 1,
+     "whole": true
+    }
+   },
+   "words": "Used so far: 1 token in (from the cache: not reported), 1 out. Cost: not reported."
+  },
+  {
+   "name": "half a cent goes up when the sum is whole",
+   "provider": "Example Provider",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 145000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.15, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "less than a cent is not shown as nothing",
+   "provider": "Example Provider",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 9000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.009, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "the least cost there can be",
+   "provider": "Example Provider",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 1,
+     "whole": false
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: at least $0.000001, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "large numbers",
+   "provider": "Example Provider",
+   "total": {
+    "input_tokens": {
+     "value": 9007199254740991,
+     "whole": false
+    },
+    "output_tokens": {
+     "value": 1000000,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 1234567890,
+     "whole": true
+    }
+   },
+   "words": "Used so far: at least 9,007,199,254,740,991 tokens in (from the cache: not reported), 1,000,000 out. Cost: about $1,234.57, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "no turn has ended yet",
+   "provider": "Example Provider",
+   "total": null,
+   "words": "Used so far: not known yet."
+  },
+  {
+   "name": "the view is not up to date, so more may have been used",
+   "provider": "Example Provider",
+   "current": false,
+   "total": {
+    "input_tokens": {
+     "value": 12300,
+     "whole": true
+    },
+    "cached_input_tokens": {
+     "value": 8000,
+     "whole": true
+    },
+    "output_tokens": {
+     "value": 1200,
+     "whole": true
+    },
+    "estimated_cost_usd_micros": {
+     "value": 140000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: at least 12,300 tokens in (at least 8,000 of them from the cache), at least 1,200 out. Cost: at least $0.14, estimated by Example Provider, not a bill."
+  },
+  {
+   "name": "there is no run to name the provider",
+   "provider": null,
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 30000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.03, estimated by the provider, not a bill."
+  },
+  {
+   "name": "a blank label names nobody",
+   "provider": "   ",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 30000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.03, estimated by the provider, not a bill."
+  },
+  {
+   "name": "a long label with a line break is drawn, then cut",
+   "provider": "Example Provider\nwith a name that goes on and on past the cut",
+   "total": {
+    "estimated_cost_usd_micros": {
+     "value": 30000,
+     "whole": true
+    }
+   },
+   "words": "Used so far: tokens not reported. Cost: about $0.03, estimated by Example Provider<U+000A>with a name that goes o\u2026, not a bill."
+  }
+ ]
+}

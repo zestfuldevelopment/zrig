@@ -13,12 +13,13 @@ use zrig_core::{ResyncReason, Sync, is_understood, offered, tools_may_run};
 
 use crate::client::Client;
 use crate::text::{self, Measure, clip, width, wrap};
+use crate::usage;
 
 pub const GUTTER: &str = "│ ";
 pub const MIN_WIDTH: usize = 24;
 
 /// Cap on a quoted identifier or name inside our own line.
-const NAME_WIDTH: usize = 48;
+pub(crate) const NAME_WIDTH: usize = 48;
 /// Kinds of unsupported event listed before the rest are only counted.
 const UNSUPPORTED_SHOWN: usize = 3;
 
@@ -112,6 +113,10 @@ fn is_rtl(c: char) -> bool {
         | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}')
 }
 
+/// Why nobody can answer a question of a turn that was interrupted. The turn may still
+/// run, so this does not say that it has stopped.
+const ASKED_TO_STOP: &str = "someone asked to stop the turn";
+
 pub(crate) fn reason_words(reason: &Reason) -> String {
     let words = match reason {
         Reason::NotAdmitted => "this device has no access",
@@ -128,7 +133,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::Busy => "a turn is active",
         Reason::Unsupported => "not supported by this provider",
         Reason::UnknownTurn => "no such turn",
-        Reason::Interrupted => "the turn was interrupted",
+        Reason::Interrupted => ASKED_TO_STOP,
         Reason::TurnEnded => "the turn has ended",
         Reason::AlreadyRequested => "already requested",
         Reason::UnknownRequest => "no such request",
@@ -305,17 +310,51 @@ impl Here {
             text::inline(start)
         ))
     }
+
+    /// The way out when a turn goes on. What the provider started may outlive it.
+    fn way_to_end(&self) -> Option<String> {
+        let (stop, _) = self.start_over.as_ref()?;
+        Some(format!(
+            "If `zrig` started this host, you can end it: leave, then run `{}`. Commands that \
+             are running may go on. A new start doesn't know this conversation.",
+            text::inline(stop)
+        ))
+    }
+}
+
+/// What this view offers now, so that a banner advises nothing that would be refused.
+#[derive(Clone, Copy)]
+pub(crate) struct Can {
+    /// A message can be sent.
+    send: bool,
+    /// How to ask the turn to stop once more, if that is offered.
+    again: Option<&'static str>,
+    /// The view says by itself that no sandbox is known of, so the banners leave it out.
+    pub(crate) says_unknown_sandbox: bool,
+}
+
+impl Can {
+    /// `again` is what this mode says about another interrupt.
+    pub(crate) fn of(client: &Client, again: &'static str) -> Self {
+        let offered = client.offered();
+        let interrupt = |action: &Action| matches!(action, Action::Interrupt { .. });
+        Self {
+            send: offered.contains(&Action::Submit),
+            again: offered.iter().any(interrupt).then_some(again),
+            says_unknown_sandbox: false,
+        }
+    }
 }
 
 /// The state of the provider run and of the latest turn, where it is not the
-/// normal course of things. `can_send` is whether a message is offered now.
+/// normal course of things.
 fn run_banners(
     page: Page,
     out: &mut Vec<Row>,
     here: &Here,
     state: &State,
     current: bool,
-    can_send: bool,
+    can: Can,
 ) {
     if let Some(run) = &state.run {
         match run.status {
@@ -380,7 +419,9 @@ fn run_banners(
             }
         }
         if run.status != RunStatus::Ended {
-            if let Some(words) = sandbox_words(run.sandbox.as_ref()) {
+            let said =
+                run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
+            if let Some(words) = sandbox_words(run.sandbox.as_ref()).filter(|_| said) {
                 page.say(out, Style::Alert, words);
             }
             untested_rows(page, out, run.provider.as_ref());
@@ -393,7 +434,7 @@ fn run_banners(
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
         Some(TurnOutcome::Lost) => {
             // A message is not asked for while it would be refused.
-            let again = if can_send {
+            let again = if can.send {
                 ", then send your message again"
             } else {
                 ""
@@ -410,9 +451,27 @@ fn run_banners(
     {
         page.quote(out, "  ", &text::lines(detail), true);
     }
+    interrupt_rows(page, out, here, state, turn, current, can.again);
+}
+
+/// What became of the attempts to stop this turn. While it has not ended, that comes
+/// first, because an answer of the provider does not say that it has stopped anything.
+/// `again` says how to try once more, if that is offered now.
+fn interrupt_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    here: &Here,
+    state: &State,
+    turn: &Turn,
+    current: bool,
+    again: Option<&str>,
+) {
     let Some((interrupt, earlier)) = turn.interrupts.split_last() else {
         return;
     };
+    let dispatch = interrupt.dispatch.as_ref();
+    let status = dispatch.map(|dispatch| dispatch.status);
+    let refused = status == Some(DispatchStatus::Refused);
     let after = match turn.outcome {
         None => tense(current, "the turn has not ended", "the turn had not ended"),
         Some(TurnOutcome::Interrupted) if tools_may_run(state, &turn.id) => tense(
@@ -425,7 +484,31 @@ fn run_banners(
         Some(TurnOutcome::Failed) => "the turn failed",
         Some(TurnOutcome::Lost) => "the turn was lost",
     };
-    let words = match interrupt.dispatch.as_ref().map(|d| d.status) {
+    let goes_on = turn.outcome.is_none() && interrupt.delayed && !refused;
+    let words = match status {
+        _ if goes_on => {
+            let runs = tense(
+                current,
+                "The turn is still running.",
+                "The turn was still running.",
+            );
+            let answer = match status {
+                Some(DispatchStatus::Acknowledged) => tense(
+                    current,
+                    "The provider acknowledged the interrupt, but has not ended the turn.",
+                    "The provider acknowledged the interrupt, but had not ended the turn.",
+                ),
+                Some(DispatchStatus::Unresolved) => {
+                    "It is not known whether the provider got the interrupt."
+                }
+                _ => tense(
+                    current,
+                    "The provider has not acknowledged the interrupt.",
+                    "The provider had not acknowledged the interrupt.",
+                ),
+            };
+            format!("! {runs} {answer}")
+        }
         None | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => {
             format!("! Interrupt requested, not acknowledged; {after}.")
         }
@@ -438,28 +521,57 @@ fn run_banners(
         }
     };
     page.say(out, Style::Alert, &words);
-    // The numbers would not count an attempt after which the turn went on.
-    if !earlier.is_empty() && !earlier.iter().any(|attempt| attempt.delayed) {
-        let count = |status| {
-            let with = |i: &&InterruptState| i.dispatch.as_ref().map(|d| d.status) == Some(status);
-            earlier.iter().filter(with).count()
+    if refused && let Some(detail) = dispatch.and_then(|dispatch| dispatch.detail.as_ref()) {
+        page.quote(out, "  ", &text::lines(detail), true);
+    }
+    if !earlier.is_empty() {
+        let kinds = ["not acknowledged", "acknowledged", "refused", "unresolved"];
+        let kind = |attempt: &InterruptState| match attempt.dispatch.as_ref().map(|d| d.status) {
+            None
+            | Some(DispatchStatus::Pending | DispatchStatus::Sent | DispatchStatus::Closed) => 0,
+            Some(DispatchStatus::Acknowledged) => 1,
+            Some(DispatchStatus::Refused) => 2,
+            Some(DispatchStatus::Unresolved) => 3,
         };
-        page.say(
-            out,
-            Style::Alert,
-            &format!(
-                "  Earlier attempts: {} refused, {} unresolved.",
-                count(DispatchStatus::Refused),
-                count(DispatchStatus::Unresolved)
-            ),
-        );
+        let count = |of| earlier.iter().filter(|attempt| kind(attempt) == of).count();
+        let told = kinds.iter().enumerate().map(|(of, name)| (count(of), name));
+        let told: Vec<_> = told
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, name)| format!("{count} {name}"))
+            .collect();
+        let words = format!("  Earlier attempts: {}.", told.join(", "));
+        page.say(out, Style::Alert, &words);
+    }
+    // While an attempt may still work, there is nothing to do yet.
+    let failed = refused || status == Some(DispatchStatus::Unresolved);
+    if current && turn.outcome.is_none() && (goes_on || failed) {
+        let ways = [again.map(str::to_owned), here.way_to_end()];
+        let ways = ways.into_iter().flatten().collect::<Vec<_>>().join(" ");
+        if !ways.is_empty() {
+            page.say(out, Style::Alert, &format!("  {ways}"));
+        }
     }
 }
 
-/// Said wherever something could be allowed while nothing confines it.
+const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
+
+/// Whether the session has to say that no sandbox is known of. A run that is still
+/// starting has had no chance to say.
+pub(crate) fn unknown_sandbox(state: &State) -> bool {
+    let ready = |run: &Run| run.status == RunStatus::Ready && run.sandbox.is_none();
+    state.run.as_ref().is_some_and(ready)
+}
+
+pub(crate) fn unknown_sandbox_rows(page: Page, out: &mut Vec<Row>) {
+    page.say(out, Style::Alert, UNKNOWN_SANDBOX);
+}
+
+/// Said wherever something could be allowed while nothing confines it, or nothing says
+/// whether anything does.
 fn sandbox_words(sandbox: Option<&Sandbox>) -> Option<&'static str> {
     match sandbox {
-        None | Some(Sandbox::Active) => None,
+        None => Some(UNKNOWN_SANDBOX),
+        Some(Sandbox::Active) => None,
         Some(Sandbox::Inactive) => {
             Some("! NO SANDBOX: whatever is allowed runs with your own access.")
         }
@@ -538,23 +650,17 @@ pub(crate) fn state_banners(
     here: &Here,
     state: &State,
     sync: &Sync,
-    can_send: bool,
+    can: Can,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     sync_banner(page, &mut out, sync, received(state));
-    run_banners(page, &mut out, here, state, *sync == Sync::Live, can_send);
+    run_banners(page, &mut out, here, state, *sync == Sync::Live, can);
     unresolved_banner(page, &mut out, state);
     out
 }
 
-pub(crate) fn banners(
-    page: Page,
-    here: &Here,
-    state: &State,
-    sync: &Sync,
-    can_send: bool,
-) -> Vec<Row> {
-    let mut out = state_banners(page, here, state, sync, can_send);
+pub(crate) fn banners(page: Page, here: &Here, state: &State, sync: &Sync, can: Can) -> Vec<Row> {
+    let mut out = state_banners(page, here, state, sync, can);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
     kinds.sort_by_key(|u| u.skippable);
@@ -725,8 +831,13 @@ pub(crate) fn request_rows(
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
-                if let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref())).or(outside)
-                {
+                let sandbox = run.and_then(|r| r.sandbox.as_ref());
+                // Outside the sandbox, it does not matter whether there is one.
+                let words = match sandbox {
+                    None => outside.or_else(|| sandbox_words(sandbox)),
+                    Some(_) => sandbox_words(sandbox).or(outside),
+                };
+                if let Some(words) = words {
                     page.say(&mut out, Style::Alert, words);
                 }
             }
@@ -1016,7 +1127,7 @@ pub(crate) fn resolution_rows(
                 "withdrawn without an answer"
             };
             let why = match &request.reason {
-                Some(WithdrawReason::Interrupted) => "the turn was interrupted".to_string(),
+                Some(WithdrawReason::Interrupted) => ASKED_TO_STOP.to_string(),
                 Some(WithdrawReason::TurnEnded) => "the turn ended".to_string(),
                 Some(WithdrawReason::Provider) => "the provider closed it".to_string(),
                 Some(WithdrawReason::RunEnded) => "the provider run ended".to_string(),
@@ -1318,5 +1429,8 @@ pub(crate) fn transcript(
         }
     }
     between(&mut rows, passed, u64::MAX);
+    if details && !client.connecting() {
+        page.say(&mut rows, Style::Chrome, &usage::line(state, current));
+    }
     (rows, at)
 }

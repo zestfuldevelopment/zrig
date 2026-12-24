@@ -158,3 +158,80 @@ fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
         }
     }
 }
+
+/// RIG-CMD-003: a turn that goes on is ended with the command the view was handed. With
+/// none handed, the view names none, and still says how to try again where that is offered.
+#[test]
+fn rig_cmd_003_the_way_to_end_a_turn_is_the_one_the_view_was_handed() {
+    let mut goes_on = ready();
+    let mut turn = turn();
+    turn.interrupts = vec![InterruptState {
+        by: id("phone"),
+        command: id("cmd-0"),
+        dispatch: Some(Dispatch {
+            id: id("dsp-0"),
+            status: DispatchStatus::Acknowledged,
+            detail: None,
+        }),
+        delayed: true,
+    }];
+    goes_on.turns = vec![turn];
+    let cases = [
+        (started(), Some("zrig stop")),
+        (
+            Here {
+                start_over: Some(("zrig demo stop".into(), "zrig demo".into())),
+            },
+            Some("zrig demo stop"),
+        ),
+        (Here::default(), None),
+    ];
+    for (here, stop) in cases {
+        for offered in [true, false] {
+            let mut state = goes_on.clone();
+            if !offered {
+                let run = state.run.as_mut().unwrap();
+                run.capabilities
+                    .insert("interrupt".into(), Support::Unsupported);
+            }
+            let mut app = App::new(client(), (100, 40)).here(here.clone());
+            let mut printer = Plain::new(client(), 80).here(here.clone());
+            let mut rows = Vec::new();
+            for frame in join(state) {
+                app.receive(frame.clone());
+                rows.extend(print(&mut printer, frame, Instant::now()).0);
+            }
+            let both = [said(&mut app), words(&rows.join(" "))];
+            let again = ["Ctrl-C tries again.", "`interrupt` tries again."];
+            for (said, again) in both.iter().zip(again) {
+                assert!(said.contains("The turn is still running."), "{said}");
+                assert_eq!(said.contains(again), offered, "{said}");
+                match stop {
+                    Some(stop) => {
+                        let way = format!(
+                            "If `zrig` started this host, you can end it: leave, then run \
+                             `{stop}`. Commands that are running may go on. A new start doesn't \
+                             know this conversation."
+                        );
+                        let way = if offered {
+                            format!("{again} {way}")
+                        } else {
+                            way
+                        };
+                        assert!(said.contains(&way), "{said}");
+                    }
+                    None => {
+                        assert!(!said.contains("end it"), "{said}");
+                        assert!(!said.contains("run `zrig"), "{said}");
+                    }
+                }
+            }
+            // What was heard from a dropped view may be over, so it advises nothing.
+            app.disconnected();
+            let said = said(&mut app);
+            assert!(said.contains("The turn was still running."), "{said}");
+            assert!(!said.contains("end it"), "{said}");
+            assert!(!said.contains("tries again"), "{said}");
+        }
+    }
+}

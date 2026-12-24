@@ -11,10 +11,11 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
-    Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
+    Can, Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
     identity, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
+use crate::usage;
 
 /// A request must have been on screen this long before an answer is taken, so
 /// keys typed or pasted before the person could read it decide nothing.
@@ -335,7 +336,7 @@ impl App {
         if self.reloading && (live || over) {
             self.end_reload(live);
         }
-        if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
+        if matches!(self.notice, Some(Notice::Loading)) && !self.turn_unknown() {
             self.notice = None;
         }
         effect
@@ -346,6 +347,13 @@ impl App {
     /// turn runs.
     fn loading(&self) -> bool {
         (self.reloading || !self.been_live) && !matches!(self.client.sync(), Sync::Closed { .. })
+    }
+
+    /// What is at hand does not say whether a turn runs: the session is loading,
+    /// or the view is catching up and the last state heard had none running.
+    fn turn_unknown(&self) -> bool {
+        let behind = matches!(self.client.sync(), Sync::CatchingUp { .. });
+        self.loading() || (behind && self.client.running_turn().is_none())
     }
 
     /// The host did not confirm where this view was, so nothing from before
@@ -594,7 +602,7 @@ impl App {
                 }
                 // While a turn runs, or may, this key never leaves: a view that
                 // closed would look like a turn that stopped.
-                if self.loading() {
+                if self.turn_unknown() {
                     self.notice = Some(Notice::Loading);
                 } else if let Some(turn) = self.client.running_turn() {
                     self.notice = Some(Notice::TurnRuns(turn.id.clone()));
@@ -841,6 +849,7 @@ impl App {
         for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
+        usage::at_the_end(page, &self.client, &mut rows);
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
             .collect()
@@ -919,7 +928,7 @@ impl App {
                 }
             }
             Some(Notice::Loading) => {
-                if self.loading() {
+                if self.turn_unknown() {
                     page.say(out, Style::Alert, &format!("* {LOADING}"));
                 }
             }
@@ -1086,7 +1095,7 @@ impl App {
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
             "Ctrl-C interrupt · Ctrl-Q leave"
-        } else if self.loading() || self.client.running_turn().is_some() {
+        } else if self.turn_unknown() || self.client.running_turn().is_some() {
             "Ctrl-Q leave"
         } else {
             "Ctrl-C/Ctrl-Q leave"
@@ -1164,8 +1173,8 @@ impl App {
             self.details,
         )];
         if let Some(sync) = sync {
-            let can_send = self.client.offered().contains(&Action::Submit);
-            head.extend(banners(page, &self.here, state, sync, can_send));
+            let can = Can::of(&self.client, "Ctrl-C tries again.");
+            head.extend(banners(page, &self.here, state, sync, can));
         }
         let (mut controls, notes_at) = self.controls(page);
 

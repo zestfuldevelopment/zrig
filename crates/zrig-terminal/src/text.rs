@@ -285,6 +285,23 @@ mod tests {
         lines(s).join("\n")
     }
 
+    /// ZrigKit's tests read the same table, so that both views spell the same things out.
+    #[test]
+    fn rig_ren_001_text_from_outside_is_drawn_as_the_shared_table_says() {
+        let table = include_str!("../../../fixtures/text/untrusted.json");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(table).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = &case["name"];
+            let text = case["in"].as_str().unwrap();
+            let rows =
+                |key: &str| -> Vec<String> { serde_json::from_value(case[key].clone()).unwrap() };
+            assert_eq!(exact_lines(text), rows("exact"), "{name}: exact");
+            assert_eq!(lines(text), rows("lines"), "{name}: lines");
+            assert_eq!(inline(text), case["inline"], "{name}: inline");
+        }
+    }
+
     #[test]
     fn colour_is_dropped_on_display_and_kept_in_exact_text() {
         let t = "\u{1b}[1;32mok\u{1b}[0m";

@@ -1,19 +1,19 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-│ make install
-approval needed (2 of 4):
-file change:
+! It is not known whether the provider has a sandbox.
 │ update
 path:
 │ src/main.rs
 diff:
 │ -a
 │ +b
+! It is not known whether the provider has a sandbox.
 approval needed (3 of 4):
 tool:
 │ deploy
 input:
 │ {"to":"test"}
+! It is not known whether the provider has a sandbox.
 question (4 of 4):
 question 1 of 1:
 │ Go on?

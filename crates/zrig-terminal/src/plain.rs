@@ -11,11 +11,13 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
-    option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
-    state_banners, text_status, timeline, tool_name, tool_status, unsupported_rows,
+    Can, Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch,
+    operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
+    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, unknown_sandbox,
+    unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
+use crate::usage;
 
 pub const HELP: &str = "commands: say <text> · answer <request> <choices> [; <choices>] · \
 text <request> <answer> · interrupt · detach";
@@ -63,6 +65,7 @@ pub struct Plain {
     /// The item whose rows were printed last, so a switch gets a new header.
     last_item: Option<ItemId>,
     banners: Vec<Row>,
+    said_unknown_sandbox: bool,
     unsupported: HashSet<(String, bool)>,
     offered: String,
     /// The state has been current at least once.
@@ -98,6 +101,7 @@ impl Plain {
             listed: 0,
             last_item: None,
             banners: Vec::new(),
+            said_unknown_sandbox: false,
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
@@ -174,6 +178,7 @@ impl Plain {
         for note in &notes {
             note_rows(self.page, &self.client, note, self.reloading, &mut rows);
         }
+        usage::at_the_end(self.page, &self.client, &mut rows);
         texts(rows)
     }
 
@@ -240,13 +245,14 @@ impl Plain {
         let state_now = if loading {
             Vec::new()
         } else {
-            let can_send = self.client.offered().contains(&Action::Submit);
+            let mut can = Can::of(&self.client, "`interrupt` tries again.");
+            can.says_unknown_sandbox = true;
             state_banners(
                 page,
                 &self.here,
                 self.client.state(),
                 self.client.sync(),
-                can_send,
+                can,
             )
         };
         if !loading {
@@ -262,6 +268,12 @@ impl Plain {
                 head.extend(state_now.iter().cloned());
                 self.banners = state_now;
             }
+            // A provider that never says would have this repeated with every banner.
+            let unknown = unknown_sandbox(self.client.state());
+            if unknown && !self.said_unknown_sandbox {
+                unknown_sandbox_rows(page, &mut head);
+            }
+            self.said_unknown_sandbox = unknown;
         }
         // Once per kind: a flood of one kind must not flood the output.
         for event in &self.client.state().unsupported {

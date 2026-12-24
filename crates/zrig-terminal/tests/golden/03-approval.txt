@@ -1,4 +1,5 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant:
@@ -10,8 +11,7 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-
-
+! It is not known whether the provider has a sandbox.
 
 
 

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::zrig_core::{Sync, digest};
-use zrig_terminal::{App, Deliver, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
+use zrig_terminal::{App, Deliver, GUTTER, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
 
 const APPROVE: [Key; 3] = [Key::Tab, Key::Char('1'), Key::Enter];
 
@@ -144,7 +144,7 @@ fn a_label_cannot_disguise_what_an_option_does() {
 
 fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
     let printed = Instant::now();
-    let mut printer = Plain::new(client(), 80);
+    let mut printer = Plain::new(client(), 80).here(started());
     let mut rows = Vec::new();
     for frame in join(state) {
         rows.extend(print(&mut printer, frame, printed).0);
@@ -730,7 +730,7 @@ fn a_request_of_an_interrupted_turn_offers_no_choice() {
     let screen = shown(&mut app, Instant::now());
     assert!(!screen.contains("[1]"), "{screen}");
     assert!(
-        screen.contains("Answering is off: the turn was interrupted"),
+        screen.contains("Answering is off: someone asked to stop the turn"),
         "{screen}"
     );
     let (out, frames) = plain_after(state, &["answer 1 1"]);
@@ -804,6 +804,178 @@ fn interrupt_names_the_turn_once_then_the_key_stays() {
     let second = app.key(Key::Interrupt, now + Duration::from_millis(5));
     assert!(second.send.is_empty() && !second.detach);
     assert!(app.key(Key::Detach, now + Duration::from_millis(10)).detach);
+}
+
+/// A turn that runs, with attempts to stop it. Each has a status, and whether the host
+/// has said that the turn goes on.
+fn asked_to_stop(attempts: &[(Option<DispatchStatus>, bool)]) -> State {
+    let mut state = ready();
+    let mut turn = turn();
+    let attempts = attempts.iter().enumerate();
+    let attempts = attempts.map(|(at, (status, delayed))| InterruptState {
+        by: id("phone"),
+        command: id(&format!("cmd-{at}")),
+        dispatch: status.map(|status| Dispatch {
+            id: id(&format!("dsp-{at}")),
+            status,
+            detail: None,
+        }),
+        delayed: *delayed,
+    });
+    turn.interrupts = attempts.collect();
+    state.turns = vec![turn];
+    state
+}
+
+/// What a person reads in both modes, on one line and without the prompts.
+fn read(state: &State) -> [String; 2] {
+    let screen = shown(&mut app(state.clone(), (100, 40)), Instant::now());
+    [screen, plain_after(state.clone(), &[]).0]
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// RIG-CMD-003: a view says what the provider answered and that the turn goes on, never
+/// that anything has stopped. It says what a person can do once waiting is no use.
+#[test]
+fn rig_cmd_003_a_turn_that_goes_on_after_an_interrupt_says_so() {
+    use DispatchStatus::*;
+    const END: &str = "If `zrig` started this host, you can end it: leave, then run `zrig stop`. \
+                       Commands that are running may go on. \
+                       A new start doesn't know this conversation.";
+    let requested = "! Interrupt requested, not acknowledged; the turn has not ended.";
+    let silent = "! The turn is still running. The provider has not acknowledged the interrupt.";
+    let refused = "! Interrupt refused by the provider; the turn has not ended.";
+    let cases = [
+        // Too early to say more than that.
+        (None, false, requested, false),
+        (Some(Pending), false, requested, false),
+        (Some(Sent), false, requested, false),
+        (Some(Closed), false, requested, false),
+        (
+            Some(Acknowledged),
+            false,
+            "! Interrupt acknowledged; the turn has not ended.",
+            false,
+        ),
+        // Waiting is no use.
+        (Some(Refused), false, refused, true),
+        (Some(Refused), true, refused, true),
+        (
+            Some(Unresolved),
+            false,
+            "! Interrupt unresolved: it is not known whether the provider got it; the turn has \
+             not ended.",
+            true,
+        ),
+        (Some(Pending), true, silent, true),
+        (Some(Sent), true, silent, true),
+        (Some(Closed), true, silent, true),
+        (
+            Some(Acknowledged),
+            true,
+            "! The turn is still running. The provider acknowledged the interrupt, but has not \
+             ended the turn.",
+            true,
+        ),
+        (
+            Some(Unresolved),
+            true,
+            "! The turn is still running. It is not known whether the provider got the interrupt.",
+            true,
+        ),
+    ];
+    for (status, delayed, words, way_out) in cases {
+        let what = format!("{status:?}, {delayed}");
+        let state = asked_to_stop(&[(status, delayed)]);
+        let again = ["Ctrl-C tries again.", "`interrupt` tries again."];
+        for (text, again) in read(&state).iter().zip(again) {
+            assert!(text.contains(words), "{what}: no {words:?} in {text}");
+            let all = format!("{again} {END}");
+            assert_eq!(text.contains(&all), way_out, "{what}: {text}");
+            assert_eq!(text.contains("tries again"), way_out, "{what}: {text}");
+            assert!(!text.contains("Earlier attempts"), "{what}: {text}");
+        }
+        // Someone may only end the session where trying again is not offered.
+        let mut state = state;
+        let can = &mut state.run.as_mut().unwrap().capabilities;
+        can.insert("interrupt".into(), Support::Unsupported);
+        for text in read(&state) {
+            assert!(text.contains(words), "{what}: {text}");
+            assert!(!text.contains("tries again"), "{what}: {text}");
+            assert_eq!(text.contains(END), way_out, "{what}: {text}");
+        }
+        // Once the turn is over there is nothing left to stop.
+        let mut state = asked_to_stop(&[(status, delayed)]);
+        state.turns[0].outcome = Some(TurnOutcome::Completed);
+        for text in read(&state) {
+            assert!(
+                text.contains("the turn completed anyway."),
+                "{what}: {text}"
+            );
+            for no in ["still running", "tries again", END] {
+                assert!(!text.contains(no), "{what}: {no:?} in {text}");
+            }
+        }
+    }
+}
+
+/// RIG-CMD-003: what became of the attempts before the last one, and nothing that did not
+/// happen.
+#[test]
+fn rig_cmd_003_earlier_attempts_are_counted_as_they_were() {
+    use DispatchStatus::*;
+    let last = (Some(Sent), false);
+    let cases = [
+        (vec![(Some(Refused), false)], "1 refused"),
+        (vec![(Some(Acknowledged), true)], "1 acknowledged"),
+        (
+            vec![(None, true), (Some(Sent), true), (Some(Closed), true)],
+            "3 not acknowledged",
+        ),
+        (
+            vec![
+                (Some(Unresolved), true),
+                (Some(Refused), true),
+                (Some(Acknowledged), true),
+                (Some(Pending), true),
+                (Some(Refused), false),
+            ],
+            "1 not acknowledged, 1 acknowledged, 2 refused, 1 unresolved",
+        ),
+    ];
+    for (mut attempts, words) in cases {
+        attempts.push(last);
+        let words = format!("not ended. Earlier attempts: {words}.");
+        for text in read(&asked_to_stop(&attempts)) {
+            assert!(text.contains(&words), "no {words:?} in {text}");
+        }
+    }
+}
+
+/// RIG-CMD-003: the provider says itself why it refused, and only it is quoted.
+#[test]
+fn rig_cmd_003_a_refused_interrupt_quotes_the_provider() {
+    let mut state = asked_to_stop(&[(Some(DispatchStatus::Refused), false)]);
+    let dispatch = state.turns[0].interrupts[0].dispatch.as_mut();
+    dispatch.unwrap().detail = Some("no active turn to interrupt".into());
+    let quote = format!("the turn has not ended. {GUTTER}no active turn to interrupt ");
+    for text in read(&state) {
+        assert!(text.contains(&quote), "no {quote:?} in {text}");
+    }
+}
+
+/// RIG-CMD-003: one press is one attempt, and the next is possible once the host has said
+/// that the turn goes on. Both name the same turn.
+#[test]
+fn rig_cmd_003_the_same_key_tries_again() {
+    let mut app = app(asked_to_stop(&[(None, true)]), (100, 40));
+    let now = Instant::now();
+    let frame = app.key(Key::Interrupt, now).send.remove(0);
+    let body = CommandBody::Interrupt(Interrupt { turn: id("turn-1") });
+    assert_eq!(sent(&frame).body, body);
+    // It is on its way, so nobody is told to press again, and a second press sends nothing.
+    assert!(!shown(&mut app, now).contains("tries again"));
+    assert!(app.key(Key::Interrupt, now).send.is_empty());
 }
 
 #[test]
@@ -1227,7 +1399,9 @@ fn rig_ren_001_every_refused_message_has_its_own_line_and_comes_back() {
 fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     let mut app = waiting_app();
     let mut person = Person::new(&mut app);
-    assert!(app.leaving().is_empty());
+    // With no command left open, there is only what the session has used.
+    let quiet = ["Used so far: not known yet."];
+    assert_eq!(app.leaving(), quiet);
     person.press(&mut app, &APPROVE);
     app.key(Key::Interrupt, person.now);
     let rows = app.leaving().join("\n");
@@ -1247,7 +1421,7 @@ fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     shown(&mut app, person.now);
     assert!(app.leaving().join("\n").contains("your interrupt"));
     app.key(Key::Esc, person.now + Duration::from_secs(1));
-    assert!(app.leaving().is_empty());
+    assert_eq!(app.leaving(), quiet);
 }
 
 /// Redirected output allows two columns for a character that some terminals draw
@@ -1912,4 +2086,125 @@ fn rig_ren_001_a_message_that_is_not_whole_says_so() {
             }
         }
     }
+}
+
+const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
+
+/// Two approvals wait on a run that says this about its sandbox.
+fn two_waiting(sandbox: Option<Sandbox>) -> State {
+    let mut state = waiting();
+    state
+        .requests
+        .push(request("req-2", 8, approval_of(command("ls"))));
+    state.run.as_mut().unwrap().sandbox = sandbox;
+    state
+}
+
+#[test]
+fn rig_auth_003_a_sandbox_that_nobody_knows_of_is_said_on_the_session_and_each_approval() {
+    for (sandbox, times) in [(None, 3), (Some(Sandbox::Active), 0)] {
+        let mut app = app(two_waiting(sandbox.clone()), (80, 60));
+        let screen = shown(&mut app, Instant::now());
+        assert_eq!(screen.matches("command:").count(), 2, "{screen}");
+        let said = screen.matches(UNKNOWN_SANDBOX).count();
+        assert_eq!(said, times, "{sandbox:?}: {screen}");
+        let (out, _) = plain_after(two_waiting(sandbox.clone()), &[]);
+        let said = out.matches(UNKNOWN_SANDBOX).count();
+        assert_eq!(said, times, "{sandbox:?}: {out}");
+    }
+}
+
+/// Codex says so only once a command has started.
+#[test]
+fn rig_ren_001_the_unknown_sandbox_goes_when_the_run_reports_an_active_one() {
+    let mut app = app(two_waiting(None), (80, 60));
+    app.receive(snapshot(21, two_waiting(Some(Sandbox::Active))));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains(UNKNOWN_SANDBOX), "{screen}");
+}
+
+/// A run that is still starting has had no chance to say.
+#[test]
+fn rig_ren_001_a_starting_run_is_not_said_to_have_an_unknown_sandbox() {
+    let mut state = ready();
+    state.run.as_mut().unwrap().status = RunStatus::Starting;
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains(UNKNOWN_SANDBOX), "{screen}");
+    let (out, _) = plain_after(state, &[]);
+    assert!(!out.contains(UNKNOWN_SANDBOX), "{out}");
+}
+
+#[test]
+fn rig_ren_001_plain_mode_says_the_unknown_sandbox_once() {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut rows = Vec::new();
+    for frame in join(ready()) {
+        rows.extend(print(&mut printer, frame, printed).0);
+    }
+    let rows = rows.join("\n");
+    assert_eq!(rows.matches(UNKNOWN_SANDBOX).count(), 1, "{rows}");
+    // Other banners come and go, and their end is still said.
+    let mut rows = printer.disconnected();
+    for frame in [
+        welcome(),
+        on(2, attached(20, Next::Snapshot)),
+        on(2, snapshot(20, ready())),
+    ] {
+        rows.extend(print(&mut printer, frame, printed).0);
+    }
+    let rows = rows.join("\n");
+    assert!(rows.contains("DISCONNECTED"), "{rows}");
+    assert!(rows.contains("State is current again."), "{rows}");
+    assert!(!rows.contains(UNKNOWN_SANDBOX), "{rows}");
+}
+
+#[test]
+fn rig_auth_003_an_unknown_sandbox_that_appears_later_has_to_be_read_before_approval() {
+    let mut app = app(two_waiting(Some(Sandbox::Active)), (80, 60));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.receive(snapshot(21, two_waiting(None)));
+    let queued = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, queued).send.is_empty());
+
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(two_waiting(Some(Sandbox::Active))) {
+        print(&mut printer, frame, printed);
+    }
+    let later = printed + REQUEST_DWELL;
+    let rows = print(&mut printer, snapshot(21, two_waiting(None)), later)
+        .0
+        .join("\n");
+    assert_eq!(rows.matches(UNKNOWN_SANDBOX).count(), 3, "{rows}");
+    for line in ["answer 1 1", "answer 2 1"] {
+        assert!(
+            matches!(printer.line(line, later), Line::Reply(_)),
+            "{line}"
+        );
+    }
+}
+
+/// The line about the session is far above by the time a second approval comes, so
+/// that one says it again for itself.
+#[test]
+fn rig_auth_003_plain_mode_says_the_unknown_sandbox_with_a_later_approval_too() {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut first = Vec::new();
+    for frame in join(waiting()) {
+        first.extend(print(&mut printer, frame, printed).0);
+    }
+    let first = first.join("\n");
+    // Once for the session and once on the approval.
+    assert_eq!(first.matches(UNKNOWN_SANDBOX).count(), 2, "{first}");
+    let state = two_waiting(None);
+    let second = print(&mut printer, snapshot(21, state), printed + REQUEST_DWELL);
+    let second = second.0.join("\n");
+    assert!(second.contains("== request 2 =="), "{second}");
+    assert_eq!(second.matches(UNKNOWN_SANDBOX).count(), 1, "{second}");
+    let card = second.find("== request 2 ==");
+    assert!(card < second.find(UNKNOWN_SANDBOX), "{second}");
 }
