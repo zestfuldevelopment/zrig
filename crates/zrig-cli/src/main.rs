@@ -16,6 +16,7 @@ use zrig_terminal::Session;
 
 const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--plain]
        zrig [--program <path>] [--phone] [--plain]
+       zrig new --provider <name> [--program <path>] [--phone] [--plain]
        zrig stop [<folder>]
        zrig phone [<folder>]
        zrig list
@@ -29,9 +30,12 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
            work with Codex in this folder. The folder keeps its session, so
            from then on `zrig` alone returns to it. Ctrl-Q leaves the view,
            and the session goes on
+  new      start over in this folder, also with another provider. The older
+           session stays on this computer
   stop     end the host of this folder's session, or of another folder's. The
            session is kept
-  list     show every session: whether it runs, its provider and its folder
+  list     show every session: whether it runs, its provider, its folder and
+           its number there
   move     after a folder was renamed: go on with its session here
   phone    say which file tells a phone how to reach this folder's session
   demo     see a scripted session. No AI takes part, and nothing is run
@@ -53,6 +57,7 @@ struct Go {
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Go(Go),
+    New(Go),
     Stop(Option<PathBuf>),
     Phone(Option<PathBuf>),
     List,
@@ -75,6 +80,7 @@ fn parse(mut args: Vec<OsString>) -> Option<(Command, bool)> {
         ["demo"] => Some(Command::Demo),
         ["attach", _] => Some(Command::Attach((&args[1]).into())),
         [] => Some(Command::Go(Go::default())),
+        ["new", ..] => go(&args[1..]).map(Command::New),
         [first, ..] if first.starts_with("--") && first != "--help" => go(&args).map(Command::Go),
         _ => None,
     };
@@ -125,6 +131,7 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Go(go) => projects::go(go, plain),
+        Command::New(go) => projects::new(go, plain),
         Command::Stop(folder) => projects::stop(folder.as_deref()),
         Command::Phone(folder) => projects::phone(folder.as_deref()),
         Command::List => projects::list(),
@@ -237,7 +244,15 @@ mod tests {
             })
         };
         let a = || PathBuf::from("a");
+        let new = |provider: Option<&str>| {
+            Command::New(Go {
+                provider: provider.map(str::to_owned),
+                ..Go::default()
+            })
+        };
         for (line, command, plain) in [
+            ("new --provider codex --plain", new(Some("codex")), true),
+            ("new", new(None), false),
             ("", go(None, None, false), false),
             ("--plain", go(None, None, false), true),
             ("--phone", go(None, None, true), false),
@@ -269,6 +284,9 @@ mod tests {
             "--program",
             "--phone --phone",
             "--provider codex stop",
+            "--provider codex new",
+            "new codex",
+            "new --provider",
             "stop --plain",
             "stop a b",
             "move",

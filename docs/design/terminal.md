@@ -12,29 +12,32 @@
 | --- | --- |
 | `zrig --provider codex` | Makes this folder's session with Codex if it has none, and goes to it |
 | `zrig` | Goes to this folder's session, and starts its host if none runs. Without a session it starts nothing and says how to |
+| `zrig new --provider codex` | Makes another session for this folder, which is then the current one, and goes to it. Without `--provider` it names the providers and makes nothing |
 | `zrig stop [<folder>]` | Ends the host of that session. The session is kept |
 | `zrig phone [<folder>]` | Prints the path of the file a phone reads |
-| `zrig list` | Shows every session: running or stopped, its provider and its folder |
-| `zrig move <old folder>` | After a folder was renamed: goes on with its session in this one |
+| `zrig list` | Shows every session: running or stopped, its provider, its folder, its number there and its age |
+| `zrig move <old folder>` | After a folder was renamed: goes on with its sessions in this one |
 | `zrig demo`, `zrig demo stop`, `zrig demo phone` | The same for one scripted session, which belongs to no folder |
 | `zrig attach <session directory>` | Attaches to a host that something else runs |
 
-Two options go with `zrig` and `zrig --provider`:
+Two options go with `zrig`, `zrig --provider` and `zrig new`:
 
 - `--program <path>` names the provider's program by its whole path. It also counts inside the project, because somebody chose that very file (RIG-AUTH-003). The session keeps it. No environment variable and no file in the project can set it.
 - `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does.
 
-### One session for each folder (RIG-SES-003)
+### One current session for each folder (RIG-SES-003)
 
-A folder has one session, and a session has one provider for good. `src/sessions.rs` keeps them in `$XDG_STATE_HOME/zrig/sessions`, or `~/.local/state/zrig/sessions`, and on Windows in `%LOCALAPPDATA%\zrig\sessions`. Nothing is written into the project. Each has a directory with a short random name, because the path of a Unix socket may have only about a hundred bytes. Beside the log is `session.json`: the version of its format, the folder, the provider, its mode and the program. Only the user can open the directory on Linux and macOS. On Windows it is in the user's own profile.
+A folder has one current session, and a session has one provider for good. `src/sessions.rs` keeps them in `$XDG_STATE_HOME/zrig/sessions`, or `~/.local/state/zrig/sessions`, and on Windows in `%LOCALAPPDATA%\zrig\sessions`. Nothing is written into the project. Each has a directory with a short random name, because the path of a Unix socket may have only about a hundred bytes. Beside the log is `session.json`: the version of its format, the folder, the session's number there, when it was made, the provider, its mode and the program. Only the user can open the directory on Linux and macOS. On Windows it is in the user's own profile.
 
 - **Which folder it is.** Links are followed, and on a disk that does not tell `App` from `app`, both are one folder. One process at a time makes a session, so two commands at once do not make two.
+- **Starting over** (RIG-SES-001): `zrig new` makes a session with the next number, and the highest number is the current one. Every other command means that one. The older session stays on the disk as it is, byte for byte, with its own ID and keys, so a phone that knows it cannot enter the new one. `zrig list` shows it, but no command opens it again yet. `zrig new` says if the last run of the older one left a request without an answer, and if a phone was set up for it. It reads that from the log without changing it, and if the log is damaged, it says that it does not know and goes on.
+- **Never two providers in one folder.** `zrig new` is refused while the current session has a host. A host starts under the lock that is also needed to make a session, and only for the current one. So if `zrig` and `zrig new` run at once, one of them gives up, says why and leaves nothing half made.
 - **A folder inside** has no session of its own until somebody starts one. `zrig` names the session further up and does not enter it.
 - **A renamed folder** has no session until `zrig move`. It is refused while the old folder exists, while the host runs, or if the new folder has a session.
 - **Another folder under the old name** is noticed by its file number and the time it was made. zrig then asks before it goes on. On Windows only the time counts, and Windows gives a folder made within about 15 seconds of the old one's removal the old time.
 - **A folder with more than one project in it**, which is the home folder, everything around it and the top of a drive, needs a typed `yes` in a terminal, once.
 - **One mode so far, "approve edits"** (RIG-AUTH-003): the provider is told to ask before it changes files. The person approves each edit that it asks for, and commands that it asks about are refused. The person's own rules for the provider can still let something run unasked, which zrig can't see. zrig says so at each start.
-- **An unknown version** of `session.json`, and an unknown member or mode in it, is refused and not changed (RIG-CFG-002). A session that cannot be read could be any folder's. So before a folder gets a new one, zrig names the file and asks in a terminal whether the folder is another one. `zrig list` shows the file.
+- **An unknown version** of `session.json`, and an unknown member or mode in it, is refused and not changed (RIG-CFG-002). If the file still says which folder it is for, that folder gets no other session, and other folders are not concerned. Otherwise it could be any folder's. So before a folder gets a new one, zrig names the file and asks in a terminal whether the folder is another one. `zrig list` shows the file.
 
 If the provider's program is not found, nothing is made, and the message says where zrig looked and names `--program`. An existing session can still be opened and read then.
 

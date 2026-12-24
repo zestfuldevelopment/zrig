@@ -181,7 +181,10 @@ impl Place {
         Remote::attach(target, serde_json::from_value(of("session")).unwrap())
     }
 
-    fn zrig(&self, folder: &Path, arguments: &[&str]) {
+    /// What it says on standard error.
+    fn zrig(&self, folder: &Path, arguments: &[&str]) -> String {
+        // A file, because on Windows a host holds the pipes of the command that started it.
+        let said = self.root.join("said");
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
             .current_dir(folder)
@@ -190,12 +193,15 @@ impl Place {
             .env("LOCALAPPDATA", self.state.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
             .spawn()
             .unwrap();
         // The view leaves, and the host goes on.
         let _ = view.stdin.take().unwrap().write_all(b"detach\n");
         let ended = view.wait();
-        assert!(ended.unwrap().success(), "zrig {arguments:?}");
+        let said = fs::read_to_string(said).unwrap();
+        assert!(ended.unwrap().success(), "zrig {arguments:?}: {said}");
+        said
     }
 
     /// Where the session of `folder` is kept.
@@ -389,6 +395,41 @@ async fn two_projects_of_one_name_are_never_mixed_up() {
 /// new message.
 fn answered(replica: &Replica, turns: usize, text: &str) -> bool {
     shows(replica, text) && ended(replica, turns).is_some()
+}
+
+/// RIG-SES-001. A real Codex that is stopped while it asks leaves a request behind, and
+/// `zrig new` says so.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn starting_over_names_a_request_that_nobody_answered() {
+    check_version();
+    if zrig_provider::current_host() != TESTED_HOST {
+        eprintln!("left out: elsewhere Codex's requests are refused at once");
+        return;
+    }
+    let model = Model::start();
+    let place = Place::new("new", &model);
+    let project = place.folder("app");
+    let new = ["new", "--provider", "codex"];
+    let said = place.zrig(&project, &new);
+    assert!(!said.contains("no answer"), "{said}");
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("edit", EDIT);
+    view.until("the question", |view, _| asks(view)).await;
+    view.leave();
+    place.zrig(&project, &["stop"]);
+    let said = place.zrig(&project, &new);
+    assert!(
+        said.contains("in session 1, a request got no answer"),
+        "{said}"
+    );
+    assert!(said.contains("this is session 2"), "{said}");
+    // The next one is not told of it again, and nothing was written.
+    place.zrig(&project, &["stop"]);
+    let said = place.zrig(&project, &new);
+    assert!(!said.contains("no answer"), "{said}");
+    assert!(!project.join("hello.txt").exists());
 }
 
 /// The whole of a task: send, read, approve an edit, interrupt, go on, leave and return.

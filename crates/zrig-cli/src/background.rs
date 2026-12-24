@@ -11,8 +11,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
-use zrig_host::demo;
+use zrig_core::Session;
+use zrig_core::proto::State;
 use zrig_host::service::{Error, Phone};
+use zrig_host::{demo, host};
 use zrig_store::{FsDisk, StoreError};
 
 use crate::providers;
@@ -80,6 +82,36 @@ pub fn running(directory: &Path) -> bool {
     // Asked only of a directory that a host has written to: opening makes one.
     directory.join("endpoint.json").exists()
         && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
+}
+
+/// Whether a host still has `directory`, also one that is just ending: its provider may
+/// be there until then.
+pub fn taken(directory: &Path) -> bool {
+    // Asked only if there is a lock: opening makes one.
+    directory.join("lock").exists() && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
+}
+
+/// What the session in `directory` has stored, if anything. It has no host, and nothing
+/// is changed.
+pub fn look(directory: &Path) -> Result<Option<State>, Box<dyn std::error::Error>> {
+    // Without a lock no host has ever been here, and opening makes one.
+    if !directory.join("lock").exists() {
+        return Ok(None);
+    }
+    Ok(host::look::<Session, _>(&mut FsDisk::open(directory)?)?)
+}
+
+/// Waits until no host has `directory`. Whether that came about: one that was just
+/// starting goes on.
+pub fn ended(directory: &Path) -> bool {
+    let until = Instant::now() + PATIENCE;
+    while taken(directory) {
+        if running(directory) || Instant::now() > until {
+            return false;
+        }
+        sleep(LOOK);
+    }
+    true
 }
 
 /// Where a phone finds the host of `directory`, if one has said so.
@@ -186,8 +218,11 @@ pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     }
     (word == SERVE).then(|| {
         until_stopped(directory, |asked, ready| {
-            let session = Sessions::at(directory).map_err(|error| Error::Other(error.into()))?;
+            let found = Sessions::to_serve(directory);
+            let (session, alone) = found.map_err(|error| Error::Other(error.into()))?;
             providers::serve(&session, phone, asked, |started| {
+                // The directory is taken, and everybody can see that.
+                drop(alone);
                 ready(started.phone.as_ref());
             })
         })

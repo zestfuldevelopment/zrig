@@ -4,6 +4,8 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use zrig_core::proto::{RequestStatus, State, WithdrawReason};
+
 use crate::sessions::{Found, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -20,8 +22,8 @@ fn provider_of(session: &Session) -> &str {
     &session.about.provider
 }
 
-/// Goes to the session of this folder. Only `--provider` makes one.
-pub fn go(go: Go, plain: bool) -> io::Result<()> {
+/// Refuses a provider or a program that cannot be meant.
+fn checked(go: &Go) -> io::Result<()> {
     let choices = providers::NAMES.join(", ");
     if let Some(provider) = &go.provider
         && !providers::NAMES.contains(&provider.as_str())
@@ -38,9 +40,17 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             program.display()
         )));
     }
+    Ok(())
+}
+
+/// Goes to the current session of this folder. Only `--provider` makes one, and only if
+/// there is none.
+pub fn go(go: Go, plain: bool) -> io::Result<()> {
+    checked(&go)?;
     let folder = env::current_dir()?;
     let sessions = background::sessions()?;
     let session = match (sessions.find(&folder)?, &go.provider) {
+        (Found::Unreadable(why), _) => return Err(refused(why)),
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
             session
@@ -85,6 +95,124 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             session
         }
     };
+    open(session, go, plain)
+}
+
+/// Makes another session for this folder, which is then the current one.
+pub fn new(go: Go, plain: bool) -> io::Result<()> {
+    let Some(provider) = go.provider.clone() else {
+        let mut words = "with which provider?".to_owned();
+        for provider in providers::NAMES {
+            words += &format!("\n  zrig new --provider {provider}");
+        }
+        return Err(refused(words));
+    };
+    checked(&go)?;
+    let folder = env::current_dir()?;
+    let sessions = background::sessions()?;
+    let before = match sessions.find(&folder)? {
+        Found::Unreadable(why) => return Err(refused(why)),
+        Found::Session(session) | Found::Replaced(session) => {
+            if background::running(&session.directory) {
+                return Err(must_stop(&session));
+            }
+            Some(session)
+        }
+        Found::Nothing { unreadable, .. } => {
+            is_of_another_folder(&folder, &unreadable)?;
+            None
+        }
+    };
+    // Before anything is made.
+    if let Some(why) = providers::missing(&provider, go.program.as_deref(), &folder) {
+        return Err(refused(why));
+    }
+    not_by_accident(&folder)?;
+    if let Some(before) = &before
+        && !background::ended(&before.directory)
+    {
+        if background::running(&before.directory) {
+            return Err(must_stop(before));
+        }
+        return Err(refused(
+            "the host of this folder's session is still ending. Try again in a moment",
+        ));
+    }
+    // Before it becomes an older one.
+    if let Some(before) = &before {
+        for words in left_behind(before) {
+            eprintln!("zrig: {words}.");
+        }
+    }
+    let program = go.program.clone();
+    let session = sessions.make_another(
+        &folder,
+        &provider,
+        program,
+        before.as_ref(),
+        background::taken,
+    )?;
+    if let Some(before) = before {
+        eprintln!(
+            "zrig: this is session {} of {}. Session {} stays as it is. `zrig list` shows it, but \
+             no command opens it again yet.",
+            session.about.number,
+            name(&folder),
+            before.about.number
+        );
+    }
+    open(session, go, plain)
+}
+
+/// What a person may still expect of a session that is about to become an older one.
+fn left_behind(session: &Session) -> Vec<String> {
+    let number = session.about.number;
+    let state = match background::look(&session.directory) {
+        Ok(state) => state.unwrap_or_default(),
+        Err(why) => {
+            return vec![format!(
+                "it is not known whether a request in session {number} was left without an \
+                 answer, because the session cannot be read: {why}"
+            )];
+        }
+    };
+    let mut words = Vec::new();
+    match unanswered(&state) {
+        0 => {}
+        1 => words.push(format!(
+            "in session {number}, a request got no answer before its provider ended"
+        )),
+        many => words.push(format!(
+            "in session {number}, {many} requests got no answer before their provider ended"
+        )),
+    }
+    if state.actors.iter().any(|it| it.id.as_str() == "phone") {
+        words.push(format!(
+            "a phone that was set up for session {number} cannot enter the new one. To use it \
+             there, start with --phone and set it up again"
+        ));
+    }
+    words
+}
+
+/// How many requests the last run left open. A host that stopped has withdrawn them, and
+/// one that was killed could not.
+fn unanswered(state: &State) -> usize {
+    let last = state.run.as_ref().map(|run| run.id);
+    let of_the_last = |turn| {
+        let turn = state.turns.iter().find(|it| Some(&it.id) == turn);
+        turn.is_none_or(|it| Some(it.run) == last)
+    };
+    let open = state.requests.iter().filter(|it| match it.status {
+        RequestStatus::Pending => true,
+        RequestStatus::Withdrawn => it.reason == Some(WithdrawReason::RunEnded),
+        RequestStatus::Decided => false,
+    });
+    open.filter(|it| of_the_last(it.turn.as_ref())).count()
+}
+
+/// Starts the session's host if there is none, and shows it.
+fn open(session: Session, go: Go, plain: bool) -> io::Result<()> {
     let runs = background::running(&session.directory);
     if runs && go.phone && background::phone(&session.directory).is_none() {
         return Err(refused(
@@ -99,7 +227,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         if runs {
             return Err(must_stop(&session));
         }
-        session = sessions.use_program(&session, program)?;
+        session = background::sessions()?.use_program(&session, program)?;
     }
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
@@ -124,7 +252,8 @@ fn keeps_its_provider(session: &Session, asked: Option<&str>) -> io::Result<()> 
     }
     Err(refused(format!(
         "this folder has a session with {its}, and it stays with that provider. `zrig` returns \
-         to it"
+         to it, and `zrig new --provider {}` starts another one",
+        asked.unwrap_or_default()
     )))
 }
 
@@ -242,22 +371,33 @@ pub fn list() -> io::Result<()> {
     if sessions.is_empty() && unreadable.is_empty() {
         return writeln!(out, "zrig: there are no sessions");
     }
-    for session in &sessions {
+    for (at, session) in sessions.iter().enumerate() {
+        // They are in the order of the folders and numbers.
+        let folder = &session.about.folder;
+        let next = sessions.get(at + 1);
+        let is_current = next.is_none_or(|next| next.about.folder != *folder);
         let state = if background::running(&session.directory) {
             "running"
         } else {
             "stopped"
         };
-        let gone = if session.about.folder.is_dir() {
-            ""
-        } else {
-            "   (the folder is gone)"
-        };
-        let folder = name(&session.about.folder);
-        writeln!(out, "{state}  {:8}  {folder}{gone}", provider_of(session))?;
+        let mut notes = vec![format!("session {}", session.about.number)];
+        notes.extend(session.age());
+        if !is_current {
+            notes.push("an older one".into());
+        }
+        if !folder.is_dir() {
+            notes.push("the folder is gone".into());
+        }
+        let (folder, notes) = (name(folder), notes.join(", "));
+        writeln!(
+            out,
+            "{state}  {:8}  {folder}   ({notes})",
+            provider_of(session)
+        )?;
     }
-    for why in unreadable {
-        writeln!(out, "unreadable  {why}")?;
+    for it in unreadable {
+        writeln!(out, "unreadable  {}", it.why)?;
     }
     Ok(())
 }
@@ -279,11 +419,55 @@ pub fn move_here(old: &Path) -> io::Result<()> {
     }
     let folder: PathBuf = env::current_dir()?;
     let sessions = background::sessions()?;
-    if let Found::Nothing { unreadable, .. } = sessions.find(&folder)? {
-        is_of_another_folder(&folder, &unreadable)?;
+    match sessions.find(&folder)? {
+        Found::Nothing { unreadable, .. } => is_of_another_folder(&folder, &unreadable)?,
+        Found::Unreadable(why) => return Err(refused(why)),
+        Found::Session(_) | Found::Replaced(_) => {}
     }
     not_by_accident(&folder)?;
-    sessions.move_to(&session, &folder)?;
+    sessions.move_all(&session.about.folder, &folder)?;
     let words = format!("the session goes on in {}. `zrig` opens it", name(&folder));
     writeln!(io::stdout(), "zrig: {words}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RIG-SES-001: after a stop they are withdrawn, and after a kill they are not.
+    #[test]
+    fn only_what_the_last_run_left_open_counts_as_unanswered() {
+        let request = |turn: &str, status: &str, reason: Option<&str>| {
+            let mut request = serde_json::json!({
+                "id": format!("r-{turn}-{status}-{reason:?}").replace(['"', '(', ')'], ""),
+                "revision": 1, "sequence": 1, "turn": turn, "digest": "",
+                "ask": {"kind": "question", "questions": []}, "status": status,
+            });
+            if let Some(reason) = reason {
+                request["reason"] = reason.into();
+            }
+            request
+        };
+        let count = |requests: &[serde_json::Value]| {
+            let turn =
+                |id: &str, run: u64| serde_json::json!({"id": id, "run": run, "interrupts": []});
+            let state = serde_json::json!({
+                "actors": [], "items": [], "unsupported": [], "requests": requests,
+                "turns": [turn("old", 1), turn("last", 2)],
+                "run": {"id": 2, "label": "x", "status": "ended", "capabilities": {}},
+            });
+            unanswered(&serde_json::from_value(state).unwrap())
+        };
+        assert_eq!(count(&[]), 0);
+        let left = request("last", "withdrawn", Some("run_ended"));
+        let killed = request("last", "pending", None);
+        assert_eq!(count(&[left.clone(), killed]), 2);
+        let settled = [
+            request("last", "decided", None),
+            request("last", "withdrawn", Some("interrupted")),
+            request("last", "withdrawn", Some("provider")),
+            request("old", "withdrawn", Some("run_ended")),
+        ];
+        assert_eq!(count(&settled), 0);
+    }
 }
