@@ -24,9 +24,9 @@ Not every choice the provider gave is offered: a grant may not outlast
 assistant:
 │ Allow this command? [y] Yes, always [n] No
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
+  [1] (allow once)
   [2] (allow for the SESSION) ‹Allow for this session›
-  [3] (deny) ‹Deny›
+  [3] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-Q leave · Tab answer · Ctrl-O details

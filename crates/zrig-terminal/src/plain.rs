@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Instant;
 
+use zrig_core::Sync;
 use zrig_core::proto::*;
-use zrig_core::{Sync, offered};
 
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
+use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
@@ -603,7 +604,7 @@ impl Plain {
         }
         match &request.ask {
             Ask::Approval { .. } => {
-                let options = offered(&request.ask);
+                let options = in_order(&request.ask);
                 for (i, option) in options.iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, rows, i + 1, &ours, &option.label, false);
@@ -774,7 +775,7 @@ fn answer_from(request: &Request, value: &str) -> Result<Answer, &'static str> {
     };
     match &request.ask {
         Ask::Approval { .. } => {
-            let option = *offered(&request.ask).get(index(value)?).ok_or(NO_SUCH)?;
+            let option = *in_order(&request.ask).get(index(value)?).ok_or(NO_SUCH)?;
             Ok(Answer::Option {
                 option: option.id.clone(),
             })

@@ -1097,6 +1097,11 @@ pub(crate) fn option_rows(
     let gap = if ours.is_empty() { "" } else { " " };
     let head = format!("{mark} [{number}]{gap}{ours}");
     let label = text::inline(label);
+    // A label that only repeats our words is said once.
+    let ours = ours.trim_start_matches('(').trim_end_matches(')');
+    if !ours.is_empty() && label.trim().eq_ignore_ascii_case(ours) {
+        return page.say(out, style, &head);
+    }
     let one = format!("{head} ‹{label}›");
     if width(&one, page.measure) <= page.width {
         out.push(Row { style, text: one });

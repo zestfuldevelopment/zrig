@@ -25,8 +25,8 @@ command:
 ! The reason it gives for adding no access is not one this version
   knows, so it cannot be allowed. The host declines it.
 == your answer to the approval (1 of 5) ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details

@@ -6,9 +6,10 @@ use std::io;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use zrig_core::Sync;
 use zrig_core::proto::*;
-use zrig_core::{Sync, offered};
 
+use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction, newest};
 use crate::input::{self, Input};
 use crate::layout::{
@@ -252,7 +253,7 @@ fn question(request: &Request, step: usize) -> Option<&Question> {
 /// How many numbers can be chosen at this step.
 fn choices(request: &Request, step: usize) -> usize {
     match &request.ask {
-        Ask::Approval { .. } => offered(&request.ask).len(),
+        Ask::Approval { .. } => in_order(&request.ask).len(),
         Ask::Question { .. } => {
             question(request, step).map_or(0, |q| q.options.len() + usize::from(q.free_text))
         }
@@ -785,7 +786,7 @@ impl App {
 
         let answer = match &request.ask {
             Ask::Approval { .. } => {
-                let options = offered(&request.ask);
+                let options = in_order(&request.ask);
                 let chosen = self.picking.selected.iter().next();
                 let Some(option) = chosen.and_then(|&n| options.get(n)) else {
                     return self.refuse("Choose a number first.");
@@ -1138,7 +1139,7 @@ impl App {
         let marked = |n| focused && self.picking.selected.contains(&n);
         match &request.ask {
             Ask::Approval { .. } => {
-                for (i, option) in offered(&request.ask).into_iter().enumerate() {
+                for (i, option) in in_order(&request.ask).into_iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, out, i + 1, &ours, &option.label, marked(i));
                 }

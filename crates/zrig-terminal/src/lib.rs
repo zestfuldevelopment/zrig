@@ -2,6 +2,7 @@
 
 mod answered;
 mod app;
+mod choices;
 mod client;
 #[cfg(feature = "dump")]
 mod dump;

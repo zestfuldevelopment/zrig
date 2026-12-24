@@ -16,8 +16,8 @@ in directory:
 
 
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Answering is off: catching up.
 * Events were lost on the way, so they were asked for again.
 > (catching up)
