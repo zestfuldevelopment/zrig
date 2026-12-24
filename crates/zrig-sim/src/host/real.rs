@@ -635,10 +635,14 @@ impl Model {
                         e.request, e.reason
                     )
                 })?;
-                if expected == WithdrawReason::NotAnswerable
-                    && request.is_some_and(|r| repeats(&r.ask))
-                {
-                    self.seen.push("request with a repeated option withdrawn");
+                if expected == WithdrawReason::NotAnswerable {
+                    if request.is_some_and(|r| repeats(&r.ask)) {
+                        self.seen.push("request with a repeated option withdrawn");
+                    }
+                    if request.is_some_and(|r| repeats_a_grant(&r.ask)) {
+                        self.seen
+                            .push("request with two grants of one ID withdrawn");
+                    }
                 }
             }
             self.apply(body, by)?;
@@ -1128,6 +1132,20 @@ fn repeats(ask: &Ask) -> bool {
         return false;
     };
     options.iter().any(|o| shared(options, &o.id))
+}
+
+/// Whether grants, and no denial, share an ID. The person could give more than they chose.
+fn repeats_a_grant(ask: &Ask) -> bool {
+    let Ask::Approval { options, .. } = ask else {
+        return false;
+    };
+    let grants = |id: &OptionId| {
+        let mut same = options.iter().filter(|o| o.id == *id);
+        same.all(|o| o.effect == zrig_core::proto::Effect::Allow)
+    };
+    options
+        .iter()
+        .any(|o| shared(options, &o.id) && grants(&o.id))
 }
 
 fn shared(options: &[ApprovalOption], id: &OptionId) -> bool {
