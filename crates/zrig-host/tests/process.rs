@@ -182,6 +182,33 @@ fn a_provider() {
             endless();
         }
         #[cfg(unix)]
+        // A command starts a server, and somebody opens a terminal in it and works there.
+        #[cfg(target_os = "linux")]
+        "terminal server" => {
+            start_beating(true, "serve a terminal");
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            println!("{COMMAND}");
+            while !std::fs::read_to_string(&heard).unwrap().contains("looked") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            note(&format!("pid {}", std::process::id()));
+            endless();
+        }
+        // The command, with a session of its own. `script` gives out the terminal.
+        #[cfg(target_os = "linux")]
+        "serve a terminal" => {
+            rustix::process::setsid().unwrap();
+            note(&format!("command {}", std::process::id()));
+            let pane = "echo pane $$ >> \"$ZRIG_TEST_HEARD\"; \
+                        while :; do echo beat >> \"$ZRIG_TEST_HEARD\"; sleep 0.02; done";
+            let mut server = std::process::Command::new("script");
+            server
+                .args(["-qfc", pane, "/dev/null"])
+                .stdin(Stdio::null());
+            server.status().unwrap();
+        }
         "go between" => {
             start_beating(true, "beat far away");
             std::process::exit(0);
@@ -380,7 +407,9 @@ impl Provider for Plain {
         }
         Box::new(Silent {
             loud: true,
-            tells: self.does.starts_with("distant") || self.does.starts_with("server's"),
+            tells: self.does.starts_with("distant")
+                || self.does.starts_with("server's")
+                || self.does == "terminal server",
             waits: self.does == "never opens",
             sticks: self.does == "stuck",
             ..Silent::default()
@@ -1165,6 +1194,52 @@ async fn what_has_left_the_provider_goes_on_and_is_named() {
         assert!(state.contains(said), "{does}: {state}");
         test.stop().await;
     }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: somebody works in a terminal of a server that a command
+/// still runs. The command ends with the provider, and the server with its terminal stays.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_terminal_that_a_command_has_given_somebody_stays() {
+    let test = Test::start("terminal server").await;
+    let mut view = test.view();
+    test.looked().await;
+    let number = |word: &str| {
+        let heard = test.heard();
+        let number = heard.iter().find_map(|line| line.strip_prefix(word));
+        number.and_then(|number| rustix::process::Pid::from_raw(number.parse().ok()?))
+    };
+    let numbers = timeout(SOON, async {
+        loop {
+            let all = ["pid ", "command ", "pane "].map(number);
+            if let [Some(provider), Some(command), Some(pane)] = all {
+                break (provider, command, pane);
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    });
+    let (provider, command, pane) = numbers.await.expect("all have started");
+    rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+    let beats = || test.heard().iter().filter(|line| *line == "beat").count();
+    let before = beats();
+    sleep(Duration::from_millis(500)).await;
+    let goes_on = beats() > before;
+    // One that has ended is still listed until somebody collects it.
+    let command_ran_on = std::fs::read_to_string(format!(
+        "/proc/{command}/cmdline",
+        command = command.as_raw_nonzero()
+    ))
+    .is_ok_and(|command| !command.is_empty());
+    // The terminal's processes end with the shell in it.
+    let _ = rustix::process::kill_process_group(pane, rustix::process::Signal::KILL);
+    assert!(goes_on, "{state}");
+    assert!(!command_ran_on, "{state}");
+    let said = "may still be running. zrig did not end it. By name: ";
+    assert!(state.contains(said), "{state}");
+    test.stop().await;
 }
 
 /// What is closing down after its provider has ended by itself gets a moment for that.
