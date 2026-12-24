@@ -348,21 +348,28 @@ const STOPPED: &str = "! STOPPED: zrig isn't running this session any more. This
 
 const NO_ANSWER: &str = "This request got no answer before the session stopped.";
 
-/// Whether this request was open when its session stopped. A host that stops withdraws it,
-/// and one that is killed cannot. For requests of earlier runs, the usual words hold.
-pub(crate) fn was_open(client: &Client, request: &Request) -> bool {
-    let state = client.state();
+/// Whether the last run left this request without an answer. A host that stopped has
+/// withdrawn it, and one that was killed could not. A provider that is stopped can still
+/// close its own just before it exits. Its turn is lost all the same.
+pub fn was_left_open(state: &State, request: &Request) -> bool {
     let last = state.run.as_ref().map(|run| run.id);
-    let turn = state
-        .turns
-        .iter()
-        .find(|it| Some(&it.id) == request.turn.as_ref());
-    let open = match request.status {
-        RequestStatus::Pending => true,
-        RequestStatus::Withdrawn => request.reason == Some(WithdrawReason::RunEnded),
-        RequestStatus::Decided => false,
+    let mut turns = state.turns.iter();
+    let turn = turns.find(|it| Some(&it.id) == request.turn.as_ref());
+    let was_open = match (&request.status, &request.reason) {
+        (RequestStatus::Pending, _)
+        | (RequestStatus::Withdrawn, Some(WithdrawReason::RunEnded)) => true,
+        (RequestStatus::Withdrawn, Some(WithdrawReason::Provider)) => {
+            turn.is_some_and(|turn| turn.outcome == Some(TurnOutcome::Lost))
+        }
+        _ => false,
     };
-    client.is_stopped() && open && turn.is_none_or(|it| Some(it.run) == last)
+    was_open && turn.is_none_or(|turn| Some(turn.run) == last)
+}
+
+/// Whether nobody can answer this any more, because its session has stopped. For requests of
+/// earlier runs, the usual words hold.
+pub(crate) fn was_open(client: &Client, request: &Request) -> bool {
+    client.is_stopped() && was_left_open(client.state(), request)
 }
 
 pub(crate) fn unanswered_rows(page: Page, out: &mut Vec<Row>) {

@@ -1599,8 +1599,6 @@ impl Home {
 
 const STOPPED: &str = "zrig isn't running this session any more";
 const NO_ANSWER: &str = "This request got no answer before the session stopped.";
-/// The scripted provider closes its request when it is stopped. A killed one cannot.
-const CLOSED: &str = "withdrawn without an answer: the provider closed it";
 
 /// RIG-SES-001, RIG-LIFE-001: a stopped session is read without its provider, and without
 /// a question. It stays as it is, byte for byte.
@@ -1612,7 +1610,6 @@ fn a_stopped_session_is_read_and_nothing_starts() {
         let session = home.with_a_conversation(&folder, killed);
         let before = home.all();
         let started = home.runs(&session, "run.starting");
-        let of_the_request = if killed { NO_ANSWER } else { CLOSED };
 
         // Without a terminal.
         let said = home.run(&folder, &[]);
@@ -1620,7 +1617,7 @@ fn a_stopped_session_is_read_and_nothing_starts() {
         for words in [
             "run the tests",
             "make test",
-            of_the_request,
+            NO_ANSWER,
             "This turn was lost",
         ] {
             assert!(said.out.contains(words), "no {words:?} in: {}", said.out);
@@ -1633,7 +1630,7 @@ fn a_stopped_session_is_read_and_nothing_starts() {
         for terminal in &windows {
             terminal.until(STOPPED);
             let shown = terminal.until("Enter start again");
-            assert!(shown.contains(of_the_request), "{shown}");
+            assert!(shown.contains(NO_ANSWER), "{shown}");
             assert!(!shown.contains("your answer"), "{shown}");
         }
         for terminal in &mut windows {
@@ -1696,7 +1693,7 @@ fn plain_mode_prints_a_stopped_session_and_then_asks() {
     let terminal = home.terminal(&folder, &["--plain"]);
     terminal.until("Press Enter to start Codex again");
     let shown = terminal.text();
-    assert!(shown.contains(CLOSED), "{shown}");
+    assert!(shown.contains(NO_ANSWER), "{shown}");
     terminal.keys("no\r");
     terminal.until("nothing was started or changed");
     assert_eq!(home.all(), before);
@@ -2263,7 +2260,7 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
         // Whoever is asked now agrees to the new one.
         let terminal = ask(&[]);
         terminal.until("Codex could not be started.");
-        terminal.until("The session's last note on it: ");
+        terminal.until("The session's last note on it:");
         until_words(&terminal, WHY);
         terminal.keys("\r");
         home.until_ended(&session, run + 1);
