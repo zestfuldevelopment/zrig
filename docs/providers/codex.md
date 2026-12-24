@@ -351,6 +351,15 @@ OpenAI has retired `approval_policy = "untrusted"` and says to mark the project 
 
 This shows what Codex reports, not who then decides. Every request came to the host only with 0.179.0, with an account on Linux ARM64 and otherwise with the stand-in. Codex does not choose a subagent by itself when it talks to the stand-in, so those tests cannot notice such a change. `tests/sandbox/reviewer.rs` checks it separately.
 
+**The session is not the only place that names a reviewer.** The adapter knows only what Codex reports for the session. Two other places can name one:
+
+- **Apps.** The user's configuration can name a reviewer for all apps, one app or one tool. With `auto_review` for all apps, `thread/start` still answered `user` and did not mention the other setting (0.179.0). According to Codex's source, the app's own setting wins for that app's tools. That was read, not seen.
+- **An organisation's rules** can require a review for some models. This was not tried.
+
+So the adapter also closes the session, in every mode, on the first event that only such a reviewer causes: `item/autoApprovalReview/started`, `item/autoApprovalReview/completed`, `autoApprovalReview/strictReviewRequired` and `guardianWarning`. It does so for any conversation in the same Codex. The event can come after a decision, so the person reads that something may already have been allowed. Codex's source sends no event for a review that runs only for comparison and decides nothing. Only synthetic messages test this. Nobody has seen a real review through zrig.
+
+Codex calls two of these events unstable. For each new version, `tests/schema.rs` compares the list with every event that Codex describes with "review", "guardian" or "approv", and fails if one is missing or new.
+
 **Codex works without helper agents in zrig for now.** Codex can start agents that work beside the main conversation. Each one asks in a conversation of its own, which the adapter does not follow, so it refuses those requests. An agent that may not edit or run anything is no help, so a session that asks first sends `agents.enabled = false`, which OpenAI describes as the switch for its multi-agent tools ([subagents][subagents]). Codex then does the work itself, and each edit can be approved. This also switches agents off for someone who has switched them on in their own configuration, but only in zrig and only while a session asks first. The configuration itself is not changed. Otherwise that person would get agents that can do nothing. Observed on 2026-12-24 with 0.179.0 on Linux ARM64, with a stand-in for the model:
 
 - The setting took the tools away from `gpt-6.3-astra`, `gpt-5.6-sol` and `gpt-5.5`. It won over `enabled = true` in the user's configuration, and held after a resume. `features.multi_agent = false` had no effect on the first two.

@@ -7,6 +7,7 @@ mod capabilities;
 mod connection;
 
 pub use capabilities::{TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
+pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
 use zrig_provider::{

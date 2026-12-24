@@ -2031,6 +2031,89 @@ fn rig_auth_003_every_session_names_the_user_and_opens_only_with_them() {
     }
 }
 
+/// An app or an organisation can have somebody else decide although the session names the
+/// user. Codex's events then are the only sign.
+#[test]
+fn rig_auth_003_a_review_by_somebody_else_ends_the_session_at_any_time() {
+    for approvals in every_mode() {
+        // Written out, so that taking one off the adapter's list fails here.
+        for method in [
+            "item/autoApprovalReview/started",
+            "item/autoApprovalReview/completed",
+            "autoApprovalReview/strictReviewRequired",
+            "guardianWarning",
+        ] {
+            for thread in [Some("thread-1"), Some("thread-2"), None] {
+                // Before the session is open, while its sandbox is checked, and in a turn
+                // with an open request.
+                for before in [1, 2, 5] {
+                    let label = format!("{approvals:?} {method} {thread:?} {before}");
+                    let mut connection = connect(1, None, approvals);
+                    connection.start(&mut Vec::new());
+                    let messages = [
+                        json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}),
+                        opened("untrusted", "workspaceWrite"),
+                        json!({"method": "turn/started", "params": {"threadId": "thread-1",
+                            "turn": {"id": "turn-1"}}}),
+                        json!({"method": "item/started", "params": {"threadId": "thread-1",
+                            "turnId": "turn-1", "item": {"id": "command-1",
+                                "type": "commandExecution", "command": "make"}}}),
+                        approval(json!(0), json!({})),
+                    ];
+                    let (events, _) = feed(&mut *connection, &messages[..before]);
+                    let asked = |body: &Body| matches!(body, Body::RequestOpened(_));
+                    assert_eq!(events.iter().any(asked), before == 5, "{label}: {events:?}");
+
+                    let review = json!({"method": method, "params": {"threadId": thread}});
+                    let mut out = Vec::new();
+                    let line = format!("{review}\n{review}\n");
+                    connection.receive(Input::Stdout(line.into_bytes()), &mut out);
+                    let closes = out.iter().filter(|output| **output == Output::CloseInput);
+                    assert_eq!(closes.count(), 1, "{label}");
+                    let (events, written) = split(out);
+                    // Said once, and never as something unknown.
+                    let [Body::Notice { level, message }] = &events[..] else {
+                        panic!("{label}: {events:?}");
+                    };
+                    assert_eq!(*level, Level::Warning);
+                    assert!(message.contains("decide instead of you"), "{message}");
+                    assert!(message.contains("may already have allowed"), "{message}");
+                    let cancelled = json!({"id": 0, "result": {"decision": "cancel"}});
+                    let expected = if before == 5 { vec![cancelled] } else { vec![] };
+                    assert_eq!(written, expected, "{label}");
+
+                    // It does not open afterwards, and nothing can be answered.
+                    let (events, _) = feed(&mut *connection, &messages[1..2]);
+                    let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                    assert!(!events.iter().any(ready), "{label}: {events:?}");
+                    let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+                    assert!(matches!(events[..], [Body::OpRejected { .. }]), "{label}");
+                    assert!(written.is_empty(), "{label}");
+                }
+            }
+        }
+    }
+}
+
+/// The reviewer's own words are shown too.
+#[test]
+fn rig_auth_003_a_reviewers_warning_is_shown_before_the_session_ends() {
+    let mut connection = running(1, TESTED_VERSION);
+    let warning = json!({"method": "guardianWarning",
+        "params": {"threadId": "thread-1", "message": "refused by the reviewer"}});
+    let (events, _) = feed(&mut *connection, &[warning]);
+    let said: Vec<_> = events
+        .iter()
+        .map(|body| match body {
+            Body::Notice { message, .. } => message.as_str(),
+            _ => panic!("{events:?}"),
+        })
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], "refused by the reviewer");
+    assert!(said[1].contains("the session was closed"), "{said:?}");
+}
+
 #[test]
 fn the_user_is_named_as_approver_only_on_a_probed_version() {
     for (version, expected) in [

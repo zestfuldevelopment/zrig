@@ -34,6 +34,15 @@ const IGNORED: &[&str] = &[
     "turn/moderationMetadata",
 ];
 
+/// Codex sends these only if somebody other than the user reviews a request, whatever the
+/// session's own settings say. An app's settings and an organisation's rules can cause it.
+pub const REVIEW_EVENTS: [&str; 4] = [
+    "item/autoApprovalReview/started",
+    "item/autoApprovalReview/completed",
+    "autoApprovalReview/strictReviewRequired",
+    "guardianWarning",
+];
+
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
@@ -874,8 +883,10 @@ impl CodexConnection {
         }
     }
 
-    /// Codex documents the setting. Probes saw only `user`, and then every request
-    /// came to the host. No session opens or stays open with anyone else.
+    /// Whom Codex names for the session. Probes saw only `user`, and then every request
+    /// came to the host. No session opens or stays open if Codex names anyone else for it.
+    /// An app can have a reviewer of its own, and Codex's answer does not show that. The
+    /// first of the [`REVIEW_EVENTS`] then closes the session, maybe after a decision.
     fn approver(&self) -> Approver {
         match self.settings[2].as_str() {
             Some("user") if self.holds(Limit::Approver) => Approver::User,
@@ -974,9 +985,32 @@ impl CodexConnection {
         }
     }
 
+    /// Somebody other than the user reviews what Codex asks for.
+    fn reviewed(&mut self, sink: &mut Sink, message: Option<&str>) {
+        if let Some(message) = message {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: message.to_owned(),
+            });
+        }
+        if !self.closing {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Codex let a reviewer of its own decide instead of you, so the session \
+                          was closed. It may already have allowed something."
+                    .into(),
+            });
+            self.close(sink);
+        }
+    }
+
     fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
         if IGNORED.contains(&method) {
             return;
+        }
+        // Also for another conversation, and before this one is open.
+        if REVIEW_EVENTS.contains(&method) {
+            return self.reviewed(sink, text(params, "/message"));
         }
         if self.is_from_another(params) {
             return self.tell_of_another(sink);
@@ -1136,7 +1170,7 @@ impl CodexConnection {
                         .to_owned(),
                 });
             }
-            ("warning" | "configWarning" | "guardianWarning" | "deprecationNotice", ..) => {
+            ("warning" | "configWarning" | "deprecationNotice", ..) => {
                 let message = text(params, "/message").or_else(|| text(params, "/summary"));
                 sink.emit(Body::Notice {
                     level: Level::Warning,
