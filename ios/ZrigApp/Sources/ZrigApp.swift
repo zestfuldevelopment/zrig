@@ -8,6 +8,8 @@ struct ZrigApp: App {
     #if DEBUG
         private static let vanishing = SampleSession(vanishing: true)
         @State private var withdrawTaps = 0
+
+        init() { MainThreadWatch.start() }
     #endif
 
     var body: some Scene {

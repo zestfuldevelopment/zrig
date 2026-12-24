@@ -27,6 +27,7 @@ result=$build/ZrigApp.xcresult
 rm -rf "$result" "$build/screenshots"
 status=0
 log=$build/ui-test.log
+started=$(date '+%Y-%m-%d %H:%M:%S')
 xcodebuild test -project ZrigApp/ZrigApp.xcodeproj -scheme ZrigApp \
   -destination "id=$udid" -derivedDataPath "$build/derived" \
   -resultBundlePath "$result" -jobs 6 ${ZRIG_TESTS:+"-only-testing:$ZRIG_TESTS"} 2>&1 | tee "$log" || status=$?
@@ -41,6 +42,18 @@ if [ -n "$lost" ]; then
     printf '### UI test input that was late or lost, and the record of a failure\n\n```\n%s\n```\n' "$lost" >>"$GITHUB_STEP_SUMMARY"
   fi
 fi
+
+# How long each test took, and where the app's main thread answered nobody for
+# more than two seconds (MainThreadWatch). A report, which fails nothing.
+pauses=$build/app-pauses.ndjson
+xcrun simctl spawn "$udid" log show --style ndjson --start "$started" \
+  --predicate 'subsystem == "dev.zestful.zrig.mobile" AND category == "stall"' >"$pauses" || true
+record=$(python3 -I scripts/ui_record.py "$log" "$pauses") || record="ZRIG-STALL: the record could not be read"
+printf '%s\n' "$record"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  printf '### UI test times, and pauses of the app of more than 2 s\n\n```\n%s\n```\n' "$record" >>"$GITHUB_STEP_SUMMARY"
+fi
+
 if [ -d "$result" ]; then
   xcrun xcresulttool export attachments --path "$result" --output-path "$build/screenshots" || true
 fi
