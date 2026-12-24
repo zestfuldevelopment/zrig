@@ -1,11 +1,12 @@
 //! Whether allowing a tool call would give it more than the sandbox already
 //! does.
 //!
-//! Claude Code does not say whether its sandbox is on, so each request is
-//! judged by itself. Only one kind of call is taken to give no more access: an
-//! edit by a file tool, which the sandbox never limits. A shell command is
-//! never one. It is documented and was probed that the model leaves by setting a
-//! field, but no document says that this is the only way a request can.
+//! Each request is judged by itself. When Claude Code says that no sandbox runs,
+//! a shell command and a plain file edit give no more than the session has.
+//! Otherwise only one kind of call is taken to give no more access: an edit by a
+//! file tool, which the sandbox never limits. A shell command is then never one.
+//! It is documented and was probed that the model leaves by setting a field, but
+//! no document says that this is the only way a request can.
 //! An edit to Claude Code's own
 //! configuration always gives more: it changes what later calls may do, and an
 //! approved one let an unmarked command out of a running sandbox. Its plan and
@@ -74,6 +75,17 @@ impl Judge {
     pub(crate) fn path<'a>(&self, tool: &str, input: &'a Value) -> Option<&'a str> {
         let (_, field) = EDITS.iter().find(|(name, _)| *name == tool)?;
         input[*field].as_str()
+    }
+
+    /// Whether a file tool's call is not a change to the configuration only
+    /// because it writes one of the user's own plan or memory files.
+    pub(crate) fn excepted(&self, tool: &str, input: &Value) -> bool {
+        let Some(path) = self.path(tool, input).map(Path::new) else {
+            return false;
+        };
+        let named = names_configuration(path, &self.config_dirs);
+        let real = self.destinations(path);
+        real.is_some_and(|real| self.is_note_edit(path, named, &real))
     }
 
     /// What to tell the user about where a file tool writes, when that is not

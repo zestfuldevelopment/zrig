@@ -785,3 +785,39 @@ pub fn background_task(dir: &Path, _: &mut Trace) {
     }
     stand_in.report();
 }
+
+type Edit = fn(&mut LaunchSpec);
+
+/// What `system/init` says of the sandbox, with none and with one running. The
+/// adapter's `no_sandbox` rests on this undocumented field, so run this on each
+/// new version. It needs what a sandbox needs.
+pub fn sandbox_field(dir: &Path, _: &mut Trace) {
+    let stand_in = StandIn::start(dir);
+    let cases: [(&str, Edit, bool); 2] = [
+        ("no sandbox", clean, false),
+        ("a sandbox running", sandboxed, true),
+    ];
+    for (name, edit, expected) in cases {
+        let mut trace = Trace::default();
+        stand_in.will_call(vec![vec![]]);
+        let mut host = stand_in.session(dir, edit, &mut trace);
+        host.say("go", &mut trace);
+        allow_all(&mut host, &mut trace);
+        host.close(&mut trace);
+        let said: Vec<&Value> = trace
+            .0
+            .iter()
+            .map(|line| &line["provider"])
+            .filter(|message| message["subtype"] == "init")
+            .map(|message| &message["sandbox_enabled"])
+            .collect();
+        let verdict = match said.first() {
+            // Without an init nothing was checked, whatever else went well.
+            None => "NOT CHECKED: no system/init",
+            Some(value) if value.as_bool() == Some(expected) => "as expected",
+            Some(_) => "MISMATCH",
+        };
+        observed!("{name}: sandbox_enabled={said:?} {verdict}");
+    }
+    stand_in.report();
+}

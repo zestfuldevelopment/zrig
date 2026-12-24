@@ -113,6 +113,7 @@ fn provider(message: &Value) -> Value {
             "session_id",
             "claude_code_version",
             "permissionMode",
+            "sandbox_enabled",
         ],
         Some("stream_event") => &["type", "parent_tool_use_id", "event"],
         Some("assistant") => &["type", "parent_tool_use_id", "aborted", "message"],

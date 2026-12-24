@@ -119,6 +119,9 @@ pub(crate) struct ClaudeConnection {
     asked: BTreeSet<String>,
     /// Who decides, once the session is ready.
     approver: Option<Approver>,
+    /// `Inactive` when the last `system/init` said that no sandbox runs, and
+    /// `Unknown` otherwise. That a sandbox is on is never taken from it.
+    sandbox: Sandbox,
     /// The sandbox policy may no longer be what it was when the run started, so
     /// no later request is known to stay within it.
     widened: bool,
@@ -305,6 +308,7 @@ impl ClaudeConnection {
             pending: Vec::new(),
             asked: BTreeSet::new(),
             approver: None,
+            sandbox: Sandbox::Unknown,
             widened: false,
             denied: BTreeSet::new(),
             submitted: VecDeque::new(),
@@ -468,7 +472,10 @@ impl ClaudeConnection {
             self.capabilities = self
                 .capabilities
                 .narrowed(version.unwrap_or("unknown"), &self.host);
+            self.sandbox = sandbox(message);
             self.ready(sink, session, version, approver(message));
+        } else if std::mem::replace(&mut self.sandbox, sandbox(message)) != self.sandbox {
+            self.limits_changed(sink);
         }
         self.mode(sink, message);
     }
@@ -479,8 +486,7 @@ impl ClaudeConnection {
             session: Some(ProviderSessionId(session.to_owned())),
             resumed: self.open.resume.is_some(),
             provider_version: version.map(str::to_owned),
-            // No documented request or event says whether it is on.
-            sandbox: Sandbox::Unknown,
+            sandbox: self.sandbox,
             approver: by,
         });
         // The session protocol asks this of an adapter that knows it.
@@ -537,13 +543,20 @@ impl ClaudeConnection {
             return;
         };
         sink.emit(Body::LimitsChanged {
-            sandbox: Sandbox::Unknown,
+            sandbox: self.sandbox,
             approver,
         });
         for pending in &mut self.pending {
-            let stale = self.widened
-                && matches!(&pending.request.ask,
-                    RequestKind::Approval(a) if matches!(a.access, Access::Within(_)));
+            let stale = match &pending.request.ask {
+                RequestKind::Approval(a) => match a.access {
+                    // Saying that there is no sandbox asks the user to allow
+                    // the most, so only the provider can take it back.
+                    Access::Within(Basis::NoSandbox) => self.sandbox != Sandbox::Inactive,
+                    Access::Within(_) => self.widened,
+                    _ => false,
+                },
+                _ => false,
+            };
             pending.replace(sink, stale.then_some(Access::Unknown));
         }
     }
@@ -601,8 +614,19 @@ impl ClaudeConnection {
                 .filter(|other| *other != item && !self.denied.contains(&other.0));
             others.any(|other| self.could_have_widened(other))
         };
+        let no_sandbox = self.sandbox == Sandbox::Inactive;
         match self.judge.reach(tool, input) {
             Reach::More => return Access::Expands,
+            // With no sandbox there is no limit to expand, on any version.
+            Reach::Unmarked if no_sandbox => return Access::Within(Basis::NoSandbox),
+            // That plan and memory files are not configuration was only probed.
+            Reach::Outside if no_sandbox => {
+                return if self.capabilities.is_probed() || !self.judge.excepted(tool, input) {
+                    Access::Within(Basis::NoSandbox)
+                } else {
+                    Access::Unknown
+                };
+            }
             Reach::Outside => {}
             // A command without the mark may well stay inside, but no document
             // says that the mark is the only way out.
@@ -1422,6 +1446,16 @@ impl ClaudeConnection {
             .filter(|_| self.stored)
             .map(ProviderSessionId);
         sink.emit(Body::RunEnded { exit, resumable });
+    }
+}
+
+/// What `system/init` says of the sandbox. `sandbox_enabled` is undocumented
+/// and was probed to mean that one is running, so only `false` is used. A wrong
+/// `false` asks the user to allow more than the call gets, never less.
+fn sandbox(message: &Value) -> Sandbox {
+    match message["sandbox_enabled"].as_bool() {
+        Some(false) => Sandbox::Inactive,
+        Some(true) | None => Sandbox::Unknown,
     }
 }
 

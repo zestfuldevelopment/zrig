@@ -70,6 +70,7 @@ const PROBES: &[(&str, Probe)] = &[
     #[cfg(unix)]
     ("user-allows", stand_in::user_allows),
     ("background-task", stand_in::background_task),
+    ("sandbox-field", stand_in::sandbox_field),
 ];
 
 #[macro_export]
