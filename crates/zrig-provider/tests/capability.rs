@@ -98,3 +98,17 @@ fn rig_auth_003_another_version_or_host_has_no_evidence() {
         assert_eq!(other.narrowed(LINUX.0, LINUX.1), record());
     }
 }
+
+#[test]
+fn a_withdrawn_capability_stays_withdrawn() {
+    let mut record = record();
+    record.withdraw(Capability::Interrupt, "gone");
+    for (version, host) in [LINUX, MAC] {
+        let entry = &record.narrowed(version, host).entries[&Capability::Interrupt];
+        assert_eq!(
+            (entry.support, entry.note.as_str()),
+            (Support::Unsupported, "gone")
+        );
+    }
+    assert_eq!(record.support(Capability::Resume), Support::Supported);
+}

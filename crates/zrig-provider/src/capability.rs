@@ -182,9 +182,13 @@ impl CapabilityRecord {
             .collect()
     }
 
-    /// Records that the provider stopped supporting something during the run.
+    /// Records that the provider stopped supporting something during the run. What
+    /// was observed earlier does not bring it back.
     pub fn withdraw(&mut self, capability: Capability, note: &str) {
-        if let Some(entry) = self.entries.get_mut(&capability) {
+        let observed = self.observed.iter_mut();
+        let all = observed.map(|observed| &mut observed.entries);
+        let entries = all.chain([&mut self.entries]);
+        for entry in entries.filter_map(|entries| entries.get_mut(&capability)) {
             entry.support = Support::Unsupported;
             note.clone_into(&mut entry.note);
         }
