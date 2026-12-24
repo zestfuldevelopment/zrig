@@ -61,7 +61,7 @@ impl Codex {
 /// leave with them. They are off for zrig's sessions, whatever the person's own settings
 /// say, and those stay as they are. `connection` opens a session only if Codex says that
 /// each of them is off.
-const OFF: [&str; 5] = [
+const OFF: [&str; 7] = [
     "web_search=\"disabled\"",
     // Mail or files that the person has connected to ChatGPT.
     "features.apps=false",
@@ -70,6 +70,10 @@ const OFF: [&str; 5] = [
     "features.image_generation=false",
     // The older name for apps. In the person's settings it would win.
     "features.connectors=false",
+    // Agents. In the person's settings it would win over the switch in `open_thread`.
+    "features.multi_agent_v2=false",
+    // It writes files, between two computers, and was not seen to ask.
+    "features.multi_env_copy_file=false",
 ];
 
 impl Default for Codex {

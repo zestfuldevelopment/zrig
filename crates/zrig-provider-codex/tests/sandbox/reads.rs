@@ -669,7 +669,8 @@ impl Private {
             cfg!(target_os = "linux") || *name != "from the root of a process"
         };
         (commands.into_iter().filter(there))
-            .map(|(name, line)| (name, format!("echo {STARTED}; {line}")))
+            // One stream, so that the mark stays in front of what a failure says.
+            .map(|(name, line)| (name, format!("exec 2>&1; echo {STARTED}; {line}")))
             .collect()
     }
 }

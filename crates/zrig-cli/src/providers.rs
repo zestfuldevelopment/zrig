@@ -95,7 +95,8 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         Mode::ReadsAndEdits => vec![
             "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI."
                 .into(),
-            "  Kept out of zrig's own files and common places for keys. MCP servers aren't.".into(),
+            "  Not zrig's own files or common places for keys. MCP servers: off, on in edits."
+                .into(),
             format!(
                 "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
@@ -111,6 +112,16 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
                 format!("  Commands: zrig refuses them{reading}"),
             ];
             rows.extend(pictures.map(str::to_owned));
+            // What the adapter switches off, and what it leaves to the person.
+            if provider == name(CODEX) {
+                rows.extend(
+                    [
+                        "  Codex's web search, apps, plugins and image generation are off.",
+                        "  MCP servers you've set up in Codex can run without asking.",
+                    ]
+                    .map(str::to_owned),
+                );
+            }
             rows.push(own);
             rows
         }
@@ -273,8 +284,8 @@ pub fn what_changes(provider: &str) -> Vec<String> {
     vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
         format!("  New: {provider} reads without asking, also outside the project."),
-        "  What it reads goes to OpenAI. zrig keeps it, but not MCP servers, out of".into(),
-        "  zrig's own files and common places for keys.".into(),
+        "  What it reads goes to OpenAI. Your MCP servers are off then, and it can't".into(),
+        "  open zrig's own files or common places for keys.".into(),
         format!("  As before: {provider} asks you before each edit."),
     ]
 }
