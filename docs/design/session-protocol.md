@@ -75,6 +75,7 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 | `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, who decides approvals, which provider versions were tested on which systems, and whether the provider has confirmed that it goes on with its own session. The host writes it again when any of this changes. Each one replaces all that the one before said. |
 | `run.ended` | no | The run is over: `not_started`, `exited` or `lost` |
 | `turn.started`, `turn.ended` | no | A turn ends as `completed`, `interrupted`, `failed` or `lost` |
+| `usage.reported` | yes | [What a turn has used](#what-a-session-has-used) so far. The last one counts. |
 | `item.added`, `item.delta`, `item.ended` | yes | An entry in the timeline, text to append to it, and its end. An item can outlive its turn, because a tool can. |
 | `request.opened` | no | The provider asks something. With the next revision, it replaces what it asked before. |
 | `request.decided` | no | The one decision on a request |
@@ -109,7 +110,7 @@ The log keeps the conversation over every start. The provider keeps its own, in 
 
 - **The same session doesn't mean every step.** After a crash, the provider can lack the last command, or the whole last turn. What happened is what the log says.
 - **`fresh_start` stays when a later run goes on.** The state has only the latest run, but the provider still knows nothing from before the last new start.
-- **It is set only if there is a conversation above:** an entry that is no notice, or a request. After a first start that failed, nobody can miss anything.
+- **It is set only if there is a conversation above:** a request, or an entry that is neither a notice nor a [limit](#what-a-session-has-used). After a first start that failed, nobody can miss anything.
 - **Only the provider can confirm.** Some say nothing until they get a message, so the confirmation can come with a later `run.ready`. In a run that wasn't asked to go on, it contradicts the log.
 - **A run that was asked to go on and can't has failed.** The adapter ends it and never begins a new session instead. The host may then start another run without `continues`.
 - **A run without `continues` can only be a new start.** The host forgets the provider's old session before it writes one. Otherwise a later run could go on with a session from above `fresh_start`.
@@ -161,7 +162,7 @@ This is part of what the events mean (RIG-CMD-006). A host that had to write a w
 
 ## State and actions
 
-The state is what every view shows after the same events: the title, the actors, the latest run, the place of [the last new start](#what-the-provider-knows), the turns, the items, the requests and the events it could not use. Lists are in the order in which their entries were committed. Items and requests have the sequence of the event that added them, so a view can merge them into one timeline.
+The state is what every view shows after the same events: the title, the actors, the latest run, the place of [the last new start](#what-the-provider-knows) and of the last loss of events, the turns, the items, the requests and the events it could not use. Lists are in the order in which their entries were committed. Items and requests have the sequence of the event that added them, so a view can merge them into one timeline.
 
 Every action that could apply is either available or blocked with a reason: `submit`, then `interrupt` for each active turn, then `decide` for each pending request.
 
@@ -375,6 +376,34 @@ If an end with another outcome comes after all, the first one stays, so the adap
 
 A second end with the same outcome changes nothing, whatever cause or exit code it gives.
 
+## What a session has used
+
+**Only the provider says what was used** (RIG-COST-001). zrig counts no tokens and estimates no cost. Each `usage.reported` has the total of its turn so far, so the last one counts and the same one again changes nothing (RIG-COST-002). One can come after the end of its turn.
+
+| Member of `usage` | Meaning |
+| --- | --- |
+| `input_tokens` | All input, including what came from a cache |
+| `cached_input_tokens` | The part of the input that came from a cache |
+| `output_tokens` | All output, including the reasoning |
+| `estimated_cost_usd_micros` | The provider's own estimate, in millionths of a US dollar. It is not a bill, and a view says that it is an estimate. |
+| `partial` | Something is or may be missing from the numbers |
+
+- **A number that is left out was not reported.** That is not zero, and a 0 was measured.
+- **A report does not start a turn,** because nothing would end that one. The host drops a report about a turn that the log does not know.
+- **No reader takes a number above 2^53 − 1.** The host writes that one instead, with `partial`.
+
+**A view adds up the turns itself.** The sum is not in the state, so it cannot contradict the turns. In Rust `total_usage` in `zrig-core` is this rule. Swift has its own, and the fixtures keep them equal. Each of the four numbers has its own sum, and that is either *whole*, or the session has used at least that much. It is not whole if
+
+- a turn has ended without reporting this number,
+- a turn has `partial`, also while it still goes on, because what is missing may never come,
+- a turn ended as `lost`, because its last report may not have had everything,
+- events were lost, because whole turns can be among them, or
+- it would be above 2^53 − 1, and stays there.
+
+A turn that still goes on may lack a number. As long as no turn has ended, there is no sum, and a view says nothing about usage. A number that no turn has reported has no sum either, and a view then says that it was not reported. It never shows 0 for it.
+
+**A limit is an entry in the timeline,** an item of the kind `limit`. The provider said there that a limit of the account is reached. `resets_at` is when the provider lifts it, in seconds since the Unix epoch, if the provider has said that. Work may still go on, and nobody says when the limit is over. So it blocks nothing, and the state does not say that a limit holds now. Like a notice, it is no part of the conversation that a provider keeps. The `text` says the same in words, for a view that does not know the kind. Whose account it is, and which plan or limit, is not in the log.
+
 ## Races
 
 Whatever commits first counts.
@@ -586,6 +615,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
 | A view can tell what the provider knows of the conversation (RIG-SES-003, RIG-REN-001) | The adapter compares the provider's session with the one asked for. The host says which it asked for. The session logic and the projection do the rest. | `fresh-start`, several starts in `tests/session.rs`, and the random runs in `crates/zrig-sim` |
 | The folder and the mode of a run show as it began, and decide nothing (RIG-SES-003, RIG-AUTH-003) | The host takes the mode from what it tells the adapter. The session logic passes both on. | `fresh-start`, `tests/session.rs`, the host's `tests/process.rs`, and the random runs in `crates/zrig-sim` |
+| Usage shows as the provider reported it, each report counts once, and what is missing never shows as zero (RIG-COST-001, RIG-COST-002) | The adapter drops what its provider repeats. [The bridge](bridge.md#usage) adds up what it reports. The session logic, the projection and the sum do the rest. | `usage`, `usage-not-whole`, `usage-zero` and `limit-reached`, `tests/session.rs`, every recorded session in the tests of the bridge, and the random runs in `crates/zrig-sim` |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
@@ -610,7 +640,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 - **Messages during a turn.** They are rejected as `busy`. This is a policy of v0 and not a limit of the protocol. Some providers would add the message to the turn.
 - **Sending an operation again by itself** after a crash.
 - **A list of sessions.** A client is given the session ID when it starts.
-- **Usage, sign-in, attachments, child sessions and the provider's own session ID.** They come with the milestones that need them.
+- **Sign-in, attachments, child sessions and the provider's own session ID.** They come with the milestones that need them.
 
 A process, a provider session ID and a receipt from the provider are all optional. A provider with neither approvals nor resume fits.
 

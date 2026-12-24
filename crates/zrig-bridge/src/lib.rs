@@ -14,7 +14,7 @@
 #![warn(clippy::wildcard_enum_match_arm)]
 
 use std::collections::BTreeMap;
-use zrig_core::proto::{self, DispatchId, DispatchStatus, OptionId, RunProvider, Tested};
+use zrig_core::proto::{self, DispatchId, DispatchStatus, OptionId, RunProvider, Tested, Usage};
 use zrig_core::{Asked, Call, Name, Signal, Task};
 use zrig_provider::{
     Access, Answer, Approval, Approver, Ask, Basis, Body, Capability, CapabilityRecord, Choice,
@@ -38,6 +38,8 @@ pub struct Bridge {
     submitted: Vec<(OpId, String)>,
     /// Open user messages of the provider, each with its turn and its text so far.
     user_messages: BTreeMap<ItemId, (TurnId, String)>,
+    /// What each turn has used so far.
+    usage: BTreeMap<Name, Usage>,
     /// What nobody has asked for except the host.
     own: BTreeMap<OpId, Own>,
     own_count: u64,
@@ -91,6 +93,7 @@ impl Bridge {
             requests: BTreeMap::new(),
             submitted: Vec::new(),
             user_messages: BTreeMap::new(),
+            usage: BTreeMap::new(),
             own: BTreeMap::new(),
             own_count: 0,
             is_ready: false,
@@ -282,19 +285,31 @@ impl Bridge {
                 }
             }
 
-            // The protocol has no place for these yet.
             Body::Usage {
-                turn: _,
-                input_tokens: _,
-                cached_input_tokens: _,
-                output_tokens: _,
-                estimated_cost_usd_micros: _,
-                partial: _,
-            } => return Vec::new(),
-            // Without the time until the history has a place for it.
-            Body::LimitReached { resets_at: _ } => {
-                notice("The provider reports that a limit is reached.")
+                turn,
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                estimated_cost_usd_micros,
+                partial,
+            } => {
+                let turn = self.turns.number(turn);
+                let new = Usage {
+                    input_tokens,
+                    cached_input_tokens,
+                    output_tokens,
+                    estimated_cost_usd_micros,
+                    partial,
+                };
+                let so_far = self.usage.get(&turn);
+                let usage = so_far.map_or(new, |so_far| add(so_far, &new));
+                self.usage.insert(turn, usage);
+                Signal::Usage { turn, usage }
             }
+            Body::LimitReached { resets_at } => Signal::Limit {
+                text: "The provider reports that a limit is reached.".to_owned(),
+                resets_at,
+            },
             Body::Notice { level: _, message } => notice(message),
             Body::Unrecognized { label } => notice(format!(
                 "The provider sent something that zrig does not know: {label}"
@@ -642,11 +657,36 @@ fn shows_work(signal: &Signal) -> bool {
         Signal::Delayed
         | Signal::InterruptDelayed { .. }
         | Signal::Ready { .. }
+        | Signal::Usage { .. }
         | Signal::ItemOutput { .. }
         | Signal::ItemEnded { .. }
         | Signal::RequestClosed { .. }
         | Signal::Notice { .. }
+        | Signal::Limit { .. }
         | Signal::Ended { .. } => false,
+    }
+}
+
+/// What a turn has used with the next report of its adapter. If only one of the two has a
+/// number, nobody knows what the other part used, so the numbers are partial.
+fn add(so_far: &Usage, new: &Usage) -> Usage {
+    let mut partial = so_far.partial || new.partial;
+    let mut sum = |so_far: Option<u64>, new: Option<u64>| {
+        partial |= so_far.is_some() != new.is_some();
+        match (so_far, new) {
+            (Some(so_far), Some(new)) => Some(so_far.saturating_add(new)),
+            (one, other) => one.or(other),
+        }
+    };
+    Usage {
+        input_tokens: sum(so_far.input_tokens, new.input_tokens),
+        cached_input_tokens: sum(so_far.cached_input_tokens, new.cached_input_tokens),
+        output_tokens: sum(so_far.output_tokens, new.output_tokens),
+        estimated_cost_usd_micros: sum(
+            so_far.estimated_cost_usd_micros,
+            new.estimated_cost_usd_micros,
+        ),
+        partial,
     }
 }
 

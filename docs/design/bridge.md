@@ -48,7 +48,8 @@ What a provider says about its limits and capabilities doesn't make its run read
 | `ItemStarted`, `ItemOutput`, `ItemEnded` | The same, with the operation of a tool and [how it ended](session-protocol.md#how-an-item-ends). The bridge never works that out itself. A message of a person is [different](#messages-of-people). |
 | `RequestOpened` | `RequestOpened` with the next [version](#versions-of-a-request). The reason of a question comes first, as a notice. |
 | `RequestClosed` | `RequestClosed`, and whether an answer had been sent. Nothing for `RunEnded`, because the end of the run says it. |
-| `Usage` | Nothing. The protocol has no place for it yet. |
+| `Usage` | `Usage` with [the turn's total so far](#usage) |
+| `LimitReached` | `Limit` with the time, if there is one |
 | `Notice` | A notice. Its level is dropped. |
 | `Unrecognized`, `Malformed` | A notice that says so, with the adapter's text |
 | `Resumable` | Nothing. The bridge keeps it for the host. |
@@ -71,6 +72,14 @@ This is the part that must not be wrong (RIG-AUTH-003). Only an approval whose `
 | `Within(ProbedCase)` | `probed_case` |
 
 The version and system of a test are not repeated for each request. `Ready` lists the ones that the adapter was tested on.
+
+### Usage
+
+An adapter reports what was used since its last report about the same turn. The session logic gets the turn's total each time, because in the log [the last report counts](session-protocol.md#what-a-session-has-used). The bridge adds up, for each number by itself (RIG-COST-001, RIG-COST-002).
+
+- A number that no report has is left out of the total.
+- If some reports have a number and others don't, the total has the sum of what there is, with `partial`.
+- `partial` stays, once one report has it. A report can also have no number at all and say only that.
 
 ## What the session logic wants
 
@@ -115,6 +124,6 @@ They are in `crates/zrig-bridge/tests/bridge`, with the real session logic behin
 
 ## Not covered
 
-- **How many tokens were used,** and the level of a notice, are lost here. The protocol has no place for them.
+- **The level of a notice** is lost here. The protocol has no place for it.
 - **A message that the provider makes up** in exactly the words of one that was sent and never repeated counts as the repetition.
 - **Long texts** are passed on as they are. The host limits its queues and frames.

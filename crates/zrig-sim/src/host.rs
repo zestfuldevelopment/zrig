@@ -739,6 +739,7 @@ impl StandIn {
                             text: "x".repeat((roll / 100 % 90) as usize),
                             operation: None,
                             outcome: Some(ItemOutcome::Completed),
+                            resets_at: None,
                             by: None,
                             command: None,
                         }
@@ -802,6 +803,7 @@ impl StandIn {
                             text: "go".into(),
                             operation: None,
                             outcome: Some(ItemOutcome::Completed),
+                            resets_at: None,
                             by: Some(by),
                             command: Some(id.clone()),
                         }

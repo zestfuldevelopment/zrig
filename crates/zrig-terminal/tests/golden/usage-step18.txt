@@ -1,0 +1,36 @@
+zrig · connected · working · ‹Fake provider›
+! unsupported event ×1 ‹usage.reported›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (wait until this has finished)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_3"}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

@@ -24,6 +24,7 @@ fn log(length: u64, ends: impl Fn(u64) -> bool) -> Vec<Event> {
                 text: String::new(),
                 operation: None,
                 outcome: None,
+                resets_at: None,
                 by: None,
                 command: None,
             }

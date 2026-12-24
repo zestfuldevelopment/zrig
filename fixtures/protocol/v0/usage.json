@@ -1,0 +1,76 @@
+{
+  "name": "usage",
+  "requirements": ["RIG-COST-001", "RIG-COST-002", "RIG-REN-001"],
+  "about": "What a session has used, as far as the provider says so. Each report has the total of its turn so far, so the last one counts and the same one again changes nothing. A report after the end of its turn still counts. The sum goes over all turns. Before the first turn has ended there is none. A turn that is still running is added in, and it does not make the sum less than whole if it has reported nothing yet. A report about a turn that does not exist is counted as unsupported and blocks nothing.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":1005,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":1006,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"input_tokens":800,"cached_input_tokens":600,"output_tokens":20,"estimated_cost_usd_micros":9000}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":1007,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"input_tokens":1240,"cached_input_tokens":1000,"output_tokens":310,"estimated_cost_usd_micros":41000}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":1008,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":1009,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"input_tokens":1240,"cached_input_tokens":1000,"output_tokens":310,"estimated_cost_usd_micros":41000}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":1010,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"e11","at":1011,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_2","usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":5,"estimated_cost_usd_micros":1000}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"e12","at":1012,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_2","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":13},"id":"e13","at":1013,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_2","usage":{"input_tokens":160,"cached_input_tokens":0,"output_tokens":40,"estimated_cost_usd_micros":2500}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":14},"id":"e14","at":1014,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_3","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":15},"id":"e15","at":1015,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_9","usage":{"output_tokens":7}}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5"]},
+    {"total_usage": {"session":"ses_1"}},
+    {"deliver": ["e6","e7"]},
+    {"total_usage": {"session":"ses_1"}},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":7},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"e2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":1,"interrupts":[],"usage":{"input_tokens":1240,"cached_input_tokens":1000,"output_tokens":310,"estimated_cost_usd_micros":41000}}],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_1"}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }},
+    {"deliver": ["e8"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":1240,"whole":true},"cached_input_tokens":{"value":1000,"whole":true},"output_tokens":{"value":310,"whole":true},"estimated_cost_usd_micros":{"value":41000,"whole":true}}}},
+    {"deliver": ["e9","e10"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":1240,"whole":true},"cached_input_tokens":{"value":1000,"whole":true},"output_tokens":{"value":310,"whole":true},"estimated_cost_usd_micros":{"value":41000,"whole":true}}}},
+    {"deliver": ["e11"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":1340,"whole":true},"cached_input_tokens":{"value":1000,"whole":true},"output_tokens":{"value":315,"whole":true},"estimated_cost_usd_micros":{"value":42000,"whole":true}}}},
+    {"deliver": ["e12","e13"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":1400,"whole":true},"cached_input_tokens":{"value":1000,"whole":true},"output_tokens":{"value":350,"whole":true},"estimated_cost_usd_micros":{"value":43500,"whole":true}}}},
+    {"deliver": ["e14","e15"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":1400,"whole":true},"cached_input_tokens":{"value":1000,"whole":true},"output_tokens":{"value":350,"whole":true},"estimated_cost_usd_micros":{"value":43500,"whole":true}}}},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":15},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"e2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [
+          {"id":"trn_1","run":1,"outcome":"completed","interrupts":[],"usage":{"input_tokens":1240,"cached_input_tokens":1000,"output_tokens":310,"estimated_cost_usd_micros":41000}},
+          {"id":"trn_2","run":1,"outcome":"completed","interrupts":[],"usage":{"input_tokens":160,"cached_input_tokens":0,"output_tokens":40,"estimated_cost_usd_micros":2500}},
+          {"id":"trn_3","run":1,"interrupts":[]}
+        ],
+        "items": [],
+        "requests": [],
+        "unsupported": [{"kind":"usage.reported","skippable":true,"count":1,"first":15,"last":15}]
+      },
+      "actions": [{"kind":"interrupt","turn":"trn_3"}],
+      "blocked": [{"kind":"submit","reason":"busy"}]
+    }}
+  ]
+}

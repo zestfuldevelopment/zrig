@@ -1246,6 +1246,113 @@ fn output_that_comes_late_or_belongs_nowhere_is_still_shown() {
     }
 }
 
+/// RIG-COST-001, RIG-COST-002: a report has the total of its turn so far, so the same again
+/// changes nothing. One that comes after the end of its turn still counts.
+#[test]
+fn a_report_of_usage_is_written_when_it_is_news() {
+    let mut host = Host::new();
+    let used = |output| Usage {
+        output_tokens: Some(output),
+        ..Usage::default()
+    };
+    let report = |usage| Signal::Usage { turn: TURN, usage };
+    let shown = |host: &Host| host.view.turns[0].usage;
+
+    // It is only a number, so it starts no turn. Nothing would end that one.
+    assert_eq!(host.signal(report(used(5))), Step::default());
+    host.signal(Signal::TurnStarted { turn: TURN });
+    assert_eq!(shown(&host), None);
+    let partial = Usage {
+        partial: true,
+        ..used(5)
+    };
+    for usage in [used(0), used(5), partial] {
+        assert_eq!(host.signal(report(usage)).events.len(), 1);
+        assert_eq!(host.signal(report(usage)), Step::default());
+        assert_eq!(shown(&host), Some(usage));
+    }
+    host.signal(turn_ended(TurnOutcome::Completed));
+    host.signal(report(used(9)));
+    assert_eq!(shown(&host), Some(used(9)));
+
+    // The next run uses the same names, and the old one says nothing more.
+    host.start_again(Start::default());
+    assert_eq!(host.signal(report(used(1))), Step::default());
+    let late = Input::Signal {
+        run: 1,
+        signal: report(used(20)),
+    };
+    assert_eq!(host.step(late), Step::default());
+    assert_eq!(shown(&host), Some(used(9)));
+}
+
+/// RIG-COST-001, RIG-EVT-003: a view refuses a frame with a number above the largest, so a
+/// host that wrote one would lose every view. It writes the largest and says that it is at
+/// least that much. A time is left out.
+#[test]
+fn a_number_that_no_reader_takes_is_never_written() {
+    let mut host = Host::new();
+    host.signal(Signal::TurnStarted { turn: TURN });
+    let mut shown = |numbers: [u64; 4]| {
+        let [input, cached, output, cost] = numbers.map(Some);
+        let usage = Usage {
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: output,
+            estimated_cost_usd_micros: cost,
+            partial: false,
+        };
+        host.signal(Signal::Usage { turn: TURN, usage });
+        let written = host.view.turns[0].usage.unwrap();
+        let numbers = [
+            written.input_tokens,
+            written.cached_input_tokens,
+            written.output_tokens,
+            written.estimated_cost_usd_micros,
+        ];
+        (numbers.map(Option::unwrap), written.partial)
+    };
+    assert_eq!(shown([MAX_INTEGER; 4]), ([MAX_INTEGER; 4], false));
+    for index in 0..4 {
+        for too_large in [MAX_INTEGER + 1, u64::MAX] {
+            let (mut numbers, mut largest) = ([7; 4], [7; 4]);
+            numbers[index] = too_large;
+            largest[index] = MAX_INTEGER;
+            assert_eq!(shown(numbers), (largest, true));
+        }
+    }
+
+    let times = [None, Some(MAX_INTEGER), Some(MAX_INTEGER + 1)].map(|resets_at| {
+        let text = "A limit is reached.".to_owned();
+        host.signal(Signal::Limit { text, resets_at });
+        host.view.items.last().unwrap().resets_at
+    });
+    assert_eq!(times, [None, Some(MAX_INTEGER), None]);
+}
+
+/// RIG-COST-001: a limit is an entry at its place. Work may go on, so it blocks nothing. It
+/// is no part of the conversation, so a provider that begins anew misses nothing.
+#[test]
+fn a_reached_limit_is_only_shown() {
+    let mut host = Host::new();
+    let phone = actor("phone");
+    let before = controls(&host.view, &phone);
+    host.signal(Signal::Limit {
+        text: "A limit is reached.".to_owned(),
+        resets_at: Some(1_798_135_200),
+    });
+    let [item] = &host.view.items[..] else {
+        panic!("{:?}", host.view.items);
+    };
+    assert_eq!(item.kind, ItemKind::Limit);
+    assert_eq!(item.text, "A limit is reached.");
+    assert_eq!(item.resets_at, Some(1_798_135_200));
+    assert_eq!(item.outcome, Some(ItemOutcome::Completed));
+    assert_eq!(controls(&host.view, &phone), before);
+    host.start_again(Start::default());
+    assert_eq!(host.view.fresh_start, None);
+}
+
 /// A tool shows what it belongs to, its whole output and how it ended.
 #[test]
 fn a_tool_shows_its_turn_and_all_of_its_output() {

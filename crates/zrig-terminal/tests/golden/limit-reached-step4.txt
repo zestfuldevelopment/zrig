@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+notice:
+│ The provider reports that a limit is reached.
+notice:
+│ The provider reports that a limit is reached.
+assistant:
+│ It went on.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

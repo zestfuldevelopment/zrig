@@ -150,6 +150,7 @@ pub fn turn() -> Turn {
         outcome: None,
         detail: None,
         interrupts: Vec::new(),
+        usage: None,
     }
 }
 
@@ -164,6 +165,7 @@ pub fn item(name: &str, sequence: u64, kind: ItemKind, text: &str) -> Item {
         outcome: Some(ItemOutcome::Completed),
         stopped_by: None,
         exit_code: None,
+        resets_at: None,
         by: None,
         command: None,
         dispatch: None,
