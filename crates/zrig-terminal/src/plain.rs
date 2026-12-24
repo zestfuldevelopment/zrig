@@ -328,7 +328,9 @@ impl Plain {
             let caught_up = self.behind && !behind;
             self.behind = behind;
             let changed = state_now != self.banners;
-            if caught_up || (changed && state_now.is_empty()) {
+            // Something was warned of and nothing is now. The mode line stays either way.
+            let warns = |rows: &[Row]| rows.iter().any(|row| row.style == Style::Alert);
+            if caught_up || (changed && warns(&self.banners) && !warns(&state_now)) {
                 page.say(&mut head, Style::Chrome, "* State is current again.");
             }
             if changed {

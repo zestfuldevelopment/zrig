@@ -111,6 +111,16 @@ An approval is hard to take back, so it takes deliberate input.
 - A file change that also moves a file shows both paths.
 - When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. When a ready run does not say whether it has one, they say that this is not known, in the words the phone uses. Plain mode says this of the session once, not with every change of the banners. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
 - When the run says the provider may approve in the user's place, or does not say who decides approvals, the view says so.
+- **A line says in what mode the latest run was started,** for as long as the session is open, also once the run has ended and in a stopped session that is only read (RIG-AUTH-003). The app uses the same words; both read them from `fixtures/text/mode.json`. A word that this version does not know is shown as any text from outside, quoted, without control characters and clipped.
+
+  | Mode | Line |
+  | --- | --- |
+  | `edits` | Asks before each edit. |
+  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before each edit. |
+  | `sandbox` | Edits files and runs commands in its sandbox without asking. |
+  | Another word | The mode ‹…› isn't known to this version of zrig. |
+  | None, although a run has started | This session doesn't say which mode it runs in. |
+  | No run has started yet | No line |
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - A request whose turn was interrupted or is over offers no choices, and the view says why.
 - While the state is not current (catching up, gap, resync, disconnected, closed) or holds an unsupported event that cannot be skipped, core blocks every action, interrupt included. The view says why.

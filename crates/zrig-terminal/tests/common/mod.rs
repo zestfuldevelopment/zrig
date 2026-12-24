@@ -141,7 +141,7 @@ pub fn ready() -> State {
             exit_code: None,
             detail: None,
             directory: None,
-            mode: None,
+            mode: Some(RunMode::Edits),
             continues: None,
         }),
         ..State::default()

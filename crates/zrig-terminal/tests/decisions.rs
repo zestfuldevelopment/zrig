@@ -233,6 +233,127 @@ fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
     }
 }
 
+/// What screen and plain mode show of a session whose latest run has this mode, with one
+/// space between words. Without a status there is no run yet.
+fn said_of_the_mode(run: Option<(Option<RunMode>, RunStatus)>) -> [String; 2] {
+    let mut state = waiting();
+    state.requests.clear();
+    match run {
+        Some(run) => {
+            let latest = state.run.as_mut().unwrap();
+            (latest.mode, latest.status) = run;
+        }
+        None => state.run = None,
+    }
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    [screen, plain_after(state, &[]).0]
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The words for a mode, as the phone says them.
+fn mode_words(row: &str) -> String {
+    let file = include_str!("../../../fixtures/text/mode.json");
+    let words: serde_json::Value = serde_json::from_str(file).unwrap();
+    words[row].as_str().unwrap().to_string()
+}
+
+/// The line is there once, whatever has become of the run, and no other mode's with it.
+fn the_line_stays(mode: Option<RunMode>, expected: &str) {
+    let all = ["edits", "reads_and_edits", "sandbox", "none"].map(mode_words);
+    for status in [RunStatus::Starting, RunStatus::Ready, RunStatus::Ended] {
+        for text in said_of_the_mode(Some((mode.clone(), status))) {
+            assert_eq!(text.matches(expected).count(), 1, "{status:?}: {text}");
+            // One line is a part of another one.
+            for other in all
+                .iter()
+                .filter(|other| !expected.contains(other.as_str()))
+            {
+                assert!(!text.contains(other.as_str()), "{status:?}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rig_auth_003_the_mode_line_for_edits() {
+    the_line_stays(Some(RunMode::Edits), &mode_words("edits"));
+}
+
+#[test]
+fn rig_auth_003_the_mode_line_for_reads_and_edits() {
+    let words = mode_words("reads_and_edits");
+    the_line_stays(Some(RunMode::ReadsAndEdits), &words);
+}
+
+#[test]
+fn rig_auth_003_the_mode_line_for_sandbox() {
+    the_line_stays(Some(RunMode::Sandbox), &mode_words("sandbox"));
+}
+
+/// What a newer host sends is text from outside.
+#[test]
+fn rig_auth_003_the_mode_line_for_an_unknown_word() {
+    let unknown = mode_words("unknown");
+    let other = |word: &str| Some(RunMode::Other(word.into()));
+    the_line_stays(other("all"), &unknown.replace("{word}", "all"));
+    for text in said_of_the_mode(Some((other("a\u{1b}[2J\u{203a}b"), RunStatus::Ready))) {
+        assert!(text.contains("isn't known to this version"), "{text}");
+        assert!(
+            !text.contains('\u{1b}') && !text.contains("\u{203a}b"),
+            "{text:?}"
+        );
+    }
+    for text in said_of_the_mode(Some((other(&"x".repeat(500)), RunStatus::Ready))) {
+        // Clipped where the phone clips it.
+        assert!(text.contains(&"x".repeat(40)), "{text}");
+        assert!(!text.contains(&"x".repeat(49)), "{text}");
+    }
+}
+
+#[test]
+fn rig_auth_003_the_mode_line_for_a_run_that_states_none() {
+    the_line_stays(None, &mode_words("none"));
+}
+
+/// Plain mode says that a warning is over, also where the mode line stays. It does not say
+/// so when there was none.
+#[test]
+fn rig_ren_001_plain_mode_with_a_mode_line_still_says_that_a_warning_is_over() {
+    let mut starting = waiting();
+    starting.requests.clear();
+    let run = starting.run.as_mut().unwrap();
+    (run.mode, run.status) = (Some(RunMode::Edits), RunStatus::Starting);
+    let mut ready = starting.clone();
+    ready.run.as_mut().unwrap().status = RunStatus::Ready;
+
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut said = Vec::new();
+    for frame in join(ready.clone()) {
+        said.extend(print(&mut printer, frame, now).0);
+    }
+    let out = said.join("\n");
+    assert!(!out.contains("current again"), "{out}");
+
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(starting) {
+        print(&mut printer, frame, now);
+    }
+    let out = print(&mut printer, snapshot(21, ready), now).0.join("\n");
+    assert!(out.contains("* State is current again."), "{out}");
+}
+
+#[test]
+fn rig_auth_003_no_mode_line_before_the_first_run() {
+    for text in said_of_the_mode(None) {
+        for row in ["edits", "reads_and_edits", "sandbox", "none"] {
+            assert!(!text.contains(&mode_words(row)), "{text}");
+        }
+        assert!(!text.contains("isn't known to this version"), "{text}");
+    }
+}
+
 /// A newer host asks for more than this version knows. Its digest covers that too, so it is
 /// not the one of what is left here.
 fn of_a_newer_host(state: State) -> Vec<HostFrame> {

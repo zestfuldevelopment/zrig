@@ -495,6 +495,9 @@ fn run_banners(
                 ),
             }
         }
+        // Also once the run has ended: it is how the session is kept.
+        let (style, words) = mode_words(run.mode.as_ref());
+        page.say(out, style, &words);
         if run.status != RunStatus::Ended {
             let said =
                 run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
@@ -645,6 +648,27 @@ fn interrupt_rows(
             page.say(out, Style::Alert, &format!("  {ways}"));
         }
     }
+}
+
+/// What the latest run's mode says about how much it does unasked (RIG-AUTH-003). The words
+/// are the phone's, and are kept in `fixtures/text/mode.json`. A line is marked as a warning
+/// unless the mode is one that asks before it edits and adds nothing to read.
+fn mode_words(mode: Option<&RunMode>) -> (Style, String) {
+    let words = match mode {
+        Some(RunMode::Edits) => return (Style::Chrome, "Asks before each edit.".into()),
+        Some(RunMode::ReadsAndEdits) => {
+            "! Reads files by itself, also outside the project. Asks before each edit.".into()
+        }
+        Some(RunMode::Sandbox) => {
+            "! Edits files and runs commands in its sandbox without asking.".into()
+        }
+        Some(RunMode::Other(word)) => format!(
+            "! The mode {} isn't known to this version of zrig.",
+            text::quoted(word, 48)
+        ),
+        None => "! This session doesn't say which mode it runs in.".into(),
+    };
+    (Style::Alert, words)
 }
 
 const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
