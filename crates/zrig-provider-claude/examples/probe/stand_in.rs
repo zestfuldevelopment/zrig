@@ -1172,7 +1172,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             .any(|m| m.contains("keep zrig's check from running"));
         let said = notices.iter().any(|m| {
             m.starts_with("Claude Code changed a file without asking you")
-                || m.starts_with("Claude Code ran an agent's command without asking you")
+                || m.starts_with("Claude Code did not ask you about an agent's command")
         });
         let refused = notices
             .iter()

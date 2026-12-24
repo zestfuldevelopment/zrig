@@ -592,7 +592,10 @@ impl ClaudeConnection {
     /// a call through without asking. Nobody was asked, so the user is told:
     /// of every change to a file, of every call that expands what the session
     /// may do, and once of an agent's command.
-    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, failed: bool) {
+    ///
+    /// A `refused` call did not run. That rests on the wording of its result,
+    /// which a command might come to imitate, so nothing is left unsaid for it.
+    fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, refused: bool, failed: bool) {
         if self.asked.contains(&item.0) {
             return;
         }
@@ -632,11 +635,12 @@ impl ClaudeConnection {
                     && !self.looked_at.contains(&item.0)
                     && !self.told_of_command =>
             {
-                self.told_of_command = true;
+                // One that was refused does not use up the telling.
+                self.told_of_command = !refused;
                 (
-                    "Claude Code ran an agent's command without asking you, and without zrig's \
-                     check. It may only read, or your rules or the agent's settings allow it. This \
-                     is said once",
+                    "Claude Code did not ask you about an agent's command, and zrig's check did \
+                     not see it. If it ran, it may only read, or your rules or the agent's \
+                     settings allowed it. This is said once",
                     command,
                 )
             }
@@ -902,11 +906,11 @@ impl ClaudeConnection {
         }
         let failed = block["is_error"] == json!(true);
         let text = result_text(&block["content"]);
-        if failed && text.as_deref().is_some_and(mcp::hook_refused) {
+        let refused = failed && text.as_deref().is_some_and(mcp::hook_refused);
+        if refused {
             self.say_refused_by_hook(sink, &item);
-        } else {
-            self.say_if_unasked(sink, &item, failed);
         }
+        self.say_if_unasked(sink, &item, refused, failed);
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
         let declined = self.denied.remove(tool_use) && failed;

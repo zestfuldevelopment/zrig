@@ -275,7 +275,7 @@ The adapter does not, though documented means exist: `--settings` setting `sandb
 
 **How a request can end.** Answered, withdrawn by the host, cancelled by the CLI (`notifications/cancelled`, observed), its call or turn ended, refused at shutdown, or the run ended. Only an explicit allow lets the call run. After an interrupt the adapter refuses answers and new requests, and lets the CLI withdraw those already shown.
 
-**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking, as do an [agent's](#subagents) when hooks are off. The adapter sees them in the stream and warns after the fact: of every change to a file, other than Claude Code's own notes and plans, of every call that asked to leave the sandbox or change the configuration, and once per run of an agent's command that the hook never saw. It says nothing of other commands: those that only read run unasked as a matter of course.
+**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking, as do an [agent's](#subagents) when hooks are off. The adapter sees them in the stream and warns after the fact: of every change to a file, other than Claude Code's own notes and plans, of every call that asked to leave the sandbox or change the configuration, and once per run of an agent's command that the hook never saw. A refused call is known by the wording of its result, which on 2.1.356 no command can give its own: a failed command's result starts with `Exit code`. That wording only adds a notice and never leaves one out. It says nothing of other commands: those that only read run unasked as a matter of course.
 
 **Alternatives considered:**
 

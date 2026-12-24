@@ -952,7 +952,7 @@ fn rig_auth_003_an_agents_unasked_command_is_said_once() {
         run.says(&result_of(id, false));
     }
     assert!(matches!(notices(&run)[..],
-        [one] if one.starts_with("Claude Code ran an agent's command without asking you")
+        [one] if one.starts_with("Claude Code did not ask you about an agent's command")
             && one.ends_with("touch x")));
 }
 
@@ -1023,7 +1023,7 @@ fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
             "PreToolUse:Write hook error: [zrig/approve]: {how}; blocking because \
              onFailure is \"block\""
         );
-        let file = absolute("p/.claude/settings.json");
+        let file = absolute("p/a.txt");
         let mut run = Run::start(TESTED_VERSION);
         run.calls_tool("t", "Write", &write_to(&file));
         run.says(
@@ -1036,7 +1036,26 @@ fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
                 && one.ends_with(&file)));
     }
 
-    // Another hook's refusal, or a command's own output, is not this.
+    // Should a command's own output ever pass for it, nothing is left unsaid.
+    let said = "PreToolUse:Bash hook error: [zrig/approve]: said the command";
+    let mut run = Run::start(TESTED_VERSION);
+    for id in ["a", "b", "c"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        let content = if id == "a" { said } else { "x" };
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": "agent", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": id == "a", "content": content}]}}),
+        );
+    }
+    let told = notices(&run);
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert!(told[0].starts_with("Claude Code could not get zrig's check"));
+    // For the call itself, and again for the next, which surely ran.
+    for one in &told[1..] {
+        assert!(one.starts_with("Claude Code did not ask you about an agent's command"));
+    }
+
+    // Another hook's refusal, or a failed command, is not this.
     let mut run = Run::start(TESTED_VERSION);
     for (id, said) in [
         ("a", "PreToolUse:Bash hook error: [./mine.sh]: no"),
