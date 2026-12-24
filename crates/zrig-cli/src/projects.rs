@@ -541,7 +541,13 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
         );
         its_session(folder, &otherwise)?
     };
-    say_stopped(background::stop(&session.directory)?)
+    let stopped = background::stop(&session.directory)?;
+    say_stopped(stopped)?;
+    // Most people who stop a session look here, and not in the session.
+    if stopped && let Some(words) = background::left_behind(&session.directory)? {
+        writeln!(io::stdout(), "zrig: {}", harmless(&words))?;
+    }
+    Ok(())
 }
 
 fn stop_anyway(folder: Option<&Path>) -> String {

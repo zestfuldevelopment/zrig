@@ -159,8 +159,8 @@ jobs:
       - name: Work with Codex through zrig
         run: |
           cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
-          # Two of them kill Codex, and are only for Unix.
-          if [ "$RUNNER_OS" = Windows ]; then count=3; else count=5; fi
+          # Three of them are only for Unix.
+          if [ "$RUNNER_OS" = Windows ]; then count=3; else count=6; fi
           grep -Eq "^test result: ok\. $count passed" "$RUNNER_TEMP/zrig.log"
 
       # Does not depend on the sandbox, so it runs whatever happened above.

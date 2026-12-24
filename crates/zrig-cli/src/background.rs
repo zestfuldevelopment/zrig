@@ -38,6 +38,8 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// How long it may take to go. Its provider gets time to end, and so does what that has
 /// started.
 const GOING: Duration = Duration::from_secs(20);
+/// From then on, whoever waits for it to go is told so.
+const SLOW: Duration = Duration::from_secs(3);
 const LOOK: Duration = Duration::from_millis(50);
 /// How long a running host may take to see that it is asked for another run.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -153,6 +155,12 @@ impl Ended {
     pub fn program(&self) -> Option<&Path> {
         self.over.program.as_deref().map(Path::new)
     }
+}
+
+/// What the host that was stopped last has said that it left.
+pub fn left_behind(directory: &Path) -> io::Result<Option<String>> {
+    let over = hold::last(directory)?.and_then(|(host, _)| host.over);
+    Ok(over.and_then(|over| over.left_words))
 }
 
 /// `None` also if no host goes on in `directory`.
@@ -357,6 +365,7 @@ fn start_with(
 ) -> io::Result<Started> {
     let mut until = Instant::now() + patience;
     let mut is_ending = false;
+    let mut waiting = Waiting(None);
     let mut was_slower = false;
     let mut child: Option<(Child, File)> = None;
     loop {
@@ -374,6 +383,10 @@ fn start_with(
         if is_ending && !was_ending {
             // Going takes longer than appearing, see [`GOING`].
             until = Instant::now() + patience * 2;
+            waiting = Waiting::new(Instant::now());
+        }
+        if is_ending {
+            waiting.say_if_slow(Instant::now());
         }
         if let Some(host) = host.as_ref().filter(|host| host.ready && !host.stop) {
             if host.serves != wanted.serves {
@@ -657,6 +670,8 @@ fn until_stopped(
     }
     // The stop has ended the run, and may have found that nothing of it is left.
     let last = all_runs.get().and_then(Runs::over);
+    // For whoever has asked for the stop.
+    let _ = hold.has_run(last.as_ref().map(in_words));
     if last.is_some_and(|over| !over.left) {
         nothing_is_left(directory);
     }
@@ -715,6 +730,7 @@ fn in_words(over: &Over) -> hold::Over {
         how,
         said: over.said.as_deref().and_then(one_line),
         left: over.left,
+        left_words: over.left_words.as_deref().and_then(one_line),
         program: program.map(Into::into),
     }
 }
@@ -779,10 +795,32 @@ pub fn let_it_end(directory: &Path) -> io::Result<()> {
     }
 }
 
+/// Says once that a host is slow to go, so that nobody takes zrig for stuck.
+struct Waiting(Option<Instant>);
+
+impl Waiting {
+    fn new(now: Instant) -> Self {
+        Self(Some(now + SLOW))
+    }
+
+    fn say_if_slow(&mut self, now: Instant) -> bool {
+        let is_slow = self.0.take_if(|at| now >= *at).is_some();
+        if is_slow {
+            eprintln!(
+                "zrig: still waiting for the host to end. Its provider, and what that has \
+                 started, get time to close."
+            );
+        }
+        is_slow
+    }
+}
+
 /// Only this one. Whoever starts another one after it wants that one to run.
 fn until_ended(directory: &Path, id: &str, patience: Duration) -> io::Result<()> {
     let until = Instant::now() + patience;
+    let mut waiting = Waiting::new(Instant::now());
     while hold::current(directory)?.is_some_and(|host| host.id == id) {
+        waiting.say_if_slow(Instant::now());
         if Instant::now() > until {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -802,6 +840,15 @@ mod tests {
 
     /// RIG-LIFE-001: a later run can't tell what is left of an earlier one.
     #[cfg(unix)]
+    #[test]
+    fn a_host_that_is_slow_to_go_is_said_once() {
+        let now = Instant::now();
+        let mut waiting = Waiting::new(now);
+        assert!(!waiting.say_if_slow(now + SLOW - LOOK));
+        assert!(waiting.say_if_slow(now + SLOW));
+        assert!(!waiting.say_if_slow(now + SLOW * 2));
+    }
+
     #[test]
     fn a_note_about_an_earlier_run_stays() {
         let root = tempfile::tempdir().unwrap();
@@ -1216,6 +1263,7 @@ mod tests {
             how: "exited".into(),
             said: None,
             left: false,
+            left_words: None,
             program: None,
         };
         host.has_run(Some(over)).unwrap();

@@ -218,18 +218,21 @@ impl<B: Bridge> Run<B> {
 
     /// Call this before the exit is seen if what the provider has started may not all have
     /// ended. `names` are those of their programs, as far as the host has them.
-    pub fn leaves_something(&mut self, names: &[String]) {
+    /// Returns what it says.
+    pub fn leaves_something(&mut self, names: &[String]) -> String {
         let text =
             "Something that the provider has started may still be running. zrig did not end it.";
-        self.says(text, names);
+        self.says(text, names)
     }
 
-    fn says(&mut self, what: &str, names: &[String]) {
+    fn says(&mut self, what: &str, names: &[String]) -> String {
         let mut text = String::from(what);
         if !names.is_empty() {
             text = format!("{text} By name: {}.", names.join(", "));
         }
-        self.acts.push_back(Act::Report(Signal::Notice { text }));
+        let said = Signal::Notice { text: text.clone() };
+        self.acts.push_back(Act::Report(said));
+        text
     }
 
     /// Every task belongs to this run.

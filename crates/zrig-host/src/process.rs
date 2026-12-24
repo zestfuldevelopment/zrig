@@ -100,6 +100,8 @@ pub struct Over {
     pub said: Option<String>,
     /// Something that the provider had started may still be running.
     pub left: bool,
+    /// What the session says of that, with the names that the host has.
+    pub left_words: Option<String>,
     /// What this host found as the provider's program when it started the run. Another
     /// process may look in other folders.
     pub program: Option<PathBuf>,
@@ -118,6 +120,7 @@ struct Latest {
     warning: Option<String>,
     /// [`Over::left`] of that run.
     left: bool,
+    left_words: Option<String>,
 }
 
 type Shared = Arc<Mutex<Latest>>;
@@ -323,6 +326,7 @@ impl Reports {
                 exit_code,
                 said: detail.or_else(|| latest.warning.take()),
                 left: latest.left,
+                left_words: latest.left_words.take(),
                 program: latest.program.clone(),
             });
         }
@@ -392,6 +396,7 @@ where
         let mut latest = latest(&reports.latest);
         latest.over = None;
         latest.warning = None;
+        latest.left_words = None;
         latest.left = false;
         latest.agreed.take()
     };
@@ -485,7 +490,8 @@ where
                 run.has_ended_apart(&names);
             }
             if let Err(names) = left {
-                run.leaves_something(&names);
+                let words = run.leaves_something(&names);
+                latest(&reports.latest).left_words = Some(words);
             }
             run.seen(now(), Seen::Input(Input::Exited(Exit { code })));
             continue;

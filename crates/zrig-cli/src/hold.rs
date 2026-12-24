@@ -81,6 +81,9 @@ pub struct Over {
     /// look.
     #[serde(default = "nobody_knows")]
     pub left: bool,
+    /// What the session says of that.
+    #[serde(default)]
+    pub left_words: Option<String>,
     /// What the host has found as the provider's program.
     pub program: Option<String>,
 }
@@ -468,6 +471,7 @@ pub(crate) mod tests {
             how: "exited".into(),
             said: None,
             left: false,
+            left_words: None,
             program: None,
         };
         host.has_run(Some(over.clone())).unwrap();

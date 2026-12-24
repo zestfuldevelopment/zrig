@@ -42,11 +42,9 @@ const ASKED_APART: Duration = Duration::from_secs(5);
 /// Between two looks while something ends.
 const PAUSE: Duration = Duration::from_millis(10);
 
-/// How often the host looks while it has a reason to. On macOS, each look starts `ps`.
-#[cfg(not(target_os = "macos"))]
+/// How often the host looks while it has a reason to. On macOS, each look starts `ps`,
+/// which took 17 to 18 ms with 560 processes.
 pub(crate) const EVERY: Duration = Duration::from_secs(1);
-#[cfg(target_os = "macos")]
-pub(crate) const EVERY: Duration = Duration::from_secs(5);
 
 /// What the names of all runs of this process begin with.
 fn of_this_process() -> io::Result<&'static str> {

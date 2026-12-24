@@ -1263,6 +1263,9 @@ async fn what_has_left_the_provider_goes_on_and_is_named() {
         assert!(goes_on, "{does}");
         let said = "may still be running. zrig did not end it. By name: ";
         assert!(state.contains(said), "{does}: {state}");
+        // The same words are there for whoever asks for a stop.
+        let over = test.hosted.runs().over().expect("the run is over");
+        assert!(over.left_words.is_some_and(|words| words.contains(said)));
         test.stop().await;
     }
 }

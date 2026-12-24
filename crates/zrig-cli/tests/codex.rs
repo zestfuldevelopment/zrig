@@ -232,6 +232,20 @@ impl Place {
         (host, codex)
     }
 
+    /// What `zrig` prints for a command that shows no view.
+    #[cfg(unix)]
+    fn zrig_prints(&self, folder: &Path, arguments: &[&str]) -> String {
+        let output = Process::new(env!("CARGO_BIN_EXE_zrig"))
+            .args(arguments)
+            .current_dir(folder)
+            .env("CODEX_HOME", self.root.join("codex"))
+            .env("XDG_STATE_HOME", self.state.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "zrig {arguments:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
     /// Where the session of `folder` is kept.
     fn session(&self, folder: &Path) -> PathBuf {
         let folder = folder.canonicalize().unwrap();
@@ -596,11 +610,7 @@ fn end(process: i32) {
 
 /// Longer than the host lets pass between two looks while a turn runs.
 #[cfg(unix)]
-const SEEN: Duration = Duration::from_millis(if cfg!(target_os = "macos") {
-    6000
-} else {
-    1500
-});
+const SEEN: Duration = Duration::from_secs(2);
 
 /// Kills Codex while it runs a command that prints nothing, `after` the command has started.
 /// Returns whether the command got to its end, and whether the session says that something
@@ -685,6 +695,51 @@ async fn no_command_goes_on_after_codex_was_killed() {
     for (got_to_its_end, says_so) in [at_once, at_once_only] {
         assert!(!got_to_its_end || says_so);
     }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: a server that a command has started goes on after the
+/// command has ended, also after a stop. `zrig stop` says so and names it.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn zrig_stop_says_what_it_has_left() {
+    use std::os::unix::fs::PermissionsExt;
+    check_version();
+    let model = Model::start();
+    let place = Place::new("left", &model);
+    let home = place.root.join("codex");
+    fs::create_dir_all(home.join("rules")).unwrap();
+    let rule = "prefix_rule(pattern=[\"./quiet\"], decision=\"allow\")\n";
+    fs::write(home.join("rules/default.rules"), rule).unwrap();
+    let project = place.folder("app");
+    let quiet = project.join("quiet");
+    // With `set -m` it has a group of its own, so Codex doesn't end it with the command.
+    let server = "#!/bin/bash\nset -m\n/bin/sleep 23.5 </dev/null >/dev/null 2>&1 &\n";
+    fs::write(&quiet, server).unwrap();
+    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("quiet", QUIET);
+    view.until("the turn's end", |view, _| ended(view, 1).is_some())
+        .await;
+    let said = place.zrig_prints(&project, &["stop"]);
+
+    // Only the one that this test has started.
+    let its_own = place.root.display().to_string();
+    let left: Vec<i32> = processes()
+        .into_iter()
+        .filter(|it| it.2.contains("sleep 23.5") && it.2.contains(&its_own))
+        .map(|it| it.0)
+        .collect();
+    left.iter().copied().for_each(end);
+    assert!(!left.is_empty(), "the server did not go on: {said}");
+    let words = "may still be running. zrig did not end it. By name: sleep.";
+    assert!(
+        said.contains("zrig: stopped") && said.contains(words),
+        "{said}"
+    );
 }
 
 /// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.
