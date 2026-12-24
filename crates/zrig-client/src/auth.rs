@@ -4,15 +4,20 @@
 //! can listen on its port, and would receive whatever a reconnecting client
 //! sends. Both proofs cover the endpoint, so such a process also cannot relay
 //! the exchange to the host's new port.
+//!
+//! A client on this computer also shows that it can write to a private folder of
+//! the host. Files alone would not tell it from a command that a provider runs in
+//! its sandbox: such a command runs as the same user and can read every key.
 
 use std::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 const HOST_LABEL: &[u8] = b"zrig-host-v0";
 const CLIENT_LABEL: &[u8] = b"zrig-client-v0";
+const SHOWN_LABEL: &[u8] = b"zrig-shown-v0";
 const MAX_DEVICE_ID: usize = 64;
 
 /// 32 bytes, written as lowercase hexadecimal in JSON.
@@ -72,6 +77,8 @@ pub enum Endpoint {
     Loopback(u16),
     /// The full name of a Windows named pipe.
     Pipe(String),
+    /// The Unix socket in the session directory.
+    Socket,
 }
 
 impl Endpoint {
@@ -79,6 +86,7 @@ impl Endpoint {
         match self {
             Self::Loopback(port) => port.to_be_bytes().to_vec(),
             Self::Pipe(name) => name.as_bytes().to_vec(),
+            Self::Socket => Vec::new(),
         }
     }
 }
@@ -106,8 +114,15 @@ impl Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "body", rename_all = "snake_case")]
 pub enum FromClient {
-    Auth { device_id: String, nonce: Bytes32 },
-    Proof { proof: Bytes32 },
+    Auth {
+        device_id: String,
+        nonce: Bytes32,
+    },
+    Proof {
+        proof: Bytes32,
+    },
+    /// The answer to [`FromHost::Show`], also if the file could not be made.
+    Shown {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +131,11 @@ pub enum FromHost {
     Challenge {
         nonce: Bytes32,
         proof: Bytes32,
+    },
+    /// Asks a client on this computer for an empty file with the name that
+    /// [`shown_name`] makes of this.
+    Show {
+        nonce: Bytes32,
     },
     /// The session protocol's last frame, with the same shape.
     Closed {
@@ -144,6 +164,17 @@ fn mac(
         mac.update(part);
     }
     mac
+}
+
+/// The name of the file that a client makes in the host's folder. It depends on where each
+/// side sees the connection, so whoever took over an old endpoint cannot let a client
+/// answer for them.
+pub fn shown_name(nonce: &Bytes32, at: &Endpoint) -> String {
+    let mut hash = Sha256::new();
+    for part in [SHOWN_LABEL, b"\0", &nonce.0, &at.bytes()] {
+        hash.update(part);
+    }
+    Bytes32(hash.finalize().into()).into()
 }
 
 /// The session protocol's rule for IDs, because a device is an actor there.

@@ -1,14 +1,16 @@
 //! Who gets past the listeners (RIG-PRIV-001, RIG-AUTH-002).
 
 use std::io::ErrorKind;
+use std::path::Path;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
+use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key, shown_name};
+use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
-use zrig_host::listen::{Local, Loopback};
-use zrig_proto::SessionId;
+use zrig_host::listen::{Local, Loopback, shown_folder};
+use zrig_proto::{CloseReason, Closed, HostFrame, SessionId};
 
 const KEY: Key = Key(Bytes32([5; 32]));
 const NONCE: Bytes32 = Bytes32([6; 32]);
@@ -145,14 +147,157 @@ async fn a_silent_connection_is_dropped() {
     assert_eq!(closed.unwrap(), None);
 }
 
-/// RIG-AUTH-004.
+/// Where the host wants to see a file, and the name that it asks for.
+async fn asked(
+    stream: &mut (impl AsyncReadExt + Unpin),
+    directory: &Path,
+    at: &Endpoint,
+) -> std::path::PathBuf {
+    let text = std::fs::read_to_string(directory.join("endpoint.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let Some(FromHost::Show { nonce }) = receive(stream).await else {
+        panic!("it asks for a file");
+    };
+    Path::new(json["shown"].as_str().unwrap()).join(shown_name(&nonce, at))
+}
+
+/// RIG-AUTH-004, RIG-AUTH-003.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_local_client_is_admitted_by_its_user() {
+async fn a_local_client_is_admitted_by_its_user_and_a_file() {
     let root = tempfile::tempdir().unwrap();
     // Left behind by a host that was killed.
     drop(std::os::unix::net::UnixListener::bind(root.path().join("sock")).unwrap());
+    let left = shown_folder(root.path()).unwrap();
+    std::fs::create_dir(&left).unwrap();
+    std::fs::write(left.join("left"), "").unwrap();
     let (mut listener, found) = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
+    assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0);
+    let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
+        .await
+        .unwrap();
+    let client = async {
+        // The system can clear the folder while the host runs.
+        let file = asked(&mut stream, root.path(), &Endpoint::Socket).await;
+        std::fs::write(file, "").unwrap();
+        let mut both = frame(&FromClient::Shown {});
+        both.extend(encode(b"{}", 100).unwrap());
+        stream.write_all(&both).await.unwrap();
+    };
+    std::fs::remove_dir(&left).unwrap();
+    let host = async { listener.accept().await.unwrap().authenticate(find).await };
+    let (peer, ()) = tokio::join!(host, client);
+    let mut peer = peer.unwrap();
+    assert_eq!(peer.device_id, "local");
+    assert_eq!(std::fs::read_dir(&left).unwrap().count(), 0, "it stays");
+    // What the client sent behind it is the session protocol.
+    let next = match peer.decoder.next().unwrap() {
+        Some(next) => next,
+        None => {
+            let mut buffer = [0; 64];
+            let read = peer.stream.read(&mut buffer).await.unwrap();
+            peer.decoder.push(&buffer[..read]);
+            peer.decoder.next().unwrap().unwrap()
+        }
+    };
+    assert_eq!(next, b"{}");
+    // Another host may be there by the time the listener goes.
+    drop(listener);
+    let names = [
+        root.path().join("sock"),
+        root.path().join("endpoint.json"),
+        left,
+    ];
+    assert!(names.iter().all(|name| name.exists()));
+    drop(found);
+    assert!(!names.iter().any(|name| name.exists()));
+}
+
+/// RIG-AUTH-003: a command in a provider's sandbox has the same user and can read every
+/// file, but it cannot write here.
+#[cfg(unix)]
+#[tokio::test]
+async fn whoever_cannot_write_beside_the_host_is_refused() {
+    type Way = fn(&Path, &Path);
+    let ways: [(&str, Way); 5] = [
+        ("says that it has, and has not", |_, _| {}),
+        ("a name of its own", |file, _| {
+            std::fs::write(file.with_file_name("x"), "").unwrap();
+        }),
+        ("a name that was asked of somebody else", |file, other| {
+            std::fs::write(other, "").unwrap();
+            assert_ne!(file, other);
+        }),
+        ("a link", |file, _| {
+            std::os::unix::fs::symlink("/etc/hostname", file).unwrap();
+        }),
+        ("a folder", |file, _| std::fs::create_dir(file).unwrap()),
+    ];
+    for (name, way) in ways {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionId::new("s1").unwrap();
+        let (mut listener, _found) = Local::bind(root.path(), &session).unwrap();
+        let connect = || tokio::net::UnixStream::connect(root.path().join("sock"));
+        let (mut other, mut stream) = (connect().await.unwrap(), connect().await.unwrap());
+        let theirs = tokio::spawn(listener.accept().await.unwrap().authenticate(find));
+        let theirs_file = asked(&mut other, root.path(), &Endpoint::Socket).await;
+        let client = async {
+            let file = asked(&mut stream, root.path(), &Endpoint::Socket).await;
+            way(&file, &theirs_file);
+            stream
+                .write_all(&frame(&FromClient::Shown {}))
+                .await
+                .unwrap();
+            receive(&mut stream).await
+        };
+        let host = async { listener.accept().await.unwrap().authenticate(find).await };
+        let (peer, closed) = tokio::join!(host, client);
+        assert!(peer.is_err(), "{name}");
+        let reason = "unauthorized".into();
+        assert_eq!(closed, Some(FromHost::Closed { reason }), "{name}");
+        theirs.abort();
+    }
+}
+
+/// RIG-AUTH-003: a view hears that it was refused, and not that the connection was lost,
+/// although it says hello to a host that has closed already.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_view_is_told_so_at_once() {
+    for _ in 0..50 {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionId::new("s1").unwrap();
+        let (mut listener, _found) = Local::bind(root.path(), &session).unwrap();
+        // As if the client could not write there.
+        let text = std::fs::read_to_string(root.path().join("endpoint.json")).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["shown"] = root.path().join("nowhere").to_str().unwrap().into();
+        std::fs::write(root.path().join("endpoint.json"), json.to_string()).unwrap();
+        let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let target = Target::local(root.path()).unwrap();
+        let view = Connection::start(target, move |incoming| told.send(incoming).is_ok());
+        let _view = view.unwrap();
+        let host = listener.accept().await.unwrap().authenticate(find).await;
+        assert!(host.is_err());
+        let first = heard.recv().await.unwrap();
+        let Incoming::Frame(frame) = &first else {
+            panic!("{first:?}");
+        };
+        let closed = HostFrame::Closed(Closed {
+            reason: CloseReason::Unauthorized,
+        });
+        assert_eq!(**frame, closed);
+        assert!(heard.recv().await.is_none(), "it would be the same again");
+    }
+}
+
+/// RIG-AUTH-003: whoever starts to talk without that is not heard.
+#[cfg(unix)]
+#[tokio::test]
+async fn nobody_talks_to_the_host_before_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let session = SessionId::new("s1").unwrap();
+    let (mut listener, _found) = Local::bind(root.path(), &session).unwrap();
     let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
         .await
         .unwrap();
@@ -160,34 +305,14 @@ async fn a_local_client_is_admitted_by_its_user() {
         .write_all(&encode(b"{}", 100).unwrap())
         .await
         .unwrap();
-    let mut peer = listener
-        .accept()
-        .await
-        .unwrap()
-        .authenticate(find)
-        .await
-        .unwrap();
-    assert_eq!(peer.device_id, "local");
-    // There is no exchange. What the client sends is the session protocol.
-    let mut buffer = [0; 64];
-    let read = peer.stream.read(&mut buffer).await.unwrap();
-    peer.decoder.push(&buffer[..read]);
-    assert_eq!(peer.decoder.next().unwrap().as_deref(), Some(&b"{}"[..]));
-    // Another host may be there by the time the listener goes.
-    drop(listener);
-    for name in ["sock", "endpoint.json"] {
-        assert!(root.path().join(name).exists(), "{name}");
-    }
-    drop(found);
-    for name in ["sock", "endpoint.json"] {
-        assert!(!root.path().join(name).exists(), "{name}");
-    }
+    let pending = listener.accept().await.unwrap();
+    assert!(pending.authenticate(find).await.is_err());
 }
 
 /// RIG-AUTH-004.
 #[cfg(windows)]
 #[tokio::test]
-async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {
+async fn a_local_client_is_admitted_by_the_key_in_the_session_directory_and_a_file() {
     use tokio::net::windows::named_pipe::ClientOptions;
     let root = tempfile::tempdir().unwrap();
     let (mut listener, _found) = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
@@ -197,17 +322,24 @@ async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {
     let key: Key = serde_json::from_value(json["key"].clone()).unwrap();
     let expected = listener.key();
     // Two clients, because each connection uses up a pipe instance.
-    for _ in 0..2 {
+    for writes in [true, false] {
         let client = async {
             let mut stream = ClientOptions::new().open(&name).unwrap();
             let at = Endpoint::Pipe(name.clone());
-            let (auth, opening) = ClientAuth::open("local".into(), key, NONCE, at);
+            let (auth, opening) = ClientAuth::open("local".into(), key, NONCE, at.clone());
             stream.write_all(&frame(&opening)).await.unwrap();
             let challenge = receive(&mut stream).await.unwrap();
             stream
                 .write_all(&frame(&auth.answer(&challenge).unwrap()))
                 .await
                 .unwrap();
+            // The second one holds the key and has made no file.
+            let file = asked(&mut stream, root.path(), &at).await;
+            if writes {
+                std::fs::write(file, "").unwrap();
+            }
+            let shown = frame(&FromClient::Shown {});
+            stream.write_all(&shown).await.unwrap();
             stream
         };
         let host = async {
@@ -217,6 +349,6 @@ async fn a_local_client_is_admitted_by_the_key_in_the_session_directory() {
                 .await
         };
         let (peer, _stream) = tokio::join!(host, client);
-        assert_eq!(peer.unwrap().device_id, "local");
+        assert_eq!(peer.is_ok_and(|peer| peer.device_id == "local"), writes);
     }
 }

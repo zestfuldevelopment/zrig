@@ -18,7 +18,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 use zrig_proto::{ActorId, ClientFrame, Hello, HostFrame, SCHEMA, SessionId};
 
-use crate::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
+use crate::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key, shown_name};
 use crate::frame::{Decoder, MAX_TO_CLIENT, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,6 +143,8 @@ impl Drop for Connection {
 #[derive(Deserialize)]
 struct Local {
     session: SessionId,
+    /// Where a client shows that it can write.
+    shown: PathBuf,
     #[cfg(windows)]
     pipe: String,
     #[cfg(windows)]
@@ -224,6 +226,7 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
         let (mut from, mut to) = split(stream);
         let mut buffer = vec![0; 64 * 1024];
         let mut heard = Instant::now();
+        let mut closed = false;
         loop {
             tokio::select! {
                 () = sleep_until(heard + SILENCE) => return End::Lost,
@@ -246,7 +249,9 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                             HostFrame::Ping(ping) => {
                                 let pong = serde_json::to_vec(&ClientFrame::Pong(ping));
                                 let pong = pong.expect("a frame has string keys");
-                                out.extend(encode(&pong, MAX_TO_HOST).expect("a pong is small"));
+                                if !closed {
+                                    out.extend(encode(&pong, MAX_TO_HOST).expect("a pong is small"));
+                                }
                                 continue;
                             }
                             HostFrame::Pong(_) => continue,
@@ -274,9 +279,14 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 }
                 written = to.write(&out), if !out.is_empty() => match written {
                     Ok(written) if written > 0 => drop(out.drain(..written)),
-                    _ => return End::Lost,
+                    // The host has closed. It may have said why, and that can still be read.
+                    _ => {
+                        closed = true;
+                        out.clear();
+                    }
                 },
                 frame = self.frames.recv() => match frame {
+                    Some(_) if closed => {}
                     Some(frame) => out.extend(frame),
                     None => {
                         let _ = timeout(LEAVE_TIMEOUT, to.write_all(&out)).await;
@@ -309,15 +319,19 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
             #[cfg(unix)]
             {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
-                let decoder = Decoder::new(MAX_TO_CLIENT);
-                Ok((Box::new(stream), decoder))
+                let mut stream: Box<dyn Stream> = Box::new(stream);
+                let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
+                show(&mut stream, &mut decoder, &local.shown, &Endpoint::Socket).await?;
+                decoder.set_limit(MAX_TO_CLIENT);
+                Ok((stream, decoder))
             }
             #[cfg(windows)]
             {
                 let options = tokio::net::windows::named_pipe::ClientOptions::new();
                 let mut stream: Box<dyn Stream> = Box::new(options.open(&local.pipe)?);
                 let at = Endpoint::Pipe(local.pipe);
-                let decoder = prove(&mut stream, "local", local.key, at).await?;
+                let mut decoder = prove(&mut stream, "local", local.key, at.clone()).await?;
+                show(&mut stream, &mut decoder, &local.shown, &at).await?;
                 Ok((stream, decoder))
             }
         }
@@ -332,6 +346,42 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
     }
 }
 
+/// Makes the file that the host asks for. If that is not possible, the host says so to the
+/// view, so this is not an error here.
+async fn show(
+    stream: &mut Box<dyn Stream>,
+    decoder: &mut Decoder,
+    folder: &Path,
+    at: &Endpoint,
+) -> io::Result<()> {
+    let FromHost::Show { nonce } = hear(stream, decoder).await? else {
+        return Err(invalid("the host asks for something else"));
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let _ = options.open(folder.join(shown_name(&nonce, at)));
+    stream.write_all(&said(&FromClient::Shown {})?).await
+}
+
+fn said(message: &FromClient) -> io::Result<Vec<u8>> {
+    encode(&serde_json::to_vec(message)?, MAX_UNAUTHENTICATED).map_err(invalid)
+}
+
+async fn hear(stream: &mut Box<dyn Stream>, decoder: &mut Decoder) -> io::Result<FromHost> {
+    let mut buffer = [0; 1024];
+    loop {
+        if let Some(body) = decoder.next().map_err(invalid)? {
+            return serde_json::from_slice(&body).map_err(invalid);
+        }
+        match stream.read(&mut buffer).await? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            read => decoder.push(&buffer[..read]),
+        }
+    }
+}
+
 async fn prove(
     stream: &mut Box<dyn Stream>,
     device: &str,
@@ -341,27 +391,14 @@ async fn prove(
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
     let (auth, opening) = ClientAuth::open(device.to_owned(), key, Bytes32(nonce), at);
-    let frame = |message| -> io::Result<Vec<u8>> {
-        encode(&serde_json::to_vec(&message)?, MAX_UNAUTHENTICATED).map_err(invalid)
-    };
-    stream.write_all(&frame(opening)?).await?;
+    stream.write_all(&said(&opening)?).await?;
     let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-    let mut buffer = [0; 1024];
-    let body = loop {
-        if let Some(body) = decoder.next().map_err(invalid)? {
-            break body;
-        }
-        match stream.read(&mut buffer).await? {
-            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-            read => decoder.push(&buffer[..read]),
-        }
-    };
-    let challenge: FromHost = serde_json::from_slice(&body).map_err(invalid)?;
+    let challenge = hear(stream, &mut decoder).await?;
     // Until here nothing the peer said can be believed, whatever it was.
     let proof = auth
         .answer(&challenge)
         .map_err(|_| invalid("the peer is not the host"))?;
-    stream.write_all(&frame(proof)?).await?;
+    stream.write_all(&said(&proof)?).await?;
     decoder.set_limit(MAX_TO_CLIENT);
     Ok(decoder)
 }
