@@ -249,6 +249,44 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(held, "Allow was never seen cut off and held")
     }
 
+    /// With the keyboard up the transcript is lower than the longest of these
+    /// lines, which can then never be on the screen whole.
+    @MainActor
+    func testAnAllowTallerThanTheRoomCanBePressedOnceItWasAllRead() {
+        warmUpKeyboard()
+        let app = launch("--sample-lasting", Self.largest[0], Self.largest[1])
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        composer.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        app.typeText("one\ntwo\nthree")
+        let allow = app.buttons["option-r1-beyond"]
+        let transcript = app.scrollViews.containing(.button, identifier: "option-r1-beyond").firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10), app.debugDescription)
+        // Otherwise this is not that case: its three lines are about 140 points.
+        XCTAssertLessThan(transcript.frame.height, 130)
+        XCTAssertFalse(allow.isEnabled, app.debugDescription)
+        // Upward through the card, a little at a time, without reaching the keyboard.
+        for _ in 0..<60 where !allow.isEnabled {
+            let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+            from.press(
+                forDuration: 0.05,
+                thenDragTo: transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)),
+                withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(allow.isEnabled, "Allow never became available\n" + app.debugDescription)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "a drag inside the transcript put the keyboard away")
+        attach(app, named: "largest-text-tall-consequence")
+
+        // A drag on down, to the foot of the screen, puts the keyboard away.
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
+            forDuration: 0.05,
+            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)),
+            withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
+    }
+
     /// With the keyboard up there is least room: the box full, and words above the
     /// transcript and below it that fill what they may.
     @MainActor

@@ -121,7 +121,11 @@ release build has no way to reach a host.
   never runs in the sandbox says that it runs outside it.
 - An Allow can be pressed only while the line saying how long it holds is on the
   screen. A scroll view takes a tap on whatever part of a button shows, and at
-  the large text sizes that can be its name alone.
+  the large text sizes that can be its name alone. A line taller than what the
+  transcript shows can never be whole on it, so it counts once every part of it
+  has been on screen, until the request, the option or the line's height
+  changes. Until then the button says to scroll.
+- Dragging the transcript down puts the keyboard away. What was typed stays.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
 - A pending approval says when the run has no sandbox, or it is not known

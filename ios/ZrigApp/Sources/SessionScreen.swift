@@ -88,6 +88,9 @@ struct SessionScreen: View {
                 .id(model.update.history)
             }
             .defaultScrollAnchor(.bottom)
+            // With the box full and the keyboard up there is little room to read in.
+            // A drag gives it back, and what was typed stays in the box.
+            .scrollDismissesKeyboard(.interactively)
             footer
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }

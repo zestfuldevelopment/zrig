@@ -146,6 +146,8 @@ struct RequestCard: View {
                 decide(.option(option.id))
             }
             .accessibilityIdentifier("option-\(request.id)-\(option.id)")
+            // Asked anew, or offering something else: what was read is not this.
+            .id([AnyHashable(request.revision), AnyHashable(option)])
         }
     }
 
@@ -202,32 +204,53 @@ struct RequestCard: View {
 /// One answer to an approval, and how long it holds. An Allow can be pressed
 /// only while the line that says how long is on the screen: a scroll view takes a
 /// tap on whatever part of a button shows, and at the large text sizes that can be
-/// its name alone (RIG-AUTH-003).
+/// its name alone. `LineReading` has the rule for a line too tall to be on it whole
+/// (RIG-AUTH-003).
 private struct OptionButton: View {
     let option: ApprovalOption
     let offered: Bool
     let press: () -> Void
-    /// Whether all of that line is inside what the transcript shows.
+    /// What of that line has been on screen, and whether that is enough.
+    @State private var reading = LineReading()
     @State private var readable = false
 
     var body: some View {
+        // What holds back an Allow that could otherwise be pressed.
+        let unread = offered && option.effect == .allow && !readable
+        let name = Shown.inline(option.label.text)
         Button(action: press) {
             VStack {
-                Text(verbatim: Shown.inline(option.label.text))
+                // Why it is off takes the place of its name, so that nothing moves
+                // as it comes and goes, which would change what is on screen.
+                ZStack {
+                    Text(verbatim: name)
+                        .opacity(unread ? 0 : 1)
+                    if option.effect == .allow {
+                        Text("Scroll to read")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .opacity(unread ? 1 : 0)
+                    }
+                }
                 Text(option.consequence)
                     .font(.caption2)
-                    .onGeometryChange(for: Bool.self, of: Self.isWhole) { readable = $0 }
+                    .onGeometryChange(for: LineReading.Sight.self, of: Self.sight) { readable = reading.look($0) }
             }
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
         .disabled(!offered || (option.effect == .allow && !readable))
+        .accessibilityLabel(Text(verbatim: "\(name), \(option.consequence)"))
+        .accessibilityHint(unread ? "Scroll to read how long this holds" : "")
     }
 
-    nonisolated private static func isWhole(_ line: GeometryProxy) -> Bool {
-        guard let shown = line.bounds(of: .scrollView) else { return true }
-        // A point to spare, for rounding.
-        return shown.insetBy(dx: -1, dy: -1).contains(CGRect(origin: .zero, size: line.size))
+    nonisolated private static func sight(_ line: GeometryProxy) -> LineReading.Sight {
+        // Without a scroll view around it, nothing of it is out of sight.
+        let shown = line.bounds(of: .scrollView)
+        return LineReading.Sight(
+            height: Double(line.size.height),
+            from: shown.map { Double($0.minY) } ?? -.infinity,
+            to: shown.map { Double($0.maxY) } ?? .infinity)
     }
 }
 
