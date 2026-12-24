@@ -222,18 +222,19 @@ impl Provider for ClaudeCode {
                 "--mcp-config".into(),
                 mcp::config(&callback.url, TOKEN_VARIABLE, PROMPT_TIMEOUT_MS),
             ]);
-            if open.approvals == ApprovalPosture::AskFirst {
-                args.push(format!("--settings={}", mcp::hooks()));
-            }
         }
+        // zrig's choice for now: a workflow's agents make calls that the stream
+        // never shows, so nobody could be asked about them. The setting, because
+        // the `env` of a user's or a project's settings can unset the variable.
+        let mut settings = serde_json::json!({"disableWorkflows": true});
+        if callback.is_some() && open.approvals == ApprovalPosture::AskFirst {
+            mcp::add_hooks(&mut settings);
+        }
+        args.push(format!("--settings={settings}"));
         let args = args.into_iter().map(OsString::from).collect();
         let mut spec = self.spec(args, open.cwd.clone());
-        // zrig's choice for now: a workflow's agents make calls that the stream
-        // never shows, so nobody could be asked about them.
-        if open.approvals == ApprovalPosture::AskFirst {
-            spec.set_env
-                .push(("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into()));
-        }
+        spec.set_env
+            .push(("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into()));
         if let Some(callback) = callback {
             spec.set_env
                 .push((TOKEN_VARIABLE.into(), callback.token.clone()));

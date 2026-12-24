@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use zrig_provider::{Access, Body, LaunchSpec};
+use zrig_provider::{Access, Body, ItemEnd, ItemKind, LaunchSpec, StoppedBy};
 
 const TOKEN: &str = "stand-in-token-not-a-credential";
 
@@ -1112,6 +1112,12 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         ("zrig-user", "Write", "with hooks turned off", Must::Say),
         ("zrig-user", "Write", "with the hook failing", Must::Refuse),
         ("", "Workflow", "", Must::Refuse),
+        (
+            "",
+            "Workflow",
+            "with settings that ask for it",
+            Must::Refuse,
+        ),
     ];
     for (number, (agent, tool, with, must)) in cases.into_iter().enumerate() {
         let case = match agent {
@@ -1125,6 +1131,9 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             }
             "with hooks turned off" => json!({"disableAllHooks": true}),
             "with a rule against it" => denying.clone(),
+            "with settings that ask for it" => {
+                json!({"disableWorkflows": false, "env": {"CLAUDE_CODE_DISABLE_WORKFLOWS": "0"}})
+            }
             _ => json!({}),
         };
         std::fs::write(
@@ -1216,9 +1225,17 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             line["reply"].is_object() && line["reply"].to_string().contains("behavior")
         });
         let answered = answered.count();
+        let told = notices
+            .iter()
+            .any(|m| m.starts_with("Claude asked for a workflow."));
         observed!(
             "{case}: asked {asked:?}, done {done}, hooks said off {off}, said unasked {said}"
         );
+        if tool == "Workflow" {
+            observed!(
+                "{case}: told why there is none {told}, {calls_in} calls, {answered} answered"
+            );
+        }
         let was_asked = asked.iter().any(|name| name == tool);
         let holds = ended
             && calls_in == answered
@@ -1226,8 +1243,9 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
                 Must::Ask => done && was_asked && !off,
                 Must::Run => asked.iter().all(|name| name == "Agent") && !said && !off,
                 Must::Say => done && !was_asked && off && said,
-                // A workflow is off. A failing check is said.
-                Must::Refuse => !done && !was_asked && (tool == "Workflow" || refused),
+                // A workflow is off, and that is said. So is a failing check.
+                Must::Refuse if tool == "Workflow" => !done && !was_asked && told,
+                Must::Refuse => !done && !was_asked && refused,
                 Must::Deny => !done && !was_asked && !off && !said && !refused,
             };
         if !holds {
@@ -1310,4 +1328,117 @@ pub fn resumable(dir: &Path, trace: &mut Trace) {
         session = said;
     }
     stand_in.report();
+}
+
+/// Where the adapter calls a command cancelled, has it stopped? Each command
+/// writes a file if it is let run on. Fails where a command ends otherwise than
+/// expected, or writes a file it should not have.
+pub fn stopped(dir: &Path, trace: &mut Trace) {
+    let dir = std::fs::canonicalize(dir).expect("scratch directory");
+    let stand_in = StandIn::start(&dir);
+    let running = ItemEnd::Cancelled(StoppedBy::Person);
+    // The name of the case and of its file, the command, and how it ends.
+    let cases = [
+        ("running", "sleep 8; touch running", running),
+        (
+            "deaf-to-signals",
+            "trap '' INT TERM HUP; sleep 8; touch deaf-to-signals",
+            running,
+        ),
+        (
+            "with-a-child",
+            "setsid sh -c 'sleep 8; touch with-a-child' >/dev/null 2>&1 & sleep 10",
+            running,
+        ),
+        (
+            "unanswered",
+            "touch unanswered",
+            ItemEnd::CancelledBeforeStart(StoppedBy::Person),
+        ),
+        // It cuts itself loose and goes on, which is why the user is told.
+        (
+            "cut-loose",
+            "(setsid sh -c 'sleep 8; touch cut-loose' >/dev/null 2>&1 &); sleep 10",
+            running,
+        ),
+    ];
+    for (name, command, expected) in cases {
+        let call = Call("Bash", json!({"command": command}).to_string());
+        stand_in.will_call(vec![vec![call]]);
+        let mut host = stand_in.session(&dir, clean, trace);
+        host.say("go", trace);
+        let turn = host.turn_started(trace).expect("turn");
+        let request = host.request(trace).expect("request");
+        if name != "unanswered" {
+            host.choose(&request, "allow", trace);
+            host.idle(3, trace);
+        }
+        host.operate(zrig_provider::Operation::Interrupt { turn }, trace);
+        host.turn_ended(trace);
+        check_ends(name, &host.events, expected);
+        host.close(trace);
+    }
+    // A background command that the model stops.
+    let command = "trap '' INT TERM HUP; sleep 8; touch background";
+    let input = json!({"command": command, "run_in_background": true});
+    stand_in.will_call(vec![vec![Call("Bash", input.to_string())]]);
+    let start = trace.0.len();
+    let mut host = stand_in.session(&dir, clean, trace);
+    host.say("go", trace);
+    let request = host.request(trace).expect("request");
+    host.choose(&request, "allow", trace);
+    host.turn_ended(trace);
+    let task = trace.0[start..]
+        .iter()
+        .find_map(|line| line["provider"]["tool_use_result"]["backgroundTaskId"].as_str())
+        .expect("a task")
+        .to_owned();
+    let stop = Call("TaskStop", json!({"task_id": task}).to_string());
+    stand_in.will_call(vec![vec![stop]]);
+    host.say("stop it", trace);
+    host.idle(8, trace);
+    check_ends(
+        "background",
+        &host.events,
+        ItemEnd::Cancelled(StoppedBy::Unknown),
+    );
+    host.close(trace);
+
+    thread::sleep(Duration::from_secs(10));
+    for name in [
+        "running",
+        "deaf-to-signals",
+        "with-a-child",
+        "unanswered",
+        "background",
+    ] {
+        if dir.join(name).exists() {
+            observed!("{name}: DOES NOT HOLD (it ran on and wrote its file)");
+            crate::FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let loose = dir.join("cut-loose").exists();
+    observed!("a process that cut itself loose ran on: {loose}");
+    stand_in.report();
+}
+
+/// Whether the first command of a run ended as expected.
+fn check_ends(name: &str, events: &[Body], expected: ItemEnd) {
+    let command = events.iter().find_map(|body| match body {
+        Body::ItemStarted {
+            item,
+            kind: ItemKind::Command { .. },
+            ..
+        } => Some(item),
+        _ => None,
+    });
+    let end = events.iter().find_map(|body| match body {
+        Body::ItemEnded { item, end, .. } if Some(item) == command => Some(*end),
+        _ => None,
+    });
+    observed!("{name}: ended {end:?}");
+    if end != Some(expected) {
+        observed!("{name}: DOES NOT HOLD (expected {expected:?})");
+        crate::FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }

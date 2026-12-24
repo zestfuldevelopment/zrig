@@ -425,16 +425,25 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
         assert_eq!(shown.turn, Some(turn(item.turn)));
         assert_eq!(shown.text, item.text);
         // Neither the scripted provider nor a recording says anything else.
-        let outcome = item.end.map(|(end, _)| match end {
-            ItemEnd::Completed => proto::ItemOutcome::Completed,
-            ItemEnd::Failed => proto::ItemOutcome::Failed,
-            ItemEnd::NotRun => proto::ItemOutcome::NotRun,
-            ItemEnd::Ended => proto::ItemOutcome::Ended,
-            ItemEnd::Unresolved => proto::ItemOutcome::Unresolved,
+        let end = item.end.map(|(end, _)| match end {
+            ItemEnd::Completed => (proto::ItemOutcome::Completed, None),
+            ItemEnd::Failed => (proto::ItemOutcome::Failed, None),
+            // Only where a recording shows that a person did it.
+            ItemEnd::Cancelled(StoppedBy::Person) => (
+                proto::ItemOutcome::Cancelled,
+                Some(proto::StoppedBy::Person),
+            ),
+            ItemEnd::CancelledBeforeStart(StoppedBy::Person) => {
+                (proto::ItemOutcome::NotRun, Some(proto::StoppedBy::Person))
+            }
+            ItemEnd::NotRun => (proto::ItemOutcome::NotRun, None),
+            ItemEnd::Ended => (proto::ItemOutcome::Ended, None),
+            ItemEnd::Unresolved => (proto::ItemOutcome::Unresolved, None),
             other => unreachable!("{other:?}"),
         });
+        let (outcome, by) = end.map_or((None, None), |(outcome, by)| (Some(outcome), by));
         assert_eq!(shown.outcome, outcome);
-        assert_eq!(shown.stopped_by, None);
+        assert_eq!(shown.stopped_by, by);
         assert_eq!(shown.exit_code, item.end.and_then(|(_, code)| code));
     }
 
