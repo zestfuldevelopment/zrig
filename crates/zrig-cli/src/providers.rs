@@ -1,10 +1,12 @@
 //! The providers that a person can choose. Only this file knows their names.
 
+use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use zrig_bridge::Bridge;
 use zrig_host::find::{Folders, NotFound};
+use zrig_host::listen::is_inside;
 use zrig_host::process::Setup;
 use zrig_host::program::Exactly;
 use zrig_host::run::Limits;
@@ -12,6 +14,7 @@ use zrig_host::service::{Error, Started, serve_agreed};
 use zrig_provider::{ApprovalPosture, OpenSession, Provider, current_host};
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
+use crate::background;
 use crate::sessions::{Mode, Session};
 
 pub const CODEX: &str = "codex";
@@ -86,6 +89,7 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         // Offered only where all of this was checked, see `new_mode`.
         Mode::ReadsAndEdits => vec![
             "  Reading: without asking, also outside the project. All of it goes to OpenAI.".into(),
+            "  Only zrig's own files and common places for keys are closed to it.".into(),
             format!(
                 "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
@@ -104,12 +108,68 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
 }
 
 /// The mode of a new session: that in which the provider reads by itself, if its adapter
-/// can keep what this promises on this system.
-pub fn new_mode(provider: &str) -> Mode {
-    if provider == CODEX && Codex::default().can_run(ApprovalPosture::AskToEdit) {
+/// can keep what this promises on this system, and in `folder`.
+pub fn new_mode(provider: &str, folder: &Path) -> Mode {
+    let can = provider == CODEX && Codex::default().can_run(ApprovalPosture::AskToEdit);
+    if can && !holds_keys(folder) {
         Mode::ReadsAndEdits
     } else {
         Mode::Edits
+    }
+}
+
+/// Whether `folder` is, or lies in, one of the common places for keys. A provider that reads
+/// by itself is kept out of those, so it could not work there.
+pub fn holds_keys(folder: &Path) -> bool {
+    let places = Keys::from_env(folder).places();
+    places.iter().any(|place| is_inside(folder, place))
+}
+
+/// Where the common places for a person's keys are named. They are only looked for, and
+/// nothing here opens one.
+#[derive(Default)]
+struct Keys {
+    home: Option<PathBuf>,
+    codex: Option<PathBuf>,
+    claude: Option<PathBuf>,
+}
+
+impl Keys {
+    fn from_env(folder: &Path) -> Self {
+        // A program takes a path that is not whole as one in the folder that it starts in.
+        let set = |name| {
+            let path = env::var_os(name).filter(|path| !path.is_empty())?;
+            Some(folder.join(path))
+        };
+        Self {
+            home: env::home_dir(),
+            codex: set("CODEX_HOME"),
+            claude: set("CLAUDE_CONFIG_DIR"),
+        }
+    }
+
+    /// Those that there are, by their real paths, and each of them once.
+    fn places(&self) -> Vec<PathBuf> {
+        let in_home = [
+            ".ssh",
+            ".gnupg",
+            ".aws",
+            ".config/gh",
+            ".netrc",
+            ".codex/auth.json",
+            ".claude/.credentials.json",
+        ];
+        let in_home = in_home
+            .iter()
+            .filter_map(|name| Some(self.home.as_ref()?.join(name)));
+        let codex = self.codex.iter().map(|folder| folder.join("auth.json"));
+        let claude = self.claude.iter();
+        let claude = claude.map(|folder| folder.join(".credentials.json"));
+        let all = in_home.chain(codex).chain(claude);
+        let mut real: Vec<PathBuf> = all.filter_map(|place| place.canonicalize().ok()).collect();
+        real.sort();
+        real.dedup();
+        real
     }
 }
 
@@ -120,7 +180,8 @@ pub fn what_changes(provider: &str) -> Vec<String> {
     vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
         format!("  New: {provider} reads without asking, also outside the project."),
-        "  What it reads goes to OpenAI.".into(),
+        "  What it reads goes to OpenAI. zrig keeps it out of zrig's own files and of".into(),
+        "  common places for keys.".into(),
         format!("  As before: {provider} asks you before each edit."),
     ]
 }
@@ -152,7 +213,13 @@ pub fn serve(
     };
     match about.provider.as_str() {
         CODEX => {
-            let mut provider = Codex::default();
+            let own = background::state_of(&session.directory);
+            let mut private = vec![own.map_err(|error| Error::Other(error.into()))?];
+            private.extend(Keys::from_env(&about.folder).places());
+            let mut provider = Codex {
+                private,
+                ..Codex::default()
+            };
             if let Some(program) = &about.program {
                 provider.program = program.into();
             }
@@ -170,5 +237,48 @@ pub fn serve(
             let words = format!("this zrig has no provider called {other}");
             Err(Error::Other(words.into()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// RIG-AUTH-003: only what is there, by its real path and once. Otherwise no command of
+    /// the provider would start.
+    #[test]
+    fn places_for_keys_are_named_as_they_are_on_the_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let home = root.join("home");
+        for folder in [".ssh", ".codex", ".config/gh", "other"] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        fs::write(home.join(".codex/auth.json"), "made up").unwrap();
+        fs::write(root.join("credentials"), "made up").unwrap();
+        let mut there = vec![
+            home.join(".ssh"),
+            home.join(".codex/auth.json"),
+            home.join(".config/gh"),
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(root.join("credentials"), home.join(".netrc")).unwrap();
+            symlink(root.join("nothing"), home.join(".aws")).unwrap();
+            there.push(root.join("credentials"));
+        }
+        there.sort();
+        let keys = |codex: Option<PathBuf>| Keys {
+            home: Some(home.clone()),
+            codex,
+            claude: Some(home.join("other")),
+        };
+        assert_eq!(keys(None).places(), there);
+        // The same one again, under another name.
+        let codex = home.join("other").join("..").join(".codex");
+        assert_eq!(keys(Some(codex)).places(), there);
+        assert_eq!(Keys::default().places(), [""; 0].map(PathBuf::from));
     }
 }
