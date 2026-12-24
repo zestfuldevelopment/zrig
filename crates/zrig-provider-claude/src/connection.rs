@@ -1642,7 +1642,8 @@ mod tests {
     #[test]
     fn rig_auth_003_an_edit_needs_the_evidence_about_edits() {
         let judge = Judge {
-            resolve: crate::resolve_path,
+            // `/work/a` leads nowhere on Windows, and this is not about paths.
+            resolve: |path| Some(path.to_owned()),
             config_dirs: Vec::new(),
             user_dir: None,
             cwd: "/work".into(),
