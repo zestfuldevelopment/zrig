@@ -582,6 +582,11 @@ impl Model {
                         e.request, e.reason
                     )
                 })?;
+                if expected == WithdrawReason::NotAnswerable
+                    && request.is_some_and(|r| repeats(&r.ask))
+                {
+                    self.seen.push("request with a repeated option withdrawn");
+                }
             }
             self.apply(body, by)?;
         }
@@ -764,6 +769,9 @@ impl Model {
             if !turn.active {
                 return Some(Reason::TurnEnded);
             }
+        }
+        if repeats(&request.ask) {
+            return Some(Reason::NotAnswerable);
         }
         let Some(run) = self.run.as_ref().filter(|run| run.live && run.ready) else {
             return Some(Reason::NotReady);
@@ -1041,6 +1049,18 @@ impl Model {
     }
 }
 
+/// Whether two options have the same ID. An answer could then mean either.
+fn repeats(ask: &Ask) -> bool {
+    let Ask::Approval { options, .. } = ask else {
+        return false;
+    };
+    options.iter().any(|o| shared(options, &o.id))
+}
+
+fn shared(options: &[ApprovalOption], id: &OptionId) -> bool {
+    options.iter().filter(|o| o.id == *id).count() > 1
+}
+
 /// Whether a person may choose this. A grant for longer than the session is never
 /// offered.
 fn offers(ask: &Ask, answer: &str) -> bool {
@@ -1069,7 +1089,8 @@ pub(super) fn carries(
 }
 
 /// Whether the host may end a request like this, for the reason in the log. `option`
-/// is the denial that it chose. Without one it cancels the request.
+/// is the denial that it chose. Without one it cancels the request. A denial whose ID
+/// another option has too could be taken for that one, even for a grant.
 pub(super) fn refuses(ask: &Ask, reason: &WithdrawReason, option: Option<&OptionId>) -> bool {
     use zrig_core::proto::Effect::Deny;
     let options = match ask {
@@ -1085,7 +1106,7 @@ pub(super) fn refuses(ask: &Ask, reason: &WithdrawReason, option: Option<&Option
         // The contract leaves open how this one is ended.
         (WithdrawReason::NotAnswerable, None) => true,
         (WithdrawReason::ExpandsAccess | WithdrawReason::NotAnswerable, Some(option)) => {
-            denials.any(|o| o.id == *option)
+            denials.any(|o| o.id == *option) && !shared(options, option)
         }
         (WithdrawReason::Interrupted | WithdrawReason::TurnEnded, option) => option.is_none(),
         _ => false,
@@ -1454,8 +1475,8 @@ mod tests {
         let never = option("never", Deny, Scope::Session);
         let deny = option("deny", Deny, Scope::Once);
         let (with, without) = (
-            ask(vec![allow.clone(), never.clone(), deny]),
-            ask(vec![allow, never]),
+            ask(vec![allow.clone(), never.clone(), deny.clone()]),
+            ask(vec![allow.clone(), never]),
         );
         let expands = WithdrawReason::ExpandsAccess;
         let id = |id: &str| make!(OptionId, "{id}");
@@ -1469,6 +1490,16 @@ mod tests {
         for over in [WithdrawReason::Interrupted, WithdrawReason::TurnEnded] {
             assert!(refuses(&with, &over, None));
             assert!(!refuses(&with, &over, Some(&id("deny"))));
+        }
+        // A denial that the provider could take for a grant, or for another denial.
+        for id_of_two in ["allow", "deny"] {
+            let mut options = vec![allow.clone(), deny.clone()];
+            options.push(option(id_of_two, Deny, Scope::Once));
+            let twice = ask(options);
+            assert!(repeats(&twice) && !repeats(&with));
+            let unclear = WithdrawReason::NotAnswerable;
+            assert!(refuses(&twice, &unclear, None));
+            assert!(!refuses(&twice, &unclear, Some(&id(id_of_two))));
         }
         // The provider closed it, so there is nothing to tell.
         assert!(!refuses(&with, &WithdrawReason::Provider, None));
