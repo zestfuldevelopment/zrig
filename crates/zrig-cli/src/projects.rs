@@ -244,7 +244,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         return Err(has_changed(&folder));
     }
     let here = Here {
-        start_over: Some(("zrig stop".into(), "zrig".into())),
+        // Among zrig's files, it would only be refused again.
+        start_over: (!only_read).then(|| ("zrig stop".into(), "zrig".into())),
     };
     attach(&session.directory, plain, here, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.

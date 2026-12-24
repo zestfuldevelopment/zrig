@@ -1821,6 +1821,8 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
             assert!(said.err.contains(words), "{}", said.err);
         }
         assert!(!said.err.contains("the mode is"), "{}", said.err);
+        assert!(!said.out.contains("start over"), "{}", said.out);
+        said.says("you can now: nothing");
     }
     zrig(&folder, &["stop"]).says("stopped");
     // And it can leave, although the folder is still there.
