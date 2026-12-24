@@ -41,10 +41,11 @@ fn rig_auth_003_it_names_every_setting_new_and_resumed() {
         let (_, written) = feed(&mut *connection, &[agent]);
         let params = &written.last().expect("a thread is opened")["params"];
         assert_eq!(params["approvalPolicy"], "on-request", "{params}");
-        assert_eq!(params["sandbox"], "read-only", "{params}");
+        // Codex takes either this or the settings below, so none of those may come along.
+        assert_eq!(params["sandbox"], Value::Null, "{params}");
         assert_eq!(params["approvalsReviewer"], "user", "{params}");
         let config = json!({
-            "sandbox_workspace_write": {"network_access": false},
+            "default_permissions": "zrig-reads",
             "projects": {"/work": {"trust_level": "untrusted"}},
             "agents": {"enabled": false},
         });
@@ -234,7 +235,8 @@ fn rig_auth_003_a_change_of_its_limits_ends_the_session() {
         let changed = json!({"method": "thread/settings/updated", "params":
             {"threadId": "thread-1", "threadSettings": {"approvalPolicy": policy,
                 "approvalsReviewer": "user", "cwd": "/work",
-                "sandboxPolicy": {"type": sandbox, "networkAccess": network}}}});
+                "sandboxPolicy": {"type": sandbox, "networkAccess": network},
+                "activePermissionProfile": {"id": "zrig-reads"}}}});
         let mut connection = reading();
         let mut out = Vec::new();
         connection.receive(Input::Stdout(format!("{changed}\n").into_bytes()), &mut out);
@@ -304,4 +306,123 @@ fn rig_auth_003_it_runs_only_where_its_sandbox_was_checked() {
     }
     // Elsewhere the session would close before its first turn.
     assert!(READING_HOSTS.iter().all(|host| TESTED_HOSTS.contains(host)));
+}
+
+/// Codex reads outside the project too, so what is private has to be out of its reach. It
+/// is told so on the command line, because that also holds for the test command.
+#[test]
+fn rig_auth_003_what_is_private_is_named_when_codex_starts() {
+    let args = |private: &[&str], approvals| {
+        let codex = Codex {
+            private: private.iter().map(PathBuf::from).collect(),
+            ..codex()
+        };
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals,
+            trusted_workspace: false,
+        };
+        let launch = codex.launch(&open, None).expect("a program");
+        let args = launch.args.iter();
+        args.map(|arg| arg.to_str().expect("UTF-8").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let plain = ["app-server", "--listen", "stdio://"];
+    for mode in [AskFirst, ProviderDefault] {
+        assert_eq!(args(&["/state"], mode), plain);
+    }
+    let given = args(&["/state", "/a \"b\"\\c"], AskToEdit);
+    assert_eq!(given[..3], plain);
+    assert_eq!(
+        given[3..],
+        [
+            "-c",
+            r#"default_permissions="zrig-reads""#,
+            "-c",
+            r#"permissions.zrig-reads={extends=":read-only",network={enabled=false},filesystem={"/state"="deny","/a \"b\"\\c"="deny"}}"#,
+        ]
+    );
+}
+
+/// Without one of these the logs of other sessions could go to the provider.
+#[test]
+fn rig_auth_003_no_turn_starts_unless_what_is_private_is_out_of_reach() {
+    let hides = |private: Vec<PathBuf>| Codex { private, ..codex() };
+    let reply = || opened("on-request", "readOnly");
+    let known = opens(&codex(), TESTED_VERSION, &reply(), 0);
+    assert!(asks_for_a_turn(&known.1), "{known:?}");
+    let check = known.1.iter().find(|message| is_sandbox_check(message));
+    let params = &check.expect("a check")["params"];
+    // The sandbox that the process was started with. Another one would show nothing.
+    assert_eq!(params["sandboxPolicy"], Value::Null, "{params}");
+    assert_eq!(params["command"][3], "/work", "{params}");
+    assert_eq!(params["command"][4], json!(private()), "{params}");
+
+    let mut cases = vec![
+        ("nothing named", vec![], "keep it away"),
+        (
+            "gone",
+            vec![private(), private().join("gone")],
+            "keep it away",
+        ),
+        (
+            "not the real path",
+            vec![private().join("../private")],
+            "keep it away",
+        ),
+    ];
+    if cfg!(unix) {
+        cases.push(("the project is in it", vec!["/".into()], "keep it away"));
+    }
+    for (label, private, why) in cases {
+        let (events, written) = opens(&hides(private), TESTED_VERSION, &reply(), 0);
+        assert!(!asks_for_a_turn(&written), "{label}: {written:?}");
+        assert!(warns(&events, why), "{label}: {events:?}");
+    }
+    let (events, written) = opens(&codex(), TESTED_VERSION, &reply(), 3);
+    assert!(!asks_for_a_turn(&written), "{written:?}");
+    assert!(warns(&events, "could open zrig's own files"), "{events:?}");
+}
+
+fn warns(events: &[Body], part: &str) -> bool {
+    let warning = |body: &Body| {
+        matches!(body, Body::Notice { level: Level::Warning, message }
+            if message.contains(part) && message.contains("before the first turn"))
+    };
+    events.iter().any(warning)
+}
+
+/// A session that goes on can have other settings than the process. Then the test command
+/// shows nothing, so Codex has to name them, and to keep them.
+#[test]
+fn rig_auth_003_the_session_has_the_settings_that_hide_what_is_private() {
+    for name in [
+        Value::Null,
+        json!({"id": ":read-only"}),
+        json!({"id": "own"}),
+    ] {
+        let mut reply = opened("on-request", "readOnly");
+        reply["result"]["activePermissionProfile"] = name.clone();
+        let (events, written) = opens(&codex(), TESTED_VERSION, &reply, 0);
+        assert!(!asks_for_a_turn(&written), "{name}: {written:?}");
+        let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+        assert!(!events.iter().any(ready), "{name}: {events:?}");
+
+        let settings = |profile: &Value| {
+            json!({"method": "thread/settings/updated", "params":
+                {"threadId": "thread-1", "threadSettings": {"approvalPolicy": "on-request",
+                    "approvalsReviewer": "user", "cwd": "/work",
+                    "sandboxPolicy": {"type": "readOnly", "networkAccess": false},
+                    "activePermissionProfile": profile}}})
+        };
+        let mut connection = reading();
+        for (profile, closes) in [(json!({"id": "zrig-reads"}), false), (name.clone(), true)] {
+            let mut out = Vec::new();
+            let message = format!("{}\n", settings(&profile));
+            connection.receive(Input::Stdout(message.into_bytes()), &mut out);
+            let closed = out.last() == Some(&Output::CloseInput);
+            assert_eq!(closed, closes, "{profile}: {out:?}");
+        }
+    }
 }
