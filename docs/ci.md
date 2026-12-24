@@ -1,6 +1,6 @@
 # Continuous integration
 
-The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It runs on every pull request and on every push to `main`.
+The host workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). It runs on every pull request and on every push to `main`.
 
 ## Jobs
 
