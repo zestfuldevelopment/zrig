@@ -716,6 +716,16 @@ impl CodexConnection {
                 .into(),
             });
         }
+        // What `zrig` says before a start reaches only the person at that terminal.
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message: "Codex reads files and pictures by itself, also outside the project. It \
+                          asks before each edit. zrig's own files and common places for keys are \
+                          closed to it."
+                    .into(),
+            });
+        }
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
                 level: Level::Info,
