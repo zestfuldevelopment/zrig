@@ -120,6 +120,12 @@ impl Identity {
         folder.is_dir() && Self::of(folder).is_ok_and(|now| !self.may_be(&now))
     }
 
+    /// Whether both are known to be one folder, under whatever names. Without the time,
+    /// another folder could have got the number.
+    fn is_surely(&self, other: &Self) -> bool {
+        self.created.is_some() && self == other
+    }
+
     /// Compares what both of them know.
     fn may_be(&self, other: &Self) -> bool {
         let agree =
@@ -420,7 +426,16 @@ impl Sessions {
                 && (it.about.identity.may_be(&now) || lower(noted) == lower(&folder))
         };
         let exactly = sessions.iter().find(|it| it.about.folder == folder);
-        if let Some(session) = exactly.or_else(|| sessions.iter().find(at_its_path)) {
+        let here = exactly.or_else(|| sessions.iter().find(at_its_path));
+        // It can also name this folder by what it was called before.
+        if !here.is_some_and(|it| it.about.identity.may_be(&now))
+            && let Some(one) = unreadable
+                .iter()
+                .find(|it| it.identity.is_some_and(|its| its.is_surely(&now)))
+        {
+            return Ok(Found::Unreadable(one.why.clone()));
+        }
+        if let Some(session) = here {
             let session = session.clone();
             return Ok(if session.about.identity.may_be(&now) {
                 Found::Session(session)
@@ -451,7 +466,19 @@ impl Sessions {
             Found::Session(session) | Found::Replaced(session) => return Ok(session),
             Found::Unreadable(why) => return Err(io::Error::other(why)),
         }
-        self.write_new(about)
+        // Above one, the number also passes one that cannot be read.
+        let chosen = (about.number > 1).then_some(about.number);
+        self.write_new(&About {
+            chosen,
+            ..about.clone()
+        })
+    }
+
+    /// What [`Self::make`] is to write, for somebody to say yes to.
+    pub fn first(&self, folder: &Path, provider: &str, mode: Mode) -> io::Result<About> {
+        let about = About::new(folder, provider, None, mode)?;
+        let number = self.free_number(0, &about.identity)?;
+        Ok(About { number, ..about })
     }
 
     /// For another session in `folder`, with a number that none has had. `before` is the
@@ -463,9 +490,23 @@ impl Sessions {
         provider: &str,
         mode: Mode,
     ) -> io::Result<About> {
-        let number = self.highest(before, |it| it.number)? + 1;
         let about = About::new(folder, provider, None, mode)?;
+        let number = self.free_number(self.highest(before, |it| it.number)?, &about.identity)?;
         Ok(About { number, ..about })
+    }
+
+    /// A number above `highest` for a session of the folder of `identity`. One that cannot
+    /// be read may be of this folder, with any number that has been given out, and none of
+    /// those is higher than there are sessions.
+    fn free_number(&self, highest: u64, identity: &Identity) -> io::Result<u64> {
+        let (all, unreadable) = self.all()?;
+        let may_be_its = |it: &Unreadable| {
+            it.folder.is_none() || it.identity.is_some_and(|its| its.is_surely(identity))
+        };
+        if !unreadable.iter().any(may_be_its) {
+            return Ok(highest + 1);
+        }
+        Ok(highest.max((all.len() + unreadable.len()) as u64) + 1)
     }
 
     /// Of all sessions in the folder of `one`.
@@ -477,8 +518,9 @@ impl Sessions {
     }
 
     /// Makes the session after `before`, which is then the current one. Nothing is written
-    /// to the older one. Fails if that has changed, is not current any more or has a host,
-    /// or if somebody has stopped it since `since` was counted.
+    /// to the older one, unless the folder has another name by now. Fails if that has
+    /// changed, is not current any more or has a host, or if somebody has stopped it since
+    /// `since` was counted.
     pub fn make_another(&self, about: &About, before: &Session, since: u64) -> io::Result<Session> {
         // A host reads its session under the same lock, so none can start meanwhile.
         let _alone = self.lock()?;
@@ -491,11 +533,33 @@ impl Sessions {
         if self.highest(before, |it| it.number)? >= about.number {
             return Err(has_changed(&about.folder));
         }
-        let chosen = Some(self.highest(before, About::chosen)? + 1);
+        // Not below the number, which also passes one that cannot be read.
+        let chosen = self.highest(before, About::chosen)? + 1;
+        let chosen = Some(chosen.max(about.number));
+        self.note_the_name(before, about)?;
         self.write_new(&About {
             chosen,
             ..about.clone()
         })
+    }
+
+    /// If the folder of `before` is the one of `about` under another name, its sessions are
+    /// noted under that one. Otherwise, if it got the old name back, the older ones would
+    /// be its own again and the newer one would not. The caller has the lock.
+    fn note_the_name(&self, before: &Session, about: &About) -> io::Result<()> {
+        let old = &before.about;
+        if old.folder == about.folder || !old.identity.may_be(&about.identity) {
+            return Ok(());
+        }
+        let (all, _) = self.all()?;
+        for mut it in all {
+            if it.about.folder == old.folder {
+                nothing_runs(&it)?;
+                it.about.folder.clone_from(&about.folder);
+                write(&it)?;
+            }
+        }
+        Ok(())
     }
 
     /// The caller has the lock. If this is cut off, there is no session.
@@ -1415,6 +1479,27 @@ mod tests {
         assert_eq!(rest.directory, two.directory);
         assert_eq!(rest.about.folder, moved.about.folder);
         assert_eq!(computer.found(&new), Found::Session(moved));
+    }
+
+    /// RIG-SES-001: one that cannot be read may have any number that has been given out.
+    #[test]
+    fn a_new_session_has_a_number_that_no_unreadable_one_has() {
+        let computer = Computer::new();
+        let (folder, other) = (computer.folder("app"), computer.folder("other"));
+        let one = computer.make(&folder);
+        let two = computer.another(&folder, &one).unwrap();
+        let file = two.directory.join(ABOUT);
+        let content = fs::read(&file).unwrap();
+        fs::write(&file, "").unwrap();
+        let three = computer.another(&folder, &one).unwrap();
+        assert_eq!((three.about.number, three.about.chosen), (3, Some(3)));
+        // Also the first session of a folder, which may have had the unreadable one.
+        let its = computer.sessions.first(&other, "one", Mode::Edits).unwrap();
+        assert_eq!(its.number, 4);
+        let its = computer.sessions.make(&its).unwrap();
+        assert_eq!((its.about.number, its.about.chosen), (4, Some(4)));
+        fs::write(&file, content).unwrap();
+        assert_eq!(computer.found(&folder), Found::Session(three));
     }
 
     #[test]
