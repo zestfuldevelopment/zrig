@@ -98,12 +98,12 @@ impl Page {
 
     /// Text to be approved: nothing dropped, and wrapped cautiously so that a
     /// terminal drawing some characters wider cannot cut off the end.
-    fn exact(&self, out: &mut Vec<Row>, value: &str) {
+    fn exact(&self, out: &mut Vec<Row>, lines: &[String]) {
         let page = Page {
             measure: Measure::Cautious,
             ..*self
         };
-        page.quote(out, "", &text::exact_lines(value), false);
+        page.quote(out, "", lines, false);
     }
 }
 
@@ -518,13 +518,51 @@ pub(crate) fn banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
     out
 }
 
-/// What a tool does or asks to do. With `exact`, every byte is shown.
+/// What a tool does or asks to do. With `exact`, every byte is shown, and where
+/// a terminal could reorder some of them, shown again in the order stored.
 pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operation, exact: bool) {
-    let show = |out: &mut Vec<Row>, value: &str| {
-        if exact {
-            page.exact(out, value);
-        } else {
-            page.quote(out, "  ", &text::lines(value), false);
+    if !exact {
+        return operation_as(page, out, operation, Shown::ToRead);
+    }
+    operation_as(page, out, operation, Shown::Exactly);
+    if may_be_reordered(operation) {
+        let why = "! Some terminals reorder these letters. In the order that runs:";
+        page.say(out, Style::Alert, why);
+        operation_as(page, out, operation, Shown::InStoredOrder);
+    }
+}
+
+/// Whether any part of `operation` holds a character that a terminal may move.
+pub(crate) fn may_be_reordered(operation: &Operation) -> bool {
+    let holds = |value: &str| value.chars().any(text::reorders);
+    match operation {
+        Operation::Command { command, directory } => {
+            holds(command) || directory.as_deref().is_some_and(holds)
+        }
+        Operation::FileChange { changes } => changes.iter().any(|c| {
+            holds(&c.change)
+                || holds(&c.path)
+                || holds(&c.diff)
+                || c.moved_to.as_deref().is_some_and(holds)
+        }),
+        Operation::Tool { name, input } => holds(name) || holds(input),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    ToRead,
+    Exactly,
+    InStoredOrder,
+}
+
+fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Shown) {
+    let exact = shown != Shown::ToRead;
+    let show = |out: &mut Vec<Row>, value: &str| match shown {
+        Shown::ToRead => page.quote(out, "  ", &text::lines(value), false),
+        Shown::Exactly => page.exact(out, &text::exact_lines(value)),
+        Shown::InStoredOrder => {
+            page.exact(out, &text::in_stored_order(&text::exact_lines(value)));
         }
     };
     match operation {

@@ -12,7 +12,7 @@ use zrig_core::{Sync, offered};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
-    option_rows, pending, place, reason_words, status_line, transcript,
+    may_be_reordered, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
 
@@ -1078,25 +1078,42 @@ impl App {
         controls.splice(notes_at..notes_at, lines);
         self.laid_told = laid;
         self.laid_notice = true;
-        let room = height - head.len() - controls.len();
+        let mut room = height - head.len() - controls.len();
         let kept = self.record_rows(page);
         let focus = self.focus.as_ref();
         let (body, focused) = transcript(page, &self.client, self.details, focus, &kept);
-        let last = body.len().saturating_sub(room);
-        let top = match (self.scroll.top, &focused) {
-            (Some(top), _) => top.min(last),
-            // Start at the request's first row if it would otherwise be cut.
-            (None, Some(block)) => last.min(block.start),
-            (None, None) => last,
+        let chosen = self.scroll.top;
+        // Where the transcript starts when it has `room` rows.
+        let view = |room: usize| {
+            let last = body.len().saturating_sub(room);
+            let top = match (chosen, &focused) {
+                (Some(top), _) => top.min(last),
+                // Start at the request's first row if it would otherwise be cut.
+                (None, Some(block)) => last.min(block.start),
+                (None, None) => last,
+            };
+            (top, last)
         };
-        self.scroll.shown = top;
-        self.scroll.last = last;
-        self.scroll.page = room.saturating_sub(1);
-
         let request = self
             .focus
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
+        let (mut top, mut last) = view(room);
+        // A card that shows its operation twice could end before the copy with
+        // nothing to show for it. The line takes a row of the transcript, so
+        // that no row counts as read under it.
+        let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
+        if cut && request.is_some_and(shows_a_copy) {
+            let mut more = Vec::new();
+            page.line(&mut more, Style::Alert, "* More below: PageDown.");
+            room = room.saturating_sub(more.len());
+            (top, last) = view(room);
+            controls.splice(0..0, more);
+        }
+        self.scroll.shown = top;
+        self.scroll.last = last;
+        self.scroll.page = room.saturating_sub(1);
+
         match (request, &focused) {
             (Some(request), Some(block)) => {
                 let step = self.picking.step;
@@ -1192,6 +1209,11 @@ impl App {
             }
         }
     }
+}
+
+/// Whether the card of `request` shows its operation a second time.
+fn shows_a_copy(request: &Request) -> bool {
+    matches!(&request.ask, Ask::Approval { operation, .. } if may_be_reordered(operation))
 }
 
 /// Says what happened to a command.
