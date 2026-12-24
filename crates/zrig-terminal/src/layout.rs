@@ -1052,6 +1052,14 @@ pub(crate) enum Entry<'a> {
     Request(&'a Request),
 }
 
+/// Where lines that the view keeps in the conversation belong.
+pub(crate) enum Spot {
+    /// Under what became of this request.
+    Request(RequestId),
+    /// After everything up to this sequence.
+    After(u64),
+}
+
 pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     let items = state.items.iter().map(|i| (i.sequence, Entry::Item(i)));
     let requests = state
@@ -1063,18 +1071,34 @@ pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     entries.into_iter().map(|(_, e)| e).collect()
 }
 
-/// The whole conversation, and where `focus` sits inside it.
+/// The whole conversation with the lines `kept` in it, and where `focus` sits.
 pub(crate) fn transcript(
     page: Page,
     client: &Client,
     details: bool,
     focus: Option<&RequestId>,
+    kept: &[(Spot, Vec<Row>)],
 ) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
     let mut rows = Vec::new();
     let mut at = None;
     let (state, me) = (client.state(), client.actor());
     let current = *client.sync() == Sync::Live;
+    // What was kept after `from` and before `to`, in the order it came.
+    let between = |rows: &mut Vec<Row>, from: u64, to: u64| {
+        for (spot, lines) in kept {
+            if matches!(spot, Spot::After(at) if (from..to).contains(at)) {
+                rows.extend_from_slice(lines);
+            }
+        }
+    };
+    let mut passed = 0;
     for entry in timeline(state) {
+        let sequence = match &entry {
+            Entry::Item(item) => item.sequence,
+            Entry::Request(request) => request.sequence,
+        };
+        between(&mut rows, passed, sequence);
+        passed = sequence;
         match entry {
             Entry::Item(item) => {
                 rows.extend(item_rows(page, state, me, item, details, current));
@@ -1093,8 +1117,14 @@ pub(crate) fn transcript(
                     at = Some(start..rows.len());
                 }
                 rows.extend(resolution_rows(page, state, me, request, current));
+                for (spot, lines) in kept {
+                    if matches!(spot, Spot::Request(id) if *id == request.id) {
+                        rows.extend_from_slice(lines);
+                    }
+                }
             }
         }
     }
+    between(&mut rows, passed, u64::MAX);
     (rows, at)
 }
