@@ -2564,6 +2564,28 @@ fn with_yes_an_ended_run_gets_no_new_start_next_to_an_older_host() {
     home.zrig(&folder, &["stop"]).says("stopped");
 }
 
+/// RIG-SES-001: only a stop after the answer counts, also if a host runs by then.
+#[test]
+fn a_stop_before_the_answer_does_not_end_a_window_that_joins() {
+    let home = Home::new("joins4");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let terminal = home.terminal(&folder, &[]);
+    terminal.until("Press Enter to go on");
+    // Others start a host, stop it and start another one.
+    assert!(home.zrig(&folder, &[]).good);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert!(home.zrig(&folder, &[]).good);
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    let shown = terminal.text();
+    assert!(!shown.contains("asked to stop"), "{shown}");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
 /// RIG-SES-001: nor after a host that ends only while zrig waits for it.
 #[test]
 fn a_host_that_has_ended_meanwhile_gets_no_successor_next_to_such_a_host() {
