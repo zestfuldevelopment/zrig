@@ -125,6 +125,13 @@ release build has no way to reach a host.
   transcript shows can never be whole on it, so it counts once every part of it
   has been on screen, until the request, the option or the line's height
   changes. Until then the button says to scroll.
+- The transcript holds the newest 50 entries, and says how many are not shown.
+  "Show earlier" adds 50 and keeps the place; a row holds at most 150, and "Show
+  later" leads back. An open request, what it is about, and a tool that may still
+  be running are shown however old they are. While somebody has gone back or
+  unfolded a card, new entries take nothing away. The list is a plain one: a lazy
+  list stopped answering for minutes over a long command and over a long history
+  (ZRIG-125).
 - Dragging the transcript down puts the keyboard away. What was typed stays. With
   the phone on its side there can be no transcript left to drag, so a button
   beside Send does it too.

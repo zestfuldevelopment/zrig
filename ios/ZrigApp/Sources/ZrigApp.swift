@@ -68,6 +68,20 @@ struct ZrigApp: App {
         if arguments.contains("--sample") {
             return SampleSession()
         }
+        // For example --sample-history-200, and -growing for new messages behind it.
+        for argument in arguments where argument.hasPrefix("--sample-history-") {
+            let parts = argument.dropFirst("--sample-history-".count).split(separator: "-")
+            if let size = parts.first.flatMap({ Int($0) }) {
+                return SampleSession(streaming: parts.last == "growing", history: size)
+            }
+        }
+        // For example --sample-command-words-1024 or --sample-command-unbroken-16384.
+        for argument in arguments where argument.hasPrefix("--sample-command-") {
+            let parts = argument.dropFirst("--sample-command-".count).split(separator: "-")
+            if parts.count == 2, let length = Int(parts[1]) {
+                return SampleSession(longCommand: .init(length: length, unbroken: parts[0] == "unbroken"))
+            }
+        }
         if arguments.contains("--sample-unchecked") {
             return SampleSession(unchecked: true)
         }
