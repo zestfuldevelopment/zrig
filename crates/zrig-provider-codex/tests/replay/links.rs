@@ -352,7 +352,7 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
         "",
         "A path goes through a link, so another file could be changed.",
         "A file also has another name, so a file somewhere else could be changed.",
-        "The path of the workspace folder goes through a link.",
+        "The path of the workspace folder is not its real path.",
     ];
     for (index, (change, sent)) in cases.into_iter().enumerate() {
         let place = Place::new();

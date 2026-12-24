@@ -25,11 +25,13 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// Where tests may write, with no link in the path, in the form that people use.
+/// Where tests may write, with no link in the path. On Windows a drive is written as
+/// people write it.
 fn resolved_tmp() -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).canonicalize();
     let path = path.expect("folder");
     let usual = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
+    let usual = usual.filter(|text| text[1..].starts_with(':'));
     usual.map(PathBuf::from).unwrap_or(path)
 }
 

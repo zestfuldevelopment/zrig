@@ -828,8 +828,8 @@ impl CodexConnection {
         // Whoever opened the session gave the real folder. Where a link led at some
         // earlier time is not compared, because a run that resumes cannot know it.
         match self.open.cwd.canonicalize() {
-            Ok(real) if usual(&real) == usual(&self.open.cwd) => {}
-            Ok(_) => return Some("The path of the workspace folder goes through a link."),
+            Ok(real) if is_itself(&self.open.cwd, &real) => {}
+            Ok(_) => return Some("The path of the workspace folder is not its real path."),
             Err(_) => return UNCLEAR,
         }
         let mut path = self.open.cwd.clone();
@@ -1149,10 +1149,19 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .flatten()
 }
 
-/// On Windows a resolved path begins with `\\?\`, and nobody writes it like that.
-fn usual(path: &Path) -> &Path {
-    let rest = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
-    rest.map_or(path, Path::new)
+/// Whether `real`, which a folder resolved to, is the path it was given with, to the
+/// letter. Windows writes `C:\app` as `\\?\C:\app` there. The two are the same only
+/// if Windows reads nothing else into the short one, as it does with a dot at the end.
+/// A network folder has to be given in the long form.
+fn is_itself(given: &Path, real: &Path) -> bool {
+    let short = real
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| matches!(rest.as_bytes(), [b'A'..=b'Z', b':', b'\\', ..]));
+    let given = given.as_os_str();
+    given == real.as_os_str()
+        || short.is_some_and(|short| given == short)
+            && std::path::absolute(given).is_ok_and(|read| read.as_os_str() == given)
 }
 
 /// Whether the folder has an entry with exactly this name. A file system that ignores
@@ -1303,13 +1312,29 @@ mod tests {
     }
 
     #[test]
-    fn rig_auth_003_both_forms_of_a_windows_path_are_the_same_folder() {
-        for (path, expected) in [
-            (r"\\?\C:\app", r"C:\app"),
-            (r"C:\app", r"C:\app"),
-            ("/app", "/app"),
+    fn rig_auth_003_a_folder_is_only_itself_when_every_letter_is_the_same() {
+        for (given, real, expected) in [
+            ("/app", "/app", true),
+            ("/link", "/app", false),
+            ("/x/../app", "/app", false),
+            ("app", "/app", false),
+            (r"\\?\/app", "/app", false),
+            (r"\\?\C:\app.", r"\\?\C:\app.", true),
+            (r"\\?\UNC\host\app", r"\\?\UNC\host\app", true),
+            (r"UNC\host\app", r"\\?\UNC\host\app", false),
+            (r"\\host\app", r"\\?\UNC\host\app", false),
+            (r"Volume{1}\app", r"\\?\Volume{1}\app", false),
+            // Only Windows reads these as paths.
+            (r"C:\app", r"\\?\C:\app", cfg!(windows)),
+            (r"C:\app.", r"\\?\C:\app.", false),
+            (r"C:\app ", r"\\?\C:\app ", false),
+            (r"C:\app.\x", r"\\?\C:\app.\x", false),
+            (r"C:\x\..\app", r"\\?\C:\x\..\app", false),
+            ("C:/app", r"\\?\C:\app", false),
+            (r"C:app", r"\\?\C:\app", false),
         ] {
-            assert_eq!(usual(Path::new(path)), Path::new(expected));
+            let same = is_itself(Path::new(given), Path::new(real));
+            assert_eq!(same, expected, "{given} and {real}");
         }
     }
 }
