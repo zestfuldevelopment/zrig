@@ -605,7 +605,8 @@ fn left(directory: &Path, only_read: bool) -> String {
 
 /// What `zrig` does next in the folder of a session whose host has ended: it shows a session
 /// that has something to read, and starts one that has nothing. Where no provider may work,
-/// it only shows it.
+/// it only shows it. A host that was asked to stop may still hold the session, and then
+/// nothing is said of what comes next.
 fn stopped(session: &Path, only_read: bool) -> &'static str {
     if only_read {
         return "zrig: this session has stopped. Here, `zrig` shows it.";
@@ -614,7 +615,8 @@ fn stopped(session: &Path, only_read: bool) -> &'static str {
         Ok(Some(stored)) if has_something(&stored.state) => {
             "zrig: this session has stopped. Here, `zrig` shows it, and can start it again."
         }
-        _ => "zrig: this session has stopped. Here, `zrig` starts it again.",
+        Ok(_) => "zrig: this session has stopped. Here, `zrig` starts it again.",
+        Err(_) => "zrig: this session has stopped.",
     }
 }
 
@@ -1329,6 +1331,21 @@ pub fn move_here(old: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RIG-SES-001: a host that is stopping still holds the session, so what `zrig` will
+    /// find there is not known yet.
+    #[test]
+    fn nothing_is_promised_of_a_session_that_cannot_be_read() {
+        let (_root, directory) = crate::hold::tests::directory();
+        let held = zrig_store::FsDisk::open(&directory).unwrap();
+        assert_eq!(
+            stopped(&directory, false),
+            "zrig: this session has stopped."
+        );
+        drop(held);
+        let empty = "zrig: this session has stopped. Here, `zrig` starts it again.";
+        assert_eq!(stopped(&directory, false), empty);
+    }
 
     /// RIG-SES-001: after a stop they are withdrawn, and after a kill they are not.
     #[test]
