@@ -42,12 +42,16 @@ actor SampleSession: SessionSource {
     private let refusing: Bool
     /// The host is newer, and its requests hold something that this app does not know.
     private let newer: Bool
+    /// The host is newer, and only its reason about the access is new to this app.
+    private let newAccess: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
-        unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false
+        unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false,
+        newAccess: Bool = false
     ) {
+        self.newAccess = newAccess
         self.newer = newer
         self.refusing = refusing
         self.foreign = foreign
@@ -127,6 +131,7 @@ actor SampleSession: SessionSource {
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
         if ended { return endTools() }
         if refusing { return refuseStop() }
+        if newAccess { return askWithNewAccess() }
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
             return
@@ -188,6 +193,13 @@ actor SampleSession: SessionSource {
         event(
             "request.decided",
             #"{"request":"r3","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_terminal","command":"c_terminal"}"#)
+    }
+
+    private func askWithNewAccess() {
+        let option = #""scope":"once","ends_turn":false"#
+        open(
+            "r1",
+            #"{"kind":"approval","operation":{"kind":"command","command":"cargo bench"},"access":"from_a_newer_host","options":[{"id":"allow","label":"Allow","effect":"allow",\#(option)},{"id":"deny","label":"Deny","effect":"deny",\#(option)}]}"#)
     }
 
     private func refuseStop() {
