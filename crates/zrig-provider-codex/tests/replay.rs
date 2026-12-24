@@ -37,10 +37,18 @@ fn resolved_tmp() -> PathBuf {
     usual.map(PathBuf::from).unwrap_or(path)
 }
 
+/// A folder that Codex must not read.
+fn private() -> PathBuf {
+    let folder = resolved_tmp().join("private");
+    fs::create_dir_all(&folder).expect("folder");
+    folder
+}
+
 /// On the tested host, so results do not depend on where the tests run.
 fn codex() -> Codex {
     Codex {
         host: TESTED_HOST.into(),
+        private: vec![private()],
         ..Codex::default()
     }
 }
@@ -526,9 +534,13 @@ fn running_as(
 }
 
 fn opened(policy: &str, sandbox: &str) -> Value {
-    json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
-        "sandbox": {"type": sandbox, "networkAccess": false}, "approvalsReviewer": "user",
-        "cwd": "/work"}})
+    let mut reply = json!({"id": 3, "result": {"thread": {"id": "thread-1"},
+        "approvalPolicy": policy, "sandbox": {"type": sandbox, "networkAccess": false},
+        "approvalsReviewer": "user", "cwd": "/work"}});
+    if (policy, sandbox) == agreed(ApprovalPosture::AskToEdit) {
+        reply["result"]["activePermissionProfile"] = json!({"id": "zrig-reads"});
+    }
+    reply
 }
 
 /// What the adapter says when it knows that a request stays in the sandbox.
@@ -1093,8 +1105,27 @@ fn rig_auth_003_every_session_has_the_network_switched_off() {
             let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
             let (_, written) = feed(&mut *connection, &[agent]);
             let open = written.last().expect("a thread is opened");
-            let network = &open["params"]["config"]["sandbox_workspace_write"];
-            assert_eq!(*network, json!({"network_access": false}), "{open}");
+            let config = &open["params"]["config"];
+            // Codex takes the one or the other. What the second one stands for is on its
+            // command line.
+            if approvals == ApprovalPosture::AskToEdit {
+                assert_eq!(config["sandbox_workspace_write"], Value::Null, "{open}");
+                assert_eq!(config["default_permissions"], "zrig-reads", "{open}");
+                let open = OpenSession {
+                    cwd: "/work".into(),
+                    resume: resume.map(ProviderSessionId::from),
+                    approvals,
+                    trusted_workspace: false,
+                };
+                let args = codex().launch(&open, None).expect("a program").args;
+                let named = args.last().and_then(|arg| arg.to_str()).expect("UTF-8");
+                let off =
+                    r#"permissions.zrig-reads={extends=":read-only",network={enabled=false},"#;
+                assert!(named.starts_with(off), "{named}");
+            } else {
+                let network = &config["sandbox_workspace_write"];
+                assert_eq!(*network, json!({"network_access": false}), "{open}");
+            }
         }
     }
 }
@@ -2246,10 +2277,11 @@ fn rig_auth_003_settings_reported_before_the_session_opens_count_too() {
     let (ours, other) = (json!("thread-1"), json!("thread-2"));
     for approvals in every_mode() {
         let (policy, sandbox) = agreed(approvals);
+        let profile = opened(policy, sandbox)["result"]["activePermissionProfile"].clone();
         let update = |thread: Value, reviewer: &str| {
             json!({"method": "thread/settings/updated", "params": {"threadId": thread,
                 "threadSettings": {"approvalPolicy": policy, "approvalsReviewer": reviewer,
-                    "cwd": "/work",
+                    "cwd": "/work", "activePermissionProfile": profile,
                     "sandboxPolicy": {"type": sandbox, "networkAccess": false}}}})
         };
         for (early, opens) in [

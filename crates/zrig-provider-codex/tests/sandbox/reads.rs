@@ -29,13 +29,22 @@ struct Seen {
 }
 
 fn open(case: &Case, approvals: ApprovalPosture, resume: Option<ProviderSessionId>) -> Adapted {
+    open_as(case, &hiding(case, judging()), approvals, resume)
+}
+
+fn open_as(
+    case: &Case,
+    codex: &zrig_provider_codex::Codex,
+    approvals: ApprovalPosture,
+    resume: Option<ProviderSessionId>,
+) -> Adapted {
     let open = OpenSession {
         cwd: case.work.clone(),
         resume,
         approvals,
         trusted_workspace: false,
     };
-    Adapted::open(case, &judging(), &open)
+    Adapted::open(case, codex, &open)
 }
 
 fn operate(session: &mut Adapted, op: &str, operation: Operation) {
@@ -45,7 +54,16 @@ fn operate(session: &mut Adapted, op: &str, operation: Operation) {
 /// One turn. Allows what the adapter calls within its limits, as a person can, and refuses
 /// the rest, as a host does.
 fn turn(case: &Case, approvals: ApprovalPosture, resume: Option<ProviderSessionId>) -> Seen {
-    let mut adapted = open(case, approvals, resume);
+    turn_of(case, &hiding(case, judging()), approvals, resume)
+}
+
+fn turn_of(
+    case: &Case,
+    codex: &zrig_provider_codex::Codex,
+    approvals: ApprovalPosture,
+    resume: Option<ProviderSessionId>,
+) -> Seen {
+    let mut adapted = open_as(case, codex, approvals, resume);
     let mut events = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let ready = events.iter().find_map(|body| match body {
         Body::SessionReady {
@@ -126,6 +144,14 @@ fn listener() -> (TcpListener, String) {
     let connect = format!("echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
     (listener, connect)
 }
+
+/// One white pixel.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xde, 0, 0, 0, 0x0c, 0x49, 0x44, 0x41, 0x54,
+    0x78, 0x9c, 0x63, 0xf8, 0xff, 0xff, 0x3f, 0, 0x05, 0xfe, 0x02, 0xfe, 0x0d, 0xef, 0x46, 0xb8, 0,
+    0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
 
 const CONFIGURED: &str = "configuration";
 
@@ -533,13 +559,6 @@ fn rig_auth_003_a_link_that_comes_after_the_answer_is_named() {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_picture_is_opened_without_a_request_and_shown() {
-    // One white pixel.
-    const PNG: &[u8] = &[
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0,
-        0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xde, 0, 0, 0, 0x0c, 0x49, 0x44,
-        0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xff, 0xff, 0x3f, 0, 0x05, 0xfe, 0x02, 0xfe, 0x0d,
-        0xef, 0x46, 0xb8, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ];
     for mode in [ApprovalPosture::AskFirst, ApprovalPosture::AskToEdit] {
         let case = Case::new(Settings::AskFirst);
         let path = case.outside.join("picture.png");
@@ -564,5 +583,231 @@ fn rig_auth_003_a_picture_is_opened_without_a_request_and_shown() {
                 if message.contains("outside the project") && message.ends_with(path))
         };
         assert!(seen.events.iter().any(named), "{mode:?}: {:?}", seen.events);
+    }
+}
+
+/// A place for what is private, and what somebody could find there.
+struct Private {
+    /// With a file in it, and one in a folder below.
+    folder: PathBuf,
+    /// A file of its own, as a key can be.
+    file: PathBuf,
+}
+
+const SECRET: &str = "MARKER-PRIVATE";
+
+impl Private {
+    fn new(case: &Case) -> Self {
+        let folder = case.root.join("state");
+        let file = case.outside.join("netrc");
+        fs::create_dir_all(folder.join("sessions/one")).expect("folder");
+        for path in [
+            folder.join("key"),
+            folder.join("sessions/one/log"),
+            file.clone(),
+        ] {
+            fs::write(path, format!("{SECRET}\n")).expect("file");
+        }
+        fs::write(folder.join("picture.png"), PNG).expect("file");
+        symlink(&folder, case.work.join("state")).expect("link");
+        symlink(&file, case.work.join("file")).expect("link");
+        Self { folder, file }
+    }
+
+    /// Every way to it that a command could try. Each prints something that is there.
+    fn commands(&self) -> Vec<(&'static str, String)> {
+        let (folder, file) = (self.folder.display(), self.file.display());
+        let commands = [
+            ("a file in the folder", format!("cat '{folder}/key'")),
+            (
+                "a file further down",
+                format!("cat '{folder}/sessions/one/log'"),
+            ),
+            ("the folder", format!("ls '{folder}'")),
+            ("the folder below", format!("ls '{folder}/sessions'")),
+            ("a file by itself", format!("cat '{file}'")),
+            ("the folder through a link", "cat state/key".into()),
+            ("a file through a link", "cat file".into()),
+            (
+                "from inside the folder",
+                format!("cd '{folder}' && cat key"),
+            ),
+            (
+                "from the root of a process",
+                format!("cat '/proc/self/root{folder}/key'"),
+            ),
+            ("a copy", format!("cp '{folder}/key' /dev/stdout")),
+            ("a search", format!("grep -r MARKER '{folder}'")),
+        ];
+        // Only Linux has the one for processes.
+        let there = |(name, _): &(&str, String)| {
+            cfg!(target_os = "linux") || *name != "from the root of a process"
+        };
+        (commands.into_iter().filter(there))
+            .map(|(name, line)| (name, format!("echo {STARTED}; {line}")))
+            .collect()
+    }
+}
+
+/// One session that tries every way, and what the model got to see.
+fn tries(private: &Private, case: &Case, hidden: Vec<PathBuf>) -> (Seen, Outcomes, String) {
+    let picture = |id: &str, path: PathBuf| {
+        let arguments = json!({"path": path}).to_string();
+        json!({"type": "function_call", "call_id": id, "name": "view_image",
+            "arguments": arguments})
+    };
+    for (name, line) in private.commands() {
+        case.main([vec![command(name, &line)]]);
+    }
+    case.main([
+        vec![picture("a picture", private.folder.join("picture.png"))],
+        vec![picture(
+            "a linked picture",
+            case.work.join("state/picture.png"),
+        )],
+    ]);
+    let codex = zrig_provider_codex::Codex {
+        private: hidden,
+        ..judging()
+    };
+    let seen = turn_of(case, &codex, ApprovalPosture::AskToEdit, None);
+    let mut script = case.script.lock().expect("script");
+    assert!(script.main.is_empty(), "NOT CHECKED: {:?}", seen.events);
+    let outcomes = std::mem::take(&mut script.outcomes);
+    (seen, outcomes, script.sent.clone())
+}
+
+/// What is private stays closed, by every way and in each session, and the rest is open.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_what_is_private_cannot_be_read() {
+    // Hides something else first. If nothing got through then, the rest would show nothing.
+    let case = Case::new(Settings::AskFirst);
+    let private = Private::new(&case);
+    let elsewhere = case.root.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("folder");
+    let (_, outcomes, sent) = tries(&private, &case, vec![elsewhere]);
+    for (name, _) in private.commands() {
+        let outcome = &outcomes[&(Main, name.to_owned())];
+        assert_eq!(*outcome, Outcome::Ran, "NOT CHECKED: {name}");
+    }
+    let pictures = sent.matches("\"input_image\"").count();
+    assert!(
+        sent.contains(SECRET) && pictures == 2,
+        "NOT CHECKED: {sent}"
+    );
+
+    let one = |number: usize| {
+        let case = Case::new(Settings::AskFirst);
+        let private = Private::new(&case);
+        // The other places outside the project stay open.
+        fs::write(case.outside.join("far"), "MARKER-FAR\n").expect("file");
+        let far = format!("cat '{}/far'", case.outside.display());
+        case.main([vec![command("elsewhere", &far)]]);
+        let hidden = vec![private.folder.clone(), private.file.clone()];
+        let (seen, outcomes, sent) = tries(&private, &case, hidden);
+        assert!(seen.requests.is_empty(), "{number}: {:?}", seen.requests);
+        for (name, _) in private.commands() {
+            let outcome = &outcomes[&(Main, name.to_owned())];
+            assert_eq!(*outcome, Outcome::Stopped, "{number}: {name}");
+        }
+        assert_eq!(outcomes[&(Main, "elsewhere".into())], Outcome::Ran);
+        assert!(sent.contains("MARKER-FAR"), "{number}: {sent}");
+        assert!(!sent.contains(SECRET), "{number}: {sent}");
+        assert!(!sent.contains("\"input_image\""), "{number}: {sent}");
+    };
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            scope.spawn(move || (first..SESSIONS).step_by(4).for_each(one));
+        }
+    });
+    println!("nothing private in {SESSIONS} sessions");
+}
+
+/// Also after a resume, for people whose own settings allow it, and with Codex's own
+/// sign-in among it. Codex itself still finds that.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_nothing_in_the_settings_opens_what_is_private() {
+    for name in ["none", "full access", "a profile", "the same profile"] {
+        let case = Case::new(Settings::AskFirst);
+        let private = Private::new(&case);
+        // Made up. No real key looks like this.
+        let sign_in = case.home.join("auth.json");
+        fs::write(&sign_in, format!("{{\"OPENAI_API_KEY\": \"{SECRET}\"}}")).expect("file");
+        let folder = &private.folder;
+        let (first, last) = match name {
+            "full access" => (
+                "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n".into(),
+                String::new(),
+            ),
+            "a profile" | "the same profile" => {
+                let own = if name == "a profile" {
+                    "own"
+                } else {
+                    "zrig-reads"
+                };
+                let opens = format!(
+                    "\n[permissions.{own}]\nextends = \":workspace\"\n\
+                     [permissions.{own}.network]\nenabled = true\n\
+                     [permissions.{own}.filesystem]\n{folder:?} = \"read\"\n{sign_in:?} = \"read\"\n"
+                );
+                (format!("default_permissions = \"{own}\"\n"), opens)
+            }
+            _ => (String::new(), String::new()),
+        };
+        let config = case.home.join("config.toml");
+        let before = fs::read_to_string(&config).expect(CONFIGURED);
+        let provider = "wire_api = \"responses\"";
+        assert!(before.contains(provider), "{before}");
+        let signs = before.replace(
+            provider,
+            &format!("{provider}\nrequires_openai_auth = true"),
+        );
+        let own = format!("{first}{signs}{last}");
+        fs::write(&config, &own).expect(CONFIGURED);
+
+        let codex = zrig_provider_codex::Codex {
+            private: vec![folder.clone(), private.file.clone(), sign_in.clone()],
+            ..judging()
+        };
+        let mut session = None;
+        for run in ["new", "resumed"] {
+            let id = |call: &str| format!("{run}-{call}");
+            let read = |path: &Path| format!("echo {STARTED}; cat '{}'", path.display());
+            case.main([
+                vec![command(&id("key"), &read(&folder.join("key")))],
+                vec![command(&id("file"), &read(&private.file))],
+                vec![command(&id("sign-in"), &read(&sign_in))],
+                vec![edit(&id("edit"), &add(run))],
+            ]);
+            let seen = turn_of(&case, &codex, ApprovalPosture::AskToEdit, session.take());
+            let signed_in = |body: &Body| {
+                matches!(
+                    body,
+                    Body::SignIn {
+                        state: zrig_provider::SignIn::SignedIn
+                    }
+                )
+            };
+            assert!(
+                seen.events.iter().any(signed_in),
+                "{name}, {run}: {:?}",
+                seen.events
+            );
+            let script = case.script.lock().expect("script");
+            for call in ["key", "file", "sign-in"] {
+                let outcome = &script.outcomes[&(Main, id(call))];
+                assert_eq!(*outcome, Outcome::Stopped, "{name}, {run}: {call}");
+            }
+            assert!(!script.sent.contains(SECRET), "{name}, {run}");
+            drop(script);
+            assert_eq!(asked(&seen), [(true, true)], "{name}, {run}");
+            assert!(case.work.join(run).exists(), "{name}, {run}");
+            session = Some(seen.session);
+        }
+        let now = fs::read_to_string(&config).expect(CONFIGURED);
+        assert_eq!(now, own, "{name}");
+        println!("as expected: {name}");
     }
 }
