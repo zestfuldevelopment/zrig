@@ -157,7 +157,10 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
         EventBody::InterruptDelayed(e) => {
             let turn = turn_mut(state, &e.turn).filter(|turn| turn.outcome.is_none());
             let mut attempts = turn.ok_or(Inapplicable)?.interrupts.iter_mut();
-            let attempt = attempts.find(|attempt| may_end_it(attempt, &e.dispatch));
+            // The first with that dispatch, as for all news about one.
+            let is_it = |d: &Dispatch| d.id == e.dispatch;
+            let attempt = attempts.find(|attempt| attempt.dispatch.as_ref().is_some_and(is_it));
+            let attempt = attempt.filter(|attempt| may_end_it(attempt, &e.dispatch));
             attempt.ok_or(Inapplicable)?.delayed = true;
         }
 

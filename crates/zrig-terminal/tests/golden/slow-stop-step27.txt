@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
-! Interrupt acknowledged; the turn was interrupted.
+! Interrupt requested, not acknowledged; the turn was interrupted.
   Earlier attempts: 1 refused, 0 unresolved.
-! unsupported event ×5 · actions off ‹interrupt.delayed›
+! unsupported event ×6 · actions off ‹interrupt.delayed›
 
 
 
