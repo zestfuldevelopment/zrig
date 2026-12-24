@@ -10,7 +10,7 @@ use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Plain};
 
 const STEP: &str = "If `zrig` started this host, you can start over: leave, run `zrig stop`, \
-                    then `zrig`.";
+                    then `zrig`. The new start doesn't know this conversation.";
 const AGAIN: &str = "send your message again";
 const LOST: &str = "The turn was lost: what it did last is unknown. Check what it changed";
 

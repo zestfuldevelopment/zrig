@@ -287,7 +287,8 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
 /// The way to a new provider run. Not every host is one that `zrig stop` ends,
 /// and the new provider starts without what the last one knew.
 const START_OVER: &str = "If `zrig` started this host, you can start over: leave, run \
-                          `zrig stop`, then `zrig`.";
+                          `zrig stop`, then `zrig`. The new start doesn't know this \
+                          conversation.";
 
 /// The state of the provider run and of the latest turn, where it is not the
 /// normal course of things. `can_send` is whether a message is offered now.

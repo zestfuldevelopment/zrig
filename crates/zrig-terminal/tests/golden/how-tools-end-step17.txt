@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider exited with code 0.
 ! If `zrig` started this host, you can start over: leave, run `zrig
-  stop`, then `zrig`.
+  stop`, then `zrig`. The new start doesn't know this conversation.
 ! Interrupt acknowledged; the turn was interrupted; tools may still be
    running.
 ! unsupported event ×3 ‹item.ended›
