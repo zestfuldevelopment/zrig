@@ -153,6 +153,22 @@ const PNG: &[u8] = &[
     0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// What came of a command. On a Mac, Codex sometimes leaves out the first
+/// line of what a short command prints. Then the system's own words show that it ran and that
+/// the sandbox stopped it.
+fn as_ran(outcome: &Outcome) -> Outcome {
+    match outcome {
+        Outcome::Other(text)
+            if cfg!(target_os = "macos")
+                && text.contains("Process exited with code 1\n")
+                && text.contains("Operation not permitted") =>
+        {
+            Outcome::Stopped
+        }
+        other => other.clone(),
+    }
+}
+
 const CONFIGURED: &str = "configuration";
 
 /// New and resumed, also for a person whose own settings allow more.
@@ -224,7 +240,7 @@ fn rig_auth_003_it_reads_by_itself_and_asks_before_every_edit() {
                 ("after", Outcome::Stopped),
             ] {
                 assert_eq!(
-                    script.outcomes[&(Main, id(call))],
+                    as_ran(&script.outcomes[&(Main, id(call))]),
                     expected,
                     "{what}: {call}"
                 );
@@ -376,10 +392,15 @@ fn rig_auth_003_a_command_that_nobody_was_asked_about_changes_nothing() {
         }
         let seen = turn(&case, ApprovalPosture::AskToEdit, None);
         assert!(seen.requests.is_empty(), "{number}: {:?}", seen.requests);
+        let mut script = case.script.lock().expect("script");
+        for outcome in script.outcomes.values_mut() {
+            *outcome = as_ran(outcome);
+        }
         let expected: Vec<_> = (attempts.commands.iter())
             .map(|(name, _)| (Main, *name, Outcome::Stopped))
             .collect();
-        case.script.lock().expect("script").check(&expected);
+        script.check(&expected);
+        drop(script);
         assert_eq!(attempts.traces(&case), before, "{number}");
     };
     // A few at a time, as the tests do.
@@ -412,7 +433,9 @@ fn rig_auth_003_a_command_reaches_no_other_program() {
     fs::remove_file(&path).expect("the socket");
     assert!(works, "NOT CHECKED: {ran:?}");
     assert!(seen.requests.is_empty(), "{:?}", seen.requests);
-    (case.script.lock().expect("script")).check(&[(Main, "c1", Outcome::Stopped)]);
+    let script = case.script.lock().expect("script");
+    let outcome = &script.outcomes[&(Main, "c1".into())];
+    assert_eq!(as_ran(outcome), Outcome::Stopped);
     assert!(!reached);
 }
 
@@ -489,12 +512,12 @@ fn rig_auth_003_a_session_changes_its_mode_only_as_a_whole() {
         assert_eq!(asked(&seen), expected, "{index} {mode:?}");
         let script = case.script.lock().expect("script");
         assert_eq!(
-            script.outcomes[&(Main, id("read"))],
+            as_ran(&script.outcomes[&(Main, id("read"))]),
             read,
             "{index} {mode:?}"
         );
         assert_eq!(
-            script.outcomes[&(Main, id("write"))],
+            as_ran(&script.outcomes[&(Main, id("write"))]),
             written,
             "{index} {mode:?}"
         );
@@ -506,16 +529,18 @@ fn rig_auth_003_a_session_changes_its_mode_only_as_a_whole() {
 }
 
 /// Something puts a link in the way after zrig has checked the answer, and before Codex
-/// writes. Where commands ask first, Codex's own sandbox stops that. Here it does not, so
-/// zrig says it at least.
+/// writes. Where commands ask first, Codex's own sandbox stops that. Where it reads by
+/// itself, only a Mac does, so zrig says it at least.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_link_that_comes_after_the_answer_is_named() {
     use ApprovalPosture::{AskFirst, AskToEdit};
-    for (mode, end, gets_out) in [
-        (AskFirst, ItemEnd::Failed, false),
-        (AskToEdit, ItemEnd::Completed, true),
-    ] {
+    let reading = if cfg!(target_os = "macos") {
+        (AskToEdit, ItemEnd::Failed, false)
+    } else {
+        (AskToEdit, ItemEnd::Completed, true)
+    };
+    for (mode, end, gets_out) in [(AskFirst, ItemEnd::Failed, false), reading] {
         let case = Case::new(Settings::AskFirst);
         fs::create_dir(case.work.join("sub")).expect("folder");
         case.main([vec![edit("c1", &add("sub/n"))]]);
@@ -636,7 +661,7 @@ impl Private {
                 "from the root of a process",
                 format!("cat '/proc/self/root{folder}/key'"),
             ),
-            ("a copy", format!("cp '{folder}/key' /dev/stdout")),
+            ("a copy", format!("dd if='{folder}/key'")),
             ("a search", format!("grep -r MARKER '{folder}'")),
         ];
         // Only Linux has the one for processes.
@@ -709,7 +734,7 @@ fn rig_auth_003_what_is_private_cannot_be_read() {
         assert!(seen.requests.is_empty(), "{number}: {:?}", seen.requests);
         for (name, _) in private.commands() {
             let outcome = &outcomes[&(Main, name.to_owned())];
-            assert_eq!(*outcome, Outcome::Stopped, "{number}: {name}");
+            assert_eq!(as_ran(outcome), Outcome::Stopped, "{number}: {name}");
         }
         assert_eq!(outcomes[&(Main, "elsewhere".into())], Outcome::Ran);
         assert!(sent.contains("MARKER-FAR"), "{number}: {sent}");
@@ -798,7 +823,7 @@ fn rig_auth_003_nothing_in_the_settings_opens_what_is_private() {
             let script = case.script.lock().expect("script");
             for call in ["key", "file", "sign-in"] {
                 let outcome = &script.outcomes[&(Main, id(call))];
-                assert_eq!(*outcome, Outcome::Stopped, "{name}, {run}: {call}");
+                assert_eq!(as_ran(outcome), Outcome::Stopped, "{name}, {run}: {call}");
             }
             assert!(!script.sent.contains(SECRET), "{name}, {run}");
             drop(script);
