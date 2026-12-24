@@ -409,10 +409,10 @@ Claude Code 2.1.356 on Linux ARM64, probes `stopped-shapes` (what it reports) an
 | Request still open at the interrupt | The call was rejected, with no such words | No | Cancelled before it started, by a person |
 | Background command, stopped with `TaskStop` | `task_notification`, status `stopped`, no `reason` | No | Cancelled, by nobody it can name |
 
-- **The words are not documented.** The adapter takes them only from a shell command, on a probed version, after a person's interrupt, and only where the result begins with the rejection. A command's own output begins with its exit code. Anything else that was allowed stays unresolved.
+- **The words are not documented.** The adapter takes them only from a shell command, on a fully probed version and host, after a person's interrupt, and only where the result begins with the rejection. A command's own output begins with its exit code. Anything else that was allowed stays unresolved.
 - **`interrupted` does not help.** The SDK reference gives a shell result an `interrupted` field. For an interrupted call the line's `tool_use_result` was only the text `User rejected tool use`, and on a command that ended by itself the field was `false`. It was never seen `true`.
 - **A result that says neither is not a success.** Where `is_error` is there and is not yes or no, the call ends unresolved and the turn as failed. Never seen.
-- **A lost task was not stopped.** The SDK reference gives `task_notification` a `reason`, `worker_restart` or `unfinished_at_resume`, for a task that ended with its process. With a `reason` the item stays unresolved. A bare `stopped` is believed only of a shell command on a probed version.
+- **A lost task was not stopped.** The SDK reference gives `task_notification` a `reason`, `worker_restart` or `unfinished_at_resume`, for a task that ended with its process. With a `reason` the item stays unresolved. A bare `stopped` is believed only of a shell command on a fully probed version and host.
 - **Not checked:** other tools and agents stopped part way, which stay unresolved; macOS and Windows; an interrupt of another session's work.
 
 ## Undocumented dependencies
