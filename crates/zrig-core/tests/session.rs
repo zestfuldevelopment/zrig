@@ -482,7 +482,6 @@ fn an_approval_that_may_add_access_is_refused_by_the_host() {
     for (ask, reason) in [
         (approval(None), Reason::ExpandsAccess),
         (approval(Some(Access::Expands)), Reason::ExpandsAccess),
-        (approval(Some("harmless".into())), Reason::ExpandsAccess),
         // The run has a sandbox, so this says nothing.
         (approval(Some(Access::NoSandbox)), Reason::ExpandsAccess),
         (
@@ -518,6 +517,49 @@ fn an_approval_that_may_add_access_is_refused_by_the_host() {
         let grant = host.choice("phone", "cmd_1", "allow");
         let withdrawn = rejected(Reason::Withdrawn);
         assert_eq!(host.turns_down("phone", &grant), withdrawn);
+    }
+}
+
+/// RIG-AUTH-003: a host that does not know the reason declines by itself. A newer one knows
+/// it and may wait for a person. In a view that does not know it, they can still say no.
+#[test]
+fn a_reason_that_is_new_to_a_view_leaves_only_the_denial() {
+    let deny = option("deny", Effect::Deny, Scope::Once);
+    let always = option("deny_always", Effect::Deny, Scope::Persistent);
+    let allow = option("allow", Effect::Allow, Scope::Once);
+    for (options, left) in [
+        (
+            vec![allow.clone(), deny, always],
+            vec!["deny", "deny_always"],
+        ),
+        (vec![allow], vec![]),
+    ] {
+        let mut host = Host::new();
+        host.signal(Signal::TurnStarted { turn: TURN });
+        let mut view = host.view.clone();
+        let step = host.ask(offering(Some("harmless".into()), options));
+        let refused = host.view.requests[0].reason.as_ref();
+        assert_eq!(refused, Some(&WithdrawReason::ExpandsAccess));
+
+        // What a view shows while a newer host waits.
+        let opened = &host.log[host.log.len() - step.events.len()];
+        assert_eq!(opened.kind, "request.opened");
+        apply(&mut view, opened);
+        let request = &view.requests[0];
+        let offered = zrig_core::offered(&request.ask);
+        let offered: Vec<_> = offered.iter().map(|option| option.id.as_str()).collect();
+        assert_eq!(offered, left);
+        let expected = if left.is_empty() {
+            Err(Reason::ExpandsAccess)
+        } else {
+            Ok(())
+        };
+        let phone = actor("phone");
+        let answerable = zrig_core::check_decide(&view, &phone, &request.id, 1);
+        assert_eq!(answerable, expected);
+        let can = |action: &Action| matches!(action, Action::Decide { .. });
+        let actions = controls(&view, &phone).actions;
+        assert_eq!(actions.iter().any(can), expected.is_ok());
     }
 }
 

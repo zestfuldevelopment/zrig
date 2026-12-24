@@ -401,6 +401,11 @@ extension Run {
         if let capability, capabilities[capability] == .unsupported { return .unsupported }
         switch ask {
         case .approval(let approval):
+            // A newer host leaves this open because it knows what the value means. Nobody
+            // can allow it here, but a no gives the provider nothing.
+            if approval.access?.isNew == true && approval.options.contains(where: approval.offers) {
+                return nil
+            }
             guard approval.staysWithin(self) else { return .expandsAccess }
             let canAllow = approval.options.contains { $0.effect == .allow && approval.offers($0) }
             return canAllow ? nil : .notAnswerable

@@ -116,7 +116,8 @@ release build has no way to reach a host.
   dashes, so both fields are UIKit's.
 - An approval shows the exact operation and how long each option holds. One that
   would widen access, or whose basis is unknown or does not fit the run's
-  sandbox, says why nothing can be chosen (RIG-AUTH-003). One for a tool that
+  sandbox, says why nothing can be chosen (RIG-AUTH-003). If the basis is new to
+  this version of the app, only the denial can be chosen. One for a tool that
   never runs in the sandbox says that it runs outside it.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.

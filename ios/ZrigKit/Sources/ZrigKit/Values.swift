@@ -305,6 +305,9 @@ public struct Access: OpenValue {
     public var isWithin: Bool {
         [.noSandbox, .noMarker, .neverSandboxed, .probedCase].contains(self)
     }
+
+    /// Whether a newer host says something here that this version cannot judge.
+    public var isNew: Bool { !isWithin && self != .expands }
 }
 
 /// Who decides what the provider would ask about.

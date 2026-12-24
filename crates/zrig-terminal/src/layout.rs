@@ -738,7 +738,7 @@ pub(crate) fn request_rows(
                 grant_rows(
                     page,
                     &mut out,
-                    &request.ask,
+                    request,
                     access,
                     stale,
                     options.len(),
@@ -834,13 +834,13 @@ fn is_tested(provider: &RunProvider) -> bool {
 fn grant_rows(
     page: Page,
     out: &mut Vec<Row>,
-    ask: &Ask,
+    request: &Request,
     access: &Option<Access>,
     stale: bool,
     asked: usize,
     asked_by: Option<&Run>,
 ) {
-    let offered = offered(ask);
+    let offered = offered(&request.ask);
     match access {
         Some(Access::Expands) => page.say(
             out,
@@ -849,12 +849,16 @@ fn grant_rows(
              allowed. The host declines it.",
         ),
         None => unknown_access_rows(page, out, asked_by),
-        Some(Access::Other(_)) => page.say(
-            out,
-            Style::Alert,
-            "! The reason it gives for adding no access is not one this version knows, so it \
-             cannot be allowed. The host declines it.",
-        ),
+        Some(Access::Other(_)) => {
+            let words = if request.status == RequestStatus::Pending {
+                "! This version of zrig does not know what allowing it adds to the provider's \
+                 access, so it cannot be allowed here. A newer version may be able to allow it."
+            } else {
+                "! This version of zrig does not know what allowing it adds to the provider's \
+                 access."
+            };
+            page.say(out, Style::Alert, words);
+        }
         Some(_) if stale => page.say(
             out,
             Style::Alert,

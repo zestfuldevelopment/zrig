@@ -8,7 +8,7 @@ use zrig_core::{Replica, Sync};
 use zrig_sim::replica::{self, Counts, Link};
 
 /// What must occur on each kind of link.
-const SITUATIONS: [&str; 12] = [
+const SITUATIONS: [&str; 13] = [
     "an answer is possible",
     "an answer is possible, and the client does not know the sandbox state",
     "catching up",
@@ -16,6 +16,7 @@ const SITUATIONS: [&str; 12] = [
     "it expands access, or might",
     "its turn or run is over or interrupted",
     "live",
+    "only a no is possible",
     "the client does not know all of it",
     "the connection is gone",
     "the request cannot be answered here",
