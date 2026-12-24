@@ -76,7 +76,18 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
     | Windows Server 2025, x86-64 (the same run) | 120 | Never |
     | macOS 26, ARM64 (the same run) | 120 | Never |
 
-    A third of them were refused with "Deny and stop the turn". Codex then does not say how the edit ended. The others were `declined`. On Linux x86-64 and Windows the adapter relies on this one point only, and still allows no request there.
+    A third of them were refused with "Deny and stop the turn". Codex then does not say how the edit ended, see below. The others were `declined`. On Linux x86-64 and Windows the adapter relies on this one point only, and still allows no request there.
+
+    **When the turn is interrupted, Codex never says how an open edit ended.** Observed with 0.179.0 and the stand-in on Linux ARM64, from the patch tool and from a script:
+
+    | The turn was interrupted | What the edit did |
+    | --- | --- |
+    | While the edit waited for an answer, or together with a refusal | Nothing (36 runs) |
+    | Within 10 ms after it was allowed | Nothing (32 runs) |
+    | 20 to 45 ms after it was allowed | It wrote nothing, or something. **Codex reports the same for both** |
+    | While it wrote 1,500 files, allowed or in a session that doesn't ask | A part of them, or none yet. It wrote nothing more after the turn's end (62 runs) |
+
+    So with a tested version the adapter ends such an edit together with the turn. It is not run if Codex asks first, had asked about this edit and never got an answer that allows it. Otherwise it has ended, and the result is unknown. With another version it stays open, and so does a command in every case, because a command can go on. `tests/sandbox/refused.rs` checks this with the real Codex on each system.
 
     **For a command, "not run" is Codex's own word.** The adapter passes on `declined` for a command with every version and on every system, once Codex has said its version. It was compared with what happened only with the tested version. Nothing has been seen that speaks against it.
 

@@ -310,7 +310,9 @@ pub struct FileChange {
 }
 
 /// How an item ended, as far as the provider says it. An adapter never concludes it from
-/// an interrupt: the turn is over then, and its command may still be running.
+/// an interrupt alone: the turn is over then, and its command may still be running. For an
+/// edit it may, where the capability record says that such an edit has stopped
+/// ([`Limit::RefusedFileChange`](crate::Limit)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemEnd {

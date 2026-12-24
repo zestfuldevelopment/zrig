@@ -1,4 +1,4 @@
-//! What an edit has done that was refused through the adapter.
+//! What an edit has done that was refused through the adapter, or interrupted.
 //!
 //! ```text
 //! cargo test -p zrig-provider-codex --test sandbox -- --ignored refused
@@ -16,12 +16,36 @@ const INSIDE: &str = "*** Begin Patch\n*** Add File: new\n+new\n*** Update File:
 const THEN_OUTSIDE: &str = "*** Begin Patch\n*** Add File: new\n+new\n*** Add File: OUT/new\n\
                             +new\n*** End Patch\n";
 
-/// Each way to say no that zrig has.
+/// Each way to say no that zrig has. To interrupt the turn instead of an answer is one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum No {
     /// Every choice that allows nothing, in turn.
     Choice(usize),
     Withdraw,
+    Interrupt,
+}
+
+/// The model's call for this patch.
+fn call(patch: &str, from_a_script: bool) -> Value {
+    if from_a_script {
+        let patch = json!(patch);
+        let code = format!("text(JSON.stringify(await tools.apply_patch({patch})))");
+        json!({"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": code})
+    } else {
+        json!({"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": patch})
+    }
+}
+
+fn turn_ended(body: &Body) -> bool {
+    matches!(body, Body::TurnEnded { .. })
+}
+
+/// How the change ended that this request was about.
+fn end_of(request: &Request, events: &[Body]) -> Option<ItemEnd> {
+    events.iter().find_map(|event| match event {
+        Body::ItemEnded { item, end, .. } if Some(item) == request.item.as_ref() => Some(*end),
+        _ => None,
+    })
 }
 
 /// Every file below the case's workspace and the place outside, with its content.
@@ -57,16 +81,7 @@ fn is_refused(patch: &str, from_a_script: bool, no: No) -> bool {
         .expect("UTF-8 path")
         .replace('\\', "/");
     let patch = patch.replace("OUT", &outside);
-    let call = if from_a_script {
-        let code = format!(
-            "text(JSON.stringify(await tools.apply_patch({})))",
-            json!(patch)
-        );
-        json!({"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": code})
-    } else {
-        json!({"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": patch})
-    };
-    case.main([vec![call]]);
+    case.main([vec![call(&patch, from_a_script)]]);
 
     let codex = zrig_provider_codex::Codex::default();
     let mut adapted = Adapted::start(&case, &codex, &case.work);
@@ -75,10 +90,8 @@ fn is_refused(patch: &str, from_a_script: bool, no: No) -> bool {
     (adapted.connection).operate(OpId("submit".into()), submit, &mut adapted.out);
     let mut events: Vec<Body> = Vec::new();
     let mut requests: Vec<Request> = Vec::new();
-    let mut stops = false;
-    let ended = |body: &Body| matches!(body, Body::TurnEnded { .. });
-    while !events.iter().any(ended) {
-        let more = adapted.until(|body| ended(body) || matches!(body, Body::RequestOpened(_)));
+    while !events.iter().any(turn_ended) {
+        let more = adapted.until(|body| turn_ended(body) || matches!(body, Body::RequestOpened(_)));
         if let Some(Body::RequestOpened(request)) = more.last() {
             let approval = request.approval().expect("an approval");
             assert!(
@@ -93,14 +106,14 @@ fn is_refused(patch: &str, from_a_script: bool, no: No) -> bool {
                     request: request_id,
                 },
                 No::Choice(at) => match refusing.nth(at) {
-                    Some(choice) => {
-                        stops = choice.ends_turn;
-                        Operation::Answer {
-                            request: request_id,
-                            answer: Reply::Choice(choice.id.clone()),
-                        }
-                    }
+                    Some(choice) => Operation::Answer {
+                        request: request_id,
+                        answer: Reply::Choice(choice.id.clone()),
+                    },
                     None => return false,
+                },
+                No::Interrupt => Operation::Interrupt {
+                    turn: request.turn.clone().expect("a turn"),
                 },
             };
             let op = OpId(format!("no-{}", requests.len()));
@@ -117,21 +130,18 @@ fn is_refused(patch: &str, from_a_script: bool, no: No) -> bool {
     drop(adapted);
     assert_eq!(files(&case), before, "written by the end of Codex: {what}");
     assert_eq!(requests.len(), 1, "NOT CHECKED: {what} {events:?}");
-    let end = events.iter().find_map(|event| match event {
-        Body::ItemEnded { item, end, .. } if Some(item) == requests[0].item.as_ref() => Some(*end),
-        _ => None,
-    });
-    // Codex doesn't say how a change ended if the answer also stops the turn.
-    let expected = (!stops).then_some(ItemEnd::NotRun);
-    assert_eq!(end, expected, "{what} {events:?}");
+    // Codex says so itself, unless the turn was stopped.
+    let end = end_of(&requests[0], &events);
+    assert_eq!(end, Some(ItemEnd::NotRun), "{what} {events:?}");
     true
 }
 
 fn every_no(patch: &str, from_a_script: bool) {
     assert!(is_refused(patch, from_a_script, No::Withdraw));
+    assert!(is_refused(patch, from_a_script, No::Interrupt));
     let choices = (0..).take_while(|at| is_refused(patch, from_a_script, No::Choice(*at)));
     let choices = choices.count();
-    println!("{choices} choices that refuse, and to withdraw it");
+    println!("{choices} choices that refuse, to withdraw it, and to interrupt the turn");
     assert!(choices >= 1);
 }
 
@@ -157,4 +167,79 @@ fn rig_cmd_003_a_refused_edit_that_also_leads_outside_leaves_nothing() {
 #[ignore = "needs codex installed"]
 fn rig_cmd_003_a_refused_edit_from_a_script_that_also_leads_outside_leaves_nothing() {
     every_no(THEN_OUTSIDE, true);
+}
+
+/// Allows a change of many files and interrupts the turn, at once or when the first file is
+/// there. What it has written then stays, nothing comes after it, and nobody is told that
+/// it did not run.
+fn stops_where_it_is(from_a_script: bool, when_begun: bool) {
+    const FILES: usize = 1500;
+    let what = format!("from a script: {from_a_script}, when begun: {when_begun}");
+    let case = Case::new(Settings::AskFirst);
+    // Codex puts files of its own next to them for a moment.
+    let folder = case.work.join("many");
+    let written = || fs::read_dir(&folder).map_or(0, Iterator::count);
+    let add = |at| format!("*** Add File: many/{at}\n+new\n");
+    let adds: String = (0..FILES).map(add).collect();
+    let patch = format!("*** Begin Patch\n{adds}*** End Patch\n");
+    case.main([vec![call(&patch, from_a_script)]]);
+
+    let codex = zrig_provider_codex::Codex::default();
+    let mut adapted = Adapted::start(&case, &codex, &case.work);
+    adapted.until(|body| matches!(body, Body::SessionReady { .. }));
+    let submit = Operation::Submit { text: "go".into() };
+    (adapted.connection).operate(OpId("submit".into()), submit, &mut adapted.out);
+    let asked = adapted.until(|body| matches!(body, Body::RequestOpened(_)));
+    let Some(Body::RequestOpened(request)) = asked.last() else {
+        panic!("NOT CHECKED: {what} {asked:?}");
+    };
+    let mut choices = request.approval().expect("an approval").choices.iter();
+    let yes = Operation::Answer {
+        request: request.id.clone(),
+        answer: Reply::Choice(choices.find(|c| c.allows).expect("a yes").id.clone()),
+    };
+    (adapted.connection).operate(OpId("yes".into()), yes, &mut adapted.out);
+    // The answer goes out with the interrupt, or before it.
+    if when_begun {
+        adapted.until(|body| matches!(body, Body::RequestClosed { .. }));
+        let since = Instant::now();
+        while written() == 0 {
+            assert!(
+                since.elapsed() < Duration::from_secs(20),
+                "NOT CHECKED: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    let turn = request.turn.clone().expect("a turn");
+    let stop = Operation::Interrupt { turn };
+    (adapted.connection).operate(OpId("stop".into()), stop, &mut adapted.out);
+    let events = adapted.until(turn_ended);
+    let so_far = written();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(written(), so_far, "it went on after its turn: {what}");
+    drop(adapted);
+    assert_eq!(written(), so_far, "it went on at the end of Codex: {what}");
+    println!("{so_far} of {FILES} files, {what}");
+    assert!(so_far < FILES, "NOT CHECKED: {what}");
+    assert!(!when_begun || so_far > 0, "{what}");
+    assert_eq!(
+        end_of(request, &events),
+        Some(ItemEnd::Ended),
+        "{what} {events:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_cmd_003_an_interrupted_edit_stops_where_it_is() {
+    stops_where_it_is(false, true);
+    stops_where_it_is(false, false);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_cmd_003_an_interrupted_edit_from_a_script_stops_where_it_is() {
+    stops_where_it_is(true, true);
+    stops_where_it_is(true, false);
 }

@@ -95,7 +95,8 @@ pub enum Limit {
     Approver,
     /// An approved edit changes only what was shown.
     FileChange,
-    /// An edit that was refused has changed nothing.
+    /// An edit that was refused has changed nothing. One that was still open when its turn
+    /// was interrupted does nothing more.
     RefusedFileChange,
 }
 

@@ -1438,6 +1438,85 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
     assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
 }
 
+/// RIG-CMD-003. Codex does not say how an edit ends when its turn is interrupted. It counts
+/// as not run only if Codex had asked, was never told yes, and this was seen to hold.
+#[test]
+fn rig_cmd_003_an_edit_ends_with_its_interrupted_turn() {
+    let (yes, no, stop) = (Some("c0"), Some("c2"), Some("c1"));
+    let (seen, asks) = (TESTED_VERSION, "untrusted");
+    for (version, policy, is_asked, answer, status, expected) in [
+        (seen, asks, true, None, "interrupted", Some(ItemEnd::NotRun)),
+        (seen, asks, true, no, "interrupted", Some(ItemEnd::NotRun)),
+        (seen, asks, true, stop, "interrupted", Some(ItemEnd::NotRun)),
+        // It may have begun, and Codex says the same in both cases.
+        (seen, asks, true, yes, "interrupted", Some(ItemEnd::Ended)),
+        (seen, asks, false, None, "interrupted", Some(ItemEnd::Ended)),
+        (
+            seen,
+            "on-request",
+            true,
+            None,
+            "interrupted",
+            Some(ItemEnd::Ended),
+        ),
+        (
+            seen,
+            "never",
+            false,
+            None,
+            "interrupted",
+            Some(ItemEnd::Ended),
+        ),
+        // Never seen, so it stays open.
+        (seen, asks, true, None, "completed", None),
+        (seen, asks, true, None, "failed", None),
+        ("0.0.1", asks, true, None, "interrupted", None),
+    ] {
+        let what = format!("{version} {policy} {is_asked} {answer:?} {status}");
+        let posture = ApprovalPosture::ProviderDefault;
+        let mut connection = running_as(1, version, posture, policy, "workspaceWrite");
+        let mut started = file_item(json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+            "diff": "one"}]));
+        started["method"] = json!("item/started");
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let item = started["params"]["item"]["id"].clone();
+        let mut shown = vec![started];
+        if is_asked {
+            shown.push(
+                json!({"id": 0, "method": "item/fileChange/requestApproval", "params": {
+                "threadId": "thread-1", "turnId": "turn-1", "itemId": item}}),
+            );
+        }
+        let (events, _) = feed(&mut *connection, &shown);
+        let asked = |body: &Body| matches!(body, Body::RequestOpened(_));
+        assert_eq!(events.iter().any(asked), is_asked, "{what}: {events:?}");
+        if let Some(choice) = answer {
+            let (_, written) = operate(&mut *connection, "answer", choose("1-1", choice));
+            assert_eq!(written.len(), 1, "{what}");
+        }
+        let over = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+            "turn": {"id": "turn-1", "status": status}}});
+        let (events, _) = feed(&mut *connection, &[over]);
+        let at = |wanted: &dyn Fn(&Body) -> bool| events.iter().position(wanted);
+        let ended = at(&|body| matches!(body, Body::ItemEnded { .. }));
+        let end = ended.map(|at| match &events[at] {
+            Body::ItemEnded { end, .. } => *end,
+            _ => unreachable!(),
+        });
+        assert_eq!(end, expected, "{what}: {events:?}");
+        // Nobody is told in between that it is still running.
+        let turn = at(&|body| matches!(body, Body::TurnEnded { .. }));
+        assert!(ended.is_none_or(|at| Some(at) < turn), "{what}: {events:?}");
+        // If Codex says more after all, that is not lost silently.
+        let (late, _) = feed(&mut *connection, &[completed]);
+        let is_end = |body: &Body| matches!(body, Body::ItemEnded { .. });
+        assert_eq!(late.iter().any(is_end), expected.is_none(), "{what}");
+        assert!(!late.is_empty(), "{what}");
+    }
+}
+
 /// A command goes on after its turn. For a status that the adapter does not know, it has
 /// ended, and nobody knows how. The policy makes no difference.
 #[test]
