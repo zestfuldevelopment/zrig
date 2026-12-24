@@ -112,7 +112,7 @@ Three changes went unreported. All of this was observed with codex-cli 0.179.0 o
 
 | Change | Effect | Reported |
 | --- | --- | --- |
-| The Codex program is replaced during a run | The next command's sandbox was run by the new program (4 runs, asking first) | **No** |
+| The Codex program is replaced during a run | The next command's sandbox was run by the new program (4 runs, asking first) | **No**, so [the host checks](../design/host.md#the-provider) |
 | The user adds a rule that allows a command | None on the running session (3 runs in each mode). After the next resume the command ran outside, unasked (5 runs in each mode) | **No** |
 | The user adds and trusts a hook that allows everything | None on the running session (5 runs in each mode). After the next resume the command ran outside, unasked (5 runs in each mode) | **No** |
 | The Codex program is removed during a run | Commands fail (2 runs, asking first) | As a failed command |
@@ -128,7 +128,9 @@ After the rule or hook was added, the resume reply named the same sandbox, polic
 
 - **Rules and hooks:** the notice above appears each time a session opens with an active sandbox, so also after every resume. zrig cannot tell whether one was added.
 - **Settings:** the adapter sends them with every start and resume when it asks first, and believes only the reply.
-- **A replaced program (proposal, not built):** the host remembers which program file it started and checks it before each turn. If the file changed, the sandbox and the access of every request count as unknown until the session is restarted. A change in the middle of a turn can still slip through. Each resume starts a new App Server, and the adapter reads that server's version, so a version that was not probed is already treated as unknown there.
+- **A replaced program:** the host notes the file that it started and compares it before it hands over a message or an answer. If the file changed, the sandbox and the access of every request count as unknown until Codex is started again. So each approval is refused, and questions can still be answered. Each resume starts a new App Server, and the adapter reads that server's version, so a version that was not probed is already treated as unknown there.
+
+  Installed with npm, `codex` is a script that starts the real program from another package. An npm update that replaces both is noticed (tried with a stand-in package on Linux ARM64). If only the real program is replaced, it isn't. [The host's page](../design/host.md#the-provider) lists what else it can't see, such as a change in the middle of a turn.
 
 ### Is there a setting that stops it?
 
