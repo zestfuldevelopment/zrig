@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key, Plain, REQUEST_DWELL};
+use zrig_terminal::{App, Key, Plain, REQUEST_DWELL, Style};
 
 /// The text of the message that `Enter` sends.
 fn sent_text(app: &mut App) -> String {
@@ -224,7 +224,7 @@ fn rig_ren_001_a_typed_answer_has_new_lines_and_a_cursor_too() {
 
 #[test]
 fn rig_ren_001_the_first_screen_says_how_to_send() {
-    const HOW: &str = "Type a message, Enter sends. Alt-Enter: new line.";
+    const HOW: &str = "Type a message, Enter sends. Ctrl-J: new line.";
     let mut empty = app(ready(), (80, 24));
     assert!(shown(&mut empty).contains(HOW), "{}", shown(&mut empty));
     write(&mut empty, "h");
@@ -286,7 +286,7 @@ fn rig_cmd_003_ones_own_ctrl_c_does_not_hold_back_typing() {
 /// After a jump to the end, nothing on screen says which rows were passed over.
 #[test]
 fn rig_auth_003_enter_goes_to_what_was_jumped_over_and_confirms_nothing() {
-    const PASSED: &str = "Here is what you have not seen yet.";
+    const PASSED: &str = "the marked row is the first";
     let lines: Vec<String> = (1..60).map(|n| format!("echo step {n}.")).collect();
     let mut state = waiting();
     state.requests[0].ask = approval_of(command(&lines.join("\n")));
@@ -310,16 +310,55 @@ fn rig_auth_003_enter_goes_to_what_was_jumped_over_and_confirms_nothing() {
     assert!(said.contains("echo step 12."), "{said}");
     assert!(!said.contains("echo step 59."), "{said}");
     assert!(!said.contains("> [1]"), "{said}");
+    // The first row not seen is marked, and nothing else.
+    let marked = |app: &mut zrig_terminal::App| {
+        let rows = app.frame().rows.into_iter();
+        let marked: Vec<String> = rows
+            .filter(|r| r.style == Style::Selected)
+            .map(|r| r.text)
+            .collect();
+        marked
+    };
+    let first = marked(&mut app);
+    assert!(
+        first.len() == 1 && first[0].contains("echo step"),
+        "{first:?}"
+    );
     // So pressing on sends nothing, however long.
     for _ in 0..20 {
         assert_eq!(step(&mut app, Key::Enter), 0);
     }
-    // Read through and chosen again, it goes.
+    // With a choice marked, the row, still in view, no longer is.
+    step(&mut app, Key::Char('1'));
+    assert!(shown(&mut app).contains("echo step 12."));
+    let after = marked(&mut app);
+    assert!(after.iter().all(|r| !r.contains("echo step")), "{after:?}");
+    // Read through, it goes.
     for _ in 0..10 {
         step(&mut app, Key::PageDown);
     }
-    step(&mut app, Key::Char('1'));
     assert_eq!(step(&mut app, Key::Enter), 1);
+}
+
+/// `Alt-Enter` does not get through every terminal, so the key that always does is named.
+#[test]
+fn rig_ren_001_the_key_for_a_new_line_is_named_where_one_can_be_typed() {
+    const KEY: &str = "Ctrl-J new line";
+    let mut idle = app(ready(), (80, 24));
+    assert!(shown(&mut idle).contains(KEY), "{}", shown(&mut idle));
+    // No half of it where it does not fit.
+    let mut narrow = app(ready(), (40, 24));
+    let foot = narrow.frame().rows.pop().map(|row| row.text);
+    assert_eq!(
+        foot.as_deref(),
+        Some("Ctrl-C/Ctrl-Q leave · Ctrl-O details")
+    );
+    // While a request is being answered, a line cannot be typed.
+    let mut asked = app(waiting(), (80, 24));
+    let mut person = Person::new(&mut asked);
+    person.press(&mut asked, &[Key::Tab]);
+    let said = shown(&mut asked);
+    assert!(!said.contains(KEY), "{said}");
 }
 
 /// An answer whose turn was stopped, and which the provider never marked as ended.
@@ -340,11 +379,11 @@ fn rig_cmd_003_an_answer_that_was_stopped_does_not_read_as_streaming() {
     let running = screen(None);
     assert!(running.contains("(streaming)"), "{running}");
     let stopped = screen(Some(TurnOutcome::Interrupted));
-    assert!(stopped.contains("assistant (cut off):"), "{stopped}");
+    assert!(stopped.contains("assistant (cut off here):"), "{stopped}");
     assert!(stopped.contains("│ first\n│ one two three"), "{stopped}");
     assert!(!stopped.contains("streaming"), "{stopped}");
     let done = screen(Some(TurnOutcome::Completed));
-    assert!(done.contains("assistant:\n│ first"), "{done}");
+    assert!(done.contains("assistant (cut off here):"), "{done}");
 }
 
 #[test]
@@ -361,7 +400,7 @@ fn rig_cmd_003_plain_mode_prints_the_end_of_a_stopped_answer() {
     rows.extend(print(&mut printer, turn_interrupted(21), now).0);
     let after = rows.join("\n");
     assert!(after.contains("three"), "{after}");
-    assert!(after.contains("(cut off)"), "{after}");
+    assert!(after.contains("(cut off here)"), "{after}");
 }
 
 /// The event that says so, after which the items are as they were.

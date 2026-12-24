@@ -175,6 +175,9 @@ pub(crate) fn short_answer<'a>(
     me: Option<&ActorId>,
     request: &'a Request,
 ) -> Option<(&'a ItemId, String)> {
+    if let Some((item, refusal)) = answered::refused(state, request) {
+        return Some((item, refusal.words()));
+    }
     let (item, said) = answered::settled(state, request)?;
     let by = &request.decision.as_ref()?.by;
     let who = if me == Some(by) {
@@ -770,7 +773,7 @@ pub(crate) fn operation_rows(
 }
 
 /// Whether any part of `operation` holds a character that a terminal may move.
-fn may_be_reordered(operation: &Operation) -> bool {
+pub(crate) fn may_be_reordered(operation: &Operation) -> bool {
     let holds = |value: &str| value.chars().any(text::reorders);
     match operation {
         Operation::Command { command, directory } => {
@@ -958,7 +961,7 @@ pub(crate) fn request_rows(
 }
 
 /// The run that asked, where the state can tell: it holds the current run only.
-fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
+pub(crate) fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
     let run = state.run.as_ref()?;
     // What still waits is the current run's.
     let of_it = request.status == RequestStatus::Pending
@@ -1008,7 +1011,7 @@ fn unknown_access_rows(page: Page, out: &mut Vec<Row>, run: Option<&Run>) {
 }
 
 /// Whether this version was tested on this host.
-fn is_tested(provider: &RunProvider) -> bool {
+pub(crate) fn is_tested(provider: &RunProvider) -> bool {
     let tested =
         |t: &Tested| Some(&t.version) == provider.version.as_ref() && t.host == provider.host;
     provider.tested.iter().any(tested)
@@ -1292,19 +1295,15 @@ pub(crate) fn text_status(item: &Item) -> Option<Cow<'static, str>> {
     }
 }
 
-/// For a message that was never marked as ended although its turn has ended, so that no
-/// more of it will come: whether the turn stopped short. A tool can go on past its turn.
-pub(crate) fn left_open(state: &State, item: &Item) -> Option<bool> {
-    if item.kind == ItemKind::Tool || item.outcome.is_some() {
-        return None;
-    }
-    let turn = state
-        .turns
-        .iter()
-        .find(|t| Some(&t.id) == item.turn.as_ref())?;
-    let outcome = turn.outcome.as_ref()?;
-    Some(!matches!(outcome, TurnOutcome::Completed))
+/// Whether this is a message that was never marked as ended although its turn has ended, so
+/// that no more of it will come. A tool can go on past its turn.
+pub(crate) fn left_open(state: &State, item: &Item) -> bool {
+    let over = |t: &Turn| Some(&t.id) == item.turn.as_ref() && t.outcome.is_some();
+    item.kind != ItemKind::Tool && item.outcome.is_none() && state.turns.iter().any(over)
 }
+
+/// What is said of such a message.
+pub(crate) const CUT_OFF_HERE: &str = "cut off here";
 
 /// The name shown on a tool's line: its own, quoted, or what sort it is.
 pub(crate) fn tool_name(item: &Item) -> String {
@@ -1358,6 +1357,11 @@ fn item_rows(
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let empty = |l: &[String]| l.iter().all(String::is_empty);
+    // Where no card shows the command, its line here does, all of it.
+    let whole = state
+        .requests
+        .iter()
+        .any(|r| answered::refused(state, r).is_some_and(|(id, _)| *id == item.id));
     if item.kind == ItemKind::Tool {
         // The status is ours and comes first, so a name cannot displace it.
         let exit = item
@@ -1392,8 +1396,12 @@ fn item_rows(
                 Some(Operation::FileChange { .. }) => paths::shown(folder, first),
                 _ => first.into(),
             };
-            let first = clip(&text::lines(&first)[0], page.width.saturating_sub(8));
-            page.quote(&mut out, "  ", &[first], false);
+            if whole {
+                page.quote(&mut out, "  ", &text::lines(&first), false);
+            } else {
+                let first = clip(&text::lines(&first)[0], page.width.saturating_sub(8));
+                page.quote(&mut out, "  ", &[first], false);
+            }
             if let Some(Operation::FileChange { changes }) = &item.operation {
                 if let Some(to) = changes.first().and_then(|c| c.moved_to.as_ref()) {
                     let to = paths::shown(folder, to);
@@ -1416,11 +1424,11 @@ fn item_rows(
     }
 
     let left = left_open(state, item);
-    let streaming = item.outcome.is_none() && left.is_none();
+    let streaming = item.outcome.is_none() && !left;
     let more = if streaming {
         tense(current, " (streaming)", " (was streaming)").to_string()
-    } else if left == Some(true) {
-        " (cut off)".to_string()
+    } else if left {
+        format!(" ({CUT_OFF_HERE})")
     } else {
         text_status(item).map_or_else(String::new, |words| format!(" ({words})"))
     };
@@ -1571,4 +1579,14 @@ pub(crate) fn transcript(
         page.say(&mut rows, Style::Chrome, &usage::line(state, current));
     }
     (rows, at)
+}
+
+#[cfg(test)]
+mod cut_off_words {
+    #[test]
+    fn rig_cmd_003_a_cut_off_message_is_said_as_in_the_shared_table() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/text/cut-off.json")).unwrap();
+        assert_eq!(table["words"].as_str(), Some(super::CUT_OFF_HERE));
+    }
 }

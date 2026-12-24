@@ -12,10 +12,11 @@ use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
-    left_open, message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
-    request_rows, resolution_rows, short_answer, state_banners, text_status, timeline, tool_name,
-    tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
+    CUT_OFF_HERE, Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows,
+    item_heading, left_open, message_dispatch, operation_rows, option_rows, pending, reason_words,
+    receipt_words, request_rows, resolution_rows, short_answer, state_banners, text_status,
+    timeline, tool_name, tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows,
+    unsupported_rows,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -36,7 +37,7 @@ pub enum Line {
 struct Printed {
     rows: Vec<String>,
     /// What the rows were built from, to skip items that have not changed.
-    built_from: Option<(usize, Option<ItemOutcome>, Option<bool>)>,
+    built_from: Option<(usize, Option<ItemOutcome>, bool)>,
     dispatch: Option<&'static str>,
 }
 
@@ -402,7 +403,7 @@ impl Plain {
         let finished = item.outcome.is_some();
         let left = left_open(state, item);
         let mut rows = Vec::new();
-        let (lines, open) = if finished || left.is_some() {
+        let (lines, open) = if finished || left {
             (text::lines(&item.text), false)
         } else {
             text::streaming_lines(&item.text)
@@ -440,7 +441,7 @@ impl Plain {
         } else {
             page.line(&mut rows, Style::Chrome, &format!("{heading}:"));
             rows.extend(body);
-            let stopped = (left == Some(true)).then_some("cut off".into());
+            let stopped = left.then_some(CUT_OFF_HERE.into());
             if let Some(words) = text_status(item).or(stopped) {
                 let words = format!("({words})");
                 // Someone else's word is clipped to one row, never wrapped.
@@ -465,7 +466,7 @@ impl Plain {
             .is_none_or(|p| p.built_from != built_from);
         if changed {
             let rows = texts(self.settled(state, item));
-            let finished = item.outcome.is_some() || left.is_some();
+            let finished = item.outcome.is_some() || left;
             let printed = self.items.entry(item.id.clone()).or_default();
             // Hold a bare heading until there is something under it.
             let bare = printed.rows.is_empty() && rows.len() == 1 && !finished;

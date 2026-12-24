@@ -178,6 +178,8 @@ struct Presented {
     rows: usize,
     /// The row of the conversation at which the request starts.
     at: usize,
+    /// The row that was jumped to as the first not seen, marked until a choice is.
+    unread: Option<usize>,
 }
 
 #[derive(Default)]
@@ -802,17 +804,17 @@ impl App {
             return self.refuse("Not sent. Check the choice, then press Enter.");
         };
         if let Some(unread) = (0..shown.rows).find(|row| !shown.seen.contains(row)) {
-            // Below what was read, the screen says that there is more. Rows that were
-            // jumped over have nothing to show where they are, so go there. The mark
-            // comes off, so that `Enter` alone never leads on to a confirmation.
-            if shown.seen.contains(&(shown.rows - 1)) {
-                self.scroll.top = Some(shown.at + unread);
-                self.picking.selected.clear();
-                return self.refuse(
-                    "Not sent. Here is what you have not seen yet. Read it, then choose again.",
-                );
+            // Go there. The mark comes off the choice, so that `Enter` alone never leads
+            // on to a confirmation.
+            self.scroll.top = Some(shown.at + unread);
+            self.picking.selected.clear();
+            if let Some(presented) = &mut self.presented {
+                presented.unread = Some(unread);
             }
-            return self.refuse("Not sent. Read the whole request first (PageUp/PageDown).");
+            return self.refuse(
+                "Not sent. Read the whole request first: the marked row is the first you have \
+                 not seen.",
+            );
         }
         // Counted from the last row to appear, so a key queued while that page
         // was still being written does not pass.
@@ -1150,7 +1152,7 @@ impl App {
         } else if actions.contains(&Action::Submit) && self.shut().is_none() {
             let end = if self.draft.at_end() { "_" } else { "" };
             let how = if self.draft.is_empty() && self.nothing_said() {
-                "  Type a message, Enter sends. Alt-Enter: new line."
+                "  Type a message, Enter sends. Ctrl-J: new line."
             } else {
                 ""
             };
@@ -1180,11 +1182,16 @@ impl App {
         } else {
             ""
         };
-        page.line(
-            &mut out,
-            Style::Chrome,
-            &format!("{leave}{tab} · Ctrl-O details"),
-        );
+        let mut keys = format!("{leave}{tab} · Ctrl-O details");
+        // `Alt-Enter` does not get through every terminal, so the key that always does is
+        // named wherever a line can be typed.
+        let typing = self.typing()
+            || (self.focus.is_none() && self.shut().is_none() && actions.contains(&Action::Submit));
+        let longer = format!("{keys} · Ctrl-J new line");
+        if typing && width(&longer, Measure::Cautious) <= page.width {
+            keys = longer;
+        }
+        page.line(&mut out, Style::Chrome, &keys);
         (out, notes_at)
     }
 
@@ -1346,6 +1353,7 @@ impl App {
                         read_at: None,
                         rows: block.len(),
                         at: block.start,
+                        unread: None,
                     });
                 }
                 if let Some(p) = &mut self.presented {
@@ -1366,7 +1374,16 @@ impl App {
         }
         let mut rows = head;
         let end = body.len().min(top + room);
+        let start = rows.len();
         rows.extend_from_slice(&body[top..end]);
+        let unread = self
+            .presented
+            .as_ref()
+            .filter(|_| self.picking.selected.is_empty())
+            .and_then(|p| p.unread.map(|row| p.at + row));
+        if let Some(at) = unread.filter(|at| (top..end).contains(at)) {
+            rows[start + at - top].style = Style::Selected;
+        }
         rows.extend((end - top..room).map(|_| Row {
             style: Style::Chrome,
             text: String::new(),
