@@ -1,14 +1,12 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 ! It is not known whether the provider has a sandbox.
-! The turn was lost: what it did last is unknown. Check what it
-  changed, then send your message again.
+! This turn was lost, and zrig doesn't know what it did last. Check
+  your files. ‹Fake provider› doesn't remember this conversation, so say
+   again what you need.
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 2. They are not sent again.
-approval request:
-command:
-│ make install
   withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
@@ -20,6 +18,8 @@ approval request:
 command:
 │ make install
   withdrawn without an answer: the provider run ended
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 approval needed:
 command:
 │ make install

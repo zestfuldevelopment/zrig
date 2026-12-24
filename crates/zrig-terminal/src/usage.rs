@@ -11,18 +11,23 @@ use crate::text;
 /// Under this many millionths of a dollar, cents would show a sum as nothing.
 const CENT: u64 = 10_000;
 
-/// Cuts a longer name. Counted in characters and not in columns, so that the phone cuts
+/// A provider's label as it is drawn in a sentence, or nothing if there is none to read.
+/// A longer one is cut, counted in characters and not in columns, so that the phone cuts
 /// at the same place.
-fn name(label: Option<&str>) -> String {
+pub(crate) fn drawn_name(label: Option<&str>) -> Option<String> {
     let drawn = label.map(text::inline).unwrap_or_default();
     if drawn.trim().is_empty() {
-        "the provider".to_string()
+        None
     } else if drawn.chars().count() > NAME_WIDTH {
         let kept: String = drawn.chars().take(NAME_WIDTH - 1).collect();
-        format!("{kept}…")
+        Some(format!("{kept}…"))
     } else {
-        drawn
+        Some(drawn)
     }
+}
+
+fn name(label: Option<&str>) -> String {
+    drawn_name(label).unwrap_or_else(|| "the provider".to_string())
 }
 
 /// The line for this session. `current` says that the view has all that the host has said:

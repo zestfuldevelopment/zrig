@@ -11,10 +11,10 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Can, Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch,
-    operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
-    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, turn_rows,
-    unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
+    Can, Entry, Here, Page, Row, Style, effect_words, fresh_start_rows, item_heading,
+    message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
+    request_rows, resolution_rows, state_banners, text_status, timeline, tool_name, tool_status,
+    turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -77,6 +77,8 @@ pub struct Plain {
     said_unknown_sandbox: bool,
     /// What was last said of a turn that is over.
     ended: Option<EndSaid>,
+    /// Where the conversation last said that the provider began anew.
+    fresh_start: Option<u64>,
     unsupported: HashSet<(String, bool)>,
     offered: String,
     /// The state has been current at least once.
@@ -114,6 +116,7 @@ impl Plain {
             banners: Vec::new(),
             said_unknown_sandbox: false,
             ended: None,
+            fresh_start: None,
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
@@ -353,6 +356,15 @@ impl Plain {
                     self.request(&state, request, &mut out)
                 }
                 Entry::Request(_) => {}
+                Entry::FreshStart(at) => {
+                    if self.fresh_start != Some(at) {
+                        self.fresh_start = Some(at);
+                        let mut rows = Vec::new();
+                        fresh_start_rows(page, &mut rows, &state);
+                        out.extend(texts(rows));
+                        self.last_item = None;
+                    }
+                }
             }
         }
 

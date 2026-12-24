@@ -12,6 +12,7 @@ use zrig_core::proto::*;
 use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
 
 use crate::client::Client;
+use crate::restart;
 use crate::text::{self, Measure, clip, width, wrap};
 use crate::usage;
 
@@ -444,6 +445,10 @@ pub(crate) fn turn_rows(
     };
     match turn.outcome {
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
+        Some(TurnOutcome::Lost) if restart::forgotten(state, turn) => {
+            let words = format!("! {}", restart::lost_turn(state, can.send));
+            page.say(out, Style::Alert, &words);
+        }
         Some(TurnOutcome::Lost) => {
             // A message is not asked for while it would be refused.
             let again = if can.send {
@@ -1348,6 +1353,8 @@ fn item_rows(
 pub(crate) enum Entry<'a> {
     Item(&'a Item),
     Request(&'a Request),
+    /// The sequence from which on the provider knows the conversation.
+    FreshStart(u64),
 }
 
 /// Where lines that the view keeps in the conversation belong.
@@ -1358,13 +1365,20 @@ pub(crate) enum Spot {
     After(u64),
 }
 
+/// Where the provider began anew, said in the conversation.
+pub(crate) fn fresh_start_rows(page: Page, out: &mut Vec<Row>, state: &State) {
+    let words = format!("! {}", restart::started_again(state));
+    page.say(out, Style::Alert, &words);
+}
+
 pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     let items = state.items.iter().map(|i| (i.sequence, Entry::Item(i)));
+    let start = state.fresh_start.map(|at| (at, Entry::FreshStart(at)));
     let requests = state
         .requests
         .iter()
         .map(|r| (r.sequence, Entry::Request(r)));
-    let mut entries: Vec<(u64, Entry)> = items.chain(requests).collect();
+    let mut entries: Vec<(u64, Entry)> = items.chain(requests).chain(start).collect();
     entries.sort_by_key(|(sequence, _)| *sequence);
     entries.into_iter().map(|(_, e)| e).collect()
 }
@@ -1394,10 +1408,12 @@ pub(crate) fn transcript(
         let sequence = match &entry {
             Entry::Item(item) => item.sequence,
             Entry::Request(request) => request.sequence,
+            Entry::FreshStart(at) => *at,
         };
         between(&mut rows, passed, sequence);
         passed = sequence;
         match entry {
+            Entry::FreshStart(_) => fresh_start_rows(page, &mut rows, state),
             Entry::Item(item) => {
                 rows.extend(item_rows(page, state, me, item, details, current));
             }

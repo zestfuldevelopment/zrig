@@ -105,6 +105,12 @@ An approval is hard to take back, so it takes deliberate input.
 
 Core keeps what was decided, whether the provider took it and what the operation did apart, and so does the view. A provider that only closed a request is not said to have used the answer. A tool says [how it ended](session-protocol.md#how-an-item-ends), and what stopped it only if the provider said so. An outcome that this version does not know is quoted. For interrupts the latest attempt is shown, with a count of the earlier ones by what became of them, and with a warning as long as a tool of that turn may still be running. If the host says that the turn goes on, that comes first, then what the provider answered, then what a person can do: try again if that is offered, or end a host that `zrig` started, with the stop command the view was handed (`Here`); a view that was handed none names none. With it comes that a new start doesn't know the conversation, so nobody gives that up unawares to stop one turn. A question that an interrupt withdrew says that someone asked to stop the turn, because the turn may still run. A run on a provider version and system that nobody tested is marked as untested.
 
+## After a new start
+
+A provider that was started anew has never heard of what is still on the screen (RIG-SES-003, RIG-REN-001). The conversation says so where it happened, at the state's `fresh_start`. If the latest turn was lost in an earlier run, and the latest run does not go on with that one's session, the words about the turn say that the provider doesn't remember the conversation, and ask to say again what is needed only while a message would be taken. `fixtures/text/restart.json` has the sentences, for this view and the phone's.
+
+Plain mode prints the warnings again when they change. What it has said of an ended turn it says again only if that says something new, so it does not stand under a newer message as if it were about that one.
+
 ## Commands in flight
 
 A command is built by `Replica::command`, so it names the incarnation and the actor's fence in the state the person acted on, and it takes a new random ID. The replica keeps it. The view has no list of its own: it asks the replica which commands are still open, which to send again after a lost connection (`resend`) and what became of each (`settled`), by the rules in [Unanswered commands](session-protocol.md#unanswered-commands) (RIG-CMD-001, RIG-EVT-005).

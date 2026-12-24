@@ -7,6 +7,7 @@ mod dump;
 mod layout;
 mod paint;
 mod plain;
+mod restart;
 mod run;
 mod text;
 mod usage;
