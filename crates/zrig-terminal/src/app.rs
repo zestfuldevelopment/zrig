@@ -176,6 +176,8 @@ struct Presented {
     /// When the last of the rows not yet seen was painted; `None` until then.
     read_at: Option<Instant>,
     rows: usize,
+    /// The row of the conversation at which the request starts.
+    at: usize,
 }
 
 #[derive(Default)]
@@ -799,7 +801,17 @@ impl App {
         let Some(shown) = shown else {
             return self.refuse("Not sent. Check the choice, then press Enter.");
         };
-        if shown.seen.len() < shown.rows {
+        if let Some(unread) = (0..shown.rows).find(|row| !shown.seen.contains(row)) {
+            // Below what was read, the screen says that there is more. Rows that were
+            // jumped over have nothing to show where they are, so go there. The mark
+            // comes off, so that `Enter` alone never leads on to a confirmation.
+            if shown.seen.contains(&(shown.rows - 1)) {
+                self.scroll.top = Some(shown.at + unread);
+                self.picking.selected.clear();
+                return self.refuse(
+                    "Not sent. Here is what you have not seen yet. Read it, then choose again.",
+                );
+            }
             return self.refuse("Not sent. Read the whole request first (PageUp/PageDown).");
         }
         // Counted from the last row to appear, so a key queued while that page
@@ -1333,9 +1345,11 @@ impl App {
                         laid_out: 0..0,
                         read_at: None,
                         rows: block.len(),
+                        at: block.start,
                     });
                 }
                 if let Some(p) = &mut self.presented {
+                    p.at = block.start;
                     if p.selected.as_ref().map(|(s, _)| s) != Some(&self.picking.selected) {
                         p.selected = Some((self.picking.selected.clone(), None));
                     }

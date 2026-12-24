@@ -283,6 +283,45 @@ fn rig_cmd_003_ones_own_ctrl_c_does_not_hold_back_typing() {
     assert!(!types_on(&[Key::Tab, Key::Char('1'), Key::Interrupt]));
 }
 
+/// After a jump to the end, nothing on screen says which rows were passed over.
+#[test]
+fn rig_auth_003_enter_goes_to_what_was_jumped_over_and_confirms_nothing() {
+    const PASSED: &str = "Here is what you have not seen yet.";
+    let lines: Vec<String> = (1..60).map(|n| format!("echo step {n}.")).collect();
+    let mut state = waiting();
+    state.requests[0].ask = approval_of(command(&lines.join("\n")));
+    let mut app = app(state, (80, 24));
+    let mut now = Instant::now();
+    // A key, then a screen that the person has had time to read.
+    let mut step = |app: &mut App, key: Key| {
+        now += REQUEST_DWELL;
+        let effect = app.key(key, now);
+        app.frame();
+        app.painted(now);
+        effect.send.len()
+    };
+    step(&mut app, Key::Tab);
+    step(&mut app, Key::End);
+    step(&mut app, Key::Char('1'));
+    assert_eq!(step(&mut app, Key::Enter), 0);
+    let said = shown(&mut app);
+    assert!(said.contains(PASSED), "{said}");
+    // Where the passed rows begin, and no longer the end. Nothing is marked.
+    assert!(said.contains("echo step 12."), "{said}");
+    assert!(!said.contains("echo step 59."), "{said}");
+    assert!(!said.contains("> [1]"), "{said}");
+    // So pressing on sends nothing, however long.
+    for _ in 0..20 {
+        assert_eq!(step(&mut app, Key::Enter), 0);
+    }
+    // Read through and chosen again, it goes.
+    for _ in 0..10 {
+        step(&mut app, Key::PageDown);
+    }
+    step(&mut app, Key::Char('1'));
+    assert_eq!(step(&mut app, Key::Enter), 1);
+}
+
 /// An answer whose turn was stopped, and which the provider never marked as ended.
 fn stopped_answer(outcome: Option<TurnOutcome>) -> State {
     let mut state = ready();
