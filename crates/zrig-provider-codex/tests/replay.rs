@@ -23,7 +23,7 @@ mod recording;
 #[path = "replay/work.rs"]
 mod work;
 
-use recording::{fixtures, with_sandbox_check};
+use recording::{fixtures, with_network, with_sandbox_check};
 
 /// Where tests may write, with no link in the path. On Windows a drive is written as
 /// people write it.
@@ -217,6 +217,7 @@ fn traces() -> Vec<(String, String)> {
                 .to_owned();
             let trace = fs::read_to_string(&path).expect("trace");
             (!name.ends_with(".events")).then(|| {
+                let trace = with_network(&name, &trace);
                 let trace = with_reviewer(&name, with_sandbox_check(&trace));
                 (name, trace)
             })
@@ -411,7 +412,8 @@ fn running_as(
 
 fn opened(policy: &str, sandbox: &str) -> Value {
     json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
-        "sandbox": {"type": sandbox}, "approvalsReviewer": "user", "cwd": "/work"}})
+        "sandbox": {"type": sandbox, "networkAccess": false}, "approvalsReviewer": "user",
+        "cwd": "/work"}})
 }
 
 /// What the adapter says when it knows that a request stays in the sandbox.
@@ -2121,6 +2123,85 @@ fn a_run_that_ends_while_it_opens_is_not_opening() {
     assert!(connection.opening());
     connection.receive(Input::Exited(Exit { code: Some(1) }), &mut out);
     assert!(!connection.opening());
+}
+
+/// With the network a command can reach more than the sandbox shows, so nothing counts as
+/// inside it.
+#[test]
+fn rig_auth_003_a_sandbox_with_the_network_is_unknown() {
+    for approvals in every_mode() {
+        for kind in ["workspaceWrite", "readOnly"] {
+            for (network, warning) in [
+                (json!(false), None),
+                (json!(true), Some("lets commands use the network")),
+                (Value::Null, Some("did not say whether commands")),
+                (json!("restricted"), Some("did not say whether commands")),
+            ] {
+                if kind == "readOnly" && approvals == ApprovalPosture::AskFirst {
+                    continue; // Closed for another reason.
+                }
+                let label = format!("{approvals:?} {kind} {network}");
+                let mut connection = connect(1, None, approvals);
+                connection.start(&mut Vec::new());
+                let mut open = opened("untrusted", kind);
+                open["result"]["sandbox"]["networkAccess"] = network.clone();
+                let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+                let (events, _) = feed(&mut *connection, &[agent, open.clone()]);
+                let state = events.iter().find_map(|body| match body {
+                    Body::SessionReady { sandbox, .. } => Some(*sandbox),
+                    _ => None,
+                });
+                let expected = match warning {
+                    None => Sandbox::Active,
+                    Some(_) => Sandbox::Unknown,
+                };
+                assert_eq!(state, Some(expected), "{label}: {events:?}");
+                let warnings: Vec<_> = events
+                    .iter()
+                    .filter_map(|body| match body {
+                        Body::Notice {
+                            level: Level::Warning,
+                            message,
+                        } => Some(message),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(warnings.len(), usize::from(warning.is_some()), "{label}");
+                for message in warnings {
+                    assert!(message.contains(warning.unwrap_or_default()), "{message}");
+                    assert!(message.contains("cannot approve anything"), "{message}");
+                }
+
+                let turn = json!({"method": "turn/started",
+                    "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+                let added = json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+                    "diff": "one"}]);
+                let messages = [turn, file_item(added), file_request()];
+                let (events, _) = feed(&mut *connection, &messages);
+                let Some(Body::RequestOpened(request)) = events.last() else {
+                    panic!("{label}: {events:?}")
+                };
+                let expected = if warning.is_none() && kind == "workspaceWrite" {
+                    within()
+                } else {
+                    Access::Unknown
+                };
+                let access = &request.approval().expect("an approval").access;
+                assert_eq!(*access, expected, "{label}");
+
+                // Whatever it was, a change ends the session.
+                let mut settings = json!({"approvalPolicy": "untrusted",
+                    "approvalsReviewer": "user", "cwd": "/work",
+                    "sandboxPolicy": open["result"]["sandbox"]});
+                settings["sandboxPolicy"]["networkAccess"] = json!(network != json!(true));
+                let changed = json!({"method": "thread/settings/updated",
+                    "params": {"threadId": "thread-1", "threadSettings": settings}});
+                let mut out = Vec::new();
+                connection.receive(Input::Stdout(format!("{changed}\n").into_bytes()), &mut out);
+                assert_eq!(out.last(), Some(&Output::CloseInput), "{label}");
+            }
+        }
+    }
 }
 
 #[test]

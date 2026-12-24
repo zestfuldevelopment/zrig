@@ -36,6 +36,8 @@ mod agents;
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+#[path = "sandbox/network.rs"]
+mod network;
 #[path = "sandbox/resume.rs"]
 mod resume;
 #[path = "sandbox/reviewer.rs"]

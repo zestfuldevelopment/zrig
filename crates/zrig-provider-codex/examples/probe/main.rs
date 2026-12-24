@@ -114,7 +114,8 @@ fn rig_auth_003_a_recording_is_judged_the_same_when_it_is_shortened() {
     let dir = dir.canonicalize().expect("folder");
     for name in ["file-change", "file-move", "approve"] {
         let trace = recording::fixtures().join(format!("{name}.jsonl"));
-        let trace = recording::with_sandbox_check(&fs::read_to_string(trace).expect("recording"));
+        let trace = fs::read_to_string(trace).expect("recording");
+        let trace = recording::with_sandbox_check(&recording::with_network(name, &trace));
         let trace: Vec<Value> = (trace.lines())
             .map(|line| serde_json::from_str(line).expect("JSON"))
             .map(|line| renamed(line, "/work", &dir.display().to_string()))
