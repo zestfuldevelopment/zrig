@@ -43,6 +43,7 @@ pub const PLAIN_PROVIDER: &str = "play-the-plain-provider";
 const TOLD_PROVIDER: &str = "play-a-provider-that-is-told";
 /// Those whose turn asks at once, for a request that something then happens to.
 const WAITING_PROVIDER: &str = "play-a-waiting-provider";
+const HOLDING_PROVIDER: &str = "play-a-provider-that-holds-its-turn";
 const ENDING_PROVIDER: &str = "play-a-provider-that-ends-its-turn";
 const UNHEEDING_PROVIDER: &str = "play-an-unheeding-provider";
 /// One whose turn only talks, and runs a command meanwhile.
@@ -56,6 +57,7 @@ pub fn is_provider(word: &str) -> bool {
         || word == PLAIN_PROVIDER
         || word == TOLD_PROVIDER
         || word == WAITING_PROVIDER
+        || word == HOLDING_PROVIDER
         || word == ENDING_PROVIDER
         || word == UNHEEDING_PROVIDER
         || word == TALKING_PROVIDER
@@ -71,7 +73,13 @@ const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 /// Plays the script on standard input and output, and returns the exit code.
 pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i32, String> {
     let pace = Duration::from_millis(pace_ms);
-    let asks = [WAITING_PROVIDER, ENDING_PROVIDER, UNHEEDING_PROVIDER].contains(&word);
+    let asks = [
+        WAITING_PROVIDER,
+        HOLDING_PROVIDER,
+        ENDING_PROVIDER,
+        UNHEEDING_PROVIDER,
+    ]
+    .contains(&word);
     if asks {
         // It exits when the demo says so, whatever it is doing.
         let exit = ending::exit_file(&record);
@@ -92,6 +100,9 @@ pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i3
         let mut plan = script::asking(pace, word == ENDING_PROVIDER);
         if word == UNHEEDING_PROVIDER {
             plan.on_interrupt = OnInterrupt::Ignore;
+        }
+        if word == HOLDING_PROVIDER {
+            script::hold(&mut plan);
         }
         plan
     } else if word == TOLD_PROVIDER {
@@ -185,6 +196,7 @@ impl Stage {
     ) -> Result<Self, String> {
         let provider = match provider {
             ending::Provider::Waits => WAITING_PROVIDER,
+            ending::Provider::Holds => HOLDING_PROVIDER,
             ending::Provider::EndsTurn => ENDING_PROVIDER,
             ending::Provider::Deaf => UNHEEDING_PROVIDER,
         };

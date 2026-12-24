@@ -89,14 +89,9 @@ pub fn asking(pace: Duration, ends_turn: bool) -> Plan {
     plan
 }
 
-/// The demo host's provider, which is told what to do once `make test` runs: when to
-/// go on with its turn, and when to acknowledge an interrupt.
-pub fn told(pace: Duration) -> Plan {
-    let mut plan = zrig_host::demo::plan(pace);
-    plan.on_interrupt = OnInterrupt::Ack {
-        after: NEVER,
-        late: 0,
-    };
+/// Each turn stops once its command runs. It goes on if the provider is told to, and
+/// ends if it is interrupted.
+pub fn hold(plan: &mut Plan) {
     for turn in &mut plan.turns {
         let run = turn
             .iter()
@@ -107,6 +102,17 @@ pub fn told(pace: Duration) -> Plan {
         };
         turn.insert(run.map_or(0, |run| run + 1), hold);
     }
+}
+
+/// The demo host's provider, which is told what to do once `make test` runs: when to
+/// go on with its turn, and when to acknowledge an interrupt.
+pub fn told(pace: Duration) -> Plan {
+    let mut plan = zrig_host::demo::plan(pace);
+    plan.on_interrupt = OnInterrupt::Ack {
+        after: NEVER,
+        late: 0,
+    };
+    hold(&mut plan);
     plan
 }
 
