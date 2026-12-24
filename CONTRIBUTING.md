@@ -37,6 +37,8 @@ The test and lint commands, and what CI runs, are in [docs/ci.md](docs/ci.md). `
 
 If you change `zrig-provider-codex`, or how zrig starts Codex, also run the tests that need the real Codex, on Linux and Windows and on the last commit of the pull request. CI leaves them out, so nothing else shows when they break. Link the run in the pull request. [docs/ci.md](docs/ci.md#the-codex-workflow) says how to start it. It needs no account.
 
+If you change what an adapter reports, or its recordings, also run the tests of `zrig-bridge`, which replays every adapter's recordings. `zrig-cli` reads some of them too.
+
 The reasons for the main design choices are in [docs/decisions](docs/decisions/README.md).
 
 ## License
