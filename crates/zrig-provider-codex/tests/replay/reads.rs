@@ -52,6 +52,21 @@ fn rig_auth_003_it_names_every_setting_new_and_resumed() {
     }
 }
 
+/// Codex carries the policy over, so a session that goes back to asking first has to name
+/// it. A new one gets it from the setting of the project.
+#[test]
+fn rig_auth_003_a_session_that_goes_back_to_asking_first_says_so() {
+    for (resume, policy) in [(None, Value::Null), (Some("thread-1"), json!("untrusted"))] {
+        let mut connection = connect(1, resume, AskFirst);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (_, written) = feed(&mut *connection, &[agent]);
+        let params = &written.last().expect("a thread is opened")["params"];
+        assert_eq!(params["approvalPolicy"], policy, "{params}");
+        assert_eq!(params["sandbox"], "workspace-write", "{params}");
+    }
+}
+
 /// Neither mode opens with the settings of the other, so none turns into the other.
 #[test]
 fn rig_auth_003_each_mode_opens_only_with_its_own_settings() {
