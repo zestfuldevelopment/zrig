@@ -194,6 +194,8 @@ impl Provider for Plain {
     fn can_run(&self, approvals: ApprovalPosture) -> bool {
         match self.does {
             "reads by itself" => approvals == ApprovalPosture::AskToEdit,
+            // One that promises too much.
+            "asks nobody" => true,
             // As an adapter that knows only the oldest one.
             _ => approvals == ApprovalPosture::AskFirst,
         }
@@ -318,7 +320,7 @@ impl Test {
                 cwd: project,
                 resume: (does == "resumes").then(|| "its session".into()),
                 approvals: match does {
-                    "resumes" => ApprovalPosture::ProviderDefault,
+                    "asks nobody" => ApprovalPosture::ProviderDefault,
                     "reads by itself" | "must not read" => ApprovalPosture::AskToEdit,
                     _ => ApprovalPosture::AskFirst,
                 },
@@ -660,7 +662,9 @@ async fn a_provider_that_cannot_start_is_reported() {
 async fn a_run_begins_with_what_its_adapter_is_told() {
     for (does, mode, continues) in [
         ("echo", Some(RunMode::Edits), false),
-        ("resumes", None, true),
+        ("resumes", Some(RunMode::Edits), true),
+        ("reads by itself", Some(RunMode::ReadsAndEdits), false),
+        ("asks nobody", None, false),
     ] {
         let test = Test::start_as(does, "no-such-program".into()).await;
         let mut view = test.view();
@@ -674,23 +678,41 @@ async fn a_run_begins_with_what_its_adapter_is_told() {
 /// RIG-AUTH-003: only the adapter knows what a posture means for its provider.
 #[tokio::test]
 async fn nothing_starts_with_a_posture_that_the_adapter_does_not_name() {
-    for does in ["must not read", "resumes"] {
-        let test = Test::start(does).await;
-        let mut view = test.view();
-        view.until("the end", |replica, _| has_ended(replica.state(), 1))
-            .await;
-        let (state, heard) = test.stop().await;
-        let run = state.run.unwrap();
-        assert_eq!(run.reason, Some(RunEnd::NotStarted), "{does}");
-        assert!(run.detail.unwrap().contains("this session's mode"));
-        assert_eq!(heard, [""; 0]);
-    }
+    refuses("must not read", "zrig can't keep to this session's mode").await;
     let test = Test::start("reads by itself").await;
     let mut view = test.view();
     view.until("a run", |replica, _| is_ready(replica.state(), 1))
         .await;
     let (state, _) = test.stop().await;
     assert!(has_ended(&state, 1));
+}
+
+/// RIG-AUTH-003: whatever the adapter promises, a mode that no view can show never reaches a
+/// provider.
+#[tokio::test]
+async fn a_mode_that_is_not_known_as_safe_is_refused() {
+    refuses(
+        "asks nobody",
+        "does not know this session's mode as a safe one",
+    )
+    .await;
+}
+
+/// Also when somebody asks for another run.
+async fn refuses(does: &'static str, why: &str) {
+    let test = Test::start(does).await;
+    let mut view = test.view();
+    for number in [1, 2] {
+        view.until("the end", |replica, _| has_ended(replica.state(), number))
+            .await;
+        let run = view.replica.as_ref().unwrap().state().run.clone().unwrap();
+        assert_eq!(run.reason, Some(RunEnd::NotStarted), "{does}");
+        let detail = run.detail.unwrap();
+        assert!(detail.contains(why), "{detail}");
+        test.hosted.start_run();
+    }
+    let (_, heard) = test.stop().await;
+    assert_eq!(heard, [""; 0]);
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.

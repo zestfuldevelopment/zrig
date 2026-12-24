@@ -498,14 +498,15 @@ fn lets_go_on(task: &Task) -> bool {
     )
 }
 
-/// What people see of how much the provider was told to ask.
+/// The modes that this host starts, with what people see of them. One without a name is
+/// refused (RIG-AUTH-003). There is no arm for the rest, so that a new posture does not
+/// compile here before somebody has decided about it.
 fn mode(approvals: ApprovalPosture) -> Option<RunMode> {
     match approvals {
         ApprovalPosture::AskFirst => Some(RunMode::Edits),
+        ApprovalPosture::AskToEdit => Some(RunMode::ReadsAndEdits),
         // The user's own configuration decides, and the host does not read it.
         ApprovalPosture::ProviderDefault => None,
-        // Views have no name for it yet.
-        ApprovalPosture::AskToEdit => None,
     }
 }
 
@@ -526,6 +527,14 @@ fn launch(
     own: &[PathBuf],
     found: &mut Option<PathBuf>,
 ) -> Result<(Provided, Program), String> {
+    // Whatever the adapter says: no view could show what the provider may do unasked.
+    if mode(open.approvals).is_none() {
+        return Err(
+            "Nothing was started: zrig does not know this session's mode as a safe one. The \
+             provider could act in it without asking you."
+                .into(),
+        );
+    }
     // An adapter that does not know a posture may treat it like the user's own configuration,
     // and that can let anything run unasked.
     if !provider.can_run(open.approvals) {
