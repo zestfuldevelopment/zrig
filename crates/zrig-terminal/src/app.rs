@@ -60,6 +60,9 @@ enum Notice {
     NotSent,
     /// The request in focus ended, and the conversation says how.
     Ended(Stay),
+    /// `Ctrl-C` did not leave because this turn runs. Said while it does, in the
+    /// words that hold now.
+    TurnRuns(TurnId),
 }
 
 /// Decides when a line at the foot goes without the person doing anything: it
@@ -491,14 +494,18 @@ impl App {
                 };
             }
             Key::Interrupt => {
-                return match self.client.interrupt() {
-                    Some(frame) => Self::sending(Some(frame)),
-                    // Nothing to interrupt: leave, and the session goes on.
-                    None => Effect {
+                if let Some(frame) = self.client.interrupt() {
+                    return Self::sending(Some(frame));
+                }
+                // While a turn runs, this key never leaves: a view that closed
+                // would look like a turn that stopped.
+                let Some(turn) = self.client.running_turn() else {
+                    return Effect {
                         detach: true,
                         ..Effect::default()
-                    },
+                    };
                 };
+                self.notice = Some(Notice::TurnRuns(turn.id.clone()));
             }
             Key::Tab => self.next_request(),
             Key::Details => self.details = !self.details,
@@ -774,11 +781,42 @@ impl App {
         (rows, laid)
     }
 
+    /// What to say when `Ctrl-C` did not leave, while that turn still runs.
+    fn turn_runs_words(&self, of: &TurnId) -> Option<&'static str> {
+        let turn = self.client.running_turn().filter(|turn| turn.id == *of)?;
+        if *self.client.sync() != Sync::Live {
+            return Some(
+                "* Nothing was sent. The turn was running when last heard. Ctrl-Q leaves this \
+                 view.",
+            );
+        }
+        let asked = !turn.interrupts.is_empty()
+            || self
+                .client
+                .unsettled()
+                .any(|c| matches!(&c.body, CommandBody::Interrupt(i) if i.turn == turn.id));
+        let offered = self.client.offered();
+        let offered = offered
+            .iter()
+            .any(|a| matches!(a, Action::Interrupt { .. }));
+        Some(if asked || offered {
+            "* The turn is still running. Ctrl-Q leaves while it goes on."
+        } else {
+            "* Nothing was sent: no interrupt is offered. The turn is still running, and \
+             Ctrl-Q leaves while it goes on."
+        })
+    }
+
     fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
             Some(Notice::Ended(_)) => page.say(out, Style::Alert, &format!("* {ENDED}")),
+            Some(Notice::TurnRuns(turn)) => {
+                if let Some(words) = self.turn_runs_words(turn) {
+                    page.say(out, Style::Alert, words);
+                }
+            }
             Some(Notice::NotSent) => {
                 // While held, the line above has said it already.
                 let can = self.shut().is_none() && self.client.offered().contains(&Action::Submit);
@@ -937,6 +975,8 @@ impl App {
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
             "Ctrl-C interrupt · Ctrl-Q leave"
+        } else if self.client.running_turn().is_some() {
+            "Ctrl-Q leave"
         } else {
             "Ctrl-C/Ctrl-Q leave"
         };

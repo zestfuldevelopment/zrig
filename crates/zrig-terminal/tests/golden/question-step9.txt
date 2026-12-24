@@ -29,7 +29,7 @@ question 2 of 2:
 == your answer to the question (1 of 4) ==
   Answering is off: it cannot be answered here.
 > (wait until this has finished)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

@@ -29,7 +29,7 @@ command:
 == your answer to the approval ==
   Answering is off: the turn was interrupted.
 > (this device may not do that)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"not_permitted"}

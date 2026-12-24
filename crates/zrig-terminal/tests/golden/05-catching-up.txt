@@ -21,7 +21,7 @@ in directory:
   Answering is off: catching up.
 * Events were lost on the way, so they were asked for again.
 > (catching up)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"catching_up"}

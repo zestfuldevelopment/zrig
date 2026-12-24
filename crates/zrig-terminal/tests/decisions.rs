@@ -452,7 +452,9 @@ fn a_gap_blocks_actions_and_asks_once() {
     assert!(app.client().offered().is_empty());
     let screen = shown(&mut app, Instant::now());
     assert!(screen.contains("Events were lost on the way"), "{screen}");
-    assert!(app.key(Key::Interrupt, Instant::now()).detach);
+    // The turn was running when last heard, so the key sends nothing and stays.
+    let pressed = app.key(Key::Interrupt, Instant::now());
+    assert!(pressed.send.is_empty() && !pressed.detach);
 }
 
 #[test]
@@ -635,7 +637,7 @@ fn a_secret_question_cannot_be_answered() {
 }
 
 #[test]
-fn interrupt_names_the_turn_once_then_the_key_detaches() {
+fn interrupt_names_the_turn_once_then_the_key_stays() {
     let mut app = waiting_app();
     let now = Instant::now();
     let first = app.key(Key::Interrupt, now);
@@ -645,7 +647,8 @@ fn interrupt_names_the_turn_once_then_the_key_detaches() {
     );
     assert!(!first.detach);
     let second = app.key(Key::Interrupt, now + Duration::from_millis(5));
-    assert!(second.send.is_empty() && second.detach);
+    assert!(second.send.is_empty() && !second.detach);
+    assert!(app.key(Key::Detach, now + Duration::from_millis(10)).detach);
 }
 
 #[test]
