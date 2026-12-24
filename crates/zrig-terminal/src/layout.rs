@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use zrig_core::proto::*;
 use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
 
+use crate::answered;
 use crate::client::Client;
 use crate::restart;
 use crate::text::{self, Measure, clip, width, wrap};
@@ -162,6 +163,23 @@ pub(crate) fn actor_name(state: &State, me: Option<&ActorId>, id: &ActorId) -> S
     }
     let label = state.actors.iter().find(|a| a.id == *id);
     text::quoted(label.map_or(id.as_str(), |a| &a.label), 24)
+}
+
+/// The sentence that can stand for an answered approval's card, and the tool that it is
+/// about ([`answered::settled`]).
+pub(crate) fn short_answer<'a>(
+    state: &State,
+    me: Option<&ActorId>,
+    request: &'a Request,
+) -> Option<(&'a ItemId, String)> {
+    let (item, said) = answered::settled(state, request)?;
+    let by = &request.decision.as_ref()?.by;
+    let who = if me == Some(by) {
+        "You".to_string()
+    } else {
+        actor_name(state, me, by)
+    };
+    Some((item, said.words(&who)))
 }
 
 /// Requests still waiting, oldest first.
@@ -1446,8 +1464,21 @@ pub(crate) fn transcript(
             Entry::FreshStart(_) => fresh_start_rows(page, &mut rows, state),
             Entry::Item(item) => {
                 rows.extend(item_rows(page, state, me, item, details, current));
+                if !details {
+                    for request in &state.requests {
+                        if let Some((id, words)) = short_answer(state, me, request)
+                            && *id == item.id
+                        {
+                            page.say(&mut rows, Style::Chrome, &format!("  {words}"));
+                        }
+                    }
+                }
             }
             Entry::Request(request) => {
+                // Its sentence stands under the tool's line. Details show the card.
+                let short = !details
+                    && focus != Some(&request.id)
+                    && short_answer(state, me, request).is_some();
                 let start = rows.len();
                 let refused = client.unanswerable(request);
                 let mut known = place(state, &request.id);
@@ -1455,11 +1486,13 @@ pub(crate) fn transcript(
                     known.push_str(&identity(request));
                 }
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, state, refused, &known, current));
-                if focus == Some(&request.id) {
-                    at = Some(start..rows.len());
+                if !short {
+                    rows.extend(request_rows(page, request, state, refused, &known, current));
+                    if focus == Some(&request.id) {
+                        at = Some(start..rows.len());
+                    }
+                    rows.extend(resolution_rows(page, state, me, request, current));
                 }
-                rows.extend(resolution_rows(page, state, me, request, current));
                 for (spot, lines) in kept {
                     if matches!(spot, Spot::Request(id) if *id == request.id) {
                         rows.extend_from_slice(lines);

@@ -13,8 +13,8 @@ use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
     message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
-    request_rows, resolution_rows, state_banners, text_status, timeline, tool_name, tool_status,
-    turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
+    request_rows, resolution_rows, short_answer, state_banners, text_status, timeline, tool_name,
+    tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -533,22 +533,34 @@ impl Plain {
             self.listed += 1;
             number = self.listed;
             since = None;
-            page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
-            let refused = self.client.unanswerable(request);
-            let refused = refused.as_ref();
-            rows.extend(request_rows(page, request, state, refused, "", true));
-            if waiting {
-                self.how_to_answer(request, number, &mut rows);
+            // Answered and done before it is printed here: the tool's line came before this.
+            if let Some((_, words)) = short_answer(state, self.client.actor(), request) {
+                page.say(
+                    &mut rows,
+                    Style::Chrome,
+                    &format!("request {number}: {words}"),
+                );
             } else {
-                let actor = self.client.actor();
-                rows.extend(resolution_rows(page, state, actor, request, true));
+                page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
+                let refused = self.client.unanswerable(request);
+                let refused = refused.as_ref();
+                rows.extend(request_rows(page, request, state, refused, "", true));
+                if waiting {
+                    self.how_to_answer(request, number, &mut rows);
+                } else {
+                    let actor = self.client.actor();
+                    rows.extend(resolution_rows(page, state, actor, request, true));
+                }
             }
         } else if let Some(k) = known {
             if k.status != request.status {
                 page.say(&mut rows, Style::Chrome, &format!("request {number}:"));
                 let actor = self.client.actor();
                 rows.extend(resolution_rows(page, state, actor, request, true));
-            } else if !waiting && k.receipt != receipt {
+            } else if !waiting
+                && k.receipt != receipt
+                && short_answer(state, self.client.actor(), request).is_none()
+            {
                 page.say(
                     &mut rows,
                     Style::Chrome,

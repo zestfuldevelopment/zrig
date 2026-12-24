@@ -1,5 +1,6 @@
 //! Terminal view of a zrig session: see `docs/design/terminal.md`.
 
+mod answered;
 mod app;
 mod client;
 #[cfg(feature = "dump")]
