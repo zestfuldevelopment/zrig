@@ -461,6 +461,7 @@ The test runs each of those commands without the sandbox first, where they all s
 
 - **A second name.** A private file with a hard link outside these places can be read there (1 run each in 6 set-ups). A command in the sandbox can't create one.
 - **Copies** that the person has made elsewhere, and any other secret on the computer.
+- **What comes later.** Only places that exist when Codex starts are closed.
 - **Tools that don't run in Codex's sandbox,** such as MCP servers in the person's own settings. This was not tried.
 
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
