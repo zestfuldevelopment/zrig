@@ -1595,7 +1595,13 @@ fn a_folder_that_is_too_wide_needs_a_yes() {
     terminal.keys("yes\r");
     terminal.until("Press Enter to go on");
     terminal.keys("\r");
-    terminal.until("The provider exited");
+    // Whether it starts there depends on where zrig has its files (RIG-AUTH-003).
+    let has_runtime_folder = std::env::var_os("XDG_RUNTIME_DIR").is_some();
+    terminal.until(if cfg!(target_os = "linux") && has_runtime_folder {
+        "The provider exited"
+    } else {
+        "Nothing was started"
+    });
     terminal.keys(CTRL_Q);
     terminal.until("the session goes on");
     terminal.wait();
@@ -1741,5 +1747,77 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
         home.until_ended(&session, run + 1);
         terminal.until("The provider exited with code 101");
         leave(terminal);
+    }
+}
+
+/// RIG-AUTH-003: if the project holds the folder in which a client shows that it can
+/// write, a command of the provider could do that too. So no provider starts there.
+#[test]
+fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
+    let home = Home::new("in");
+    let folder = home.folder("app");
+    let program = program();
+    let zrig = |runtime: Option<&Path>, arguments: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
+        command.args(arguments).current_dir(&folder);
+        command.envs(home.variables());
+        command.env("XDG_STATE_HOME", folder.join("s"));
+        command.env("LOCALAPPDATA", folder.join("s"));
+        command.env_remove("XDG_RUNTIME_DIR");
+        if let Some(runtime) = runtime {
+            command.env("XDG_RUNTIME_DIR", runtime);
+        }
+        // Files, because on Windows a host holds the pipes of the command that started it.
+        let out = home.0.join("said");
+        command.stdout(fs::File::create(&out).unwrap());
+        command.stdin(Stdio::piped()).stderr(Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let text = || fs::read_to_string(&out).unwrap();
+        if arguments[0] != "stop" {
+            until("it says how", || {
+                ["Nothing was started", "The provider exited"]
+                    .iter()
+                    .any(|words| text().contains(words))
+            });
+        }
+        let _ = input.write_all(b"detach\n");
+        drop(input);
+        assert!(child.wait().unwrap().success(), "{}", text());
+        text()
+    };
+    let start = [
+        "--yes",
+        "--provider",
+        "codex",
+        "--program",
+        &program,
+        "--plain",
+    ];
+    let said = zrig(None, &start);
+    assert!(said.contains("Nothing was started"), "{said}");
+    zrig(None, &["stop"]);
+    // On Linux, that folder is outside, whatever the project is.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The home is in `/tmp`, where a sandbox lets commands write.
+        let runtime = PathBuf::from(format!("/dev/shm/zh-{}", std::process::id()));
+        fs::create_dir(&runtime).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let said = zrig(Some(&runtime), &["--yes", "--plain"]);
+        assert!(!said.contains("Nothing was started"), "{said}");
+        zrig(Some(&runtime), &["stop"]);
+        // One that others can write to is not used.
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o770)).unwrap();
+        let said = zrig(Some(&runtime), &["--yes", "--plain"]);
+        assert!(said.contains("Nothing was started"), "{said}");
+        zrig(Some(&runtime), &["stop"]);
+        fs::remove_dir(&runtime).expect("the host has left nothing there");
+        let temporary = home.folder("run");
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o700)).unwrap();
+        let said = zrig(Some(&temporary), &["--yes", "--plain"]);
+        assert!(said.contains("Nothing was started"), "{said}");
+        zrig(Some(&temporary), &["stop"]);
     }
 }

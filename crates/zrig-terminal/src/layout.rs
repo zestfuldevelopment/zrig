@@ -264,9 +264,13 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
             CloseReason::Revoked => {
                 "! REVOKED: this client's access was removed. Nothing can be sent."
             }
-            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
+            CloseReason::Unauthorized => {
+                "! REFUSED: the host does not know this device. If it is on this computer, this \
+                 zrig cannot write to the host's folder, for example in a sandbox or a container."
+            }
             CloseReason::UnsupportedSchema => {
-                "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
+                "! INCOMPATIBLE: the host is from another version of zrig. If you have just \
+                 updated zrig, end the host and start it again. Otherwise update zrig."
             }
             CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
             CloseReason::HostStopping => "! CLOSED: the host is stopping. Trying to reconnect.",

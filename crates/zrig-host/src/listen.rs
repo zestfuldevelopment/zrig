@@ -107,15 +107,40 @@ pub fn shown_folder(directory: &Path) -> io::Result<PathBuf> {
     Ok(directory.join("shown"))
 }
 
-/// The user's own, if there is one.
+/// Whether whoever can write in `project` can also write in `folder`, or nobody can tell.
+pub(crate) fn is_inside(folder: &Path, project: &Path) -> bool {
+    #[cfg(unix)]
+    let id = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        path.metadata().map(|it| (it.dev(), it.ino()))
+    };
+    // A real path has the names as they are on the disk.
+    #[cfg(not(unix))]
+    let id = |path: &Path| path.canonicalize();
+    // It may be missing for a while, and is made again where it was.
+    let there = folder.ancestors().find_map(|it| it.canonicalize().ok());
+    let (Some(folder), Ok(project)) = (there, id(project)) else {
+        return true;
+    };
+    folder
+        .ancestors()
+        .any(|around| id(around).is_ok_and(|around| around == project))
+}
+
+/// The user's own, if there is one. Not in a folder for temporary files, where a sandbox
+/// usually lets commands write.
 #[cfg(target_os = "linux")]
-fn runtime_folder() -> Option<PathBuf> {
+pub(crate) fn runtime_folder() -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     let is = folder.symlink_metadata().ok()?;
     let is_private = is.is_dir() && is.mode() & 0o077 == 0;
     let is_ours = is.uid() == rustix::process::geteuid().as_raw();
-    (folder.is_absolute() && is_private && is_ours).then_some(folder)
+    let is_temporary = [PathBuf::from("/tmp"), std::env::temp_dir()]
+        .iter()
+        .any(|temporary| temporary.exists() && is_inside(&folder, temporary));
+    let is_usable = folder.is_absolute() && is_private && is_ours && !is_temporary;
+    is_usable.then_some(folder)
 }
 
 /// A connection from a known device. Whether that device is still allowed in is
@@ -384,19 +409,27 @@ impl Pending {
             }
         };
         let device_id = match (device_id, &self.shown) {
-            (Ok(device_id), Some(shown)) => {
-                // The system may have cleared the folder when the user logged out.
-                let _ = shown.make();
-                let nonce = random()?;
-                send(&mut self.stream, &FromHost::Show { nonce }).await?;
-                let answer = receive(&mut self.stream, &mut decoder).await;
-                let has_shown = shown.has(&nonce);
-                match answer? {
-                    FromClient::Shown {} if has_shown => Ok(device_id),
-                    FromClient::Shown {} => Err(Refusal::Unauthorized),
-                    _ => Err(Refusal::ProtocolError),
+            (Ok(device_id), Some(shown)) => match receive(&mut self.stream, &mut decoder).await {
+                Ok(FromClient::Ask {}) => {
+                    // The system may have cleared the folder when the user logged out.
+                    let _ = shown.make();
+                    let nonce = random()?;
+                    send(&mut self.stream, &FromHost::Show { nonce }).await?;
+                    let answer = receive(&mut self.stream, &mut decoder).await;
+                    let has_shown = shown.has(&nonce);
+                    match answer? {
+                        FromClient::Shown {} if has_shown => Ok(device_id),
+                        FromClient::Shown {} => Err(Refusal::Unauthorized),
+                        _ => Err(Refusal::ProtocolError),
+                    }
                 }
-            }
+                // An earlier zrig says hello at once.
+                Ok(_) => Err(Refusal::UnsupportedSchema),
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    Err(Refusal::UnsupportedSchema)
+                }
+                Err(error) => return Err(error),
+            },
             (outcome, _) => outcome,
         };
         let device_id = match device_id {
@@ -441,4 +474,38 @@ async fn send(stream: &mut Box<dyn Stream>, message: &FromHost) -> io::Result<()
     let frame = encode(&body, MAX_UNAUTHENTICATED).map_err(io::Error::other)?;
     stream.write_all(&frame).await?;
     stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RIG-AUTH-003: whatever a project is called, and whether or not the folder is there.
+    #[test]
+    fn a_folder_is_inside_a_project_under_every_name() {
+        let root = tempfile::tempdir().unwrap();
+        let [project, state] = ["project", "project/state"].map(|name| root.path().join(name));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir(root.path().join("project2")).unwrap();
+        let shown = state.join("shown");
+        for there in [false, true] {
+            if there {
+                std::fs::create_dir(&shown).unwrap();
+            }
+            for around in [&project, &state, &project.join("state").join("..")] {
+                assert!(is_inside(&shown, around), "{there} {}", around.display());
+            }
+            for beside in ["project2", "gone"] {
+                let is = is_inside(&shown, &root.path().join(beside));
+                assert_eq!(is, beside == "gone", "{there} {beside}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(&project, &link).unwrap();
+            assert!(is_inside(&shown, &link));
+            assert!(is_inside(&link.join("state").join("shown"), &project));
+        }
+    }
 }

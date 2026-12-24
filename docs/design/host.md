@@ -242,7 +242,7 @@ A zero length, an excessive length or invalid JSON closes the connection. The ho
 
 ### Authentication
 
-On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The actor is then the device `local`, and the session protocol starts at once. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
+On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The actor is then the device `local`. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
 
 ```text
 client  {"kind":"auth","body":{"device_id":"phone-1","nonce":"<hex>"}}
@@ -263,6 +263,30 @@ The exchange must finish within 5 seconds. At most 16 connections may be in it a
 A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write. They cannot add an instance of the pipe either, so they get none of its clients. If the name were taken before the host starts, the host would refuse to start. A client that is sent to someone else's pipe by the file of a crashed host sends only its own challenge, because it demands the host's proof first.
 
 **Known limit on Windows, accepted for M0:** a user who opens the pipe for reading very often can push out new local clients before they have proved themselves, or keep the pipe busy, and so delay them. Clients that are already connected are not affected. This was worked out from the code. A sustained attack has not been tried. It has to be closed before the first Windows release. That needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls. The crate [interprocess](https://github.com/kotauskas/interprocess) 2.4.11 looks like a candidate: a safe function reads an access list from text, a listener option applies it, and it supports tokio. It has not been reviewed or tried.
+
+**A client on this computer also shows that it can write to a folder of the host's (RIG-AUTH-003).** A command that a provider runs has the same user as the person, and its sandbox lets it read every file. So neither the user nor a key in a file tells the two apart. What the sandbox takes away is writing outside the project.
+
+```text
+client  {"kind":"ask","body":{}}
+host    {"kind":"show","body":{"nonce":"<hex>"}}
+client  makes an empty file, named SHA-256("zrig-shown-v0" 00 nonce endpoint) in hexadecimal
+client  {"kind":"shown","body":{}}
+```
+
+- This comes first on a Unix socket, where the endpoint is empty, and right after the proof on a named pipe. The loopback listener doesn't have it.
+- The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
+- The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
+- If the project holds that folder, for example because the project is the home folder, no provider starts, and the run says why.
+- A `zrig` in a container needs that folder too, not only the session directory. If it can't write there, the view says so.
+- An earlier zrig, on either side, is recognised, and the view says that the versions differ.
+
+Tests: `whoever_cannot_write_beside_the_host_is_refused` and `an_earlier_zrig_is_told_that_it_is_one` in `tests/listen.rs`, `no_provider_starts_in_a_project_that_holds_the_files_of_zrig` in `tests/projects.rs` of `zrig-cli`.
+
+**Known limits:**
+- A command that runs outside any sandbox can do all that the user can, and nothing here protects against it.
+- The same goes for a sandbox that the user's own settings, or the provider, let write where zrig has its files. That includes a session directory in a folder for temporary files.
+- On Linux, a provider can start in the home folder. Its commands can then write to the session's own files there. A changed log is noticed as damaged, but one that was forged with care is not.
+- A key in a file, such as the phone's, can be read by every command of a provider. `zrig --phone` says so.
 
 ### Closing
 

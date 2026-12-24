@@ -23,7 +23,7 @@ Three options go with `zrig` and `zrig --provider`:
 
 - `--program <path>` names the provider's program by its whole path. It also counts inside the project, because somebody chose that very file (RIG-AUTH-003). The session keeps it. No environment variable and no file in the project can set it.
 - `--yes` replaces pressing Enter before the provider starts, for a script. It answers no other question.
-- `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does.
+- `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does. `zrig` says before the start that commands on this computer could read the phone's key.
 
 ### One session for each folder (RIG-SES-003)
 

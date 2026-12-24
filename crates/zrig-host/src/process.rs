@@ -26,6 +26,7 @@ use zrig_store::Disk;
 
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
+use crate::listen::{is_inside, shown_folder};
 use crate::logic;
 use crate::program::{Exactly, Program};
 use crate::run::{Act, Bridge, Limits, Run, Seen};
@@ -205,13 +206,14 @@ impl Hosted {
             mode: mode(setup.open.approvals),
             continues: setup.open.resume.is_some(),
         };
+        let shown = shown_folder(directory)?;
         let exit = Duration::from_millis(setup.limits.exit);
         let patience = exit + LAST_OUTPUT + STOP_MARGIN;
         let (finished, done) = oneshot::channel();
         let thread = std::thread::Builder::new()
             .name("zrig-provider".into())
             .spawn(move || {
-                runtime.block_on(provide(setup, received, reports));
+                runtime.block_on(provide(setup, received, reports, &shown));
                 // On Windows, a read that a child of the provider holds up may still be
                 // going on. Dropping the runtime would wait for it.
                 runtime.shutdown_background();
@@ -312,6 +314,7 @@ async fn provide<P, B, F>(
     mut setup: Setup<P, F>,
     mut orders: mpsc::UnboundedReceiver<Order>,
     reports: Reports,
+    shown: &Path,
 ) where
     P: Provider,
     B: Bridge,
@@ -325,7 +328,7 @@ async fn provide<P, B, F>(
         // Out here, so that it is still known after a panic.
         let mut stopping = false;
         let host_goes_on = {
-            let run = provide_run(&mut setup, run, &mut orders, &reports, &mut stopping);
+            let run = provide_run(&mut setup, run, &mut orders, &reports, &mut stopping, shown);
             let mut provided = pin!(run);
             // A bug in an adapter must not leave a run that never ends.
             std::future::poll_fn(|cx| {
@@ -356,6 +359,7 @@ async fn provide_run<P, B, F>(
     orders: &mut mpsc::UnboundedReceiver<Order>,
     reports: &Reports,
     stopping: &mut bool,
+    shown: &Path,
 ) -> bool
 where
     P: Provider,
@@ -370,7 +374,7 @@ where
         latest.agreed.take()
     };
     let mut found = None;
-    let launched = launch(&setup.provider, &setup.open, agreed, &mut found);
+    let launched = launch(&setup.provider, &setup.open, agreed, shown, &mut found);
     latest(&reports.latest).program = found;
     let (mut child, program) = match launched {
         Ok(launched) => launched,
@@ -516,6 +520,7 @@ fn launch(
     provider: &impl Provider,
     open: &OpenSession,
     agreed: Option<Exactly>,
+    shown: &Path,
     found: &mut Option<PathBuf>,
 ) -> Result<(Provided, Program), String> {
     if provider.needs_callback() {
@@ -524,6 +529,14 @@ fn launch(
     let Some(spec) = provider.launch(open, None) else {
         return Err("This host can only run a provider that has a process.".into());
     };
+    if is_inside(shown, &spec.cwd) {
+        return Err(format!(
+            "Nothing was started: zrig keeps files of its own inside this project, in {}. A \
+             command of the provider could write there and pass for you. Use a folder that \
+             has only the project in it.",
+            shown.display()
+        ));
+    }
     let folders = Folders::from_env(&spec.cwd);
     let program = folders.find(&spec.program);
     let program = program.map_err(|error| format!("Cannot start the provider. {error}"))?;

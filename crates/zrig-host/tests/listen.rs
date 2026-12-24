@@ -10,7 +10,7 @@ use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
 use zrig_host::listen::{Local, Loopback, shown_folder};
-use zrig_proto::{CloseReason, Closed, HostFrame, SessionId};
+use zrig_proto::{ClientFrame, CloseReason, Closed, Hello, HostFrame, SCHEMA, SessionId};
 
 const KEY: Key = Key(Bytes32([5; 32]));
 const NONCE: Bytes32 = Bytes32([6; 32]);
@@ -149,12 +149,13 @@ async fn a_silent_connection_is_dropped() {
 
 /// Where the host wants to see a file, and the name that it asks for.
 async fn asked(
-    stream: &mut (impl AsyncReadExt + Unpin),
+    stream: &mut (impl AsyncReadExt + AsyncWriteExt + Unpin),
     directory: &Path,
     at: &Endpoint,
 ) -> std::path::PathBuf {
     let text = std::fs::read_to_string(directory.join("endpoint.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    stream.write_all(&frame(&FromClient::Ask {})).await.unwrap();
     let Some(FromHost::Show { nonce }) = receive(stream).await else {
         panic!("it asks for a file");
     };
@@ -291,22 +292,49 @@ async fn a_refused_view_is_told_so_at_once() {
     }
 }
 
-/// RIG-AUTH-003: whoever starts to talk without that is not heard.
+/// RIG-AUTH-003: whoever starts to talk without that is not heard. It may be an earlier
+/// zrig, which stays away once it is told so (RIG-PRO-002).
 #[cfg(unix)]
 #[tokio::test]
-async fn nobody_talks_to_the_host_before_the_file() {
+async fn an_earlier_zrig_is_told_that_it_is_one() {
     let root = tempfile::tempdir().unwrap();
     let session = SessionId::new("s1").unwrap();
     let (mut listener, _found) = Local::bind(root.path(), &session).unwrap();
-    let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
-        .await
-        .unwrap();
-    stream
-        .write_all(&encode(b"{}", 100).unwrap())
-        .await
-        .unwrap();
-    let pending = listener.accept().await.unwrap();
-    assert!(pending.authenticate(find).await.is_err());
+    let hello = ClientFrame::Hello(Hello {
+        schemas: vec![SCHEMA],
+        client: "zrig 0.0.1".into(),
+    });
+    for first in [frame(&hello), encode(b"{}", 100).unwrap()] {
+        let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
+            .await
+            .unwrap();
+        stream.write_all(&first).await.unwrap();
+        let host = listener.accept().await.unwrap().authenticate(find).await;
+        assert!(host.is_err());
+        let reason = CloseReason::UnsupportedSchema.to_string();
+        let closed = receive(&mut stream).await;
+        assert_eq!(closed, Some(FromHost::Closed { reason }));
+        assert_eq!(receive(&mut stream).await, None);
+    }
+}
+
+/// A host of an earlier zrig asks for nothing. The view says so and does not try for ever.
+#[tokio::test]
+async fn a_host_of_an_earlier_zrig_is_named() {
+    let root = tempfile::tempdir().unwrap();
+    let old = r#"{"session":"s1","pipe":"none","key":"KEY"}"#.replace("KEY", &"0".repeat(64));
+    std::fs::write(root.path().join("endpoint.json"), old).unwrap();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let target = Target::local(root.path()).unwrap();
+    let view = Connection::start(target, move |incoming| told.send(incoming).is_ok());
+    let _view = view.unwrap();
+    let first = heard.recv().await.unwrap();
+    let Incoming::Frame(frame) = &first else {
+        panic!("{first:?}");
+    };
+    let reason = CloseReason::UnsupportedSchema;
+    assert_eq!(**frame, HostFrame::Closed(Closed { reason }));
+    assert!(heard.recv().await.is_none(), "it would be the same again");
 }
 
 /// RIG-AUTH-004.

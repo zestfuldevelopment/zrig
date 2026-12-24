@@ -16,7 +16,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
-use zrig_proto::{ActorId, ClientFrame, Hello, HostFrame, SCHEMA, SessionId};
+use zrig_proto::{ActorId, ClientFrame, CloseReason, Closed, Hello, HostFrame, SCHEMA, SessionId};
 
 use crate::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key, shown_name};
 use crate::frame::{Decoder, MAX_TO_CLIENT, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
@@ -143,8 +143,8 @@ impl Drop for Connection {
 #[derive(Deserialize)]
 struct Local {
     session: SessionId,
-    /// Where a client shows that it can write.
-    shown: PathBuf,
+    /// Where a client shows that it can write. A host of an earlier zrig has none.
+    shown: Option<PathBuf>,
     #[cfg(windows)]
     pipe: String,
     #[cfg(windows)]
@@ -184,6 +184,13 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 opened = timeout(CONNECT_TIMEOUT, open(&self.target)) => opened,
                 () = left(&mut self.frames) => return,
             };
+            // The same for as long as that host runs.
+            if matches!(&opened, Ok(Err(error)) if error.kind() == io::ErrorKind::Unsupported) {
+                let reason = CloseReason::UnsupportedSchema;
+                let closed = HostFrame::Closed(Closed { reason });
+                (self.deliver)(Incoming::Frame(Box::new(closed)));
+                return;
+            }
             if let Ok(Ok((stream, decoder))) = opened {
                 let since = Instant::now();
                 self.open.store(true, Ordering::SeqCst);
@@ -312,16 +319,17 @@ fn invalid(error: impl ToString) -> io::Error {
 async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
     match target {
         Target::Directory { directory, session } => {
-            let local = describe(directory)?;
+            let mut local = describe(directory)?;
             if local.session != *session {
                 return Err(invalid("another session runs in this directory"));
             }
+            let folder = local.shown.take().ok_or(io::ErrorKind::Unsupported)?;
             #[cfg(unix)]
             {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
                 let mut stream: Box<dyn Stream> = Box::new(stream);
                 let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-                show(&mut stream, &mut decoder, &local.shown, &Endpoint::Socket).await?;
+                show(&mut stream, &mut decoder, &folder, &Endpoint::Socket).await?;
                 decoder.set_limit(MAX_TO_CLIENT);
                 Ok((stream, decoder))
             }
@@ -331,7 +339,7 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
                 let mut stream: Box<dyn Stream> = Box::new(options.open(&local.pipe)?);
                 let at = Endpoint::Pipe(local.pipe);
                 let mut decoder = prove(&mut stream, "local", local.key, at.clone()).await?;
-                show(&mut stream, &mut decoder, &local.shown, &at).await?;
+                show(&mut stream, &mut decoder, &folder, &at).await?;
                 Ok((stream, decoder))
             }
         }
@@ -354,6 +362,7 @@ async fn show(
     folder: &Path,
     at: &Endpoint,
 ) -> io::Result<()> {
+    stream.write_all(&said(&FromClient::Ask {})?).await?;
     let FromHost::Show { nonce } = hear(stream, decoder).await? else {
         return Err(invalid("the host asks for something else"));
     };

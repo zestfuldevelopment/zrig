@@ -146,7 +146,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     if go.phone || lets_in {
         eprintln!(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
-             requests until the host stops."
+             requests until the host stops. Commands that run on this computer, also those of \
+             the provider, could read its key and do the same."
         );
     }
     // Nobody has to read this again when they come back to a provider that runs. Without a

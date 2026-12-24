@@ -98,6 +98,8 @@ pub enum Refusal {
     Unauthorized,
     /// The peer sent something this exchange does not allow.
     ProtocolError,
+    /// The peer is a zrig that does not know this exchange.
+    UnsupportedSchema,
 }
 
 impl Refusal {
@@ -106,6 +108,7 @@ impl Refusal {
         match self {
             Self::Unauthorized => "unauthorized",
             Self::ProtocolError => "protocol_error",
+            Self::UnsupportedSchema => "unsupported_schema",
         }
     }
 }
@@ -121,6 +124,10 @@ pub enum FromClient {
     Proof {
         proof: Bytes32,
     },
+    /// What a client on this computer says before anything else, and on Windows right after
+    /// its proof. A zrig that does not know this step says something else here, and can
+    /// be told so.
+    Ask {},
     /// The answer to [`FromHost::Show`], also if the file could not be made.
     Shown {},
 }
