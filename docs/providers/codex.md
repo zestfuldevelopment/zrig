@@ -392,9 +392,11 @@ cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored file_chan
 
 Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64 and on Ubuntu 24.04, ARM64 and x86-64 (5 of 5 runs each, [run 51509934432](https://github.com/zestfuldevelopment/zrig/actions/runs/51509934432)). They have not run on macOS.
 
+**Which way the model edits** depends on its name. In 0.179.0, `gpt-5.5` has `apply_patch` as a tool of its own. The other 11 models on Codex's list, the default `gpt-6.3-astra` among them, only have `exec`, which runs a script that calls `apply_patch` or a shell. So the cases also make each edit from such a script. The names came from `model/list` and the tools from Codex's requests to the stand-in, without an account.
+
 With any other version installed, each test stops before it tries anything. To check a new version, first change the pinned version on a branch, as [the page on CI](../ci.md#the-codex-workflow) describes. The tests also stop if Cargo's target directory is in `/tmp` or the system's temporary directory, because the sandbox lets commands write there.
 
-The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
+The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. It also cannot show whether OpenAI gives a signed-in account other tools or settings without a new version. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
 
 ### All operations in one command
 

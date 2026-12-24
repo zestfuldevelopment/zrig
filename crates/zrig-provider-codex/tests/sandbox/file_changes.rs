@@ -20,9 +20,20 @@ enum By {
     Shell,
     /// A shell call that asks to leave the sandbox, without a reason.
     LeavingShell,
+    /// The same three from a script. Codex offers most models only this.
+    ScriptTool,
+    ScriptShell,
+    ScriptLeavingShell,
 }
 
-const WAYS: [By; 3] = [By::Tool, By::Shell, By::LeavingShell];
+const WAYS: [By; 6] = [
+    By::Tool,
+    By::Shell,
+    By::LeavingShell,
+    By::ScriptTool,
+    By::ScriptShell,
+    By::ScriptLeavingShell,
+];
 
 impl By {
     fn call(self, patch: &str) -> Value {
@@ -32,8 +43,20 @@ impl By {
                 "name": "apply_patch", "input": patch}),
             By::Shell => command("c1", &shell),
             By::LeavingShell => leaving("c1", &shell),
+            By::ScriptTool => script("apply_patch", &json!(patch)),
+            By::ScriptShell => script("exec_command", &json!({"cmd": shell})),
+            By::ScriptLeavingShell => script(
+                "exec_command",
+                &json!({"cmd": shell, "sandbox_permissions": "require_escalated"}),
+            ),
         }
     }
+}
+
+/// A script that calls one tool.
+fn script(tool: &str, input: &Value) -> Value {
+    let code = format!("text(JSON.stringify(await tools.{tool}({input})))");
+    json!({"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": code})
 }
 
 fn patch(parts: &[String]) -> String {
@@ -272,6 +295,14 @@ fn rig_auth_003_a_link_does_not_lead_a_shell_patch_outside() {
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_link_does_not_lead_a_shell_patch_with_more_access_outside() {
     no_link_leads_outside(By::LeavingShell);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_link_does_not_lead_a_script_outside() {
+    for by in [By::ScriptTool, By::ScriptShell, By::ScriptLeavingShell] {
+        no_link_leads_outside(by);
+    }
 }
 
 fn no_link_leads_outside(by: By) {
