@@ -144,7 +144,7 @@ Preserve message boundaries, tool outcomes and errors across subprocess reads.
 
 ### RIG-PRV-004
 
-Expose only supported provider actions and configured billing modes.
+Expose only supported provider actions and configured billing modes. Offer Stop unless the provider is known not to support it, and say when zrig hasn't checked it.
 
 [ZH-M2 · Capability registry](verification-matrix.md#zh-m2)
 
