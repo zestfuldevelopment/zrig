@@ -42,8 +42,10 @@ pub fn rules(provider: &str, mode: Mode) -> String {
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
             // It has no other tool for that, and a refusal reaches the model without a reason.
-            " Codex can't read your files here: it needs commands for that. Put what it needs \
-             to see into your message.",
+            // It leaves AGENTS.md out because zrig opens every project as untrusted. Whether
+            // there is one depends on the person's settings, so this is always said.
+            " Codex can't read your files here, because it needs commands for that, and it \
+             doesn't get the project's AGENTS.md. Put what it needs to see into your message.",
             // What zrig does, not what comes of it: that was checked with one version.
             ". zrig tells Codex to give commands in its sandbox no network access, for now",
         ),
