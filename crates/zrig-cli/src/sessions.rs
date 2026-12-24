@@ -109,6 +109,13 @@ pub enum Named {
     Another(Session),
 }
 
+impl Named {
+    fn session(&self) -> &Session {
+        let (Self::Its(session) | Self::Another(session)) = self;
+        session
+    }
+}
+
 /// What there is for a folder.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
@@ -177,7 +184,17 @@ impl Sessions {
                 .find(|it| is_same(&it.about.folder, folder))
                 .cloned()
         };
-        if let Some(session) = of(&folder) {
+        // A link at the path of a session can lead here. That does not make this folder the
+        // one that has replaced the session's own.
+        let at_its_path = |it: &&Session| {
+            let noted = &it.about.folder;
+            let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+            is_same(noted, &folder)
+                && (it.about.identity.may_be(&now) || lower(noted) == lower(&folder))
+        };
+        let exactly = sessions.iter().find(|it| it.about.folder == folder);
+        if let Some(session) = exactly.or_else(|| sessions.iter().find(at_its_path)) {
+            let session = session.clone();
             return Ok(if session.about.identity.may_be(&now) {
                 Found::Session(session)
             } else {
@@ -230,19 +247,26 @@ impl Sessions {
         Ok(session)
     }
 
-    /// The session of `folder` as a person names it. The folder may be gone.
+    /// The session of `folder` as a person names it. The folder may be gone, or something
+    /// else may be at its path. Fails if the path stands for more than one session.
     pub fn named(&self, folder: &Path) -> io::Result<Option<Named>> {
-        if folder.exists() {
-            return Ok(match self.find(folder)? {
-                Found::Session(session) => Some(Named::Its(session)),
-                Found::Replaced(session) => Some(Named::Another(session)),
-                Found::Nothing { gone, .. } => {
-                    let now = Identity::of(folder)?;
-                    let mut gone = gone.into_iter();
-                    let same = gone.find(|it| it.about.identity == now && now.created.is_some());
-                    same.map(Named::Its)
-                }
-            });
+        let mut meant = Vec::new();
+        if folder.is_dir() {
+            let found = self.find(folder)?;
+            let has_its_own = matches!(found, Found::Session(_));
+            match found {
+                Found::Session(session) => meant.push(Named::Its(session)),
+                Found::Replaced(session) => meant.push(Named::Another(session)),
+                Found::Nothing { .. } => {}
+            }
+            let now = Identity::of(folder)?;
+            // Without the time, another folder could have got the number. One that has made
+            // a session under its new name means that one.
+            if !has_its_own && now.created.is_some() {
+                let (sessions, _) = self.all()?;
+                let same = sessions.into_iter().filter(|it| it.about.identity == now);
+                meant.extend(same.map(Named::Its));
+            }
         }
         let whole = std::path::absolute(folder)?;
         // Links around it still lead to the path that was noted.
@@ -251,10 +275,29 @@ impl Sessions {
             .zip(whole.file_name())
             .map(|(it, name)| it.join(name));
         let (sessions, _) = self.all()?;
-        let mut sessions = sessions.into_iter();
-        let its =
-            sessions.find(|it| it.about.folder == whole || Some(&it.about.folder) == real.as_ref());
-        Ok(its.map(Named::Its))
+        for session in sessions {
+            let noted = &session.about.folder;
+            if *noted == whole || Some(noted) == real.as_ref() {
+                meant.push(match session.place() {
+                    Place::Another => Named::Another(session),
+                    Place::Same | Place::Nothing => Named::Its(session),
+                });
+            }
+        }
+        let mut meant = meant.into_iter();
+        let Some(first) = meant.next() else {
+            return Ok(None);
+        };
+        if let Some(other) = meant.find(|it| it.session().directory != first.session().directory) {
+            return Err(io::Error::other(format!(
+                "{} stands for two sessions, that of {} and that of {}, and nothing was done to \
+                 either. Give what is at this path another name; then each path means one",
+                whole.display(),
+                first.session().about.folder.display(),
+                other.session().about.folder.display()
+            )));
+        }
+        Ok(Some(first))
     }
 
     /// The session whose files are in `directory`.
@@ -661,6 +704,36 @@ mod tests {
         assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
         let kept = computer.sessions.move_to(&session, &folder).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    /// A link at the old path of a session leads to a folder that has nothing to do with it.
+    #[cfg(unix)]
+    #[test]
+    fn rig_ses_003_a_link_gives_a_folder_no_session_and_takes_none() {
+        use std::os::unix::fs::symlink;
+        let computer = Computer::new();
+        // Its session comes first in the list.
+        let first = computer.folder("a");
+        let gone = computer.make(&first);
+        let other = computer.folder("b");
+        let moved = computer.root.path().join("c");
+        fs::rename(&first, &moved).unwrap();
+        symlink(&other, &first).unwrap();
+        let found = computer.found(&other);
+        assert!(
+            matches!(&found, Found::Nothing { gone: it, .. } if *it == [gone.clone()]),
+            "{found:?}"
+        );
+        let its = computer.make(&other);
+        assert_ne!(its, gone);
+        assert_eq!(computer.found(&other), Found::Session(its));
+
+        // Now to its own folder, which first goes on with it and then has another one.
+        fs::remove_file(&first).unwrap();
+        let new = computer.make(&moved);
+        assert_ne!(new, gone);
+        symlink(&moved, &first).unwrap();
+        assert_eq!(computer.found(&moved), Found::Session(new));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use zrig_terminal::{Here, Session};
 
 const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--yes] [--plain]
        zrig [--program <path>] [--phone] [--yes] [--plain]
-       zrig stop [<folder>]
+       zrig stop [--yes] [<folder>]
        zrig phone [<folder>]
        zrig list
        zrig move <old folder>
@@ -34,7 +34,8 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
   stop     end the host of this folder's session, or of another folder's. The
            session is kept
   list     show every session: whether it runs, its provider and its folder
-  move     after a folder was renamed: go on with its session here
+  move     after a folder was renamed: go on with its session here. Asks first
+           if another folder has the old name now
   phone    say which file tells a phone how to reach this folder's session
   demo     see a scripted session. No AI takes part, and nothing is run
   attach   follow and answer the session of another host on this computer
@@ -44,6 +45,8 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
   --phone    let a phone on this computer connect, until the host stops
   --yes      start the provider without the question that waits for Enter, for a
              script. It answers no other question
+             After `stop`: end the host also if another folder has replaced the
+             session's own. It ends that host and does nothing else
   --plain    append-only output, answered with typed commands; used by itself
              when input or output is not a terminal";
 
@@ -59,7 +62,8 @@ struct Go {
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Go(Go),
-    Stop(Option<PathBuf>),
+    /// Whether also if another folder has replaced that one.
+    Stop(Option<PathBuf>, bool),
     Phone(Option<PathBuf>),
     List,
     Move(PathBuf),
@@ -87,13 +91,21 @@ fn parse(mut args: Vec<OsString>) -> Option<(Command, bool)> {
     if let Some(command) = shows {
         return Some((command, plain));
     }
+    if let ["stop", "--yes", rest @ ..] = words.as_slice()
+        && !plain
+        && rest.len() < 2
+        && !rest.iter().any(|word| word.starts_with("--"))
+    {
+        let folder = args.get(2).map(PathBuf::from);
+        return Some((Command::Stop(folder, true), false));
+    }
     // An option is never the name of a folder. `./--name` is one.
     if words.get(1).is_some_and(|word| word.starts_with("--")) {
         return None;
     }
     let folder = |at: usize| args.get(at).map(PathBuf::from);
     let command = match *words.as_slice() {
-        ["stop"] | ["stop", _] => Command::Stop(folder(1)),
+        ["stop"] | ["stop", _] => Command::Stop(folder(1), false),
         ["phone"] | ["phone", _] => Command::Phone(folder(1)),
         ["list"] => Command::List,
         ["move", _] => Command::Move((&args[1]).into()),
@@ -136,7 +148,7 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Go(go) => projects::go(go, plain),
-        Command::Stop(folder) => projects::stop(folder.as_deref()),
+        Command::Stop(folder, yes) => projects::stop(folder.as_deref(), yes),
         Command::Phone(folder) => projects::phone(folder.as_deref()),
         Command::List => projects::list(),
         Command::Move(old) => projects::move_here(&old),
@@ -330,8 +342,10 @@ mod tests {
                 go(Some("codex"), Some("/p"), true),
                 true,
             ),
-            ("stop", Command::Stop(None), false),
-            ("stop a", Command::Stop(Some(a())), false),
+            ("stop", Command::Stop(None, false), false),
+            ("stop a", Command::Stop(Some(a()), false), false),
+            ("stop --yes", Command::Stop(None, true), false),
+            ("stop --yes a", Command::Stop(Some(a()), true), false),
             ("phone", Command::Phone(None), false),
             ("phone a", Command::Phone(Some(a())), false),
             ("list", Command::List, false),
@@ -352,7 +366,9 @@ mod tests {
             "--program",
             "--phone --phone",
             "--yes --yes",
-            "stop --yes",
+            "stop a --yes",
+            "stop --yes --yes",
+            "phone --yes",
             "--provider codex stop",
             "stop --plain",
             "stop a b",
