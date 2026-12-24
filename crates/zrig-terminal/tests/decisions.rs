@@ -316,14 +316,33 @@ fn rig_auth_003_the_mode_line_for_a_run_that_states_none() {
     the_line_stays(None, &mode_words("none"));
 }
 
+/// The longest of these lines wraps in a narrow window, and no word of it is cut.
+#[test]
+fn rig_ren_001_the_mode_line_wraps_in_a_narrow_window() {
+    let mut state = waiting();
+    state.requests.clear();
+    state.run.as_mut().unwrap().mode = Some(RunMode::ReadsAndEdits);
+    let mut app = app(state, (40, 24));
+    let screen = shown(&mut app, Instant::now());
+    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains(&mode_words("reads_and_edits")), "{screen}");
+}
+
 /// Plain mode says that a warning is over, also where the mode line stays. It does not say
 /// so when there was none.
 #[test]
 fn rig_ren_001_plain_mode_with_a_mode_line_still_says_that_a_warning_is_over() {
+    // The second mode's line is a warning itself.
+    for mode in [RunMode::Edits, RunMode::ReadsAndEdits] {
+        says_that_a_warning_is_over(mode);
+    }
+}
+
+fn says_that_a_warning_is_over(mode: RunMode) {
     let mut starting = waiting();
     starting.requests.clear();
     let run = starting.run.as_mut().unwrap();
-    (run.mode, run.status) = (Some(RunMode::Edits), RunStatus::Starting);
+    (run.mode, run.status) = (Some(mode), RunStatus::Starting);
     let mut ready = starting.clone();
     ready.run.as_mut().unwrap().status = RunStatus::Ready;
 

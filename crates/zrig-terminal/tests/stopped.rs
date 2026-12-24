@@ -49,7 +49,8 @@ fn an_open_request_and_a_running_turn_are_shown_as_past() {
 zrig · stopped · was waiting for an answer · ‹Fake provider›
 ! STOPPED: zrig isn't running this session any more. This
   is what was stored. Nothing can be sent.
-Asks before each edit.
+Asks before edits, except what your own rules or hooks
+  allow.
 ! This turn was lost, and zrig doesn't know what it did
   last. Check your files. ‹Fake provider› doesn't remember
   this conversation.
@@ -73,7 +74,6 @@ in directory:
 
 
 
-
 > (stopped: Enter goes on to starting it again)
 Enter start again · Ctrl-C/Ctrl-Q leave · Ctrl-O details
 "
@@ -88,7 +88,8 @@ fn plain_mode_writes_the_same_and_offers_nothing() {
 zrig · session ‹ses-1›
 ! STOPPED: zrig isn't running this session any more. This
   is what was stored. Nothing can be sent.
-Asks before each edit.
+Asks before edits, except what your own rules or hooks
+  allow.
 ! This turn was lost, and zrig doesn't know what it did
   last. Check your files. ‹Fake provider› doesn't remember
   this conversation.

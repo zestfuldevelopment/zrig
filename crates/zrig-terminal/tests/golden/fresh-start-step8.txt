@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider› · ‹…07><U+001B>[31m; rm -rf /›
 ! The provider is starting.
-! Reads files by itself, also outside the project. Asks before each
-  edit.
+! Reads files by itself, also outside the project. Asks before edits,
+  except what your own rules or hooks allow.
 you:
 │ Call the project Kiwi.
 assistant:

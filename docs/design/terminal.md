@@ -115,7 +115,7 @@ An approval is hard to take back, so it takes deliberate input.
 - The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
 - The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
 - Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
-- A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
+- A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C` here once an answer was begun, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
 - An `Enter` that comes before all of a request has been on the screen confirms nothing: the view goes to the first row not seen and marks it, and takes the mark off the choice, so that pressing `Enter` again leads nowhere.
 - The options are the ones `offered()` in core lists. They are numbered in one order whatever the provider's: allow, deny, deny and end the turn, the narrower scope first. Nothing is marked until a person marks it, and an answer names the choice by its ID. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant; a label that only repeats our words is left out.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
@@ -129,8 +129,8 @@ An approval is hard to take back, so it takes deliberate input.
 
   | Mode | Line |
   | --- | --- |
-  | `edits` | Asks before each edit. |
-  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before each edit. |
+  | `edits` | Asks before edits, except what your own rules or hooks allow. |
+  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow. |
   | `sandbox` | Edits files and runs commands in its sandbox without asking. |
   | Another word | The mode ‹…› isn't known to this version of zrig. |
   | None, although a run has started | This session doesn't say which mode it runs in. |

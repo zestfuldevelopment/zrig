@@ -1,5 +1,5 @@
 zrig · connected · working · ‹Fake provider›
-Asks before each edit.
+Asks before edits, except what your own rules or hooks allow.
 ! It is not known whether the provider has a sandbox.
 ! Interrupt acknowledged; the turn has not ended.
 │ Clean the build directory.

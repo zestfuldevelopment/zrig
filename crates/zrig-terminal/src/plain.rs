@@ -13,10 +13,10 @@ use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     CUT_OFF_HERE, Can, Chance, Entry, Here, Page, Row, Style, effect_words, folder,
-    fresh_start_rows, interrupt_word, item_heading, left_open, message_dispatch, operation_rows,
-    option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows, short_answer,
-    state_banners, text_status, timeline, tool_name, tool_status, turn_rows, unanswered_rows,
-    unknown_sandbox, unknown_sandbox_rows, unsupported_rows, was_open,
+    fresh_start_rows, interrupt_word, item_heading, left_open, message_dispatch, mode_rows,
+    operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
+    resolution_rows, short_answer, state_banners, text_status, timeline, tool_name, tool_status,
+    turn_rows, unanswered_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows, was_open,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -76,6 +76,8 @@ pub struct Plain {
     /// The item whose rows were printed last, so a switch gets a new header.
     last_item: Option<ItemId>,
     banners: Vec<Row>,
+    /// Whether those warn of something that can get over.
+    warned: bool,
     said_unknown_sandbox: bool,
     /// What was last said of a turn that is over.
     ended: Option<EndSaid>,
@@ -118,6 +120,7 @@ impl Plain {
             listed: 0,
             last_item: None,
             banners: Vec::new(),
+            warned: false,
             said_unknown_sandbox: false,
             ended: None,
             fresh_start: None,
@@ -339,9 +342,13 @@ impl Plain {
             let caught_up = self.behind && !behind;
             self.behind = behind;
             let changed = state_now != self.banners;
-            // Something was warned of and nothing is now. The mode line stays either way.
-            let warns = |rows: &[Row]| rows.iter().any(|row| row.style == Style::Alert);
-            if caught_up || (changed && warns(&self.banners) && !warns(&state_now)) {
+            // Something was warned of and nothing is now. The mode line stays, also
+            // where it is a warning itself.
+            let mode = mode_rows(page, self.client.state());
+            let warns = state_now
+                .iter()
+                .any(|row| row.style == Style::Alert && !mode.contains(row));
+            if caught_up || (changed && self.warned && !warns) {
                 page.say(&mut head, Style::Chrome, "* State is current again.");
             }
             if changed {
@@ -354,6 +361,7 @@ impl Plain {
                 }
                 head.append(&mut news);
                 self.banners = state_now;
+                self.warned = warns;
             }
             // A provider that never says would have this repeated with every banner.
             let unknown = unknown_sandbox(self.client.state());
