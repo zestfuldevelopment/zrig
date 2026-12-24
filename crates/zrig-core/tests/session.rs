@@ -873,6 +873,48 @@ fn a_report_about_the_run_is_written_when_it_is_news() {
     }
 }
 
+/// RIG-OBS-001, RIG-PRV-004: people are told once that a start takes long, and it shows
+/// for as long as the start does. Until the run is ready, nobody can send anything. The
+/// host's time can run out at any moment, also when it no longer matters.
+#[test]
+fn a_slow_start_shows_until_the_run_is_ready_or_has_ended() {
+    let mut host = Host::new();
+    let ended = || Signal::Ended {
+        reason: RunEnd::Exited,
+        exit_code: None,
+        detail: None,
+    };
+    let shown = |host: &Host| host.view.run.as_ref().unwrap().delayed;
+    for (count, ends) in ["ready", "ended", "host restarted"].iter().enumerate() {
+        // The last run was ready and never late, or it was late and is over.
+        assert_eq!(host.signal(Signal::Delayed), Step::default());
+        host.signal(ended());
+        assert_eq!(host.signal(Signal::Delayed), Step::default());
+        assert!(!shown(&host));
+
+        let label = "Fake provider".to_owned();
+        host.step(Input::StartRun { label });
+        assert!(!shown(&host));
+        let run = host.state().run.as_ref().unwrap().id;
+        let step = host.signal(Signal::Delayed);
+        assert_eq!(step.events, [RunDelayed { run }.into()]);
+        assert_eq!(step.tasks, []);
+        assert!(shown(&host));
+        assert_eq!(host.signal(Signal::Delayed), Step::default());
+        let message = host.message("phone", &format!("cmd_{count}"), "Hello");
+        let outcome = host.turns_down("phone", &message);
+        assert_eq!(outcome, rejected(Reason::NotReady));
+        assert!(shown(&host));
+
+        match *ends {
+            "ready" => host.ready(&["interrupt"]),
+            "ended" => host.signal(ended()),
+            _ => host.restart(),
+        };
+        assert!(!shown(&host), "{ends}");
+    }
+}
+
 /// RIG-EVT-005: no run survives the host, and nobody knows how it went on.
 #[test]
 fn a_restart_is_logged_and_ends_the_run_as_lost() {

@@ -57,6 +57,10 @@ pub struct Name(pub u64);
 /// What a provider run reports, in the terms of the protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signal {
+    /// The host's time for the start is over, and there was no [`Signal::Ready`] yet. The
+    /// provider may still get there. If it already has, nothing follows from this, so a
+    /// timer that runs out at that moment does no harm.
+    Delayed,
     /// The host can hand the run a message. Send it as soon as that is so, because
     /// some providers say nothing until they get one. Send it again when anything in
     /// it changes.
@@ -525,6 +529,11 @@ impl<'a> Work<'a> {
 
     fn signal(&mut self, run: &Run, signal: Signal) {
         match signal {
+            Signal::Delayed => {
+                if run.status == RunStatus::Starting && !run.delayed {
+                    self.write(RunDelayed { run: run.id });
+                }
+            }
             Signal::Ready {
                 capabilities,
                 sandbox,

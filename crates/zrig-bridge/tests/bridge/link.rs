@@ -59,6 +59,12 @@ impl Host {
             apply(&mut self.view, &event);
             self.log.push(event);
         }
+        // In a run that is not ready, nobody could answer a request or stop a turn.
+        let going_on = self.view.turns.iter().any(|turn| turn.outcome.is_none());
+        if going_on || !self.pending().is_empty() {
+            let run = self.view.run.as_ref();
+            assert_eq!(run.unwrap().status, RunStatus::Ready);
+        }
         step
     }
 
@@ -184,10 +190,18 @@ pub struct Link {
 }
 
 impl Link {
-    /// The next run of a session starts.
-    pub fn new(mut host: Host, provider: &CapabilityRecord) -> Self {
+    /// The next run of a session starts and takes messages at once.
+    pub fn new(host: Host, provider: &CapabilityRecord) -> Self {
+        let mut link = Self::opening(host, provider);
+        link.held = link.bridge.started();
+        assert_eq!(link.hear(), []);
+        link
+    }
+
+    /// The next run of a session starts. Its provider still owes an answer.
+    pub fn opening(mut host: Host, provider: &CapabilityRecord) -> Self {
         let run = host.start_run();
-        let mut link = Self {
+        Self {
             host,
             bridge: Bridge::new(RunId(run), provider),
             run,
@@ -195,10 +209,7 @@ impl Link {
             slow: false,
             held: Vec::new(),
             too_late: (0, 0),
-        };
-        link.held = link.bridge.started();
-        assert_eq!(link.hear(), []);
-        link
+        }
     }
 
     /// The adapter reports something.

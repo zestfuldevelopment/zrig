@@ -36,6 +36,9 @@ const LATE: Duration = Duration::from_millis(300);
 fn the_provider() {
     std::thread::sleep(LATE);
     let record = PathBuf::from(std::env::var_os("ZRIG_TEST_RECORD").unwrap());
+    let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let name = this.file_name().unwrap().as_encoded_bytes();
+    std::fs::write(record.with_extension("program"), name).unwrap();
     let mut plan = demo::plan(PACE);
     match std::env::var("ZRIG_TEST_SCRIPT").unwrap().as_str() {
         "silent" => plan.confirms = false,
@@ -69,6 +72,16 @@ async fn start<B: run::Bridge>(
     script: Script,
     bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
 ) -> (Hosted, SessionId) {
+    start_from(root, script, bridge, std::env::current_exe().unwrap()).await
+}
+
+/// The program is this one, or a copy of it.
+async fn start_from<B: run::Bridge>(
+    root: &Path,
+    script: Script,
+    bridge: impl FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
+    program: PathBuf,
+) -> (Hosted, SessionId) {
     let directory = root.join("s");
     let disk = FsDisk::open(&directory).unwrap();
     let mut host: Host<Session, _> =
@@ -96,7 +109,7 @@ async fn start<B: run::Bridge>(
     ];
     let setup = Setup {
         provider: Scripted {
-            program: std::env::current_exe().unwrap(),
+            program,
             args: HELPER.map(Into::into).to_vec(),
             env,
             confirms: script != Script::Silent,
@@ -604,4 +617,230 @@ fn a_demo_host_stops_when_it_is_told_to_and_starts_again_as_the_same() {
         assert!(serve() == first, "another key, device or session");
         FsDisk::open(&directory).unwrap();
     });
+}
+
+/// Another file with the same program. An update writes a new file, with a new time.
+fn put_copy(at: &Path) {
+    let new = at.with_extension("new");
+    std::fs::copy(std::env::current_exe().unwrap(), &new).unwrap();
+    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    file.set_modified(std::time::SystemTime::now()).unwrap();
+    drop(file);
+    // Windows does not write over a program that runs, but it lets it be moved away.
+    if at.exists() {
+        std::fs::rename(at, at.with_extension("old")).unwrap();
+    }
+    std::fs::rename(new, at).unwrap();
+}
+
+fn notices(state: &State) -> usize {
+    let changed = |item: &&Item| {
+        item.kind == ItemKind::Notice && item.text.contains("program file has changed")
+    };
+    state.items.iter().filter(changed).count()
+}
+
+/// Asks for a turn and waits until its request is there. Returns the state without the
+/// requests before it.
+async fn asked(view: &mut Remote, command: &str) -> State {
+    let before = view.replica.as_ref().unwrap().state().requests.len();
+    view.submit(command, "Please install it.");
+    view.until("a request", |replica, _| {
+        replica.state().requests.len() > before
+    })
+    .await;
+    let mut state = view.replica.as_ref().unwrap().state().clone();
+    state.requests.drain(..before);
+    state
+}
+
+/// Allows the request of this state. Returns the state at the end of its turn.
+async fn allow(view: &mut Remote, command: &str, asked: &State) -> State {
+    let command = view.command(command, decide(asked, Effect::Allow));
+    view.commands.send(command).unwrap();
+    end_of_turn(view).await
+}
+
+async fn end_of_turn(view: &mut Remote) -> State {
+    view.until("the end of the turn", |replica, _| {
+        let turn = replica.state().turns.last();
+        turn.is_some_and(|turn| turn.outcome.is_some())
+    })
+    .await;
+    view.replica.as_ref().unwrap().state().clone()
+}
+
+/// A session whose provider's program can be replaced.
+struct Updated {
+    root: tempfile::TempDir,
+    program: PathBuf,
+    hosted: Hosted,
+    view: Remote,
+}
+
+impl Updated {
+    async fn start(root: tempfile::TempDir, program: PathBuf, run: u64) -> Self {
+        let from = program.clone();
+        let (hosted, session) = start_from(root.path(), Script::Whole, Bridge::new, from).await;
+        let target = Target::local(&root.path().join("s")).unwrap();
+        let mut view = Remote::attach(target, session);
+        view.until("a run", |replica, _| is_ready(replica.state(), run))
+            .await;
+        Self {
+            root,
+            program,
+            hosted,
+            view,
+        }
+    }
+
+    /// Stops the host with its provider, and starts both again.
+    async fn restart(self, run: u64) -> Self {
+        drop(self.view);
+        timeout(Duration::from_secs(20), self.hosted.stop())
+            .await
+            .unwrap()
+            .unwrap();
+        Self::start(self.root, self.program, run).await
+    }
+
+    fn ran(&self) -> usize {
+        counted(self.root.path(), "ran make install")
+    }
+}
+
+/// This program under another name. A link where that works: Linux starts no file that is
+/// still open for writing, and a test at the same time can hold a copy open for a moment.
+fn put_program(at: &Path) {
+    let this = std::env::current_exe().unwrap();
+    if std::fs::hard_link(this, at).is_err() {
+        put_copy(at);
+    }
+}
+
+fn can_be_allowed(state: &State) -> bool {
+    let sandbox = state.run.as_ref().unwrap().sandbox.as_ref();
+    sandbox == Some(&zrig_proto::Sandbox::Active)
+        && state.requests.last().unwrap().status == RequestStatus::Pending
+}
+
+/// Its last request can't be allowed any more, and the person knows why.
+fn assert_doubted(state: &State) {
+    let last = state.requests.last().unwrap();
+    assert_eq!(last.status, RequestStatus::Withdrawn);
+    assert_eq!(last.reason, Some(WithdrawReason::ExpandsAccess));
+    assert_eq!(state.run.as_ref().unwrap().sandbox, None);
+    assert_eq!(notices(state), 1);
+}
+
+/// RIG-AUTH-003: the provider's program is replaced during a session, either between two
+/// turns or while a request waits for an answer.
+#[tokio::test]
+async fn after_an_update_nothing_can_be_allowed_until_the_provider_is_started_again() {
+    for while_it_asks in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join("provider.exe");
+        put_program(&program);
+        let mut session = Updated::start(root, program.clone(), 1).await;
+
+        let state = asked(&mut session.view, "c1").await;
+        assert!(can_be_allowed(&state));
+        if while_it_asks {
+            put_copy(&program);
+            let state = allow(&mut session.view, "c2", &state).await;
+            assert_doubted(&state);
+            assert_eq!(session.ran(), 0);
+        } else {
+            let state = allow(&mut session.view, "c2", &state).await;
+            assert_eq!((session.ran(), notices(&state)), (1, 0));
+            put_copy(&program);
+            asked(&mut session.view, "c3").await;
+            assert_doubted(&end_of_turn(&mut session.view).await);
+            assert_eq!(session.ran(), 1);
+        }
+
+        // The new program says itself what it does, so everything counts again.
+        let before = session.ran();
+        let mut session = session.restart(2).await;
+        let state = asked(&mut session.view, "c4").await;
+        assert!(can_be_allowed(&state));
+        let state = allow(&mut session.view, "c5", &state).await;
+        assert_eq!((session.ran(), notices(&state)), (before + 1, 1));
+        timeout(Duration::from_secs(20), session.hosted.stop())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// RIG-AUTH-003, RIG-CMD-003. An interrupt gives the provider nothing, and the session has
+/// ended the turn's request by itself. So the log shows that one request and no other.
+#[tokio::test]
+async fn an_interrupt_after_an_update_asks_for_nothing_again() {
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join("provider.exe");
+    put_program(&program);
+    let mut session = Updated::start(root, program.clone(), 1).await;
+    let state = asked(&mut session.view, "c1").await;
+    put_copy(&program);
+    let turn = state.turns.last().unwrap().id.clone();
+    let interrupt = CommandBody::Interrupt(Interrupt { turn });
+    let interrupt = session.view.command("c2", interrupt);
+    session.view.commands.send(interrupt).unwrap();
+    let state = end_of_turn(&mut session.view).await;
+    let turn = state.turns.last().unwrap();
+    assert_eq!(turn.outcome, Some(TurnOutcome::Interrupted));
+    let reasons: Vec<_> = state.requests.iter().map(|it| it.reason.clone()).collect();
+    assert_eq!(reasons, [Some(WithdrawReason::Interrupted)]);
+
+    // The next message is the first thing that the new program could act on.
+    asked(&mut session.view, "c3").await;
+    let state = end_of_turn(&mut session.view).await;
+    assert_doubted(&state);
+    assert_eq!((state.requests.len(), session.ran()), (2, 0));
+    timeout(Duration::from_secs(20), session.hosted.stop())
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// RIG-AUTH-003, for installers that keep each version and only move a link. The program
+/// that runs is still the one that was started. The next run starts the new one, and from
+/// then on that one is watched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_moved_link_counts_from_the_next_run_on() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let [one, two] = ["one", "two"].map(|name| root.path().join(name));
+    let link = root.path().join("provider");
+    put_program(&one);
+    put_copy(&two);
+    symlink(&one, &link).unwrap();
+    let started = root.path().join("record.program");
+    let started = || std::fs::read_to_string(&started).unwrap();
+    let mut session = Updated::start(root, link.clone(), 1).await;
+    assert_eq!(started(), "one");
+
+    let state = asked(&mut session.view, "c1").await;
+    std::fs::remove_file(&link).unwrap();
+    symlink(&two, &link).unwrap();
+    let state = allow(&mut session.view, "c2", &state).await;
+    assert_eq!((session.ran(), notices(&state)), (1, 0));
+
+    let mut session = session.restart(2).await;
+    assert_eq!(started(), "two");
+    // Nobody runs the old version any more, so it may go.
+    std::fs::remove_file(&one).unwrap();
+    let state = asked(&mut session.view, "c3").await;
+    let state = allow(&mut session.view, "c4", &state).await;
+    assert_eq!((session.ran(), notices(&state)), (2, 0));
+    put_copy(&two);
+    asked(&mut session.view, "c5").await;
+    assert_doubted(&end_of_turn(&mut session.view).await);
+    assert_eq!(session.ran(), 2);
+    timeout(Duration::from_secs(20), session.hosted.stop())
+        .await
+        .unwrap()
+        .unwrap();
 }

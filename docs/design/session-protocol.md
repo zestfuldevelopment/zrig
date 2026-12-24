@@ -71,6 +71,7 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 | `actor.revoked` | no | The actor lost its access. This is final for the actor ID. |
 | `actor.fenced` | no | The actor has seen events that the log does not have. Its earlier commands no longer count. |
 | `run.starting` | no | The host is about to start the provider. Runs count up from 1. |
+| `run.delayed` | yes | The run is still starting, and the time that the host allows for that is over. The provider may still get there. |
 | `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, who decides approvals, and which provider versions were tested on which systems. The host writes it again when any of this changes. Each one replaces all that the one before said. |
 | `run.ended` | no | The run is over: `not_started`, `exited` or `lost` |
 | `turn.started`, `turn.ended` | no | A turn ends as `completed`, `interrupted`, `failed` or `lost` |
@@ -85,7 +86,13 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 
 An event is skippable only when it cannot change what anyone can do.
 
-**A run is ready as soon as the host can hand it a message.** Some providers say nothing until they get one, so waiting for them would wait forever. The host writes another `run.ready` when the provider has reported its version. Until then it calls no capability `supported`.
+**A run is ready as soon as the host can hand its provider a message.**
+
+- Some providers say nothing until they get one, so waiting for them would wait forever. Their run is ready at once. The host writes another `run.ready` when the provider has reported its version. Until then it calls no capability `supported`.
+- Others owe the host an answer first, for example because they have to open a session. Their run stays `starting` until that has come, and messages are rejected as `not_ready`. A message that was accepted earlier could only wait. After a while it would be `unresolved`, the person would send it again, and in the end the provider would get both.
+- A turn or a request shows that the provider is at work. If one comes before that answer, the host writes `run.ready` first. Otherwise nobody could stop the turn or answer the request.
+
+**When a start takes long, the host says so once,** with `run.delayed`. The run in the state then has `delayed`, until it is ready or has ended. This changes nothing that anyone can do. The same event again changes nothing either. For a run that is ready, has ended or is not the latest, it contradicts the log.
 
 What a provider says after its run has ended is dropped, because the next run may use the same names. Output that belongs to no open item is kept as a `notice`.
 
@@ -282,6 +289,8 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 | `unresolved` | It may or may not have arrived. | `closed`, `acknowledged`, `refused` |
 
 **Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. There, `declined` means that the tool never ran. It does not mean that a person said no, because an interrupt can do the same. The request says who ended it, and why. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
+
+**What still waits in the host stays `pending`.** An adapter may have to hold a message until the provider has opened its session. The provider cannot have it then, so the host does not call it `unresolved`, however long that takes. While it is `pending`, nobody can send another message. Otherwise the person would send it again, and the provider would get both (RIG-CMD-001).
 
 **An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
 
@@ -492,6 +501,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
+| A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |

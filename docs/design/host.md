@@ -97,6 +97,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | --- | --- |
 | `run.rs` | One run without I/O or clock. It decides what to write, report and stop, and when. |
 | `process.rs` | Starts the process, moves the bytes and says what time it is |
+| `program.rs` | Says whether the file of the running program was replaced |
 | `logic.rs` | Connects the session logic of `zrig-core` to the host |
 
 **One start for each run (RIG-SES-001).** Only the session logic starts a run, and only when none is live. Another view, or asking twice, starts nothing.
@@ -118,7 +119,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 **A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
-On Unix, the process leads a group of its own, so its children are killed with it. It gets only the environment variables that its adapter names.
+On Unix, the process leads a group of its own, so its children are killed with it. After a provider has exited by itself, its children go on, on every system. On Windows they also go on after a kill. The process gets only the environment variables that its adapter names.
 
 **Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
 
@@ -129,6 +130,20 @@ On Unix, the process leads a group of its own, so its children are killed with i
 - On Windows, a name matches with the endings `.com`, `.exe`, `.bat` and `.cmd`, in the order of `PATHEXT`.
 - If the provider gets `PATH`, it gets the absolute folders only. It is often a script that looks for its interpreter there. On Windows, `NoDefaultCurrentDirectoryInExePath` is set as well, so that command scripts don't look in the working directory first.
 - If nothing is found, the run ends as `not_started`. The reason names the folders that were searched and those that were left out.
+
+**If the program is replaced during a run (RIG-AUTH-003),** for example by an update, zrig no longer knows what its sandbox limits. A provider can start its own program again for the sandbox of a command, and that is then another program than the one that described itself.
+
+- The host notes the file before it starts it (`src/program.rs`) and compares it before it hands over a message or an answer. Links are followed once, at the start, so the file that was really started counts.
+- It compares the size, the time of the last write and which file it is: the file number on Linux and macOS, the time at which the file was made on Windows. Reading or starting a program changes none of them. A file that is missing or can't be read counts as changed.
+- After a change, the sandbox is unknown and so is the access of every request, whatever the adapter says. The session then refuses each approval, also one that still waits for an answer. Questions can still be answered. One notice tells the person.
+- The host restarts nothing by itself. The next run looks for the program again, follows its link again and notes the file that it finds. Everything then counts again.
+
+What this can't see:
+
+- A change in the middle of a turn, until the next message or answer.
+- A program behind a script. npm installs `codex` that way: the host starts a script, which starts the real program from another package. In a trial with a stand-in package on Linux ARM64, an ordinary npm update wrote the script anew too, so the host notices it. If only the real program is replaced, it doesn't.
+- A provider that looks up its own name again, when an update has only pointed a link at the new version.
+- A file that was written over with the same size and with the old time put back. On Windows, also a new file like that, if it was made within seconds of the old one's removal, because Windows then keeps the old time.
 
 The tests are `tests/run.rs` for one run without I/O, `tests/process.rs` with processes that misbehave, `tests/find.rs` and `tests/launch.rs` for the program that is started, and `tests/demo.rs` with the scripted provider.
 

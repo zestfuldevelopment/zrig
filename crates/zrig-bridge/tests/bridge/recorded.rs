@@ -272,8 +272,12 @@ struct Player {
 
 impl Player {
     fn new(host: Host) -> Self {
+        Self::on(Link::new(host, &record()))
+    }
+
+    fn on(link: Link) -> Self {
         Self {
-            link: Link::new(host, &record()),
+            link,
             stands_for: BTreeMap::new(),
         }
     }
@@ -436,8 +440,9 @@ fn a_disordered_run_changes_nothing_in_another() {
             passed.iter().for_each(|passed| player.play(passed));
             let before = player.link.host.view.clone();
 
-            // The same again, from the last event to the first and each one twice.
-            let mut link = Link::new(player.link.host, &record());
+            // The same again, from the last event to the first and each one twice. So the
+            // provider works before it has opened its session.
+            let mut link = Link::opening(player.link.host, &record());
             let mut events = of_run(passed);
             let end = events.pop().unwrap();
             for body in events.into_iter().rev().chain([end]) {
@@ -464,10 +469,15 @@ fn a_view_shows_what_was_recorded() {
     for recording in recordings() {
         println!("{} {}", recording.adapter, recording.name);
         let mut host = Host::new();
-        // Everything twice, so the IDs of the provider come again in later runs.
-        for passed in recording.runs.iter().chain(&recording.runs) {
+        // Everything twice, so the IDs of the provider come again in later runs. The second
+        // time, the host waits until the provider has opened its session.
+        let first = recording.runs.iter().map(|run| (run, false));
+        for (passed, opens) in first.chain(recording.runs.iter().map(|run| (run, true))) {
             let before = host.view.clone();
-            let mut player = Player::new(host);
+            let start = if opens { Link::opening } else { Link::new };
+            let mut player = Player::on(start(host, &record()));
+            let status = player.link.host.view.run.as_ref().unwrap().status;
+            assert_eq!(status == proto::RunStatus::Starting, opens);
             for passed in passed {
                 player.play(passed);
             }

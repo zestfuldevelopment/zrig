@@ -127,6 +127,7 @@ pub fn ready() -> State {
             id: 1,
             label: "Fake provider".into(),
             status: RunStatus::Ready,
+            delayed: false,
             capabilities: [("interrupt".to_string(), Support::Supported)].into(),
             sandbox: None,
             approver: Some(Approver::User),

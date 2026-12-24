@@ -90,6 +90,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 id: e.run,
                 label: e.label,
                 status: RunStatus::Starting,
+                delayed: false,
                 capabilities: Default::default(),
                 sandbox: None,
                 approver: None,
@@ -99,9 +100,15 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 detail: None,
             });
         }
+        EventBody::RunDelayed(e) => {
+            let run = live_run_mut(state, e.run)?;
+            ensure(run.status == RunStatus::Starting)?;
+            run.delayed = true;
+        }
         EventBody::RunReady(e) => {
             let run = live_run_mut(state, e.run)?;
             run.status = RunStatus::Ready;
+            run.delayed = false;
             run.capabilities = e.capabilities;
             run.sandbox = e.sandbox;
             run.approver = e.approver;
@@ -110,6 +117,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
         EventBody::RunEnded(e) => {
             let run = live_run_mut(state, e.run)?;
             run.status = RunStatus::Ended;
+            run.delayed = false;
             run.reason = Some(e.reason);
             run.exit_code = e.exit_code;
             run.detail = e.detail;
