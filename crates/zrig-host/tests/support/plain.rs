@@ -216,6 +216,7 @@ impl Bridge for Words {
                 sandbox: None,
                 approver: None,
                 provider: None,
+                continues: false,
             },
             notice("started"),
         ]

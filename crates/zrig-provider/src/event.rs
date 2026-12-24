@@ -92,6 +92,9 @@ pub enum Body {
     /// this one for the run. `session` is absent when the provider has none.
     /// Sent at most once in a run. [`Body::LimitsChanged`] and
     /// [`Body::CapabilitiesChanged`] report later changes.
+    ///
+    /// `resumed` means that the provider goes on with the session that the host asked
+    /// for, and that the adapter has compared the ID. People are told so.
     SessionReady {
         session: Option<ProviderSessionId>,
         resumed: bool,
@@ -202,10 +205,25 @@ pub enum Body {
         detail: String,
     },
 
+    /// A later run can open this session of the provider again, even if this run never
+    /// gets to say how it ended. Sent as soon as there is something to continue, and
+    /// again only when the ID has changed.
+    ///
+    /// It says that the session can be opened, not that everything is in it. After a
+    /// crash the provider can lack the last command, or the whole last turn. What
+    /// happened is in the log of the host.
+    ///
+    /// A run without this event can still leave something to continue. One that was
+    /// asked to resume and dies before it is ready names no session, here or in
+    /// [`Body::RunEnded`]. The host then keeps the one that it asked for.
+    Resumable {
+        session: ProviderSessionId,
+    },
+
     RunEnded {
         exit: Exit,
-        /// Open this to continue in a new run. Absent when there is nothing to
-        /// resume.
+        /// Open this to continue in a new run. Absent when the adapter knows of nothing
+        /// to resume. After [`Body::Resumable`] it names no other session.
         resumable: Option<ProviderSessionId>,
     },
 }

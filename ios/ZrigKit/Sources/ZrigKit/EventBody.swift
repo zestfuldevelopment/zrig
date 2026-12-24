@@ -93,6 +93,10 @@ struct ActorFenced: Decodable { var actor: ActorID }
 struct RunStarting: Decodable {
     var run: UInt64
     var label: WireString
+    var directory: WireString?
+    var mode: RunMode?
+    /// Nil means false, here and in `RunReady`.
+    var continues: Bool?
 }
 
 struct RunDelayed: Decodable { var run: UInt64 }
@@ -103,6 +107,7 @@ struct RunReady: Decodable {
     var sandbox: Sandbox?
     var approver: Approver?
     var provider: RunProvider?
+    var continues: Bool?
 }
 
 struct RunEnded: Decodable {

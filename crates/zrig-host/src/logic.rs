@@ -1,7 +1,7 @@
 //! Runs the session logic of `zrig-core` in the host.
 
 use serde_json::value::{RawValue, to_raw_value};
-use zrig_core::{Input, Session, Signal, Task};
+use zrig_core::{Input, Session, Signal, Start, Task};
 use zrig_proto::{Event, State};
 
 use crate::host::{Cause, Decision, Ids, Logic, Reply};
@@ -10,9 +10,7 @@ use crate::host::{Cause, Decision, Ids, Logic, Reply};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
     /// Asks for a run. The answer is `Task::StartRun`, unless one is live.
-    Start {
-        label: String,
-    },
+    Start(Start),
     Signal {
         run: u64,
         signal: Signal,
@@ -52,7 +50,7 @@ impl Logic for Session {
                 command,
                 digest,
             },
-            Cause::Provider(Run::Start { label }) => Input::StartRun { label },
+            Cause::Provider(Run::Start(start)) => Input::StartRun(start),
             Cause::Provider(Run::Signal { run, signal }) => Input::Signal { run, signal },
             Cause::Tick => return Decision::default(),
         };

@@ -268,8 +268,11 @@ impl Test {
             bridge,
             open: OpenSession {
                 cwd: root.path().to_owned(),
-                resume: None,
-                approvals: ApprovalPosture::AskFirst,
+                resume: (does == "resumes").then(|| "its session".into()),
+                approvals: match does {
+                    "resumes" => ApprovalPosture::ProviderDefault,
+                    _ => ApprovalPosture::AskFirst,
+                },
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
@@ -600,6 +603,23 @@ async fn a_provider_that_cannot_start_is_reported() {
     assert_eq!(run.reason, Some(RunEnd::NotStarted));
     assert!(run.detail.unwrap().contains("no-such-program"));
     assert_eq!(heard, [""; 0]);
+}
+
+/// RIG-SES-003, RIG-AUTH-003: people see what the adapter was told, and that the mode is
+/// not known where the user's own configuration decides.
+#[tokio::test]
+async fn a_run_begins_with_what_its_adapter_is_told() {
+    for (does, mode, continues) in [
+        ("echo", Some(RunMode::Edits), false),
+        ("resumes", None, true),
+    ] {
+        let test = Test::start_as(does, "no-such-program".into()).await;
+        let mut view = test.view();
+        view.until("its end", |replica, _| has_ended(replica.state(), 1))
+            .await;
+        let run = test.stop().await.0.run.unwrap();
+        assert_eq!((run.mode, run.continues.is_some()), (mode, continues));
+    }
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.

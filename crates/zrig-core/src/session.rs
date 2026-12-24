@@ -36,14 +36,29 @@ pub enum Input {
         digest: String,
     },
     /// Starts a provider run, unless one is live.
-    StartRun {
-        label: String,
-    },
+    StartRun(Start),
     /// What run `run` reports. Nothing follows once that run has ended.
     Signal {
         run: u64,
         signal: Signal,
     },
+}
+
+/// How a provider run begins. The default is a new start of which nothing else is known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    pub label: String,
+    /// Where the provider works, for a person to read. The session passes it on and never
+    /// uses it as a path.
+    pub directory: Option<String>,
+    /// What the provider was told that it may do without asking. The session passes it on.
+    /// It decides nothing.
+    pub mode: Option<RunMode>,
+    /// Whether the provider goes on with its own session from an earlier run. The caller
+    /// has to know which one, because the log does not. It must have forgotten that
+    /// session before it starts without this, or a later run could go on with it past a
+    /// start at which views say that nothing is known.
+    pub continues: bool,
 }
 
 /// Stands for a name that an adapter uses for a turn, an item or a request.
@@ -69,6 +84,9 @@ pub enum Signal {
         sandbox: Option<Sandbox>,
         approver: Option<Approver>,
         provider: Option<RunProvider>,
+        /// The provider has said that it goes on with the session it was asked for. Of
+        /// use only in a run that began with [`Start::continues`].
+        continues: bool,
     },
     /// The host's time for the end of a turn is over. It counts from the interrupt with
     /// this dispatch. If the turn has ended by then, or the provider refused that
@@ -159,7 +177,10 @@ pub struct Step {
 pub enum Task {
     /// Start the provider. Then report [`Signal::Ready`], or [`Signal::Ended`] if it
     /// does not start.
-    StartRun { run: u64 },
+    ///
+    /// With `continues` it has to go on with its session from an earlier run. If it opens
+    /// another one, or none, the run has failed: views show nothing that says so.
+    StartRun { run: u64, continues: bool },
     /// Hand this to the provider, once. Then report [`Signal::Dispatch`].
     Dispatch {
         run: u64,
@@ -323,11 +344,23 @@ impl Session {
                     work.write(ActorAdmitted { actor, label, can });
                 }
             }
-            Input::StartRun { label } => {
+            Input::StartRun(start) => {
                 if work.run.is_none() {
                     let run = state.run.as_ref().map_or(1, |run| run.id + 1);
-                    work.write(RunStarting { run, label });
-                    work.step.tasks.push(Task::StartRun { run });
+                    let Start {
+                        label,
+                        directory,
+                        mode,
+                        continues,
+                    } = start;
+                    work.write(RunStarting {
+                        run,
+                        label,
+                        directory,
+                        mode,
+                        continues,
+                    });
+                    work.step.tasks.push(Task::StartRun { run, continues });
                 }
             }
             Input::Signal { run, signal } => {
@@ -557,13 +590,17 @@ impl<'a> Work<'a> {
                 sandbox,
                 approver,
                 provider,
+                continues,
             } => {
                 let capabilities = still_known(&run.capabilities, capabilities);
+                // Nobody asked for it otherwise, and it would contradict the log.
+                let continues = continues && run.continues.is_some();
                 let same = run.status == RunStatus::Ready
                     && run.capabilities == capabilities
                     && run.sandbox == sandbox
                     && run.approver == approver
-                    && run.provider == provider;
+                    && run.provider == provider
+                    && run.continues.is_some_and(|c| c.confirmed) == continues;
                 if !same {
                     self.write(RunReady {
                         run: run.id,
@@ -571,6 +608,7 @@ impl<'a> Work<'a> {
                         sandbox,
                         approver,
                         provider,
+                        continues,
                     });
                 }
             }

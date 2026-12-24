@@ -1,5 +1,6 @@
 //! What a host folds and a client never receives as an event.
 
+use std::collections::BTreeMap;
 use zrig_core::proto::*;
 use zrig_core::{apply, check_fence, controls};
 
@@ -37,6 +38,9 @@ fn lost_history_takes_access_from_everyone() {
         RunStarting {
             run: 1,
             label: "Fake provider".to_owned(),
+            directory: None,
+            mode: None,
+            continues: false,
         }
         .into(),
         HistoryLost {}.into(),
@@ -56,6 +60,70 @@ fn lost_history_takes_access_from_everyone() {
     );
     assert_eq!(state.unsupported, []);
     assert_eq!(state.run.unwrap().status, RunStatus::Starting);
+}
+
+/// RIG-SES-003, RIG-EVT-003: a log in which a provider goes on with a session that nobody
+/// asked for contradicts itself. The rest of such an event does not count either.
+#[test]
+fn a_confirmation_that_nobody_asked_for_is_unusable() {
+    let ready = |run, continues| RunReady {
+        run,
+        capabilities: BTreeMap::new(),
+        sandbox: Some(Sandbox::Active),
+        approver: None,
+        provider: None,
+        continues,
+    };
+    let starting = |run, continues| RunStarting {
+        run,
+        label: "Fake provider".to_owned(),
+        directory: None,
+        mode: None,
+        continues,
+    };
+    let ended = RunEnded {
+        run: 1,
+        reason: RunEnd::Exited,
+        exit_code: None,
+        detail: None,
+    };
+    let bodies: [EventBody; 7] = [
+        SessionCreated { title: None }.into(),
+        starting(1, false).into(),
+        ready(1, true).into(),
+        ended.into(),
+        starting(2, true).into(),
+        ready(2, true).into(),
+        // Each report replaces all of the one before, this too.
+        ready(2, false).into(),
+    ];
+    let mut state = State::default();
+    let mut shown = Vec::new();
+    for (sequence, body) in (1..).zip(&bodies) {
+        apply(&mut state, &event("inc_1", sequence, body));
+        if let Some(run) = &state.run {
+            let confirmed = run.continues.map(|c| (c.since, c.confirmed));
+            shown.push((run.status, confirmed));
+        }
+    }
+    let (starting, ready) = (RunStatus::Starting, RunStatus::Ready);
+    assert_eq!(
+        shown,
+        [
+            (starting, None),
+            (starting, None),
+            (RunStatus::Ended, None),
+            (starting, Some((5, false))),
+            (ready, Some((5, true))),
+            (ready, Some((5, false))),
+        ]
+    );
+    let unsupported: Vec<_> = state
+        .unsupported
+        .iter()
+        .map(|u| (u.first, u.count))
+        .collect();
+    assert_eq!(unsupported, [(3, 1)]);
 }
 
 /// RIG-EVT-005, RIG-CMD-001: a fence refuses what its actor did before it, and what

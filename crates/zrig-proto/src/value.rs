@@ -226,6 +226,18 @@ open_enum! {
 }
 
 open_enum! {
+    /// What the host told the provider about asking, when the run started. It does not say
+    /// what the provider then does: the user's own rules may let something run unasked. A
+    /// view shows a value that it does not know as not known, and never as one of these.
+    RunMode {
+        /// To ask before it changes files.
+        Edits = "edits",
+        /// To change files and run commands in its sandbox without asking.
+        Sandbox = "sandbox",
+    }
+}
+
+open_enum! {
     /// Whether the provider confines what its tools can reach.
     Sandbox {
         Active = "active",

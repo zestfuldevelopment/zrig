@@ -142,6 +142,7 @@
           {"id":"act_terminal","label":"Terminal","can":["submit","decide","interrupt"],"revoked":false,"fence":"e2"}
         ],
         "run": {"id":2,"label":"Fake provider","status":"ready","capabilities":{}},
+        "fresh_start": 50,
         "turns": [
           {"id":"trn_1","run":1,"outcome":"interrupted","interrupts":[{"by":"act_terminal","command":"cmd_3","dispatch":{"id":"dsp_3","status":"sent"}}]},
           {"id":"trn_2","run":1,"outcome":"lost","interrupts":[{"by":"act_terminal","command":"cmd_7","dispatch":{"id":"dsp_7","status":"unresolved"}}]}

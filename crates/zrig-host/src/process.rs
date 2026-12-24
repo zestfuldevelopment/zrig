@@ -15,9 +15,11 @@ use tokio::process::Child;
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
-use zrig_core::{Call, Session, Signal, Task};
-use zrig_proto::RunEnd;
-use zrig_provider::{CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId};
+use zrig_core::{Call, Session, Signal, Start, Task};
+use zrig_proto::{RunEnd, RunMode};
+use zrig_provider::{
+    ApprovalPosture, CapabilityRecord, Exit, Input, LaunchSpec, OpenSession, Provider, RunId,
+};
 use zrig_store::Disk;
 
 use crate::find::Folders;
@@ -59,7 +61,8 @@ enum Order {
 /// host never waits for the provider.
 pub struct Hosted {
     server: Server<logic::Run>,
-    label: String,
+    /// What every run begins with.
+    start: Start,
     orders: mpsc::UnboundedSender<Order>,
     thread: Option<JoinHandle<()>>,
     done: Option<oneshot::Receiver<()>>,
@@ -92,7 +95,12 @@ impl Hosted {
             .enable_all()
             .build()?;
         let inputs = server.inputs();
-        let label = setup.label.clone();
+        let start = Start {
+            label: setup.label.clone(),
+            directory: None,
+            mode: mode(setup.open.approvals),
+            continues: setup.open.resume.is_some(),
+        };
         let exit = Duration::from_millis(setup.limits.exit);
         let patience = exit + LAST_OUTPUT + STOP_MARGIN;
         let (finished, done) = oneshot::channel();
@@ -107,7 +115,7 @@ impl Hosted {
             })?;
         let hosted = Self {
             server,
-            label,
+            start,
             orders,
             thread: Some(thread),
             done: Some(done),
@@ -119,8 +127,7 @@ impl Hosted {
 
     /// Asks for a run. Nothing happens if one is live.
     pub fn start_run(&self) {
-        let label = self.label.clone();
-        let start = logic::Run::Start { label };
+        let start = logic::Run::Start(self.start.clone());
         self.server.inputs().send(host::Input::Provider(start));
     }
 
@@ -165,7 +172,7 @@ async fn provide<P, B, F>(
 {
     while let Some(Order::Task(task)) = orders.recv().await {
         // Any other task is for a run that has ended, which settled it.
-        let Task::StartRun { run } = task else {
+        let Task::StartRun { run, .. } = task else {
             continue;
         };
         // Out here, so that it is still known after a panic.
@@ -330,9 +337,18 @@ fn lets_go_on(task: &Task) -> bool {
     )
 }
 
+/// What people see of how much the provider was told to ask.
+fn mode(approvals: ApprovalPosture) -> Option<RunMode> {
+    match approvals {
+        ApprovalPosture::AskFirst => Some(RunMode::Edits),
+        // The user's own configuration decides, and the host does not read it.
+        ApprovalPosture::ProviderDefault => None,
+    }
+}
+
 fn task_run(task: &Task) -> u64 {
     match task {
-        Task::StartRun { run }
+        Task::StartRun { run, .. }
         | Task::Dispatch { run, .. }
         | Task::Decline { run, .. }
         | Task::Withdraw { run, .. } => *run,

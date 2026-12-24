@@ -135,6 +135,9 @@ pub fn ready() -> State {
             reason: None,
             exit_code: None,
             detail: None,
+            directory: None,
+            mode: None,
+            continues: None,
         }),
         ..State::default()
     }

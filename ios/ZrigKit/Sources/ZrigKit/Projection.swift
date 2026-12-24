@@ -60,12 +60,21 @@ extension SessionState {
             actors[index].fence = event.id
         case .runStarting(let e):
             if let run { guard run.status == .ended, e.run > run.id else { return false } }
-            run = Run(id: e.run, label: e.label, status: .starting, capabilities: [:])
+            let continues = e.continues == true
+            // Notices are no part of the conversation that a provider keeps.
+            if !continues, !requests.isEmpty || items.contains(where: { $0.kind != .notice }) {
+                freshStart = sequence
+            }
+            run = Run(
+                id: e.run, label: e.label, status: .starting, directory: e.directory, mode: e.mode,
+                continues: continues ? Continues(since: sequence, confirmed: false) : nil,
+                capabilities: [:])
         case .runDelayed(let e):
             guard isLive(run: e.run), run?.status == .starting else { return false }
             run?.delayed = true
         case .runReady(let e):
-            guard isLive(run: e.run) else { return false }
+            guard isLive(run: e.run), run?.continues != nil || e.continues != true else { return false }
+            run?.continues?.confirmed = e.continues == true
             run?.status = .ready
             run?.delayed = nil
             run?.capabilities = e.capabilities

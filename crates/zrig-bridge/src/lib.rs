@@ -47,6 +47,8 @@ pub struct Bridge {
     sandbox: Option<proto::Sandbox>,
     approver: Option<proto::Approver>,
     provider: RunProvider,
+    /// The provider has said that it goes on with the session it was asked for.
+    continues: bool,
     session: Option<ProviderSessionId>,
     resumable: Option<ProviderSessionId>,
 }
@@ -96,6 +98,7 @@ impl Bridge {
             sandbox: None,
             approver: None,
             provider: provider(None, record),
+            continues: false,
             session: None,
             resumable: None,
         }
@@ -116,7 +119,11 @@ impl Bridge {
         self.session.as_ref()
     }
 
-    /// What a later run can continue. Known once this run has ended.
+    /// What a later run can continue, from the moment at which the adapter says so. Look
+    /// again after every event and keep it, because a host that dies hears of no end.
+    ///
+    /// `None` does not mean that there is nothing. A run that was asked to resume and
+    /// fails before it is ready names no session. The one it was asked for stays.
     pub fn resumable(&self) -> Option<&ProviderSessionId> {
         self.resumable.as_ref()
     }
@@ -139,13 +146,12 @@ impl Bridge {
         let signal = match body {
             Body::SessionReady {
                 session,
-                // The host has asked for that itself.
-                resumed: _,
+                resumed,
                 provider_version,
                 sandbox: is,
                 approver: by,
             } => {
-                self.session = session;
+                (self.session, self.continues) = (session, resumed);
                 self.provider = provider(provider_version, record);
                 self.capabilities = supports(record.support_by_capability());
                 (self.sandbox, self.approver) = (sandbox(is), approver(by));
@@ -291,9 +297,15 @@ impl Bridge {
                 "The provider sent something that zrig cannot read: {detail}"
             )),
 
+            // The host keeps it, not the log.
+            Body::Resumable { session } => {
+                self.resumable = Some(session);
+                return Vec::new();
+            }
             Body::RunEnded { exit, resumable } => {
                 let Exit { code } = exit;
-                self.resumable = resumable;
+                // The end need not repeat what was said before.
+                self.resumable = resumable.or(self.resumable.take());
                 for request in self.requests.values_mut() {
                     request.answers = None;
                 }
@@ -311,7 +323,7 @@ impl Bridge {
     /// do, and the signals say what the session has to hear about that.
     pub fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
         let run = match &task {
-            Task::StartRun { run }
+            Task::StartRun { run, .. }
             | Task::Dispatch { run, .. }
             | Task::Decline { run, .. }
             | Task::Withdraw { run, .. } => *run,
@@ -567,6 +579,7 @@ impl Bridge {
             sandbox: self.sandbox.clone(),
             approver: self.approver.clone(),
             provider: Some(self.provider.clone()),
+            continues: self.continues,
         }
     }
 }

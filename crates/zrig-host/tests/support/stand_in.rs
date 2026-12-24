@@ -76,6 +76,9 @@ impl Logic for StandIn {
                     RunStarting {
                         run: 1,
                         label: "fake".into(),
+                        directory: None,
+                        mode: None,
+                        continues: false,
                     }
                     .into(),
                 );
@@ -241,6 +244,7 @@ pub fn ready() -> Vec<EventBody> {
             sandbox: None,
             approver: None,
             provider: None,
+            continues: false,
         }
         .into(),
     ]

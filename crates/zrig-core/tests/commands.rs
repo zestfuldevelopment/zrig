@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use zrig_core::proto::*;
-use zrig_core::{Asked, Input, Name, Replica, Reply, Session, Settled, Signal, Sync};
+use zrig_core::{Asked, Input, Name, Replica, Reply, Session, Settled, Signal, Start, Sync};
 
 /// A phone, its host, and what is on its way between them. The phone has a second window,
 /// which is the same actor.
@@ -144,7 +144,10 @@ impl World {
     /// The provider asks something, but still takes messages.
     fn start_run(&mut self) {
         let label = "Fake provider".to_owned();
-        self.step(Input::StartRun { label });
+        self.step(Input::StartRun(Start {
+            label,
+            ..Start::default()
+        }));
         let run = self.host.state().run.as_ref().unwrap().id;
         let supported = ["interrupt", "command_approval"].map(str::to_owned);
         for signal in [
@@ -153,6 +156,7 @@ impl World {
                 sandbox: Some(Sandbox::Active),
                 approver: Some(Approver::User),
                 provider: None,
+                continues: false,
             },
             Signal::RequestOpened {
                 request: Asked {

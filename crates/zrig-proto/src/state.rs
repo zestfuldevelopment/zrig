@@ -2,8 +2,8 @@
 
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, DispatchId, EventId, ItemId, ItemKind,
-    ItemOutcome, Operation, RequestId, RunEnd, RunProvider, Sandbox, StoppedBy, Support, TurnId,
-    TurnOutcome, WithdrawReason,
+    ItemOutcome, Operation, RequestId, RunEnd, RunMode, RunProvider, Sandbox, StoppedBy, Support,
+    TurnId, TurnOutcome, WithdrawReason,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,11 @@ pub struct State {
     /// The latest provider run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
+    /// Where the provider last began a session of its own that knows nothing of what is
+    /// above: the sequence of that `run.starting`. Missing as long as there was nothing
+    /// above that it could have known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_start: Option<u64>,
     pub turns: Vec<Turn>,
     /// The timeline.
     pub items: Vec<Item>,
@@ -40,6 +45,16 @@ pub struct Run {
     pub id: u64,
     pub label: String,
     pub status: RunStatus,
+    /// Where the provider works, for a person to read. Never used as a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// Left out when it is not known. No command changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<RunMode>,
+    /// Set if the host asked the provider to go on with its own session from an earlier
+    /// run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<Continues>,
     /// It is still starting after the time that the host allows for that. Views say
     /// so. It changes nothing that anyone can do.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -58,6 +73,17 @@ pub struct Run {
     pub exit_code: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// The same session of the provider, over more than one run. That does not say that it
+/// knows every step: after a crash the last one can be missing there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Continues {
+    /// Where this run began: the sequence of its `run.starting`.
+    pub since: u64,
+    /// The provider has said that it goes on with that session. Until then nobody knows
+    /// whether it knows what is above.
+    pub confirmed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

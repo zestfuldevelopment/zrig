@@ -2,7 +2,7 @@
 //! it was told, and nothing of the session. So it can tell when the two disagree
 //! about what it waits for.
 
-use zrig_core::{Asked, Name, Signal};
+use zrig_core::{Asked, Name, Signal, Start};
 
 use super::*;
 
@@ -22,6 +22,8 @@ pub(super) struct Fake {
     pub start: u64,
     pub run: u64,
     ready: bool,
+    /// It has said that it goes on with its session, also if nobody has asked it to.
+    goes_on: bool,
     pub ended: bool,
     turns: u64,
     active: Option<Name>,
@@ -37,6 +39,7 @@ impl Fake {
             start,
             run,
             ready: false,
+            goes_on: false,
             ended: false,
             turns: 0,
             active: None,
@@ -104,6 +107,12 @@ impl Fake {
         Some((self.run, signal))
     }
 
+    /// Some confirm their session at once and some later. None takes it back.
+    fn says_ready(&mut self, more: u64) -> Signal {
+        self.goes_on |= (more / 256).is_multiple_of(2);
+        ready(more, self.goes_on)
+    }
+
     /// What it does next.
     pub fn act(&mut self, roll: u64) -> Option<(u64, Signal)> {
         let (kind, more) = (roll % 24, roll / 24);
@@ -111,7 +120,7 @@ impl Fake {
         let say = |signal| Some((run, signal));
         if !self.ready {
             self.ready = true;
-            return say(ready(more));
+            return say(self.says_ready(more));
         }
         match kind {
             0 | 1 => {
@@ -210,7 +219,7 @@ impl Fake {
             20 => say(Signal::Notice {
                 text: "note".into(),
             }),
-            21 => say(ready(more)),
+            21 => say(self.says_ready(more)),
             22 if more.is_multiple_of(3) => {
                 self.ended = true;
                 say(Signal::Ended {
@@ -228,7 +237,21 @@ impl Fake {
     }
 }
 
-fn ready(more: u64) -> Signal {
+/// How somebody starts it: in a folder and a mode that are known or not, and with its own
+/// session or a new one.
+pub fn start(roll: u64) -> Start {
+    let modes = [None, Some("edits"), Some("sandbox"), Some("another")];
+    Start {
+        label: "fake".into(),
+        directory: (roll / 8)
+            .is_multiple_of(2)
+            .then(|| format!("~/{}", roll % 97)),
+        mode: modes[(roll / 2 % 4) as usize].map(RunMode::from),
+        continues: roll.is_multiple_of(2),
+    }
+}
+
+fn ready(more: u64, continues: bool) -> Signal {
     let support = |n: u64| match more / n % 8 {
         0 => Support::Unsupported,
         1 => Support::Unknown,
@@ -245,6 +268,7 @@ fn ready(more: u64) -> Signal {
         }),
         approver: Some(Approver::User),
         provider: None,
+        continues,
     }
 }
 

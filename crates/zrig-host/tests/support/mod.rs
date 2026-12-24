@@ -10,7 +10,7 @@ pub mod stand_in;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use zrig_core::{Asked, Delivery, Name, Replica, Session, Signal, Sync};
+use zrig_core::{Asked, Delivery, Name, Replica, Session, Signal, Start, Sync};
 use zrig_host::host::{ConnId, Host, HostError, Ids, Input, Limits, Logic};
 use zrig_host::logic::Run;
 use zrig_proto::*;
@@ -118,7 +118,10 @@ impl<D: Disk> World<D> {
     pub fn start_run(&mut self, run: u64) -> Result<(), HostError> {
         self.run = run;
         let label = "Fake provider".to_owned();
-        self.input(Input::Provider(Run::Start { label }))
+        self.input(Input::Provider(Run::Start(Start {
+            label,
+            ..Start::default()
+        })))
     }
 
     /// Every signal is a commit of its own.
@@ -277,6 +280,7 @@ pub fn ready() -> Vec<Signal> {
         sandbox: Some(Sandbox::Active),
         approver: Some(Approver::User),
         provider: None,
+        continues: false,
     }]
 }
 

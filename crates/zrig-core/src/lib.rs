@@ -22,5 +22,5 @@ pub use project::{
     tools_may_run,
 };
 pub use replica::{Checkpoint, Delivery, Replica, ResyncReason, Sync};
-pub use session::{Asked, Call, Input, Name, Reply, Session, Signal, Step, Task};
+pub use session::{Asked, Call, Input, Name, Reply, Session, Signal, Start, Step, Task};
 pub use zrig_proto as proto;

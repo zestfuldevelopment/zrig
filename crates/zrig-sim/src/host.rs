@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 use zrig_client::auth::{Bytes32, Key};
 use zrig_core::proto::*;
 use zrig_core::{
-    Asked, Delivery, Name, Replica, Settled, Signal, Sync, apply, check_decide, check_submit,
+    Asked, Delivery, Name, Replica, Settled, Signal, Start, Sync, apply, check_decide, check_submit,
 };
 use zrig_host::host::{Cause, ConnId, Decision, Host, HostError, Ids, Input, Limits, Logic, Reply};
 use zrig_store::{Disk, StoreError};
@@ -361,8 +361,8 @@ struct Notes {
     shown: Vec<(RequestId, u64)>,
     turns: Vec<TurnId>,
     items: Vec<ItemId>,
-    /// What followed from a run that had ended.
-    dead: Vec<String>,
+    /// What must not follow from its cause.
+    wrong: Vec<String>,
     /// Each command, and the digest that the host gave it.
     digests: Vec<(String, String)>,
 }
@@ -444,7 +444,7 @@ enum Provider {
     /// The provider takes a dispatch it was given.
     Took(DispatchId),
     /// For the real logic: somebody starts a run.
-    StartRun,
+    StartRun(Start),
     /// For the real logic: what this run says.
     Says(u64, Signal),
 }
@@ -582,7 +582,7 @@ impl StandIn {
             }
             Cause::Provider(Provider::Took(dispatch)) => self.took(&dispatch, ids, &mut out),
             Cause::Provider(Provider::Acts(roll)) => self.act(roll, ids, &mut out),
-            Cause::Provider(Provider::StartRun | Provider::Says(..)) | Cause::Tick => {}
+            Cause::Provider(Provider::StartRun(_) | Provider::Says(..)) | Cause::Tick => {}
             Cause::Command {
                 actor,
                 command,
@@ -617,7 +617,16 @@ impl StandIn {
 
     fn start_run(&self, run: u64, out: &mut Decision<Effect>) {
         let label = "fake".into();
-        out.events.push(RunStarting { run, label }.into());
+        out.events.push(
+            RunStarting {
+                run,
+                label,
+                directory: None,
+                mode: None,
+                continues: false,
+            }
+            .into(),
+        );
         out.effects.push(Effect::Start(run));
     }
 
@@ -676,6 +685,7 @@ impl StandIn {
                 sandbox: None,
                 approver: None,
                 provider: None,
+                continues: false,
             };
             return out.events.push(ready.into());
         }
@@ -1997,14 +2007,14 @@ impl<L: Driven> World<L> {
         };
         let done = host.input(self.clock, input);
         self.name(said);
-        let (causes, digests, dead) = NOTES.with_borrow_mut(|notes| {
+        let (causes, digests, wrong) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
-                std::mem::take(&mut notes.dead),
+                std::mem::take(&mut notes.wrong),
             )
         });
-        if let Some(what) = dead.first() {
+        if let Some(what) = wrong.first() {
             self.breach(Rule::Follows, what.clone());
         }
         for (command, digest) in digests {
@@ -2236,7 +2246,7 @@ impl<L: Driven> World<L> {
             }
             Provider::Says(run, signal)
         } else {
-            Provider::StartRun
+            Provider::StartRun(fake::start(roll))
         };
         self.unheard = true;
         self.note(format!("{told:?}"));
@@ -2640,10 +2650,27 @@ impl<L: Driven> World<L> {
         self.clients[who].waiting.push(command.clone());
         if self.clients[who].careful {
             self.clients[who].open.insert(command.id);
+            // It names a wrong position first, and asks again at once with its own. So it
+            // never hears of the new fence, and the command from between is refused.
+            let again = self.rng.chance(5) && self.forge(who);
             self.flush(who);
+            self.clients[who].lost |= again;
         } else {
             self.send(who, &ClientFrame::Command(command));
         }
+    }
+
+    /// Names a position from a log that this host does not have. Whether the host read it.
+    fn forge(&mut self, who: usize) -> bool {
+        let replica = self.clients[who].replica.as_mut();
+        let Some(mut attach) = replica.map(Replica::attach) else {
+            return false;
+        };
+        if let Some(after) = &mut attach.after {
+            after.event = make!(EventId, "forged-{}", after.cursor.sequence);
+            self.hit("client named an unknown position");
+        }
+        self.send(who, &ClientFrame::Attach(attach))
     }
 
     /// Sends what the replica of a careful client wants to send, as far as the host reads.
@@ -2807,15 +2834,7 @@ impl<L: Driven> World<L> {
                 // more often than the host allows.
                 let many = if self.rng.chance(30) { 12 } else { 1 };
                 for _ in 0..many {
-                    let replica = self.clients[who].replica.as_mut();
-                    let Some(mut attach) = replica.map(Replica::attach) else {
-                        return;
-                    };
-                    if let Some(after) = &mut attach.after {
-                        after.event = make!(EventId, "forged-{}", after.cursor.sequence);
-                        self.hit("client named an unknown position");
-                    }
-                    if !self.send(who, &ClientFrame::Attach(attach)) {
+                    if !self.forge(who) {
                         return;
                     }
                 }

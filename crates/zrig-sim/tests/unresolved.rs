@@ -9,7 +9,7 @@ use std::io;
 use std::rc::Rc;
 
 use zrig_core::proto::*;
-use zrig_core::{Asked, Call, Name, Session, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Start, Task};
 use zrig_host::host::{ConnId, Host, Ids, Input, Limits};
 use zrig_host::logic::Run;
 use zrig_sim::dir::Dir;
@@ -198,7 +198,10 @@ impl World {
 
     fn start_run(&mut self) {
         let label = "Fake".into();
-        self.give(Input::Provider(Run::Start { label }));
+        self.give(Input::Provider(Run::Start(Start {
+            label,
+            ..Start::default()
+        })));
         assert!(matches!(self.tasks()[..], [Task::StartRun { .. }]));
         let supported = ["interrupt", "command_approval"];
         let supported = supported.map(|name| (name.to_owned(), Support::Supported));
@@ -207,6 +210,7 @@ impl World {
             sandbox: Some(Sandbox::Active),
             approver: Some(Approver::User),
             provider: None,
+            continues: false,
         });
     }
 

@@ -103,7 +103,13 @@ impl Scene {
         world.connect("terminal").unwrap();
         world.start_run(1).unwrap();
         world.pump().unwrap();
-        assert_eq!(world.effects, [Task::StartRun { run: 1 }]);
+        assert_eq!(
+            world.effects,
+            [Task::StartRun {
+                run: 1,
+                continues: false
+            }]
+        );
         world.effects.clear();
         let spec = FAKE.launch(&open_session(), None).unwrap();
         let mut scene = Self {

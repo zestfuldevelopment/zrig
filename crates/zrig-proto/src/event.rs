@@ -1,8 +1,9 @@
 use crate::strict::{Members, optional, required};
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus,
-    EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunProvider,
-    SCHEMA, Sandbox, SessionId, StoppedBy, Support, TurnId, TurnOutcome, WithdrawReason, strict,
+    EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunMode,
+    RunProvider, SCHEMA, Sandbox, SessionId, StoppedBy, Support, TurnId, TurnOutcome,
+    WithdrawReason, strict,
 };
 use serde::de::Error as _;
 use serde::ser::SerializeMap;
@@ -297,6 +298,18 @@ pub struct RunStarting {
     pub run: u64,
     /// The provider's name for a person to read.
     pub label: String,
+    /// Where the provider works, for a person to read. Nobody may use it as a path: it
+    /// can be shortened, and the reader may be on another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    /// Chosen at the host's computer, and no command changes it. Left out when it is not
+    /// known. A view then says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<RunMode>,
+    /// The host asks the provider to go on with its own session from an earlier run.
+    /// Left out, the provider starts a new one and knows nothing of what is above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continues: bool,
 }
 
 /// The provider has not finished starting in the time that the host allows for it. It
@@ -320,6 +333,10 @@ pub struct RunReady {
     pub approver: Option<Approver>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<RunProvider>,
+    /// The provider has confirmed that it goes on with the session that the host asked
+    /// for. Only for a run that began with `continues`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continues: bool,
 }
 
 /// Also closes what the run left open, without further events. Pending requests
