@@ -149,7 +149,17 @@ struct AnswerField: UIViewRepresentable {
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
         // Long text scrolls in the field and does not widen the card.
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Diagnostic for ZRIG-48: a field built again loses its focus.
+        #if DEBUG
+            context.environment.recordTyping("answer field made")
+        #endif
         return field
+    }
+
+    static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
+        #if DEBUG
+            coordinator.record("answer field gone")
+        #endif
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
