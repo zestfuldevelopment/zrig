@@ -124,7 +124,7 @@ macro_rules! make {
 mod fake;
 mod real;
 use fake::Fake;
-use real::{Model, Offer, Outside, Scripted, carries, refuses};
+use real::{Model, Offer, Outside, Scripted, carries, refuses, written};
 
 // ---- the disk ----
 
@@ -1375,6 +1375,9 @@ struct World<L: Driven> {
     starts: u64,
     /// What the provider asked, for each revision that people saw.
     shown: BTreeMap<(RequestId, u64), Offer>,
+    /// All that the provider has said about what each of its turns has used, as the
+    /// contract has it written.
+    used: BTreeMap<(u64, Name), Vec<Usage>>,
     /// What the provider calls each turn and item, with its start.
     turns: BTreeMap<TurnId, (u64, Name)>,
     items: BTreeMap<ItemId, (u64, Name)>,
@@ -1544,6 +1547,7 @@ impl<L: Driven> World<L> {
             late: BTreeSet::new(),
             starts: 0,
             shown: BTreeMap::new(),
+            used: BTreeMap::new(),
             turns: BTreeMap::new(),
             items: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -1583,6 +1587,7 @@ impl<L: Driven> World<L> {
             shown: &self.shown,
             turns: &self.turns,
             items: &self.items,
+            used: &self.used,
         }
     }
 
@@ -2242,6 +2247,14 @@ impl<L: Driven> World<L> {
             let Some((run, signal)) = fake.act(roll) else {
                 return;
             };
+            if let Signal::Usage { turn, usage } = &signal {
+                // It counts from the start of its turn on, and only from the turn's run.
+                let turn = (fake.start, *turn);
+                if run == fake.run && self.turns.values().any(|known| *known == turn) {
+                    let said = self.used.entry(turn).or_default();
+                    said.push(written(*usage));
+                }
+            }
             if let Some(dispatch) = fake.closed.take() {
                 let heard = self.heard.entry(dispatch).or_default();
                 heard.push(DispatchStatus::Closed);
@@ -2401,7 +2414,8 @@ impl<L: Driven> World<L> {
         }
     }
 
-    /// People see exactly the requests that the provider waits for.
+    /// People see exactly the requests that the provider waits for, and what it said last
+    /// about what each turn has used.
     fn compare(&mut self) {
         let live = self.truth.state.run.as_ref();
         let live = live.filter(|run| run.status != RunStatus::Ended);
@@ -2421,6 +2435,15 @@ impl<L: Driven> World<L> {
         open.sort_unstable();
         if waits != open {
             let detail = format!("the provider waits for {waits:?}, and people see {open:?}");
+            return self.breach(Rule::Follows, detail);
+        }
+        let wrong = self.truth.state.turns.iter().find_map(|turn| {
+            let of_it = self.turns.get(&turn.id);
+            let of_it = of_it.filter(|(start, _)| *start == fake.start)?;
+            let said = self.used.get(of_it).and_then(|said| said.last());
+            (said != turn.usage.as_ref()).then(|| format!("{said:?} is shown as {turn:?}"))
+        });
+        if let Some(detail) = wrong {
             self.breach(Rule::Follows, detail);
         }
     }

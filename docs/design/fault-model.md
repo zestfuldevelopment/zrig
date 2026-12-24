@@ -133,7 +133,7 @@ The host simulation can run `zrig_core::Session` instead of the stand-in, throug
 - **A model of the outcomes**, written from [the session protocol](session-protocol.md). It reads the stored events and what the clients sent, and says what each command may lead to.
 - **A provider with its own table.** It knows what it asked, in which version, and what it was told. An answer must reach exactly the version that the person saw. What the provider waits for must be what people see as open.
 
-What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. It may come once, with one cancellation after a denial. An interrupt has to go to the run and turn that the person saw. For every message, item and request, the places in the state have to say correctly whether the provider knows it. A dispatch may be `closed` only if the provider closed the request that it answered.
+What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. It may come once, with one cancellation after a denial. An interrupt has to go to the run and turn that the person saw. For every message, item and request, the places in the state have to say correctly whether the provider knows it. Each turn has to show what the provider said last about its usage, and the sum over the turns whether anything can be missing. A dispatch may be `closed` only if the provider closed the request that it answered.
 
 The provider may refuse an answer, and its adapter may not take a denial. The simulated provider then goes on waiting until the host cancels the request, so a missing cancellation is noticed too.
 
@@ -150,6 +150,7 @@ The protocol does not say how the host ends a request that is `not_answerable`. 
 | An answer or a denial that the provider does not take | RIG-CMD-006, RIG-AUTH-003 |
 | A turn that goes on after an interrupt, confirmed or not, and another attempt | RIG-CMD-003 |
 | A run that begins anew below a conversation, or goes on with its session, in a folder and a mode that are known or not. The provider confirms that it goes on at once, later or never, also when nobody asked. | RIG-SES-003, RIG-REN-001 |
+| What a turn has used, reported before its end, after it or never, for a turn that nobody knows, or by a run that has ended. Numbers are missing, zero or larger than any reader takes. A limit of the account, with and without a time. | RIG-COST-001, RIG-COST-002 |
 
 The test fails if its seeds miss one of the situations that it lists.
 
