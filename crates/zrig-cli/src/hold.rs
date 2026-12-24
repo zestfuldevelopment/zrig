@@ -79,8 +79,15 @@ impl Hold {
 
 /// The host that has `directory` now, from the moment it takes it until it has ended.
 pub fn current(directory: &Path) -> io::Result<Option<Host>> {
+    let last = last(directory)?;
+    Ok(last.and_then(|(host, runs)| runs.then_some(host)))
+}
+
+/// What the last host of `directory` has said, and whether it runs. So whoever has waited
+/// for one can still tell that it was asked to stop, however fast it has ended.
+pub fn last(directory: &Path) -> io::Result<Option<(Host, bool)>> {
     match Said::open(directory, false)? {
-        Some(said) => said.current(),
+        Some(said) => said.last(),
         None => Ok(None),
     }
 }
@@ -142,11 +149,18 @@ impl Said {
     }
 
     fn current(&self) -> io::Result<Option<Host>> {
-        let is_free = !self.alive.exists() || free(&self.alive, false)?.is_some();
-        if is_free {
-            return Ok(None);
+        Ok(self.last()?.and_then(|(host, runs)| runs.then_some(host)))
+    }
+
+    fn last(&self) -> io::Result<Option<(Host, bool)>> {
+        let runs = self.alive.exists() && free(&self.alive, false)?.is_none();
+        let said = fs::read(&self.file).and_then(|said| Ok(serde_json::from_slice(&said)?));
+        match said {
+            Ok(host) => Ok(Some((host, runs))),
+            Err(error) if runs => Err(error),
+            // Nobody needs it any more.
+            Err(_) => Ok(None),
         }
-        Ok(Some(serde_json::from_slice(&fs::read(&self.file)?)?))
     }
 
     /// Whole, because whoever writes can be killed while the host lives on.

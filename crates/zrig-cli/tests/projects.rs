@@ -614,16 +614,19 @@ fn no_provider_starts_without_a_yes_because_a_host_was_just_there() {
     home.run(&folder, &["--phone"]).refused(&["pressed Enter"]);
     drop(host);
 
-    // It ends after `zrig` has seen it.
-    let host = in_the_place_of_a_host(&home, false, false);
-    std::thread::scope(|scope| {
-        let opens = scope.spawn(|| home.run(&folder, &[]));
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(!opens.is_finished());
-        drop(host);
-        let words = ["has ended in the meantime", "pressed Enter"];
-        opens.join().unwrap().refused(&words);
-    });
+    // It is still starting when `zrig` sees it, and then ends. No phone may connect to it,
+    // so with `--phone` more would start than anybody has agreed to.
+    for arguments in [&[][..], &["--phone"]] {
+        let host = in_the_place_of_a_host(&home, false, false);
+        std::thread::scope(|scope| {
+            let opens = scope.spawn(|| home.run(&folder, arguments));
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(!opens.is_finished());
+            drop(host);
+            let words = ["has ended in the meantime", "pressed Enter"];
+            opens.join().unwrap().refused(&words);
+        });
+    }
     assert!(home.list()[0].starts_with("stopped"));
 }
 

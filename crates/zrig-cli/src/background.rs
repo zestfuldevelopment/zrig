@@ -31,6 +31,7 @@ const PACE: Duration = Duration::from_millis(3000);
 /// How long a host may take to appear or to go.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(50);
+const STOPPED: &str = "the host was asked to stop while it started";
 /// How a host ends if another one has the directory.
 const IN_USE: u8 = 3;
 
@@ -173,10 +174,24 @@ fn start_with(
 ) -> io::Result<bool> {
     let mut until = Instant::now() + patience;
     let mut is_ending = false;
+    // One that was asked to stop before this start has to end first. A stop after that
+    // means everybody who waits for a host, also if it was somebody else's.
+    let first = hold::last(directory)?.map(|(host, _)| host);
+    let stopped_before = |host: &hold::Host| {
+        let first = first.as_ref();
+        first.is_some_and(|first| first.id == host.id && first.stop)
+    };
     let mut child: Option<Child> = None;
     loop {
         // This process's own one, or one that somebody else has started.
-        let host = hold::current(directory)?;
+        let last = hold::last(directory)?;
+        if let Some((host, _)) = &last
+            && host.stop
+            && !stopped_before(host)
+        {
+            return Err(io::Error::other(STOPPED));
+        }
+        let host = last.and_then(|(host, runs)| runs.then_some(host));
         // A view of one that is asked to stop would only show how it ends.
         let was_ending = is_ending;
         is_ending = host.as_ref().is_some_and(|host| host.stop);
@@ -193,8 +208,7 @@ fn start_with(
         let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
         if let Some(status) = ended {
             if status.success() {
-                let words = "the host was asked to stop while it started";
-                return Err(io::Error::other(words));
+                return Err(io::Error::other(STOPPED));
             }
             if status.code() != Some(IN_USE.into()) {
                 let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
@@ -541,6 +555,59 @@ mod tests {
             assert!(why.contains("did not start"), "{why}");
         });
         assert_eq!(count(), 1);
+    }
+
+    /// RIG-SES-003: two windows start at once, and a third one stops the host.
+    #[test]
+    fn a_stop_counts_for_everybody_who_waits_for_the_host() {
+        let (_root, directory) = directory();
+        // As it is now, and as an earlier stop has left it.
+        for _ in 0..2 {
+            let host = Hold::take(&directory).unwrap().unwrap();
+            std::thread::scope(|scope| {
+                let start = |yes| {
+                    start_with(&directory, false, yes, PATIENCE, || {
+                        panic!("started again after a stop")
+                    })
+                };
+                let waits = [
+                    scope.spawn(move || start(Some(&Yes))),
+                    scope.spawn(move || start(None)),
+                ];
+                sleep(LOOK * 3);
+                let id = hold::current(&directory).unwrap().unwrap().id;
+                assert!(hold::ask_to_stop(&directory, &id).unwrap());
+                // At once, so that hardly anybody sees it stopping.
+                drop(host);
+                for one in waits {
+                    let why = one.join().unwrap().unwrap_err().to_string();
+                    assert!(why.contains("asked to stop"), "{why}");
+                }
+            });
+        }
+    }
+
+    /// The same if nobody has seen that other host: it was there only for a moment.
+    #[test]
+    fn a_stop_between_two_looks_counts_too() {
+        let (_root, directory) = directory();
+        let comes_and_is_stopped = || {
+            let host = Hold::take(&directory).unwrap().unwrap();
+            let id = hold::current(&directory).unwrap().unwrap().id;
+            assert!(hold::ask_to_stop(&directory, &id).unwrap());
+            drop(host);
+        };
+        // One from before does not count.
+        comes_and_is_stopped();
+        let mut started = 0;
+        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
+            started += 1;
+            comes_and_is_stopped();
+            ends_with(IN_USE)
+        });
+        let why = ended.unwrap_err().to_string();
+        assert!(why.contains("asked to stop"), "{why}");
+        assert_eq!(started, 1);
     }
 
     /// The faster one ends before it is ready, so somebody has to start one again.
