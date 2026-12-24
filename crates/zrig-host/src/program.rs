@@ -6,6 +6,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 /// The file that a program was started from.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -14,6 +16,30 @@ pub struct Program {
     file: PathBuf,
     /// `None` if it could not be read. It then counts as changed.
     noted: Option<Version>,
+}
+
+/// One file of a program, in a form that can be handed to another process and compared
+/// there. A person's yes to a start names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Exactly(String);
+
+impl Exactly {
+    /// The file that is there now. Without one, no program is ever this one.
+    pub fn of(program: Option<&Path>) -> Self {
+        let noted = program.map(Program::note);
+        noted.map_or(Self(String::new()), |program| program.exactly())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Exactly {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
 }
 
 /// Not the time of the last access, which changes when the program is started.
@@ -31,6 +57,19 @@ impl Program {
         let file = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let noted = version(&file).ok();
         Self { file, noted }
+    }
+
+    fn exactly(&self) -> Exactly {
+        let Some(version) = &self.noted else {
+            return Exactly(String::new());
+        };
+        let (size, written, (first, second)) = (version.size, version.written, version.file);
+        let path = self.file.display();
+        Exactly(format!("{size} {written} {first} {second} {path}"))
+    }
+
+    pub fn is(&self, one: &Exactly) -> bool {
+        self.noted.is_some() && self.exactly() == *one
     }
 
     /// Whether this is no longer the same file with the same contents, as far as its

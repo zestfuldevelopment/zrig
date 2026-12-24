@@ -1,13 +1,14 @@
 //! The providers that a person can choose. Only this file knows their names.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zrig_bridge::Bridge;
-use zrig_host::find::Folders;
+use zrig_host::find::{Folders, NotFound};
 use zrig_host::process::Setup;
+use zrig_host::program::Exactly;
 use zrig_host::run::Limits;
-use zrig_host::service::{Error, Started, serve_until};
+use zrig_host::service::{Error, Started, serve_agreed};
 use zrig_provider::{ApprovalPosture, OpenSession, current_host};
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
@@ -18,15 +19,35 @@ pub const CODEX: &str = "codex";
 /// As a person types them.
 pub const NAMES: [&str; 1] = [CODEX];
 
-/// Why the provider's program cannot be started in `folder`, if there is a reason.
-pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<String> {
+/// As a person reads them.
+pub fn name(provider: &str) -> &str {
+    match provider {
+        CODEX => "Codex",
+        other => other,
+    }
+}
+
+/// The program that would be started in `folder`. `None` if no provider has this name.
+fn find(
+    provider: &str,
+    program: Option<&Path>,
+    folder: &Path,
+) -> Option<Result<PathBuf, NotFound>> {
     let program = match (program, provider) {
         (Some(program), _) => program.as_os_str().to_owned(),
         (None, CODEX) => Codex::default().program,
         (None, _) => return None,
     };
-    let found = Folders::from_env(folder).find(&program);
-    let why = found.err()?;
+    Some(Folders::from_env(folder).find(&program))
+}
+
+pub fn program(provider: &str, program: Option<&Path>, folder: &Path) -> Option<PathBuf> {
+    find(provider, program, folder)?.ok()
+}
+
+/// Why the provider's program cannot be started in `folder`, if there is a reason.
+pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<String> {
+    let why = find(provider, program, folder)?.err()?;
     Some(format!("{why} Name the program with --program <path>."))
 }
 
@@ -35,9 +56,8 @@ pub fn rules(provider: &str, mode: Mode) -> String {
     let here = current_host();
     // Only the provider itself can say which version it is, and it has not started yet.
     // What is true only of this provider comes with its name.
-    let (provider, tested, reading, network) = match provider {
+    let (tested, reading, network) = match provider {
         CODEX => (
-            "Codex",
             TESTED_HOSTS
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
@@ -51,8 +71,9 @@ pub fn rules(provider: &str, mode: Mode) -> String {
             // What zrig does, not what comes of it: that was checked with one version.
             ". zrig tells Codex to give commands in its sandbox no network access, for now",
         ),
-        other => (other, None, "", ""),
+        _ => (None, "", ""),
     };
+    let provider = name(provider);
     let edits = match tested {
         Some(version) => format!(
             "You approve each edit that {provider} asks for, if zrig has checked your version \
@@ -71,10 +92,12 @@ pub fn rules(provider: &str, mode: Mode) -> String {
     }
 }
 
-/// Runs the host of `session` in this process.
+/// Runs the host of `session` in this process. Its first run starts only with the program
+/// that was `agreed` to.
 pub fn serve(
     session: &Session,
     phone: bool,
+    agreed: Exactly,
     stop: impl Future,
     ready: impl FnOnce(&Started),
 ) -> Result<(), Error> {
@@ -106,7 +129,8 @@ pub fn serve(
                 label: "Codex".into(),
                 limits: Limits::default(),
             };
-            serve_until(&session.directory, phone, setup, stop, ready)
+            let agreed = Some(agreed);
+            serve_agreed(&session.directory, phone, setup, agreed, stop, ready)
         }
         other => {
             let words = format!("this zrig has no provider called {other}");

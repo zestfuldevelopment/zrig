@@ -194,6 +194,31 @@ fn a_provider_that_ignores_the_end_of_its_input_is_killed() {
     assert_eq!(acts(&mut run), [Act::Kill]);
 }
 
+/// RIG-LIFE-001: what a person hears about an end is no remark, and nothing from long before.
+#[test]
+fn a_warning_counts_until_the_provider_begins_something() {
+    let (mut run, script) = start_run();
+    let mut hears = |body: Body| {
+        script.borrow_mut().push(event(body));
+        run.seen(1, read());
+        run.warning().map(str::to_owned)
+    };
+    let says = |level, message: &str| Body::Notice {
+        level,
+        message: message.into(),
+    };
+    assert_eq!(hears(says(Level::Info, "a remark")), None);
+    let why = Some("why".to_owned());
+    assert_eq!(hears(says(Level::Warning, "before")), Some("before".into()));
+    assert_eq!(hears(says(Level::Retrying, "why")), why);
+    assert_eq!(hears(says(Level::Info, "a remark")), why);
+    assert_eq!(hears(Body::TurnStarted { turn: "t".into() }), None);
+    assert_eq!(hears(says(Level::Warning, "why")), why);
+    let end = TurnEnd::Completed;
+    let turn = "t".into();
+    assert_eq!(hears(Body::TurnEnded { turn, end }), why);
+}
+
 /// The session has settled everything with the end of the run.
 #[test]
 fn nothing_follows_the_end_of_a_run() {

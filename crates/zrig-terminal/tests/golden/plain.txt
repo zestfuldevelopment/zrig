@@ -58,8 +58,8 @@ request 1: unresolved whether the provider has it; it is not
 > you can now: interrupt
 === 11-provider-lost
 ! The provider was lost; it may still be running.
-! If `zrig` started this host, you can start over: leave, run
-  `zrig stop`, then `zrig`. The new start doesn't know this
+! If `zrig` started this host, you can start over: leave, then
+   run `zrig` again. The new start doesn't know this
   conversation.
 ! The turn was lost: what it did last is unknown. Check what
   it changed.

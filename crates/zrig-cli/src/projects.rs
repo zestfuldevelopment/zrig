@@ -4,10 +4,13 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use zrig_host::program::Exactly;
 use zrig_terminal::Here;
 
 use crate::background::{NoPhone, Offer, Started, Yes};
-use crate::sessions::{About, Found, Named, Place, Session, Sessions, has_changed, is_wide, shown};
+use crate::sessions::{
+    About, Found, Named, Place, Session, Sessions, harmless, has_changed, is_wide, shown,
+};
 use crate::{Go, attach, background, providers, say_stopped};
 
 fn refused(words: impl Into<String>) -> io::Error {
@@ -101,26 +104,56 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         Next::Make(provider) => About::new(&folder, provider, None)?,
     };
     about.program = go.program.clone().or(about.program);
+    let ended = match &next {
+        Next::Open(session) if runs => background::ended(&session.directory)?,
+        _ => None,
+    };
+    if let Some(ended) = &ended {
+        eprintln!(
+            "zrig: {} {}. The host goes on without it. A command that it had started may \
+             still be running. A new start doesn't know this conversation.",
+            providers::name(&about.provider),
+            ended.how()
+        );
+        if let Some(said) = ended.said() {
+            eprintln!("zrig: The session's last note on it: {}", harmless(said));
+        }
+    }
     let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
     eprintln!("zrig: the folder is {place}, and {rules}.");
     if let Some(program) = &about.program {
         eprintln!("zrig: The program is {}.", name(program));
     }
-    let phone = go.phone;
+    // The host knows best where it finds the program, but that one can be gone by now.
+    let found = |about: &About| {
+        providers::program(&about.provider, about.program.as_deref(), &about.folder)
+    };
+    let its = ended.as_ref().and_then(background::Ended::program);
+    let its = its.filter(|program| program.is_file());
+    let program = its.map(Path::to_owned).or_else(|| found(&about));
     let offer = Offer {
         about,
-        phone,
+        phone: go.phone,
         since,
+        program: Exactly::of(program.as_deref()),
+        after: ended.clone(),
     };
-    if phone {
+    // A host that goes on lets in whom it was started for.
+    let lets_in = match (&next, &ended) {
+        (Next::Open(session), Some(_)) => background::phone(&session.directory)?.is_ok(),
+        _ => false,
+    };
+    if go.phone || lets_in {
         eprintln!(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
              requests until the host stops."
         );
     }
-    // Nobody has to read this again when they come back.
+    // Nobody has to read this again when they come back to a provider that runs. Without a
+    // terminal, a session whose provider has ended is only shown.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
-    if !runs && yes.is_none() {
+    let is_start = !runs || ended.is_some() && somebody_is_there();
+    if is_start && yes.is_none() {
         yes = Some(has_read(offer.clone(), stops)?);
     }
     // Another window may have started the host while this one waited. If it has changed the
@@ -155,16 +188,32 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     }
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
-    let mut started = match &yes {
-        Some(yes) => background::start_session(&session.directory, yes)?,
-        None => background::join_session(&session.directory, &offer)?,
-    };
-    if started == Started::NeedsYes {
-        eprintln!("zrig: the host that ran here has ended in the meantime.");
-        let yes = has_read(offer, || background::stops(&session.directory))?;
+    if ended.is_some() && yes.is_some() {
         runs = false;
-        started = background::start_session(&session.directory, &yes)?;
     }
+    let started = loop {
+        let started = match &yes {
+            Some(yes) => background::start_session(&session.directory, yes)?,
+            None => background::join_session(&session.directory, &offer)?,
+        };
+        if started != Started::NeedsYes {
+            break started;
+        }
+        eprintln!("zrig: the host that ran here has ended in the meantime.");
+        // The last yes was for another start than the one that follows now.
+        let last = yes.as_ref().map_or(&offer, |Yes(offer)| offer);
+        let offer = Offer {
+            program: Exactly::of(found(&last.about).as_deref()),
+            after: None,
+            ..last.clone()
+        };
+        yes = Some(if go.yes {
+            Yes(offer)
+        } else {
+            has_read(offer, || background::stops(&session.directory))?
+        });
+        runs = false;
+    };
     if started == Started::Another {
         return Err(has_changed(&folder));
     }
@@ -308,12 +357,17 @@ fn not_by_accident(folder: &Path) -> io::Result<()> {
     agreed(&question)
 }
 
+/// Whether a question can be read and answered.
+fn somebody_is_there() -> bool {
+    io::stdin().is_terminal() && io::stderr().is_terminal()
+}
+
 /// Waits until somebody at a terminal has read what the provider may do. Until then
 /// nothing of it runs, and nothing is written.
 ///
 /// `stops` counts the stops. Any after the answer means the start as well.
 fn has_read(mut offer: Offer, stops: impl FnOnce() -> io::Result<u64>) -> io::Result<Yes> {
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !somebody_is_there() {
         return Err(refused(
             "a provider starts only after somebody has read this at a terminal and pressed \
              Enter. In a script, --yes replaces that",

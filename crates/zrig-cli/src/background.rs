@@ -7,17 +7,20 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
+use zrig_core::proto::RunEnd;
 use zrig_host::demo;
-use zrig_host::service::{Error, Phone};
+use zrig_host::process::{Over, Runs};
+use zrig_host::program::Exactly;
+use zrig_host::service::{self, Error};
 
-use crate::hold::{self, Hold, Taken};
+use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
-use crate::sessions::{About, Sessions, private_directory};
+use crate::sessions::{About, Place, Sessions, has_changed, private_directory};
 
 /// The arguments that make `zrig` the host itself.
 pub const SERVE_DEMO: &str = "--serve-scripted";
@@ -31,6 +34,8 @@ const PACE: Duration = Duration::from_millis(3000);
 /// How long a host may take to appear or to go.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(50);
+/// How long a running host may take to see that it is asked for another run.
+const NOTICE: Duration = Duration::from_secs(2);
 const STOPPED: &str = "the host was asked to stop while it started, so none was started again";
 /// How a host ends if another one has the directory.
 const IN_USE: u8 = 3;
@@ -78,7 +83,41 @@ pub fn running(directory: &Path) -> io::Result<bool> {
     Ok(hold::current(directory)?.is_some())
 }
 
-/// What somebody is asked to agree to: everything that decides what starts, and where.
+/// The run of a host that goes on without a provider.
+#[derive(Clone, Debug)]
+pub struct Ended {
+    /// The host's ID.
+    host: String,
+    over: hold::Over,
+}
+
+impl Ended {
+    pub fn how(&self) -> &str {
+        &self.over.how
+    }
+
+    pub fn said(&self) -> Option<&str> {
+        self.over.said.as_deref()
+    }
+
+    /// What the host has found as the provider's program. It may look in other folders
+    /// than this process.
+    pub fn program(&self) -> Option<&Path> {
+        self.over.program.as_deref().map(Path::new)
+    }
+}
+
+/// `None` also if no host goes on in `directory`.
+pub fn ended(directory: &Path) -> io::Result<Option<Ended>> {
+    let host = hold::current(directory)?.filter(|host| !host.stop);
+    Ok(host.and_then(|host| {
+        let (host, over) = (host.id, host.over?);
+        Some(Ended { host, over })
+    }))
+}
+
+/// What somebody is asked to agree to: everything that decides what starts, and where. It is
+/// one start (RIG-AUTH-003).
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub about: About,
@@ -87,6 +126,12 @@ pub struct Offer {
     /// How often somebody had said stop when this was agreed to, or when a host ran and
     /// nobody was asked. Any stop after that means this start too.
     pub since: u64,
+    /// The provider's program as it was before the question, so that a change after that
+    /// counts. The host compares it right before the start.
+    pub program: Exactly,
+    /// For another run in a host that goes on: the one that they were told of. If another
+    /// one has followed it, nothing starts.
+    pub after: Option<Ended>,
 }
 
 /// Somebody has agreed to this offer. Only whoever has asked them, or has got `--yes`,
@@ -157,11 +202,19 @@ pub fn start_demo(directory: &Path) -> io::Result<()> {
         phone: false,
         since,
     };
-    start(directory, &wanted, Some(&arguments))?;
-    Ok(())
+    loop {
+        let ended = ended(directory)?;
+        if start(directory, &wanted, Some(&arguments))? != Started::NeedsYes {
+            return ended.map_or(Ok(()), |ended| {
+                let program = Exactly::of(ended.program());
+                ask_for_a_run(directory, &ended, program)
+            });
+        }
+    }
 }
 
 /// Starts a host for exactly what somebody has agreed to, or finds the one that serves it.
+/// If the yes is for another run in the host that goes on, that one is asked for it.
 pub fn start_session(directory: &Path, Yes(offer): &Yes) -> io::Result<Started> {
     let wanted = Wanted::of(offer);
     let mut arguments = vec![
@@ -169,9 +222,20 @@ pub fn start_session(directory: &Path, Yes(offer): &Yes) -> io::Result<Started> 
         directory.into(),
         wanted.serves.clone().into(),
         wanted.since.to_string().into(),
+        offer.program.as_str().into(),
     ];
     arguments.extend(wanted.phone.then(|| WITH_PHONE.into()));
-    start(directory, &wanted, Some(&arguments))
+    let started = start(directory, &wanted, Some(&arguments))?;
+    if started == Started::Ready
+        && let Some(ended) = &offer.after
+    {
+        // The host looks too, right before the start, but only this process can say why.
+        if offer.about.place() != Place::Same {
+            return Err(has_changed(&offer.about.folder));
+        }
+        ask_for_a_run(directory, ended, offer.program.clone())?;
+    }
+    Ok(started)
 }
 
 /// Finds the host that serves this, and waits until it is ready. Starts none.
@@ -201,7 +265,8 @@ impl Wanted {
 pub enum Started {
     /// Clients can find it.
     Ready,
-    /// None runs, and nobody has agreed to start one.
+    /// None runs, and nobody has agreed to start one. Also if another window was faster and
+    /// its host has ended again: the yes was for the start before that.
     NeedsYes,
     /// One runs, but it serves something else: another folder, or another program.
     Another,
@@ -229,6 +294,7 @@ fn start_with(
 ) -> io::Result<Started> {
     let mut until = Instant::now() + patience;
     let mut is_ending = false;
+    let mut was_slower = false;
     let mut child: Option<Child> = None;
     loop {
         // This process's own one, or one that somebody else has started.
@@ -252,7 +318,8 @@ fn start_with(
             }
             return Ok(Started::Ready);
         }
-        if !agreed && (host.is_none() || is_ending) {
+        was_slower |= child.is_none() && host.is_some() && !is_ending;
+        if (!agreed || was_slower) && (host.is_none() || is_ending) {
             return Ok(Started::NeedsYes);
         }
         let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
@@ -265,7 +332,10 @@ fn start_with(
                 let why = said.lines().last().unwrap_or("it did not say why");
                 return Err(io::Error::other(format!("the host did not start: {why}")));
             }
+            // Its host may have ended by now. The next look tells.
             child = None;
+            was_slower = true;
+            continue;
         }
         if was_ending && !is_ending {
             // The new one has all the time for itself.
@@ -290,6 +360,21 @@ fn start_with(
         }
         sleep(LOOK);
     }
+}
+
+/// Another run after this one. If that host has ended, no other one is asked.
+fn ask_for_a_run(directory: &Path, ended: &Ended, program: Exactly) -> io::Result<()> {
+    let id = &ended.host;
+    let run = ended.over.run;
+    let until = Instant::now() + NOTICE;
+    let mut asked = hold::ask_for_a_run(directory, id, Again { run, program })?;
+    // Without an answer the session can still be read, so that is no reason to fail.
+    while asked && Instant::now() < until {
+        sleep(LOOK);
+        let host = hold::current(directory)?;
+        asked = host.is_some_and(|host| host.id == *id && host.again.is_some());
+    }
+    Ok(())
 }
 
 /// If another one is faster, this one ends with [`IN_USE`].
@@ -344,23 +429,24 @@ pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
             directory,
             number(since)?,
             "",
-            |asked, ready| demo::serve_until(directory, pace(), asked, |phone| ready(Some(phone))),
+            |asked, ready| demo::serve_started(directory, pace(), asked, ready),
         ));
     }
-    let (directory, agreed, since, phone) = match rest {
-        [directory, agreed, since] => (directory, agreed, since, false),
-        [directory, agreed, since, word] if word == WITH_PHONE => (directory, agreed, since, true),
-        _ => return None,
+    let (rest, phone) = match rest {
+        [rest @ .., word] if word == WITH_PHONE => (rest, true),
+        _ => (rest, false),
+    };
+    let [directory, agreed, since, program] = rest else {
+        return None;
     };
     let (directory, agreed) = (Path::new(directory), agreed.to_str()?);
     let since = number(since)?;
+    let program = Exactly::from(program.to_str()?.to_owned());
     (word == SERVE).then(|| {
         until_stopped(directory, since, agreed, |asked, ready| {
             let session = Sessions::to_serve(directory, agreed);
             let session = session.map_err(|error| Error::Other(error.into()))?;
-            providers::serve(&session, phone, asked, |started| {
-                ready(started.phone.as_ref());
-            })
+            providers::serve(&session, phone, program, asked, |started| ready(started))
         })
     })
 }
@@ -370,7 +456,7 @@ fn until_stopped(
     directory: &Path,
     since: u64,
     serves: &str,
-    host: impl FnOnce(oneshot::Receiver<()>, &mut dyn FnMut(Option<&Phone>)) -> Result<(), Error>,
+    host: impl FnOnce(oneshot::Receiver<()>, &mut dyn FnMut(&service::Started)) -> Result<(), Error>,
 ) -> ExitCode {
     let hold = match Hold::take(directory, since, serves) {
         Ok(Taken::Its(hold)) => Arc::new(hold),
@@ -385,17 +471,28 @@ fn until_stopped(
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     let (ask, asked) = oneshot::channel::<()>();
     let asking = Arc::clone(&hold);
+    let runs = Arc::new(OnceLock::new());
+    let its_runs = Arc::clone(&runs);
+    let (place, agreed) = (directory.to_owned(), serves.to_owned());
+    // Another folder can have the path by now. The scripted provider works in none.
+    let is_the_same = move || agreed.is_empty() || Sessions::to_serve(&place, &agreed).is_ok();
     // From now on, so that a stop during the start is not lost.
     std::thread::spawn(move || {
+        let mut said = None;
         while !asking.is_asked_to_stop().unwrap_or(false) {
+            if let Some(runs) = its_runs.get() {
+                // What fails is tried again with the next look.
+                let _ = one_run_after_another(&asking, runs, &is_the_same, &mut said);
+            }
             sleep(LOOK);
         }
         let _ = ask.send(());
     });
-    let served = host(asked, &mut |phone| {
+    let served = host(asked, &mut |started| {
+        let _ = runs.set(started.runs.clone());
         // One that a killed host left behind has a port that is somebody else's now.
         let _ = fs::remove_file(phone_file(directory));
-        let told = phone.is_some_and(|phone| {
+        let told = started.phone.as_ref().is_some_and(|phone| {
             let line = serde_json::to_vec(phone).expect("it has only plain values");
             let told = tell_the_phone(directory, &line);
             if let Err(error) = &told {
@@ -422,6 +519,56 @@ fn until_stopped(
             ExitCode::FAILURE
         }
     }
+}
+
+/// Asks for the run that somebody has agreed to, and says whether the last one has ended.
+/// `may` tells whether the yes still counts, and `said` is what was said before.
+fn one_run_after_another(
+    hold: &Hold,
+    runs: &Runs,
+    may: &impl Fn() -> bool,
+    said: &mut Option<Over>,
+) -> io::Result<()> {
+    if let Some(again) = hold.is_asked_for_a_run()?
+        && may()
+    {
+        runs.start_after(again.run, again.program);
+    }
+    let over = runs.over();
+    if over != *said {
+        hold.has_run(over.as_ref().map(in_words))?;
+        *said = over;
+    }
+    Ok(())
+}
+
+fn in_words(over: &Over) -> hold::Over {
+    let how = match (&over.reason, over.exit_code) {
+        (RunEnd::Exited, Some(code)) => format!("exited with code {code}"),
+        (RunEnd::Exited, None) => "exited".into(),
+        (RunEnd::Lost, _) => "was lost".into(),
+        (RunEnd::NotStarted, _) => "could not be started".into(),
+        _ => "ended".into(),
+    };
+    let program = over.program.as_ref().and_then(|path| path.to_str());
+    hold::Over {
+        run: over.run,
+        how,
+        said: over.said.as_deref().and_then(one_line),
+        program: program.map(Into::into),
+    }
+}
+
+/// The words without line breaks, and not more than a few lines of a terminal.
+fn one_line(text: &str) -> Option<String> {
+    const MOST: usize = 400;
+    let words: Vec<_> = text.split_whitespace().collect();
+    let mut line = words.join(" ");
+    if let Some((end, _)) = line.char_indices().nth(MOST) {
+        line.truncate(end);
+        line.push('…');
+    }
+    (!line.is_empty()).then_some(line)
 }
 
 /// How often somebody has said stop here, for [`Offer::since`].
@@ -492,6 +639,17 @@ fn until_ended(directory: &Path, id: &str, patience: Duration) -> io::Result<()>
 mod tests {
     use super::*;
     use crate::hold::tests::{directory, take};
+
+    #[test]
+    fn a_note_is_one_line_of_limited_length() {
+        assert_eq!(one_line(" a\r\n\tb \n").as_deref(), Some("a b"));
+        assert_eq!(one_line(" \n"), None);
+        let long = one_line(&"ä ".repeat(1000)).unwrap();
+        assert_eq!(
+            (long.chars().count(), long.chars().last()),
+            (401, Some('…'))
+        );
+    }
 
     #[test]
     fn rig_ses_002_the_script_leaves_a_person_time_to_leave() {
@@ -823,18 +981,99 @@ mod tests {
         assert_eq!(start(&wanted, true), Started::Another);
     }
 
-    /// The faster one ends before it is ready, so somebody has to start one again.
+    /// RIG-LIFE-001, RIG-AUTH-003: only with a yes, and only the host that it is for.
     #[test]
-    fn a_start_goes_on_after_a_faster_one_has_failed() {
+    fn a_host_is_asked_for_another_run_only_with_a_yes_for_it() {
         let (_root, directory) = directory();
-        let mut started = 0;
-        let wanted = wanted(&directory, false);
-        let ended = start_with(&directory, &wanted, true, PATIENCE, || {
-            started += 1;
-            ends_with(if started < 3 { IN_USE } else { 1 })
+        let folder = directory.parent().unwrap();
+        let about = About::new(folder, providers::CODEX, None).unwrap();
+        let takes = || match Hold::take(&directory, 0, &about.digest()).unwrap() {
+            Taken::Its(host) => host,
+            other => panic!("{other:?}"),
+        };
+        let host = takes();
+        host.is_ready(false).unwrap();
+        assert!(ended(&directory).unwrap().is_none(), "its run is live");
+        let over = hold::Over {
+            run: 7,
+            how: "exited".into(),
+            said: None,
+            program: None,
+        };
+        host.has_run(Some(over)).unwrap();
+        let yes = |after| {
+            Yes(Offer {
+                about: about.clone(),
+                phone: false,
+                since: 0,
+                program: Exactly::of(None),
+                after,
+            })
+        };
+        // Whoever starts none here does not get as far as starting one.
+        let start = |yes: &Yes| {
+            assert_eq!(start_session(&directory, yes).unwrap(), Started::Ready);
+        };
+        // Somebody was asked before the host was there, or nobody was.
+        let Yes(none) = yes(None);
+        start(&Yes(none.clone()));
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        let after = ended(&directory).unwrap();
+        let only_shown = join_session(&directory, &Offer { after, ..none });
+        assert_eq!(only_shown.unwrap(), Started::Ready);
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        let yes = yes(ended(&directory).unwrap());
+        std::thread::scope(|scope| {
+            let started = scope.spawn(|| start(&yes));
+            let mut asked = None;
+            wait_until("it is asked", || {
+                asked = host.is_asked_for_a_run().unwrap();
+                asked.is_some()
+            });
+            assert_eq!(asked.unwrap().run, 7);
+            started.join().unwrap();
         });
-        let why = ended.unwrap_err().to_string();
+        // One that never looks holds nobody up.
+        let began = Instant::now();
+        start(&yes);
+        assert!(began.elapsed() >= NOTICE && began.elapsed() < PATIENCE);
+        drop(host);
+        let next = takes();
+        next.is_ready(false).unwrap();
+        start(&yes);
+        assert_eq!(next.is_asked_for_a_run().unwrap(), None);
+    }
+
+    /// RIG-AUTH-003: another window was faster, and its host has ended before it was ready.
+    /// Its start was another one than the one that this yes is for.
+    #[test]
+    fn a_yes_is_void_after_a_faster_start_has_failed() {
+        let (_root, directory) = directory();
+        let wanted = wanted(&directory, false);
+        let mut started = 0;
+        let mut start = |code| {
+            start_with(&directory, &wanted, true, PATIENCE, || {
+                started += 1;
+                ends_with(code)
+            })
+        };
+        assert_eq!(start(IN_USE).unwrap(), Started::NeedsYes);
+        // After another yes.
+        let why = start(1).unwrap_err().to_string();
         assert!(why.contains("did not start"), "{why}");
-        assert_eq!(started, 3);
+        assert_eq!(started, 2);
+
+        let host = take(&directory).unwrap();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                start_with(&directory, &wanted, true, PATIENCE, || {
+                    panic!("the yes is void")
+                })
+            });
+            sleep(LOOK * 3);
+            assert!(!waits.is_finished());
+            drop(host);
+            assert_eq!(waits.join().unwrap().unwrap(), Started::NeedsYes);
+        });
     }
 }

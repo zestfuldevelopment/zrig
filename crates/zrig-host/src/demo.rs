@@ -20,7 +20,7 @@ use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step,
 use crate::process::Setup;
 use crate::run;
 use crate::service;
-pub use crate::service::{Error, PHONE_CAN, Phone};
+pub use crate::service::{Error, PHONE_CAN, Phone, Started};
 
 const PROVIDER: &str = "--play-the-provider";
 
@@ -52,10 +52,21 @@ pub fn serve_until(
     stop: impl Future,
     ready: impl FnOnce(&Phone),
 ) -> Result<(), Error> {
-    let setup = setup(directory, pace).map_err(|error| Error::Other(error.into()))?;
-    service::serve_until(directory, true, setup, stop, |started| {
+    serve_started(directory, pace, stop, |started| {
         ready(started.phone.as_ref().expect("it was asked for"));
     })
+}
+
+/// Like [`serve_until`], for a caller that also wants to start another run later.
+/// `ready` always gets a phone.
+pub fn serve_started(
+    directory: &Path,
+    pace: Duration,
+    stop: impl Future,
+    ready: impl FnOnce(&Started),
+) -> Result<(), Error> {
+    let setup = setup(directory, pace).map_err(|error| Error::Other(error.into()))?;
+    service::serve_until(directory, true, setup, stop, ready)
 }
 
 type Made = fn(RunId, &CapabilityRecord) -> Bridge;
