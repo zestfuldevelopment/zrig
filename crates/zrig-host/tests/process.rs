@@ -7,6 +7,7 @@ mod support;
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
 use plain::{HELD as KEPT, Holding, OPEN, Silent, TURN, Words};
@@ -44,6 +45,10 @@ fn a_provider() {
         let mut file = file.create(true).append(true).open(&heard).unwrap();
         file.write_all(format!("{text}\n").as_bytes()).unwrap();
     };
+    // Before anything else, so that the host has no time to get ready for it.
+    if does == "hasty quitter" {
+        start_beating(false);
+    }
     std::thread::sleep(LATE);
     note("start");
     let endless = || -> ! {
@@ -126,6 +131,17 @@ fn a_provider() {
             println!("the end");
             std::process::exit(0);
         }
+        // Leaves by itself once its child is there. The child never ends by itself. It has
+        // the output pipe or not.
+        "quitter" | "quiet quitter" | "hasty quitter" => {
+            if does != "hasty quitter" {
+                start_beating(does == "quiet quitter");
+            }
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::process::exit(0);
+        }
         "beat" => loop {
             note("beat");
             std::thread::sleep(Duration::from_millis(20));
@@ -143,6 +159,17 @@ fn a_provider() {
         println!("echo {text}");
     }
     std::process::exit(0);
+}
+
+/// Starts a child that never ends by itself, with this process's output pipe or without
+/// it. Nobody waits for it.
+fn start_beating(quiet: bool) {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
+    if quiet {
+        child.stdin(Stdio::null()).stdout(Stdio::null());
+    }
+    drop(child.spawn().unwrap());
 }
 
 /// Much longer than a stop may take.
@@ -371,6 +398,30 @@ async fn two_views_share_one_provider_process() {
     assert_eq!((run.reason, run.exit_code), (Some(RunEnd::Exited), Some(0)));
 }
 
+/// However long it takes, and whatever else ends in the meantime. On Unix the host hears of
+/// every child of its process that exits.
+#[tokio::test]
+async fn a_provider_that_is_still_running_is_left_alone() {
+    let test = Test::start("echo").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+    let other = other.arg("--list").stdout(Stdio::null()).status();
+    assert!(other.unwrap().success());
+    // Longer than the host waits for the last output of one that has exited.
+    sleep(Duration::from_millis(1_500)).await;
+    view.submit("c1", "hello");
+    view.until("the answer", |replica, _| {
+        says(replica.state(), "echo hello")
+    })
+    .await;
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "hello"]);
+    let run = state.run.unwrap();
+    assert_eq!((run.reason, run.exit_code), (Some(RunEnd::Exited), Some(0)));
+}
+
 #[tokio::test]
 async fn a_provider_that_exits_leaves_the_host_usable() {
     let test = Test::start("exit").await;
@@ -571,7 +622,7 @@ fn an_adapter_that_is_stuck_does_not_keep_the_host_from_stopping() {
     });
 }
 
-/// It has the provider's output pipe. On Windows it outlives the provider.
+/// It has the provider's output pipe.
 #[tokio::test]
 async fn a_child_of_the_provider_does_not_keep_the_host_from_stopping() {
     let test = Test::start("holder").await;
@@ -669,7 +720,6 @@ async fn a_message_that_cannot_be_written_never_counts_as_sent() {
     assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
 }
 
-#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Killed {
     Stopped,
@@ -678,9 +728,9 @@ enum Killed {
 }
 
 /// A killed provider takes its children with it.
-#[cfg(unix)]
 #[tokio::test]
 async fn nothing_of_a_killed_provider_goes_on() {
+    let mut goes_on = Vec::new();
     for how in [Killed::Stopped, Killed::Dropped, Killed::AfterABug] {
         let test = Test::start("parent").await;
         let beats = |heard: Vec<String>| heard.iter().filter(|line| *line == "beat").count();
@@ -713,21 +763,94 @@ async fn nothing_of_a_killed_provider_goes_on() {
             // The host itself goes on.
             Killed::AfterABug => Some(hosted),
         };
-        let count = || {
-            let heard = std::fs::read_to_string(root.path().join("heard")).unwrap();
-            heard.lines().filter(|line| *line == "beat").count()
-        };
-        let quiet = timeout(SOON, async {
-            loop {
-                let before = count();
-                sleep(Duration::from_millis(300)).await;
-                if count() == before {
-                    break;
-                }
-            }
-        });
-        quiet
-            .await
-            .unwrap_or_else(|_| panic!("the child goes on: {how:?}"));
+        if !falls_silent(root.path()).await {
+            goes_on.push(how);
+        }
     }
+    assert_eq!(goes_on, []);
+}
+
+/// What a provider leaves behind when it exits by itself is stopped too.
+#[tokio::test]
+async fn nothing_of_a_provider_that_has_exited_goes_on() {
+    let mut goes_on = Vec::new();
+    for does in ["quitter", "quiet quitter", "hasty quitter"] {
+        let test = Test::start(does).await;
+        let mut view = test.view();
+        view.until("the end", |replica, _| has_ended(replica.state(), 1))
+            .await;
+        let state = view.replica.as_ref().unwrap().state();
+        let ended = state.run.as_ref().unwrap();
+        assert_eq!(
+            (ended.reason.clone(), ended.exit_code),
+            (Some(RunEnd::Exited), Some(0))
+        );
+        // The host itself goes on.
+        if !falls_silent(test.root.path()).await {
+            goes_on.push(does);
+        }
+        test.stop().await;
+    }
+    assert_eq!(goes_on, [""; 0]);
+}
+
+/// Not a test of its own. The one below starts it and kills it.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "helper process"]
+async fn a_host_that_is_killed() {
+    let test = Test::start("parent").await;
+    println!("\nroot {}", test.root.path().display());
+    std::future::pending().await
+}
+
+/// Windows ends the provider's job with the host. Elsewhere the provider has to see that
+/// its input closes.
+#[cfg(windows)]
+#[tokio::test]
+async fn nothing_of_a_provider_goes_on_after_its_host_was_killed() {
+    let mut host = std::process::Command::new(std::env::current_exe().unwrap());
+    host.args([
+        "--ignored",
+        "--exact",
+        "--nocapture",
+        "a_host_that_is_killed",
+    ]);
+    let mut host = host.stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = std::io::BufReader::new(host.stdout.take().unwrap()).lines();
+    let root = lines.find_map(|line| Some(PathBuf::from(line.unwrap().strip_prefix("root ")?)));
+    let root = root.unwrap();
+    let beats =
+        || std::fs::read_to_string(root.join("heard")).is_ok_and(|all| all.contains("beat"));
+    let started = timeout(SOON, async {
+        while !beats() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let started = started.await;
+    host.kill().unwrap();
+    host.wait().unwrap();
+    started.expect("the child has started");
+    let is_silent = falls_silent(&root).await;
+    // The host could not do it.
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(is_silent, "the child goes on");
+}
+
+/// Whether the child that beats has stopped, or does so soon.
+async fn falls_silent(root: &Path) -> bool {
+    let count = || {
+        let heard = std::fs::read_to_string(root.join("heard")).unwrap();
+        heard.lines().filter(|line| *line == "beat").count()
+    };
+    let quiet = timeout(SOON, async {
+        loop {
+            let before = count();
+            sleep(Duration::from_millis(300)).await;
+            if count() == before {
+                break;
+            }
+        }
+    });
+    quiet.await.is_ok()
 }

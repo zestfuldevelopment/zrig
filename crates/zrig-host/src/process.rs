@@ -4,13 +4,15 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::pin::pin;
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, Command};
+#[cfg(unix)]
+use tokio::process::Child;
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout};
 use zrig_core::{Call, Session, Signal, Task};
@@ -211,7 +213,7 @@ where
         inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
     };
     let (mut child, program) = match launch(&setup.provider, &setup.open) {
-        Ok((child, program)) => (Provided(child), program),
+        Ok(launched) => launched,
         Err(detail) => {
             return report(Signal::Ended {
                 reason: RunEnd::NotStarted,
@@ -220,8 +222,7 @@ where
             });
         }
     };
-    let stdin = child.0.stdin.take().expect("it is piped");
-    let mut stdout = child.0.stdout.take().expect("it is piped");
+    let (stdin, mut stdout) = child.pipes();
     let (to_write, writes) = mpsc::unbounded_channel();
     let (tell, mut written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, writes, tell));
@@ -233,7 +234,7 @@ where
     let mut run = Run::start(connection, bridge, setup.limits, now());
     let mut buffer = vec![0; READ];
     let mut reading = true;
-    let mut exit: Option<Exit> = None;
+    let mut exited = false;
     // When to stop waiting for the other one of its exit and the end of its output.
     let mut give_up: Option<Instant> = None;
     loop {
@@ -243,11 +244,11 @@ where
                 Act::CloseInput => drop(to_write.send(None)),
                 // Only a provider with a callback gets here, and none is started.
                 Act::Reply { .. } => {}
-                Act::Kill => kill(&mut child.0),
+                Act::Kill => child.kill(),
                 Act::Report(signal) => {
                     if !report(signal) {
                         // The host has stopped, so nobody can steer it any more.
-                        kill(&mut child.0);
+                        child.kill();
                         return false;
                     }
                 }
@@ -256,8 +257,10 @@ where
         if run.has_ended() {
             return true;
         }
-        if let Some(exit) = exit.filter(|_| !reading) {
-            run.seen(now(), Seen::Input(Input::Exited(exit)));
+        if exited && !reading {
+            // Nothing that it leaves behind goes on.
+            let code = child.finish().await;
+            run.seen(now(), Seen::Input(Input::Exited(Exit { code })));
             continue;
         }
         let wake = run.wake().map(|at| began + Duration::from_millis(at));
@@ -277,7 +280,7 @@ where
                 }
                 None => {
                     // The host is gone without a word, and nobody can steer it.
-                    kill(&mut child.0);
+                    child.kill();
                     return false;
                 }
             },
@@ -298,16 +301,16 @@ where
                     run.seen(now(), Seen::Input(Input::Stdout(bytes)));
                 }
             },
-            status = child.0.wait(), if exit.is_none() => {
-                exit = Some(Exit { code: status.ok().and_then(|status: ExitStatus| status.code()) });
+            () = child.exited(), if !exited => {
+                exited = true;
                 give_up = Some(Instant::now() + LAST_OUTPUT);
             }
             () = sleep_until(wake.unwrap_or(began)), if wake.is_some() => run.tick(now()),
             () = sleep_until(give_up.unwrap_or(began)), if give_up.is_some() => {
                 give_up = None;
                 reading = false;
-                if exit.is_none() {
-                    kill(&mut child.0);
+                if !exited {
+                    child.kill();
                 }
             }
         }
@@ -336,7 +339,7 @@ fn task_run(task: &Task) -> u64 {
     }
 }
 
-fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Child, Program), String> {
+fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Provided, Program), String> {
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
@@ -355,7 +358,7 @@ fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Child, Progra
 
 /// The provider's `PATH` has absolute folders only. It may be a script whose interpreter
 /// is looked up there.
-fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Child> {
+fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Provided> {
     let mut command = Command::new(program);
     let passed = spec.pass_env.iter().filter_map(|name| {
         let is_path = name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH");
@@ -376,36 +379,119 @@ fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Chi
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    // Its own group, so that its children can be stopped with it, and so that
-    // Ctrl-C in the host's terminal does not reach it.
-    #[cfg(unix)]
-    command.process_group(0);
     // Without it, a command script looks in the working directory before `PATH`.
     #[cfg(windows)]
     command.env("NoDefaultCurrentDirectoryInExePath", "1");
-    command.spawn()
+    Provided::start(command)
 }
 
-/// Stops the process when nobody drives it any more.
-struct Provided(Child);
+/// The provider's process, and with it what it starts. All of it is stopped when nobody
+/// drives it any more.
+struct Provided {
+    #[cfg(unix)]
+    process: Child,
+    /// Comes when any child of this process has ended.
+    #[cfg(unix)]
+    ended: tokio::signal::unix::Signal,
+    /// The provider's job object, with the provider's own process in it.
+    #[cfg(windows)]
+    job: Box<dyn process_wrap::tokio::ChildWrapper>,
+}
+
+#[cfg(unix)]
+impl Provided {
+    fn start(mut command: Command) -> io::Result<Self> {
+        // Its own group, so that its children can be stopped with it, and so that
+        // Ctrl-C in the host's terminal does not reach it.
+        command.process_group(0);
+        // Before the start, so that no end is missed.
+        let ended = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
+        let process = command.spawn()?;
+        Ok(Self { process, ended })
+    }
+
+    fn pipes(&mut self) -> (ChildStdin, ChildStdout) {
+        let pipes = (self.process.stdin.take(), self.process.stdout.take());
+        (pipes.0.expect("it is piped"), pipes.1.expect("it is piped"))
+    }
+
+    /// Waits until the provider itself has exited. Its exit status is not collected yet:
+    /// until then nobody else can get its ID, which is the ID of its group too. So
+    /// [`Self::finish`] reaches the right processes.
+    async fn exited(&mut self) {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        while let Some(id) = self.id() {
+            // It is a child of this process, so an error can only mean that it is gone.
+            if !matches!(waitid(WaitId::Pid(id), options), Ok(None)) {
+                return;
+            }
+            self.ended.recv().await;
+        }
+    }
+
+    /// Stops what the provider has left behind once it has exited, and only then collects
+    /// its exit status. Returns its code, if it has one.
+    async fn finish(&mut self) -> Option<i32> {
+        self.kill();
+        self.process.wait().await.ok()?.code()
+    }
+
+    /// Does nothing once the exit status was collected.
+    fn kill(&mut self) {
+        if let Some(group) = self.id() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = self.process.start_kill();
+    }
+
+    /// Its ID, and its group's. There is one only until its exit status was collected, so
+    /// it is still this process.
+    fn id(&self) -> Option<rustix::process::Pid> {
+        let id = i32::try_from(self.process.id()?).ok()?;
+        rustix::process::Pid::from_raw(id)
+    }
+}
+
+#[cfg(windows)]
+impl Provided {
+    /// The process starts paused and runs once it is in the job, so everything that it
+    /// starts is in there too. Windows ends the job when its handle closes, also if this
+    /// process crashes.
+    fn start(command: Command) -> io::Result<Self> {
+        use process_wrap::tokio::{CommandWrap, JobObject, KillOnDrop};
+        let mut command = CommandWrap::from(command);
+        let job = command.wrap(KillOnDrop).wrap(JobObject).spawn()?;
+        Ok(Self { job })
+    }
+
+    fn pipes(&mut self) -> (ChildStdin, ChildStdout) {
+        let pipes = (self.job.stdin().take(), self.job.stdout().take());
+        (pipes.0.expect("it is piped"), pipes.1.expect("it is piped"))
+    }
+
+    /// Waits until the provider itself has exited. The job's own `wait` would also wait
+    /// for everything that the provider has started.
+    async fn exited(&mut self) {
+        // The status is kept, and `finish` gets it again.
+        let _ = self.job.inner_mut().wait().await;
+    }
+
+    /// Stops what the provider has left behind once it has exited. Returns its exit code.
+    async fn finish(&mut self) -> Option<i32> {
+        self.kill();
+        self.job.inner_mut().wait().await.ok()?.code()
+    }
+
+    fn kill(&mut self) {
+        let _ = self.job.start_kill();
+    }
+}
 
 impl Drop for Provided {
     fn drop(&mut self) {
-        kill(&mut self.0);
+        self.kill();
     }
-}
-
-/// Does nothing once its exit was seen. On Windows, processes that it started go on.
-fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(group) = child
-        .id()
-        .and_then(|id| rustix::process::Pid::from_raw(i32::try_from(id).ok()?))
-    {
-        // There is an ID only until its exit was seen, so it is still this process.
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-    let _ = child.start_kill();
 }
 
 /// Writes in order. `None` closes the input.

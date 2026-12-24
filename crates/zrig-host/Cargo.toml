@@ -29,6 +29,12 @@ zrig-store = { path = "../zrig-store" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
+# To notice that a provider has exited without collecting its exit status.
+tokio = { version = "1", features = ["signal"] }
+
+[target.'cfg(windows)'.dependencies]
+# Job objects, so that nothing of a provider goes on without it.
+process-wrap = { version = "11.1", default-features = false, features = ["job-object", "kill-on-drop", "tokio1"] }
 
 [dev-dependencies]
 tempfile = "3"
