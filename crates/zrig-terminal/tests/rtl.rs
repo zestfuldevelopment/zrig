@@ -138,11 +138,15 @@ fn rig_auth_003_a_long_command_on_a_small_screen_says_that_there_is_more() {
     assert!(person.press(&mut app, &[Key::Enter]).is_empty());
 
     let mut seen = first;
-    while seen.contains(BELOW) {
+    for _ in 0..40 {
+        if !seen.contains(BELOW) {
+            break;
+        }
         person.press(&mut app, &[Key::PageDown]);
         seen = shown(&mut app);
         assert!(seen.contains("[1]"), "{seen}");
     }
+    assert!(!seen.contains(BELOW), "the line never went: {seen}");
     assert!(seen.contains("<U+05D0> <U+05D1>"), "{seen}");
     assert_eq!(person.press(&mut app, &[Key::Enter]).len(), 1);
 }
