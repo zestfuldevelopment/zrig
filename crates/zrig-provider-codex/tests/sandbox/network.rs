@@ -199,7 +199,7 @@ fn rig_auth_003_a_command_reaches_nothing_although_the_settings_allow_it() {
         let count = std::iter::from_fn(|| listener.accept().ok()).count();
         count > 0
     };
-    let connect = format!("echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
+    let connect = format!("exec 2>&1; echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
 
     let case = Case::new(Settings::OnRequest);
     configure(&case, OWN_POLICY, ALLOWED);
