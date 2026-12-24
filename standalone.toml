@@ -69,13 +69,13 @@ blocked_in_ci = "not blocked: CI runs them in that step"
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox.rs"
 reason = "the 14 tests marked ignore run the installed codex against a local stand-in for the model"
-runs_on = "codex.yml, started by hand, with codex-cli 0.179.0. Last passed 2026-12-24 in run 51509934432: all 14 on Linux ARM64 and Linux x86-64 and 11 on Windows x86-64, at bbd3679, a trial commit that only leaves out the macOS job; on macOS ARM64 2026-12-23 in run 51390588427, 12 of the 13 there were then, at e8ec225. The others are not built there"
+runs_on = "codex.yml, started by hand, with codex-cli 0.179.0. Last passed 2026-12-24 in run 51565290033: all 14 on Linux ARM64, Linux x86-64 and macOS ARM64 and 11 on Windows x86-64, at b65806b, with a fix for the tests' folder on Windows on top. The others are not built there"
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox/agents.rs"
 reason = "its 2 tests run the installed codex against a local stand-in for the model"
-runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Not run there yet. Passed 2026-12-24 on a Linux ARM64 computer"
+runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Last passed 2026-12-24 in run 51565290033 on Linux ARM64, Linux x86-64, macOS ARM64 and Windows x86-64, at b65806b, with a fix for the tests' folder on Windows on top"
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
@@ -86,8 +86,8 @@ blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml in
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox/file_changes.rs"
-reason = "its 9 tests run the installed codex against a local stand-in for the model"
-runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Last passed 2026-12-24: in run 51509934432 on Linux ARM64 and Linux x86-64, at bbd3679, a trial commit that only leaves out the macOS job. Not yet run on macOS, and not built on Windows"
+reason = "its 10 tests run the installed codex against a local stand-in for the model"
+runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Last passed 2026-12-24 in run 51565290033 on Linux ARM64, Linux x86-64 and macOS ARM64, at b65806b. Not built on Windows"
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]

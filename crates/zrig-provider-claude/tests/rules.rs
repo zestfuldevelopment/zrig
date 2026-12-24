@@ -3,9 +3,9 @@
 use serde_json::{Value, json};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
-    Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, OpId, OpenSession, Operation,
-    Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
-    RunId, SignIn, Subject, Support, TurnId,
+    Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession,
+    Operation, Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose,
+    RequestId, RunId, SignIn, Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
 
@@ -534,13 +534,17 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
 
     let run = Run::start("9.9.9");
     let record = run.connection.capabilities();
-    assert!(!record.is_probed());
+    assert!(!record.is_fully_observed());
+    assert!(!record.holds(Limit::FileChange));
     for capability in Capability::ALL {
         assert_eq!(record.support(capability), Support::Unknown);
     }
     let run = Run::start(TESTED_VERSION);
-    assert!(run.connection.capabilities().is_probed());
+    assert!(run.connection.capabilities().is_fully_observed());
     assert_eq!(provider().capabilities().unstated(), []);
+    // Otherwise the views would call every place untested. It happens when each place
+    // has something that no other one has.
+    assert!(provider().capabilities().fully_observed().count() > 0);
 }
 
 /// The result Claude Code gives a call that a person denied.

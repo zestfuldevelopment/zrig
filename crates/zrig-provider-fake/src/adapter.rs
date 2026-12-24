@@ -47,14 +47,19 @@ impl Provider for Fake {
             evidence: Evidence::None,
             note: "scripted".into(),
         };
+        let entries: BTreeMap<_, _> = Capability::ALL.map(|c| (c, entry(c))).into();
         CapabilityRecord {
             adapter: "fake".into(),
             adapter_version: "0".into(),
             transport: "json lines".into(),
             provider_version: VERSION.into(),
             host: HOST.into(),
-            probed: vec![probed()],
-            entries: Capability::ALL.map(|c| (c, entry(c))).into(),
+            observed: vec![Observation {
+                on: probed(),
+                entries: entries.clone(),
+                limits: [Limit::Sandbox, Limit::FileChange].into(),
+            }],
+            entries,
         }
     }
 

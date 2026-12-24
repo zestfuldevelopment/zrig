@@ -129,7 +129,7 @@ fn record(supported: &[Capability]) -> CapabilityRecord {
         transport: "test".into(),
         provider_version: "0".into(),
         host: "test".into(),
-        probed: Vec::new(),
+        observed: Vec::new(),
         entries: Capability::ALL.map(|c| (c, entry(c))).into_iter().collect(),
     }
 }

@@ -83,13 +83,17 @@ jobs:
         run: cargo test --locked -p zrig-provider-codex --test schema --test sandbox --no-run
 
       # Ubuntu 24.04 blocks Codex's sandbox until the next step, and Windows has none
-      # until one is chosen. zrig must say so.
-      - name: Check what the user is told before the set-up
-        if: runner.os != 'macOS'
+      # until one is chosen. A Mac needs no set-up, so the test runs in a sandbox that
+      # allows everything, and macOS doesn't start another one inside. zrig must say so.
+      - name: Check what the user is told when the sandbox does not work
         env:
           ZRIG_TEST_SANDBOX: broken
         run: |
-          cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --exact --show-output rig_auth_003_the_adapter_says_whether_the_sandbox_works 2>&1 | tee "$RUNNER_TEMP/before.log"
+          outer=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            outer=(sandbox-exec -p '(version 1)(allow default)')
+          fi
+          ${outer[@]+"${outer[@]}"} cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --exact --show-output rig_auth_003_the_adapter_says_whether_the_sandbox_works 2>&1 | tee "$RUNNER_TEMP/before.log"
           grep -Eq '^test result: ok\. 1 passed' "$RUNNER_TEMP/before.log"
 
       # Set up as https://learn.chatgpt.com/docs/sandboxing describes for Ubuntu 24.04.
@@ -153,3 +157,11 @@ jobs:
           codex --version
           cargo test --locked -p zrig-provider-codex --test schema -- --ignored 2>&1 | tee "$RUNNER_TEMP/schema.log"
           grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/schema.log"
+
+      # Fails if an operation does not do what the capability record says. The scenarios
+      # use Unix commands and choose no Windows sandbox, so they cannot run on Windows.
+      - name: Compare the operations with what the adapter says
+        if: runner.os != 'Windows'
+        run: |
+          mkdir "$RUNNER_TEMP/scenarios"
+          cargo run --locked -p zrig-provider-codex --example probe -- without-account "$RUNNER_TEMP/scenarios"

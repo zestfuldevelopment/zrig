@@ -14,7 +14,7 @@ use zrig_provider::{
     Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
     ProviderSessionId, Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
 };
-use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
+use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
 
 #[path = "replay/links.rs"]
 mod links;
@@ -1102,6 +1102,10 @@ fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
 fn rig_prv_001_every_capability_is_stated_and_evidence_is_per_version() {
     let record = codex().capabilities();
     assert_eq!(record.unstated(), []);
+    // Otherwise the views would call every place untested. It happens when each place
+    // has something that no other one has.
+    let hosts: Vec<_> = record.fully_observed().map(|on| on.host.as_str()).collect();
+    assert_eq!(hosts, TESTED_HOSTS);
     assert_eq!(*running(1, TESTED_VERSION).capabilities(), record);
 
     let other = running(1, "0.180.0");
@@ -1146,7 +1150,7 @@ fn an_unprobed_version_is_named_to_the_user() {
     );
     let record = connection.capabilities();
     assert_eq!(
-        (record.provider_version.as_str(), record.is_probed()),
+        (record.provider_version.as_str(), record.is_fully_observed()),
         ("0.180.0", false)
     );
 }
@@ -1949,6 +1953,43 @@ fn rig_auth_003_a_sandbox_that_cannot_start_is_not_reported_as_active() {
     }
 }
 
+/// A sandbox that starts counts only where it was seen what it stops. On a Mac there is
+/// no set-up to point to if it doesn't start.
+#[test]
+fn rig_auth_003_a_sandbox_that_starts_counts_only_on_a_tested_host() {
+    let fails = Some("because its sandbox does not start");
+    for (host, exit, state, expected) in [
+        ("macos-aarch64", 0, Sandbox::Active, None),
+        ("macos-aarch64", 71, Sandbox::Unknown, fails),
+        ("macos-x86_64", 0, Sandbox::Unknown, None),
+        ("linux-x86_64", 0, Sandbox::Unknown, None),
+    ] {
+        let (mut connection, events, written) = checking(host, "workspaceWrite");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Body::SessionReady { .. }))
+        );
+        assert!(written.len() == 1 && is_sandbox_check(&written[0]));
+        let reply = sandbox_check(json!({"exitCode": exit}));
+        let (events, _) = feed_exactly(&mut *connection, &reply);
+        let Some(Body::SessionReady { sandbox, .. }) = events.first() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*sandbox, state, "{host} {exit}");
+        let told = events.iter().find_map(|event| match event {
+            Body::Notice {
+                level: Level::Warning,
+                message,
+            } => Some(message.as_str()),
+            _ => None,
+        });
+        assert_eq!(told.is_some(), expected.is_some(), "{told:?}");
+        assert!(told.is_none_or(|told| told.contains(expected.unwrap_or_default())));
+        assert!(told.is_none_or(|told| !told.contains("OpenAI's steps")));
+    }
+}
+
 #[test]
 fn rig_auth_003_a_file_change_is_not_called_safe_when_the_sandbox_cannot_start() {
     let change = [
@@ -1960,14 +2001,31 @@ fn rig_auth_003_a_file_change_is_not_called_safe_when_the_sandbox_cannot_start()
         json!({"id": 0, "method": "item/fileChange/requestApproval",
             "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "file-1"}}),
     ];
-    for (exit, expected) in [(0, within()), (1, Access::Unknown)] {
-        let (mut connection, ..) = checking(TESTED_HOST, "workspaceWrite");
+    for (host, exit, within) in [
+        (TESTED_HOST, 0, true),
+        (TESTED_HOST, 1, false),
+        ("macos-aarch64", 0, true),
+        ("macos-aarch64", 71, false),
+        ("macos-x86_64", 0, false),
+        ("linux-x86_64", 0, false),
+    ] {
+        let (mut connection, ..) = checking(host, "workspaceWrite");
         feed_exactly(&mut *connection, &sandbox_check(json!({"exitCode": exit})));
         let (events, _) = feed(&mut *connection, &change);
         let Some(Body::RequestOpened(request)) = events.last() else {
             panic!("{events:?}")
         };
-        assert_eq!(request.approval().expect("approval").access, expected);
+        // The evidence named is the one from this very host.
+        let expected = if within {
+            Access::Within(Basis::ProbedCase(Probed {
+                provider_version: TESTED_VERSION.into(),
+                host: host.into(),
+            }))
+        } else {
+            Access::Unknown
+        };
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, expected, "{host} {exit}");
     }
 }
 
@@ -2021,7 +2079,7 @@ fn a_run_that_ends_while_it_opens_is_not_opening() {
 fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
     for (host, sandbox) in [
         ("windows-x86_64", "readOnly"),
-        ("macos-aarch64", "workspaceWrite"),
+        ("macos-aarch64", "dangerFullAccess"),
         (TESTED_HOST, "dangerFullAccess"),
     ] {
         let (_, events, written) = checking(host, sandbox);

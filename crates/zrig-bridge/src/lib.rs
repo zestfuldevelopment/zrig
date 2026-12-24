@@ -718,11 +718,12 @@ fn provider(version: Option<String>, record: &CapabilityRecord) -> RunProvider {
         // Only a guess until the provider has said its version, and then the event has it.
         provider_version: _,
         host,
-        probed,
+        // Asked below for the places where everything was tested.
+        observed: _,
         // `supports` has these.
         entries: _,
     } = record;
-    let tested = probed.iter().map(|probed| {
+    let tested = record.fully_observed().map(|probed| {
         let Probed {
             provider_version,
             host,

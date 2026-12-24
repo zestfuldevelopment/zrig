@@ -27,7 +27,7 @@ use std::time::Duration;
 use zrig_provider::{
     ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
 };
-use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
+use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
 #[path = "sandbox/agents.rs"]
 mod agents;
@@ -731,14 +731,14 @@ fn preflight_the_sandbox_starts() {
     case.check_calls(&[(Main, "c1", Ran)], [true, false]);
 }
 
-/// `ZRIG_TEST_SANDBOX=broken` says that Codex's sandbox is not set up here: on Ubuntu
-/// 24.04 it cannot start, and on Windows none is chosen.
+/// `ZRIG_TEST_SANDBOX=broken` says that Codex's sandbox does not work here: on Ubuntu
+/// 24.04 it is not set up and cannot start, on Windows none is chosen, and on a Mac the
+/// test itself runs in a sandbox, which cannot hold another one.
 fn broken() -> bool {
     std::env::var_os("ZRIG_TEST_SANDBOX").is_some_and(|value| value == "broken")
 }
 
 /// What the user is told when a session opens, or does not.
-#[cfg(not(target_os = "macos"))]
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
@@ -763,7 +763,8 @@ fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
         assert_eq!(told("choose a Windows sandbox"), broken());
         assert_eq!(state, (!broken()).then_some(Sandbox::Unknown));
     } else {
-        let probed = zrig_provider_codex::Codex::default().host == TESTED_HOST;
+        let host = zrig_provider_codex::Codex::default().host;
+        let probed = TESTED_HOSTS.contains(&host.as_str());
         assert_eq!(told("cannot run commands on this computer"), broken());
         let expected = if probed && !broken() {
             Sandbox::Active
@@ -775,7 +776,6 @@ fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
 }
 
 /// The events until the session is ready or the adapter closes it.
-#[cfg(not(target_os = "macos"))]
 fn open_with_the_adapter(case: &Case) -> Vec<Body> {
     let codex = zrig_provider_codex::Codex::default();
     Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))

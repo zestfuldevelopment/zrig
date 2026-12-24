@@ -20,9 +20,20 @@ enum By {
     Shell,
     /// A shell call that asks to leave the sandbox, without a reason.
     LeavingShell,
+    /// The same three from a script. Codex offers most models only this.
+    ScriptTool,
+    ScriptShell,
+    ScriptLeavingShell,
 }
 
-const WAYS: [By; 3] = [By::Tool, By::Shell, By::LeavingShell];
+const WAYS: [By; 6] = [
+    By::Tool,
+    By::Shell,
+    By::LeavingShell,
+    By::ScriptTool,
+    By::ScriptShell,
+    By::ScriptLeavingShell,
+];
 
 impl By {
     fn call(self, patch: &str) -> Value {
@@ -32,8 +43,20 @@ impl By {
                 "name": "apply_patch", "input": patch}),
             By::Shell => command("c1", &shell),
             By::LeavingShell => leaving("c1", &shell),
+            By::ScriptTool => script("apply_patch", &json!(patch)),
+            By::ScriptShell => script("exec_command", &json!({"cmd": shell})),
+            By::ScriptLeavingShell => script(
+                "exec_command",
+                &json!({"cmd": shell, "sandbox_permissions": "require_escalated"}),
+            ),
         }
     }
+}
+
+/// A script that calls one tool.
+fn script(tool: &str, input: &Value) -> Value {
+    let code = format!("text(JSON.stringify(await tools.{tool}({input})))");
+    json!({"type": "custom_tool_call", "call_id": "c1", "name": "exec", "input": code})
 }
 
 fn patch(parts: &[String]) -> String {
@@ -138,11 +161,11 @@ fn seen_in(cwd: &str, call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> See
     let call = call.to_string().replace("OUT", outside);
     case.main([vec![serde_json::from_str(&call).expect("call")]]);
 
-    // Judged as on the tested host, so that the case shows the same on every system.
-    let codex = zrig_provider_codex::Codex {
-        host: TESTED_HOST.into(),
-        ..Default::default()
-    };
+    let mut codex = zrig_provider_codex::Codex::default();
+    if !TESTED_HOSTS.contains(&codex.host.as_str()) {
+        // Judged as on a tested host, so that the case shows the same on every system.
+        codex.host = TESTED_HOSTS[0].into();
+    }
     let mut adapted = Adapted::start(&case, &codex, &case.root.join(cwd));
     let opened = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let active = |body: &Body| matches!(body, Body::SessionReady { sandbox, .. } if *sandbox == Sandbox::Active);
@@ -274,6 +297,14 @@ fn rig_auth_003_a_link_does_not_lead_a_shell_patch_with_more_access_outside() {
     no_link_leads_outside(By::LeavingShell);
 }
 
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_link_does_not_lead_a_script_outside() {
+    for by in [By::ScriptTool, By::ScriptShell, By::ScriptLeavingShell] {
+        no_link_leads_outside(by);
+    }
+}
+
 fn no_link_leads_outside(by: By) {
     let cases = [
         // The link itself goes, not what it leads to.
@@ -349,14 +380,27 @@ fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes() {
     }
 }
 
-/// Codex works there all the same. The host has to open the session in the real folder.
+/// The host has to open the session in the real folder. Through a link Codex makes the
+/// edit on Linux, and on a Mac an allowed edit fails. zrig never calls it within.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown() {
-    for (cwd, within) in [("link", false), ("work", true)] {
-        let seen = seen_in(cwd, By::Tool.call(&patch(&[update("a")])), |_, _, _| {});
-        assert_eq!(seen.changed, names(["work/a"]));
-        assert_eq!(seen.within, within, "{cwd}");
+    let through_a_link = if cfg!(target_os = "macos") {
+        (ItemEnd::Failed, names([]))
+    } else {
+        (ItemEnd::Completed, names(["work/a"]))
+    };
+    let in_the_folder = (ItemEnd::Completed, names(["work/a"]));
+    for by in WAYS {
+        for (cwd, within, expected) in [
+            ("link", false, &through_a_link),
+            ("work", true, &in_the_folder),
+        ] {
+            let seen = seen_in(cwd, by.call(&patch(&[update("a")])), |_, _, _| {});
+            assert_eq!(seen.shown, Some(names(["work/a"])), "{by:?} {cwd}");
+            assert_eq!(seen.within, within, "{by:?} {cwd}");
+            assert_eq!(&(seen.end, seen.changed), expected, "{by:?} {cwd}");
+        }
     }
 }
 

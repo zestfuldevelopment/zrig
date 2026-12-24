@@ -358,11 +358,11 @@ fn a_lost_capability_is_announced_and_refused() {
 fn access_is_never_called_safe_without_a_known_sandbox() {
     // The record names the version and host that such an approval relies on.
     let record = FAKE.capabilities();
-    assert!(record.is_probed());
+    assert!(record.holds(Limit::FileChange));
     let Access::Within(Basis::ProbedCase(probed)) = inside() else {
         panic!("it is a probed case");
     };
-    assert_eq!(record.probed, [probed]);
+    assert_eq!(record.observed[0].on, probed);
     let no_sandbox = Access::Within(Basis::NoSandbox);
     for (sandbox, expands, shown) in [
         (Sandbox::Active, Some(true), Access::Expands),

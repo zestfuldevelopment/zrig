@@ -6,7 +6,13 @@ Everything marked observed was seen with codex-cli 0.179.0 over stdio on Linux 7
 
 ## Capability record
 
-The adapter reports the same record in code. If Codex reports another version, or runs on another host, every entry becomes unknown.
+The adapter reports the same record in code. If Codex reports another version, or runs on another host than Linux ARM64 or macOS ARM64, every entry becomes unknown.
+
+**On macOS ARM64 the evidence is smaller.** The sandbox tests passed there, on macOS 26.7.3, and so did all 21 scenarios that need no account, with every operation as in the table. Both ran with a local server in place of the model and without an account. So being signed in, real token counts and what a real model asks for were not observed on a Mac. The adapter's entries for it say so.
+
+What zrig allows there because of this: approving an edit to a plain file in the workspace, and interrupting a turn.
+
+**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes a session that asks first if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
 
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
@@ -23,7 +29,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
 | Token usage | Supported | Documented | Observed. |
 
-Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
+Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket transports, API key and cloud provider sign-in, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
 
 ## What the host must handle
 
@@ -150,7 +156,7 @@ So the adapter looks at each file before it says that an edit stays within the l
 - **A file with more than one hard link** is unknown too. Some package managers create these, so some harmless edits cannot be approved.
 - **What cannot be checked** is unknown, such as a path in a workspace that does not exist. On Windows the number of hard links is not checked, so that covers every existing file there.
 - **One such file is enough** to make the whole request unknown. The card then says only that zrig cannot tell whether the request widens access. It does not say why yet, because a request's reason holds the provider's words.
-- **The workspace's own path** must be the real folder, with no link in it. Whoever opens the session resolves it once and keeps it for a resume. If it's a link, or has become one since, every edit is unknown.
+- **The workspace's own path** must be the real folder, with no link in it. Whoever opens the session resolves it once and keeps it for a resume. If it's a link, or has become one since, every edit is unknown. On macOS ARM64 such an edit also fails after it is allowed, and nothing is written, while Codex on Linux makes it. On Windows, a network folder given as `\\server\share` counts as unknown as well, because Windows resolves it to a longer form.
 - **The check is made again before an approval is sent.** If the path now leads elsewhere, the approval is not sent, and the host declines the request.
 
 **Known limit:** a link that is created between that last check and Codex's write is not noticed. When asking first, a command that Codex runs could do that only if something had allowed the command. Other programs on the computer could do it at any time.
@@ -213,7 +219,7 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 ### How the adapter decides
 
-The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
+The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a version and host where that was probed, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
 **A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
@@ -221,7 +227,7 @@ The adapter reports the sandbox as active when Codex names a read-only or writab
 
 The adapter reports `expands` when a known marker is present. It reports `within`, with the probed version and host as the basis, only when all of these hold. Otherwise it reports `unknown`, which the host treats like `expands`:
 
-- The Codex version and host are the ones probed.
+- With this Codex version on this host it was observed that an approved edit changes only what was shown, and that the sandbox Codex names is real. Each counts only where it was observed, like every line of the table above.
 - Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened, and the test command started in it.
 - The request is for a file change. A command is never known to stay inside.
 - The request has only the fields seen in plain requests, and no reason.
@@ -244,7 +250,7 @@ Codex reports a sandbox even where it cannot start. Observed with codex-cli 0.17
 
 Sessions: 1 run per row, both when asking first and with `on-request`. `command/exec`: 1 run per row, with a writable and a read-only sandbox. Codex reported a writable workspace in every session.
 
-So Codex's warning does not say whether commands will run. On Linux the adapter asks instead. When a session opens, it sends one `command/exec` that runs `true` in exactly the sandbox that Codex reported for the session. That call starts no turn and uses no model. In these probes it took about 0.03 s.
+So Codex's warning does not say whether commands will run. On Linux and macOS the adapter asks instead. When a session opens, it sends one `command/exec` that runs `true` in exactly the sandbox that Codex reported for the session. That call starts no turn and uses no model. In these probes it took about 0.03 s.
 
 If the command fails, the adapter reports the sandbox as unknown, treats no request as staying inside it, and says what to do. The session stays open, because talking to Codex still works. An error, or no result within 3 seconds, also counts as unknown.
 
@@ -260,7 +266,8 @@ If the command fails, the adapter reports the sandbox as unknown, treats no requ
 - On Ubuntu 24.04 before the set-up, the failing check and a failing command in a session were seen in different runs, on the same kind of runner. The commands failed in [run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300).
 - A sandbox that stops working later in the session is not noticed.
 - If Codex never answers the check, the session does not open. The same holds for its other replies at the start.
-- macOS and Windows are not checked.
+- On a Mac the adapter runs the same check. With the test inside another sandbox, Codex's own did not start, and the adapter said so ([run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
+- Windows is not checked.
 
 ### What a user can still allow
 
@@ -301,20 +308,22 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 ### Other systems
 
-The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-23 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51381681372](https://github.com/zestfuldevelopment/zrig/actions/runs/51381681372), commit 462ceb9).
+The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 2026-12-24 with codex-cli 0.179.0, the local stand-in and no account. Every test passed in 5 of 5 runs on each system ([run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
 
 | System | Tests | Set-up that the result counts for |
 | --- | --- | --- |
-| Ubuntu 24.04, ARM64 and x86-64 | 11 | `bubblewrap` 0.9.0-1ubuntu0.3 and the AppArmor profile `bwrap-userns-restrict` from `apparmor-profiles` 4.0.1really4.0.1-0ubuntu0.24.04.9 |
-| macOS 26.7.3, ARM64 | 11 | None needed |
-| Windows Server 2025, x86-64 | 9 | `windows.sandbox = "unelevated"` |
+| Ubuntu 24.04, ARM64 and x86-64 | 25 | `bubblewrap` 0.9.0-1ubuntu0.3 and the AppArmor profile `bwrap-userns-restrict` from `apparmor-profiles` 4.0.1really4.0.1-0ubuntu0.24.04.9 |
+| macOS 26.7.3, ARM64 | 25 | None needed |
+| Windows Server 2025, x86-64 | 12 | `windows.sandbox = "unelevated"` |
 
 **Without that set-up** ([run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300)):
 
 - **Ubuntu 24.04:** Codex reported a writable workspace, but its sandbox could not start, and no sandboxed command ran.
 - **Windows:** Codex gave a read-only sandbox when asked for a writable workspace. See [below](#windows-without-a-chosen-sandbox).
 
-**What this does not show:** the tests check where commands can write, not whether they can reach the network. The two tests with a rule of the user's own are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions and other Codex versions were not tried. The adapter still treats only Linux ARM64 as probed, so its capability record is unchanged.
+**What this does not show:** the tests check where commands can write, not whether they can reach the network. The tests with links, with a rule of the user's own and with a write to `/tmp` are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions, other versions of macOS and other Codex versions were not tried.
+
+**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet.
 
 ### Windows without a chosen sandbox
 
@@ -389,11 +398,13 @@ The part that approving edits rests on can run alone, in about 20 s:
 cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored file_changes
 ```
 
-Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64 and on Ubuntu 24.04, ARM64 and x86-64 (5 of 5 runs each, [run 51509934432](https://github.com/zestfuldevelopment/zrig/actions/runs/51509934432)). They have not run on macOS.
+Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64, on Ubuntu 24.04, ARM64 and x86-64, and on macOS ARM64 (5 of 5 runs each on GitHub, [run 51565290033](https://github.com/zestfuldevelopment/zrig/actions/runs/51565290033)).
+
+**Which way the model edits** depends on its name. In 0.179.0, `gpt-5.5` has `apply_patch` as a tool of its own. The other 11 models on Codex's list, the default `gpt-6.3-astra` among them, only have `exec`, which runs a script that calls `apply_patch` or a shell. So the cases also make each edit from such a script. The names came from `model/list` and the tools from Codex's requests to the stand-in, without an account.
 
 With any other version installed, each test stops before it tries anything. To check a new version, first change the pinned version on a branch, as [the page on CI](../ci.md#the-codex-workflow) describes. The tests also stop if Cargo's target directory is in `/tmp` or the system's temporary directory, because the sandbox lets commands write there.
 
-The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
+The stand-in chooses the calls, so it cannot show what a real model would do, or how sign-in and usage limits behave. It also cannot show whether OpenAI gives a signed-in account other tools or settings without a new version. A passing run does not add a version to the ones the adapter accepts. That also needs the recorded scenarios, repeated, and a review of the changed traces.
 
 ### All operations in one command
 
@@ -410,7 +421,7 @@ It runs 21 scenarios twice, four at a time, in about 25 s. It prints a line for 
 - **Not shown:** being signed in, real token counts, a question that reaches the adapter, and what a real model does.
 - **Left out:** `signed-out`, because its turn goes to OpenAI, and the `access-` scenarios, because they show what a real model asks for.
 
-Observed only with codex-cli 0.179.0 on Linux ARM64.
+Observed only with codex-cli 0.179.0, on Linux ARM64, Linux x86-64 and macOS ARM64. The scenarios use Unix commands and choose no Windows sandbox, so they do not run on Windows.
 
 ## Reproduce
 

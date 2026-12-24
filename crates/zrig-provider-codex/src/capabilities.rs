@@ -1,12 +1,21 @@
+use std::collections::BTreeMap;
+
 use zrig_provider::Capability as C;
 use zrig_provider::Evidence::{None as NoEvidence, Observed};
 use zrig_provider::Stability::{Documented, Experimental, Undocumented};
 use zrig_provider::Support::{Supported, Unknown, Unsupported};
-use zrig_provider::{CapabilityRecord, Entry, Probed};
+use zrig_provider::{CapabilityRecord, Entry, Limit, Observation, Probed};
 
-/// The only Codex version and host these entries describe.
+/// The only Codex version these entries describe.
 pub const TESTED_VERSION: &str = "0.179.0";
+/// Where the recordings come from.
 pub const TESTED_HOST: &str = "linux-aarch64";
+/// Where the sandbox tests and every scenario that needs no account passed. A real
+/// model and a signed-in account were seen only on the first. So on a Mac,
+/// [`Limit::Approver`] and [`C::SignInState`] rest on runs without an account, although
+/// an account can have `auto_review` as its default. The adapter asks for `user` and
+/// closes the session if Codex reports anything else.
+pub const TESTED_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
 
 pub(crate) fn record() -> CapabilityRecord {
     let entries = [
@@ -96,29 +105,46 @@ pub(crate) fn record() -> CapabilityRecord {
             "thread/tokenUsage/updated",
         ),
     ];
+    let entries: BTreeMap<_, _> = entries
+        .into_iter()
+        .map(|(capability, support, stability, evidence, note)| {
+            (
+                capability,
+                Entry {
+                    support,
+                    stability,
+                    evidence,
+                    note: note.into(),
+                },
+            )
+        })
+        .collect();
+    let observed = TESTED_HOSTS.map(|host| {
+        let mut entries = entries.clone();
+        if host != TESTED_HOST {
+            for entry in entries.values_mut() {
+                entry.note += "; here only on macOS 26.7.3, with a stand-in for the model";
+            }
+            if let Some(entry) = entries.get_mut(&C::SignInState) {
+                entry.note += ", and never signed in";
+            }
+        }
+        Observation {
+            on: Probed {
+                provider_version: TESTED_VERSION.into(),
+                host: host.into(),
+            },
+            entries,
+            limits: [Limit::Sandbox, Limit::Approver, Limit::FileChange].into(),
+        }
+    });
     CapabilityRecord {
         adapter: "codex".into(),
         adapter_version: env!("CARGO_PKG_VERSION").into(),
         transport: "app-server stdio".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
-        probed: vec![Probed {
-            provider_version: TESTED_VERSION.into(),
-            host: TESTED_HOST.into(),
-        }],
-        entries: entries
-            .into_iter()
-            .map(|(capability, support, stability, evidence, note)| {
-                (
-                    capability,
-                    Entry {
-                        support,
-                        stability,
-                        evidence,
-                        note: note.into(),
-                    },
-                )
-            })
-            .collect(),
+        observed: observed.into(),
+        entries,
     }
 }

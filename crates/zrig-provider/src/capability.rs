@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +64,8 @@ pub enum Evidence {
     Observed,
     /// Stated by the vendor and not probed.
     VendorDocs,
+    /// The provider took it back during this run. See [`CapabilityRecord::withdraw`].
+    Withdrawn,
     None,
 }
 
@@ -82,6 +84,27 @@ pub struct Probed {
     pub host: String,
 }
 
+/// What an adapter relies on when it says where an operation stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limit {
+    /// What the provider says about its sandbox is true.
+    Sandbox,
+    /// Who the provider says decides approvals does decide them.
+    Approver,
+    /// An approved edit changes only what was shown.
+    FileChange,
+}
+
+/// What was observed with one provider version on one host. It says nothing about
+/// another version or host, and what is missing here was not observed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Observation {
+    pub on: Probed,
+    pub entries: BTreeMap<Capability, Entry>,
+    pub limits: BTreeSet<Limit>,
+}
+
 /// Support for one adapter version, provider version, host and transport.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityRecord {
@@ -92,9 +115,9 @@ pub struct CapabilityRecord {
     pub provider_version: String,
     /// The operating system and CPU in use. See [`current_host`].
     pub host: String,
-    /// Where the entries were observed. Compare it with the two above to tell a
-    /// person why something is unknown.
-    pub probed: Vec<Probed>,
+    /// What was observed in each place. Only the place in use counts.
+    pub observed: Vec<Observation>,
+    /// For the version and host in use.
     pub entries: BTreeMap<Capability, Entry>,
 }
 
@@ -106,17 +129,49 @@ impl CapabilityRecord {
             .map_or(Support::Unknown, |entry| entry.support)
     }
 
-    /// The entries were observed on the version and host in use.
-    pub fn is_probed(&self) -> bool {
-        self.probed.iter().any(|probed| {
-            probed.provider_version == self.provider_version && probed.host == self.host
-        })
+    /// The evidence for this limit is from the version and host in use.
+    pub fn holds(&self, limit: Limit) -> bool {
+        self.here()
+            .is_some_and(|observed| observed.limits.contains(&limit))
+    }
+
+    /// Everything that was observed anywhere was observed on the version and host
+    /// in use.
+    pub fn is_fully_observed(&self) -> bool {
+        self.here().is_some_and(|here| self.is_full(here))
+    }
+
+    /// The places where everything was observed that was observed anywhere. A
+    /// place with less is left out, so that nobody takes it for tested.
+    pub fn fully_observed(&self) -> impl Iterator<Item = &Probed> {
+        let full = self
+            .observed
+            .iter()
+            .filter(|observed| self.is_full(observed));
+        full.map(|observed| &observed.on)
     }
 
     /// For example `0.179.0 on linux-aarch64`.
-    pub fn probed_on(&self) -> String {
-        let each = |probed: &Probed| format!("{} on {}", probed.provider_version, probed.host);
-        self.probed.iter().map(each).collect::<Vec<_>>().join(", ")
+    pub fn fully_observed_on(&self) -> String {
+        let each = |on: &Probed| format!("{} on {}", on.provider_version, on.host);
+        self.fully_observed()
+            .map(each)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn here(&self) -> Option<&Observation> {
+        self.observed.iter().find(|observed| {
+            observed.on.provider_version == self.provider_version && observed.on.host == self.host
+        })
+    }
+
+    fn is_full(&self, observed: &Observation) -> bool {
+        self.observed.iter().all(|other| {
+            let mut capabilities = other.entries.keys();
+            capabilities.all(|capability| observed.entries.contains_key(capability))
+                && other.limits.is_subset(&observed.limits)
+        })
     }
 
     /// Every capability, for [`Body::CapabilitiesChanged`].
@@ -129,12 +184,18 @@ impl CapabilityRecord {
             .collect()
     }
 
-    /// Records that the provider stopped supporting something during the run.
+    /// Records that the provider stopped supporting something during the run, also if
+    /// the adapter never mentioned it. No version, host or earlier observation brings
+    /// it back.
     pub fn withdraw(&mut self, capability: Capability, note: &str) {
-        if let Some(entry) = self.entries.get_mut(&capability) {
-            entry.support = Support::Unsupported;
-            note.clone_into(&mut entry.note);
-        }
+        let stated = self.entries.get(&capability);
+        let entry = Entry {
+            support: Support::Unsupported,
+            stability: stated.map_or(Stability::Undocumented, |entry| entry.stability),
+            evidence: Evidence::Withdrawn,
+            note: note.into(),
+        };
+        self.entries.insert(capability, entry);
     }
 
     /// Capabilities the adapter has not mentioned. Should be empty.
@@ -146,18 +207,28 @@ impl CapabilityRecord {
     }
 
     /// The record for the provider version and host in use. Evidence does not
-    /// carry over, so a difference in either makes every entry unknown.
+    /// carry over: what was not observed right there is unknown, whatever was
+    /// observed elsewhere. What was withdrawn stays so.
     pub fn narrowed(&self, provider_version: &str, host: &str) -> Self {
         let mut record = self.clone();
         provider_version.clone_into(&mut record.provider_version);
         host.clone_into(&mut record.host);
-        if !record.is_probed() {
-            for entry in record.entries.values_mut() {
+        let here = record.here().map(|here| here.entries.clone());
+        let mut here = here.unwrap_or_default();
+        for (capability, entry) in &mut record.entries {
+            let observed = here.remove(capability);
+            if entry.evidence == Evidence::Withdrawn {
+                continue;
+            }
+            if let Some(observed) = observed {
+                *entry = observed;
+            } else {
                 entry.support = Support::Unknown;
                 entry.evidence = Evidence::None;
-                entry.note = format!("not probed; tested with {}", self.probed_on());
+                entry.note = format!("not observed with {provider_version} on {host}");
             }
         }
+        record.entries.extend(here);
         record
     }
 }

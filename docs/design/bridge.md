@@ -71,7 +71,7 @@ This is the part that must not be wrong (RIG-AUTH-003). Only an approval whose `
 | `Within(NeverSandboxed)` | `never_sandboxed` |
 | `Within(ProbedCase)` | `probed_case` |
 
-The version and system of a test are not repeated for each request. `Ready` lists the ones that the adapter was tested on.
+The version and system of a test are not repeated for each request. `Ready` lists the ones that the adapter was tested on. One where only part was tested is left out, because a view takes everything else for untested. What the provider supports there still arrives in `capabilities`.
 
 ### Usage
 
