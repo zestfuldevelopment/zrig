@@ -202,6 +202,29 @@ func unconfirmedCountsAndOffersNothing(next: String, named: Bool) throws {
     #expect(replica.controls(for: phone).actions.isEmpty)
 }
 
+@Test(
+    "RIG-CMD-002, RIG-AUTH-003: a load that is closed or cut off leaves the old state shown and never takes it for current",
+    arguments: ["host_stopping", "too_slow", "protocol_error", nil])
+func loadThatDoesNotFinish(reason: String?) throws {
+    var replica = try waitingForApproval()
+    let before = replica.history
+    replica.disconnected()
+    // Another history: its state is still to come.
+    _ = try attach(&replica, head: 9, next: "diverged")
+    if let reason {
+        replica.receive(try frame(#"{"kind":"closed","body":{"reason":"\#(reason)"}}"#))
+    } else {
+        replica.disconnected()
+    }
+    #expect(!replica.state.requests.isEmpty)
+    #expect(replica.controls(for: phone).actions.isEmpty)
+    // What is on the screen belongs to the history that is gone, so it is never
+    // named as a position, and whatever comes next is counted again.
+    #expect(position(replica) == nil)
+    _ = try attach(&replica, head: 9)
+    #expect(replica.history == before + 2)
+}
+
 @Test("RIG-AUTH-002: a revoked close is terminal for the view")
 func revoked() throws {
     var replica = try waitingForApproval()
