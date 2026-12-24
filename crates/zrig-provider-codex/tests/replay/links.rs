@@ -16,7 +16,8 @@ impl Place {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("links-{}-{next}", std::process::id());
-        let place = Self(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
+        let place = Self(tmp.expect("folder").join(name));
         fs::create_dir_all(place.at("work/sub")).expect("folder");
         fs::create_dir(place.at("outside")).expect("folder");
         fs::write(place.at("work/a"), "a").expect("file");
@@ -55,9 +56,19 @@ impl Place {
         changes: Value,
         reason: Option<&str>,
     ) -> (Box<dyn Connection>, Request) {
+        self.asks_in(cwd, None, changes, reason)
+    }
+
+    fn asks_in(
+        &self,
+        cwd: &str,
+        resume: Option<&str>,
+        changes: Value,
+        reason: Option<&str>,
+    ) -> (Box<dyn Connection>, Request) {
         let open = OpenSession {
             cwd: self.at(cwd),
-            resume: None,
+            resume: resume.map(Into::into),
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
         };
@@ -253,14 +264,42 @@ fn rig_auth_003_a_path_that_cannot_be_checked_is_unknown() {
 
 #[cfg(unix)]
 #[test]
-fn rig_auth_003_only_the_path_below_the_workspace_counts() {
+fn rig_auth_003_a_workspace_given_as_a_link_is_unknown() {
     let place = Place::new();
     symlink(place.at("work"), place.at("link")).expect("link");
-    // Codex shows the path that the session was opened with.
-    for path in ["link/a", "work/a"] {
-        let (_, request) = place.asks("link", &[path]);
-        assert_eq!(request.approval().expect("approval").access, within());
+    symlink(&place.0, place.at("above")).expect("link");
+    for cwd in ["link", "above/work", "work/../work"] {
+        // Codex shows the path that the session was opened with.
+        for path in [&format!("{cwd}/a"), "work/a", "work/new"] {
+            let (_, request) = place.asks(cwd, &[path]);
+            let access = &request.approval().expect("approval").access;
+            assert_eq!(*access, Access::Unknown, "{path} in {cwd}");
+        }
     }
+    let (_, request) = place.asks("work", &["work/a"]);
+    assert_eq!(request.approval().expect("approval").access, within());
+}
+
+/// The run before could have put it there, and this one cannot know.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_workspace_replaced_by_a_link_before_a_resume_is_unknown() {
+    let place = Place::new();
+    fs::write(place.at("outside/a"), "a").expect("file");
+    let resumes = || {
+        let change = json!([{"path": place.at("work/a"), "kind": {"type": "update"},
+            "diff": "x"}]);
+        let (_, request) = place.asks_in("work", Some("thread-1"), change, None);
+        request.approval().expect("approval").access.clone()
+    };
+    assert_eq!(resumes(), within());
+    fs::rename(place.at("work"), place.at("before")).expect("folder");
+    symlink(place.at("outside"), place.at("work")).expect("link");
+    assert_eq!(resumes(), Access::Unknown);
+    // The same files, and still not the folder that the session was given.
+    fs::remove_file(place.at("work")).expect("link");
+    symlink(place.at("before"), place.at("work")).expect("link");
+    assert_eq!(resumes(), Access::Unknown);
 }
 
 /// The check is made again before the approval goes out.
@@ -286,11 +325,11 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
             |place| fs::hard_link(place.at("work/a"), place.at("outside/a")).expect("link"),
             false,
         ),
-        // The session's own path now leads to another folder.
+        // The workspace is now a link to another folder.
         (
             |place| {
-                fs::remove_file(place.at("link")).expect("link");
-                symlink(place.at("outside"), place.at("link")).expect("link");
+                fs::rename(place.at("work"), place.at("before")).expect("folder");
+                symlink(place.at("outside"), place.at("work")).expect("link");
             },
             false,
         ),
@@ -300,12 +339,11 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
         "",
         "A path goes through a link, so another file could be changed.",
         "A file also has another name, so a file somewhere else could be changed.",
-        "The workspace folder is not the one the session started in.",
+        "The path of the workspace folder goes through a link.",
     ];
     for (index, (change, sent)) in cases.into_iter().enumerate() {
         let place = Place::new();
-        symlink(place.at("work"), place.at("link")).expect("link");
-        let (mut connection, request) = place.asks("link", &["link/a"]);
+        let (mut connection, request) = place.asks("work", &["work/a"]);
         assert_eq!(request.approval().expect("approval").access, within());
         change(&place);
         let allow = &request.approval().expect("approval").choices[0];

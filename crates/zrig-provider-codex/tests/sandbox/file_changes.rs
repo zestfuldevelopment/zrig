@@ -349,13 +349,15 @@ fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes() {
     }
 }
 
-/// The workspace's own path may go through a link, as `/tmp` does on macOS.
+/// Codex works there all the same. The host has to open the session in the real folder.
 #[test]
 #[ignore = "needs codex installed"]
-fn rig_auth_003_a_workspace_behind_a_link_is_the_workspace() {
-    let seen = seen_in("link", By::Tool.call(&patch(&[update("a")])), |_, _, _| {});
-    assert_eq!(seen.changed, names(["work/a"]));
-    assert!(seen.within);
+fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown() {
+    for (cwd, within) in [("link", false), ("work", true)] {
+        let seen = seen_in(cwd, By::Tool.call(&patch(&[update("a")])), |_, _, _| {});
+        assert_eq!(seen.changed, names(["work/a"]));
+        assert_eq!(seen.within, within, "{cwd}");
+    }
 }
 
 /// A patch together with anything else is a command, and those are never within.

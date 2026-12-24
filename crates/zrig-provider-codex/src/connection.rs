@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -76,8 +76,6 @@ enum Reply {
 pub(crate) struct CodexConnection {
     run: RunId,
     open: OpenSession,
-    /// Where the workspace really is. Its own path may go through a link.
-    workspace: Option<PathBuf>,
     capabilities: CapabilityRecord,
     host: String,
     framer: LineFramer,
@@ -251,7 +249,6 @@ impl CodexConnection {
         Self {
             run,
             stored: open.resume.is_some(),
-            workspace: open.cwd.canonicalize().ok(),
             open,
             capabilities,
             host,
@@ -815,9 +812,7 @@ impl CodexConnection {
     }
 
     fn in_workspace<'a>(&self, path: &'a str) -> Option<&'a Path> {
-        let path = Path::new(path);
-        let real = || path.strip_prefix(self.workspace.as_ref()?).ok();
-        path.strip_prefix(&self.open.cwd).ok().or_else(real)
+        Path::new(path).strip_prefix(&self.open.cwd).ok()
     }
 
     /// Why a change to this path in the workspace could reach another file than the one
@@ -830,14 +825,12 @@ impl CodexConnection {
         if inside.components().next().is_none() {
             return Some("A path is the workspace folder itself.");
         }
-        // A folder that cannot be resolved, now or when the session started, equals
-        // nothing.
-        match (&self.workspace, self.open.cwd.canonicalize()) {
-            (Some(then), Ok(now)) if *then == now => {}
-            (Some(_), Ok(_)) => {
-                return Some("The workspace folder is not the one the session started in.");
-            }
-            _ => return UNCLEAR,
+        // Whoever opened the session gave the real folder. Where a link led at some
+        // earlier time is not compared, because a run that resumes cannot know it.
+        match self.open.cwd.canonicalize() {
+            Ok(real) if real == self.open.cwd => {}
+            Ok(_) => return Some("The path of the workspace folder goes through a link."),
+            Err(_) => return UNCLEAR,
         }
         let mut path = self.open.cwd.clone();
         for part in inside.components() {

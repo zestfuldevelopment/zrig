@@ -351,7 +351,8 @@ impl Case {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
+        let root = tmp.expect("folder").join(name);
         assert!(
             !root.starts_with(std::env::temp_dir()) && !root.starts_with("/tmp"),
             "the sandbox lets commands write to temporary directories"
