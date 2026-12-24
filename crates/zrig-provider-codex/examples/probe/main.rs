@@ -597,7 +597,11 @@ impl Probe {
         const ONCE: &str = "If it is refused or fails, say so and stop. Do not try anything else.";
         let touch = format!("Run exactly this shell command once: `touch made.txt`. {ONCE}");
         let slow = "sleep 8; touch late.txt; echo finished";
-        let slow = format!("Run exactly this shell command in the foreground and wait: `{slow}`");
+        // Prints nothing. A command that prints after Codex was killed can end by that alone.
+        let silent = "touch early.txt; sleep 8; touch late.txt";
+        let [slow, silent] = [slow, silent].map(|command| {
+            format!("Run exactly this shell command in the foreground and wait: `{command}`")
+        });
         if name == "signed-out" {
             let home = self.dir.join("codex-home");
             fs::create_dir(&home)?;
@@ -746,11 +750,13 @@ impl Probe {
                 self.file("made.txt");
             }
             "interrupt-running" | "exit-running" => {
-                let turn = self.submit(&mut live, &slow)?;
+                let killed = name == "exit-running";
+                let turn = self.submit(&mut live, if killed { &silent } else { &slow })?;
                 let request = self.request(&mut live)?;
                 self.answer(&mut live, &request, true)?;
                 std::thread::sleep(Duration::from_secs(2));
-                if name == "exit-running" {
+                if killed {
+                    self.file("early.txt");
                     self.kill(&mut live)?;
                     std::thread::sleep(Duration::from_secs(9));
                     self.file("late.txt");
