@@ -33,11 +33,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A pull request's merge commit and both its parents.
+          fetch-depth: 2
+
+      # Only macOS, whose runners are the scarce ones. On a push, and if this step
+      # fails, there is no skip.
+      - name: See whether only Markdown changed
+        id: scope
+        if: matrix.name == 'macos-arm64' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I .github/scripts/only-markdown-changed.py
+
+      # The job still passes, because main requires it. It is not a macOS pass.
+      - name: "Skipped: only Markdown changed"
+        if: steps.scope.outputs.markdown_only == 'true'
+        run: echo "::notice title=Skipped::Only Markdown changed, so nothing was built or tested on macOS"
 
       - name: Install the pinned toolchain
+        if: steps.scope.outputs.markdown_only != 'true'
         run: rustup toolchain install
 
       - name: Report and check the native host
+        if: steps.scope.outputs.markdown_only != 'true'
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
           EXPECTED_HOST: ${{ matrix.host }}
@@ -71,18 +90,27 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: python3 -I .github/scripts/require-omitted-tests.py
 
+      # What lets a Markdown-only change skip this job: with the files gone, a
+      # build or test that needs one fails here.
+      - name: Remove the Markdown files
+        if: matrix.name == 'macos-arm64' && steps.scope.outputs.markdown_only != 'true'
+        run: git ls-files -z -- ':(icase)*.md' | xargs -0 rm --
+
       - name: Format
+        if: steps.scope.outputs.markdown_only != 'true'
         run: cargo fmt --all --check
 
       - name: Clippy
+        if: steps.scope.outputs.markdown_only != 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
+        if: steps.scope.outputs.markdown_only != 'true'
         run: cargo test --workspace --locked
 
       # The count catches a renamed test, which the filter would not find.
       - name: Try to reach a session as another user
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.scope.outputs.markdown_only != 'true'
         env:
           ZRIG_TEST_AS_OTHER: sudo -n -u nobody
         run: |
