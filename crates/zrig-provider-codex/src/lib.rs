@@ -6,13 +6,13 @@
 mod capabilities;
 mod connection;
 
-pub use capabilities::{TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
+pub use capabilities::{READING_HOSTS, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
 pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
 use zrig_provider::{
-    Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, ProviderSessionId,
-    RunId, current_host,
+    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
+    ProviderSessionId, RunId, current_host,
 };
 
 #[derive(Clone, Debug)]
@@ -57,6 +57,16 @@ impl Provider for Codex {
         CapabilityRecord {
             host: self.host.clone(),
             ..capabilities::record()
+        }
+    }
+
+    /// It reads by itself only where the tests with the real Codex showed that its sandbox
+    /// holds commands.
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        match approvals {
+            ApprovalPosture::AskFirst => true,
+            ApprovalPosture::AskToEdit => READING_HOSTS.contains(&self.host.as_str()),
+            ApprovalPosture::ProviderDefault => false,
         }
     }
 
