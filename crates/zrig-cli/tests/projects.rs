@@ -962,9 +962,15 @@ fn a_start_that_waits_ends_when_another_window_takes_the_session() {
         drop(host);
         let first = first.join().unwrap();
         first.refused(&["has changed since somebody was asked", "Try again"]);
-        // For a moment the first one can have been in the way. It has started nothing.
+        // For a moment the first one can have been in the way. It has started nothing. If its
+        // host was there right after the takeover, the second one is asked once more.
+        let mut asked_again = false;
         until("the second one has an answer", || {
             let said = second.text();
+            if !asked_again && said.contains("has ended in the meantime") {
+                asked_again = true;
+                second.keys("\r");
+            }
             said.contains("The provider exited") || said.contains("has just been started")
         });
         assert_eq!(stops(home), 0);
