@@ -99,7 +99,9 @@ private struct GrowingText: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, let font = uiView.font else { return nil }
         let wanted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let most = (font.lineHeight * 8 + 2 * Self.inset).rounded(.up)
+        // Fewer lines at the accessibility sizes, where eight would fill the screen.
+        let lines: CGFloat = uiView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 8
+        let most = (font.lineHeight * lines + 2 * Self.inset).rounded(.up)
         uiView.isScrollEnabled = wanted > most
         return CGSize(width: width, height: min(wanted, most))
     }

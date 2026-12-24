@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import Testing
 import ZrigKit
@@ -367,3 +368,78 @@ func sharedRawText() throws {
         }
     }
 }
+
+// The table that says how text from outside is drawn, here as in the terminal.
+
+private struct Drawn: Decodable {
+    var name: String
+    var `in`: String
+    var exact: [String]
+    var lines: [String]
+    var inline: String
+}
+
+@Test("RIG-AUTH-003, RIG-REN-001: text from outside is drawn as the shared table says")
+func drawnAsTheTableSays() throws {
+    let file = try #require(sharedPath("ZRIG_TEXT_TABLE", "fixtures/text/untrusted.json"))
+    let cases = try JSONDecoder().decode([Drawn].self, from: Data(contentsOf: file))
+    try #require(!cases.isEmpty)
+    for each in cases {
+        // By scalar: Swift's `==` on String would take two spellings as one.
+        func scalars(_ lines: [String]) -> [[Unicode.Scalar]] { lines.map { Array($0.unicodeScalars) } }
+        #expect(scalars(Shown.exactLines(each.in)) == scalars(each.exact), "\(each.name): exact")
+        #expect(scalars(Shown.lines(each.in)) == scalars(each.lines), "\(each.name): lines")
+        #expect(scalars([Shown.inline(each.in)]) == scalars([each.inline]), "\(each.name): inline")
+    }
+}
+
+@Test("RIG-REN-001: a quoted name is one line of at most the characters asked for")
+func quotedNames() {
+    #expect(Shown.quoted("ab", limit: 2) == "‹ab›")
+    #expect(Shown.quoted("abc", limit: 2) == "‹ab…›")
+    #expect(Shown.quoted("a\nb", limit: 20) == "‹a<U+000A>b›")
+}
+
+/// The text of one line in the order the text engine draws it, from the left,
+/// without the marks that `inStoredOrder` adds.
+private func drawn(_ line: String) -> String {
+    let font = CTFontCreateWithName("Menlo" as CFString, 12, nil)
+    let key = NSAttributedString.Key(kCTFontAttributeName as String)
+    let typeset = CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: [key: font]))
+    var placed: [(x: CGFloat, index: Int)] = []
+    for run in CTLineGetGlyphRuns(typeset) as! [CTRun] {
+        let count = CTRunGetGlyphCount(run)
+        var positions = [CGPoint](repeating: .zero, count: count)
+        var indices = [CFIndex](repeating: 0, count: count)
+        CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+        CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &indices)
+        placed += zip(positions, indices).map { pair in (x: pair.0.x, index: pair.1) }
+    }
+    let units = Array(line.utf16)
+    let order = placed.sorted { $0.x < $1.x }.map { units[$0.index] }.filter { $0 != 0x200E && $0 != 0x202D }
+    return String(decoding: order, as: UTF16.self)
+}
+
+@Test("RIG-AUTH-003: what is approved is drawn in the order it is stored")
+func drawnInStoredOrder() {
+    // Hebrew between punctuation, at the start of a line, and Arabic.
+    let command = "cp (\u{5D0}\u{5D1}\u{5D2}) \"1\""
+    for text in [command, "\u{5E9}\u{5DC} -- \u{5D0}.", "\u{645}\u{631} > x", "rm -rf build"] {
+        #expect(drawn(Shown.inStoredOrder(Shown.exact(text))) == text)
+    }
+    // The check can tell: left to itself the engine turns the letters around.
+    #expect(drawn(command) != command)
+}
+
+@Test("RIG-AUTH-003: text from outside cannot end the stored order")
+func storedOrderCannotBeEnded() {
+    // Every mark that could, and every character that ends a paragraph.
+    let hostile = "a\u{202C}\u{2069}\u{2029}\u{85}\r\u{1C}\u{1D}\u{1E}b\n\u{202E}c\u{2067}\u{61C}\u{200F}"
+    let out = Shown.inStoredOrder(Shown.exact(hostile))
+    let controls: [ClosedRange<UInt32>] = [
+        0x0D...0x0D, 0x1C...0x1E, 0x85...0x85, 0x61C...0x61C, 0x200E...0x200F, 0x2029...0x202E, 0x2066...0x2069,
+    ]
+    let left = out.unicodeScalars.map(\.value).filter { value in controls.contains { $0.contains(value) } }
+    #expect(left == [0x200E, 0x202D, 0x200E, 0x202D])
+}
+

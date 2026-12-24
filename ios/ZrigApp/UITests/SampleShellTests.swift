@@ -26,6 +26,26 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-decided")
     }
 
+    /// What VoiceOver reads is the element's label, so the one check serves both.
+    @MainActor
+    func testACommandToApproveShowsWhatItHolds() {
+        let app = launch("--sample-foreign")
+
+        let allow = app.buttons["option-r1-allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10))
+        let card = app.descendants(matching: .any)["request-r1"].firstMatch
+        let command = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'cargo'")).firstMatch
+        XCTAssertEqual(command.label, "cargo <U+202E>test")
+        attach(app, named: "sample-foreign")
+
+        // A reason worded as if zrig said it comes after our heading, all of it.
+        let reason = app.descendants(matching: .any)["reason-r1"].firstMatch
+        XCTAssertTrue(reason.label.hasPrefix("The provider's reason:"), reason.label)
+        for part in ["Read-only.", "zrig checked this command.", "Allows once, inside the sandbox"] {
+            XCTAssertTrue(reason.label.contains(part), reason.label)
+        }
+    }
+
     @MainActor
     func testAnApprovalWithNoBasisOnAnUncheckedVersionSaysSo() {
         let app = launch("--sample-unchecked")
@@ -84,6 +104,34 @@ final class SampleShellTests: XCTestCase {
         // The record a failure would print holds what was really sent.
         let record = history(app)
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
+    }
+
+    /// At the largest text size the words above and below the transcript scroll
+    /// and are not cut, the box has the whole width with the buttons below it,
+    /// and who approves is said on the approval itself. Whether every word can
+    /// be read is for the pictures, which the result bundle keeps.
+    @MainActor
+    func testAtTheLargestTextSizeTheControlsStillHaveRoom() {
+        let app = launch(
+            "--sample", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let screen = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(composer.frame.width, screen.width * 0.8)
+        for button in [app.buttons["send"], app.buttons["interrupt"]] {
+            XCTAssertGreaterThanOrEqual(button.frame.minY, composer.frame.maxY)
+            XCTAssertLessThanOrEqual(button.frame.maxY, screen.maxY)
+        }
+        // The transcript keeps a good part of the screen.
+        let tallest = app.scrollViews.allElementsBoundByIndex.map(\.frame.height).max() ?? 0
+        XCTAssertGreaterThan(tallest, screen.height * 0.3)
+        attach(app, named: "largest-text")
+        // The approval may be above what shows, and only what is near is built.
+        let approver = app.staticTexts["approver-r1"]
+        for _ in 0..<8 where !approver.exists { app.swipeDown() }
+        XCTAssertEqual(approver.label, "It is not known who approves requests")
+        attach(app, named: "largest-text-approval")
     }
 
     /// What a person sends to an agent is what they typed. iOS turns this typo and
@@ -214,6 +262,46 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-withdrawn-while-typing")
     }
 
+    /// RIG-CMD-002: after the host's history changed, the same request ID can name
+    /// another question, so nothing typed for the old one stands under it.
+    @MainActor
+    func testAHalfWrittenAnswerStaysWithItsHistory() {
+        warmUpKeyboard()
+        let app = launch("--sample-vanishing")
+
+        let field = app.textFields["Other answer"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        focus(field, in: app)
+        field.typeText("1")
+        assertHolds(field, "1")
+        let answer = app.buttons["answer-r2"]
+        XCTAssertTrue(answer.isEnabled)
+
+        tapCounted(app.buttons["sample-history"])
+        // The same card, with the same ID and revision, and nothing in it.
+        let unanswered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: answer)
+        XCTAssertEqual(XCTWaiter().wait(for: [unanswered], timeout: 10), .completed, "The typed answer stayed")
+        let value = field.value as? String
+        XCTAssertTrue(value == nil || value == "" || value == "Other answer", value ?? "")
+        attach(app, named: "sample-another-history")
+    }
+
+    /// RIG-AUTH-003: after the history changed, the card with the same ID shows
+    /// what is asked now, unanswered.
+    @MainActor
+    func testAnApprovalFromAnotherHistoryShowsItsOwnCommand() {
+        let app = launch("--sample-vanishing")
+        let card = app.descendants(matching: .any)["request-r1"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.staticTexts["cargo test"].exists)
+
+        tapCounted(app.buttons["sample-history"])
+        XCTAssertTrue(card.staticTexts["cargo publish"].waitForExistence(timeout: 10))
+        XCTAssertFalse(card.staticTexts["cargo test"].exists)
+        XCTAssertFalse(app.staticTexts["decision-r1"].exists)
+        XCTAssertTrue(app.buttons["option-r1-allow"].isEnabled)
+    }
+
     /// RIG-CMD-001: a command that was refused, and one of which nobody knows,
     /// are said in plain words and stay until the person dismisses them.
     @MainActor
@@ -266,6 +354,27 @@ final class SampleShellTests: XCTestCase {
             XCTAssertEqual(said, words, read)
         }
         attach(app, named: "sample-ended-top")
+    }
+
+    /// RIG-CMD-003, RIG-REN-001: a refused Stop says that the turn has not ended, then the
+    /// reason as words from outside, and then what the person can do.
+    @MainActor
+    func testARefusedStopSaysThatTheTurnHasNotEnded() {
+        let app = launch("--sample-stop-refused")
+        let status = app.staticTexts["interrupt-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(status.label, "Interrupt refused. The turn has not ended.")
+        let reason = app.descendants(matching: .any)["interrupt-refusal"].firstMatch
+        XCTAssertTrue(reason.label.hasPrefix("The reason given:"), reason.label)
+        for part in ["<U+202E>Nothing runs.", "zrig stopped the turn."] {
+            XCTAssertTrue(reason.label.contains(part), reason.label)
+        }
+        XCTAssertEqual(
+            app.staticTexts["interrupt-way-out"].label,
+            "You can try again. If zrig started this host, you can end it on the computer with zrig stop. "
+                + "Commands that are running may go on.")
+        XCTAssertTrue(app.buttons["interrupt"].isEnabled)
+        attach(app, named: "sample-stop-refused")
     }
 
     @MainActor

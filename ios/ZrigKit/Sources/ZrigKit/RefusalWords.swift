@@ -11,6 +11,6 @@ public func noBasisRefusal(provider: RunProvider?) -> String {
     guard let version = provider.version else {
         return "Refused: zrig does not know the provider's version, and \(cannot)"
     }
-    return "Refused: zrig has not checked version ‹\(quoted(version.text, limit: 24))› "
-        + "on ‹\(quoted(provider.host.text, limit: 24))›, and \(cannot)"
+    return "Refused: zrig has not checked version \(Shown.quoted(version.text, limit: 24)) "
+        + "on \(Shown.quoted(provider.host.text, limit: 24)), and \(cannot)"
 }

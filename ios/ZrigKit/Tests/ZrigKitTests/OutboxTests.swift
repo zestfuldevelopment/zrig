@@ -90,13 +90,13 @@ func wordsForAPerson() throws {
     let message = try make("cmd_1", submit("one\r\ntwo"))
     #expect(
         Settled(command: message, outcome: nil).words
-            == "Unknown outcome: your message ‹one⏎two›.\nCheck before you do it again.")
+            == "Unknown outcome: your message ‹one<U+000D><U+000A>two›.\nCheck before you do it again.")
     #expect(
         Settled(command: message, outcome: .refused(.fenced)).words
-            == "Refused, nothing happened: your message ‹one⏎two›.\nReason: the session history changed.")
+            == "Refused, nothing happened: your message ‹one<U+000D><U+000A>two›.\nReason: the session history changed.")
     #expect(
         Settled(command: message, outcome: .rejected(Reason(rawValue: "new\nreason"))).words
-            == "Rejected: your message ‹one⏎two›.\nReason: ‹new⏎reason›.")
+            == "Rejected: your message ‹one<U+000D><U+000A>two›.\nReason: ‹new<U+000A>reason›.")
     let clipped = try make("cmd_2", submit(long))
     #expect(Settled(command: clipped, outcome: nil).words.contains("‹\(String(repeating: "a", count: 60))…›"))
 

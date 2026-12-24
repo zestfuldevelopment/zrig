@@ -115,6 +115,12 @@ runs_on = "the ios job in ci.yml, on every push to main and on pull requests tha
 blocked_in_ci = "not blocked: CI runs it in that job"
 
 [[omitted_tests]]
+file = "ios/ZrigKit/Tests/ZrigKitTests/InterruptWordsTests.swift"
+reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
+runs_on = "the ios job in ci.yml, on every push to main and on pull requests that change more than Markdown: swift test on macOS"
+blocked_in_ci = "not blocked: CI runs it in that job"
+
+[[omitted_tests]]
 file = "ios/ZrigKit/Tests/ZrigKitTests/OutboxTests.swift"
 reason = "Swift tests of a package that also builds for macOS; the cargo commands above do not run them"
 runs_on = "the ios job in ci.yml, on every push to main and on pull requests that change more than Markdown: swift test on macOS"

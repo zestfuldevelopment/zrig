@@ -93,6 +93,20 @@ release build has no way to reach a host.
 
 - Text from the host is drawn verbatim. Controls come only from typed requests
   and the checkpoint's actions (RIG-REN-002).
+- It is drawn by the terminal's rules: hidden characters and those that change
+  the direction of text are spelled out, as `<U+202E>`, and in what is approved
+  nothing is dropped. What is sent and compared is unchanged (RIG-AUTH-003).
+  `fixtures/text/untrusted.json` holds the examples.
+- When the host does not confirm the position the phone names, the session's
+  cards are built again: nothing chosen or typed for a request of the old history
+  stands under one with the same ID. An answer is sent only if the request
+  still asks what the card showed. A message being written stays.
+- A provider's reason for an approval stands under "The provider's reason:" and
+  behind a bar, so that it cannot read as something zrig says.
+- On an approval or tool card the operation is drawn in the order it is stored,
+  left to right, so that what is read is what runs. A right-to-left name or
+  sentence in it reads backwards there, which is hard to read. Messages, reasons
+  and questions keep their normal order.
 - The banner shows the run's label as the host sends it, so that whoever holds the
   phone can tell which provider is behind the session, such as a scripted one.
 - A message of only white space cannot be sent, as in the terminal.
@@ -109,6 +123,10 @@ release build has no way to reach a host.
 - A pending approval says when the run has no sandbox, or it is not known
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
+- At the accessibility text sizes no words are cut off: those above and below the
+  transcript keep a share of the screen each and scroll, the message box has the
+  whole width with the buttons below it, and a pending approval says for itself
+  who approves.
 - A question with a secret answer is shown but cannot be answered here.
 - A command's card shows the whole command. A tool that has not finished reads
   as waiting while a pending request names it, as still running once its turn has
@@ -121,9 +139,18 @@ release build has no way to reach a host.
   unknown". What stopped it is named only if the provider said so. An outcome that
   this version does not know is shown with its word. A status that does not fit
   beside the title stands under it.
-- An acknowledged interrupt warns that tools may still be running, until the turn
-  has ended and none of its tools may be. One may if it has no outcome, if nobody
-  knows whether it has ended, or if this version does not know the word.
+- After "Stop", the phone says that the turn has not ended for as long as it has
+  not, because an answer of the provider does not say that it has stopped
+  anything (RIG-CMD-003). Once the host says that the turn goes on, that comes
+  first and then what the provider answered. If the attempt failed or takes long,
+  the phone also says what a person can do: try again if that is offered, or end
+  a host that `zrig` started, on the computer. The reason for a refusal stands
+  behind a bar, like the reason for an approval. Only the last attempt is shown.
+- Once such a turn has ended, the phone warns for as long as one of its tools may
+  still be running. One may if it has no outcome, if nobody knows whether it has
+  ended, or if this version does not know the word.
+- A request that "Stop" withdrew says that someone asked to stop the turn. The
+  turn may still be running.
 
 ## Build and test
 

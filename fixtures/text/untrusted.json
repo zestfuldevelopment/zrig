@@ -1,0 +1,274 @@
+[
+ {
+  "name": "plain",
+  "in": "rm -rf build/ && echo \"done\" -- ok",
+  "exact": [
+   "rm -rf build/ && echo \"done\" -- ok"
+  ],
+  "lines": [
+   "rm -rf build/ && echo \"done\" -- ok"
+  ],
+  "inline": "rm -rf build/ && echo \"done\" -- ok"
+ },
+ {
+  "name": "accents, Arabic, Hebrew and CJK",
+  "in": "d\u00e9j\u00e0 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u6f22\u5b57",
+  "exact": [
+   "d\u00e9j\u00e0 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u6f22\u5b57"
+  ],
+  "lines": [
+   "d\u00e9j\u00e0 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u6f22\u5b57"
+  ],
+  "inline": "d\u00e9j\u00e0 \u0645\u0631\u062d\u0628\u0627 \u05e9\u05dc\u05d5\u05dd \u6f22\u5b57"
+ },
+ {
+  "name": "right-to-left override",
+  "in": "a\u202egnp.exe",
+  "exact": [
+   "a<U+202E>gnp.exe"
+  ],
+  "lines": [
+   "a<U+202E>gnp.exe"
+  ],
+  "inline": "a<U+202E>gnp.exe"
+ },
+ {
+  "name": "direction marks and isolates",
+  "in": "\u200ea\u200f\u2066b\u2069",
+  "exact": [
+   "<U+200E>a<U+200F><U+2066>b<U+2069>"
+  ],
+  "lines": [
+   "<U+200E>a<U+200F><U+2066>b<U+2069>"
+  ],
+  "inline": "<U+200E>a<U+200F><U+2066>b<U+2069>"
+ },
+ {
+  "name": "zero-width space, word joiner, byte order mark and soft hyphen",
+  "in": "a\u200bb\u2060c\ufeffd\u00ade",
+  "exact": [
+   "a<U+200B>b<U+2060>c<U+FEFF>d<U+00AD>e"
+  ],
+  "lines": [
+   "a<U+200B>b<U+2060>c<U+FEFF>d<U+00AD>e"
+  ],
+  "inline": "a<U+200B>b<U+2060>c<U+FEFF>d<U+00AD>e"
+ },
+ {
+  "name": "joiners stay except in what is approved",
+  "in": "\ud83d\udc69\u200d\ud83d\udcbb a\u200cb",
+  "exact": [
+   "\ud83d\udc69<U+200D>\ud83d\udcbb a<U+200C>b"
+  ],
+  "lines": [
+   "\ud83d\udc69\u200d\ud83d\udcbb a\u200cb"
+  ],
+  "inline": "\ud83d\udc69\u200d\ud83d\udcbb a\u200cb"
+ },
+ {
+  "name": "variation selector",
+  "in": "\u2764\ufe0f",
+  "exact": [
+   "\u2764<U+FE0F>"
+  ],
+  "lines": [
+   "\u2764\ufe0f"
+  ],
+  "inline": "\u2764\ufe0f"
+ },
+ {
+  "name": "letters that draw nothing",
+  "in": "a\u3164b\u115fc\u034fd",
+  "exact": [
+   "a<U+3164>b<U+115F>c<U+034F>d"
+  ],
+  "lines": [
+   "a<U+3164>b<U+115F>c<U+034F>d"
+  ],
+  "inline": "a<U+3164>b<U+115F>c<U+034F>d"
+ },
+ {
+  "name": "unusual spaces",
+  "in": "a\u00a0b\u2003c\u3000d",
+  "exact": [
+   "a<U+00A0>b<U+2003>c<U+3000>d"
+  ],
+  "lines": [
+   "a\u00a0b\u2003c\u3000d"
+  ],
+  "inline": "a\u00a0b\u2003c\u3000d"
+ },
+ {
+  "name": "private use",
+  "in": "a\ue000b",
+  "exact": [
+   "a<U+E000>b"
+  ],
+  "lines": [
+   "a\ue000b"
+  ],
+  "inline": "a\ue000b"
+ },
+ {
+  "name": "controls",
+  "in": "a\u0000b\u0007c\u007fd\u0085e",
+  "exact": [
+   "a<U+0000>b<U+0007>c<U+007F>d<U+0085>e"
+  ],
+  "lines": [
+   "a<U+0000>b<U+0007>c<U+007F>d<U+0085>e"
+  ],
+  "inline": "a<U+0000>b<U+0007>c<U+007F>d<U+0085>e"
+ },
+ {
+  "name": "line and paragraph separators",
+  "in": "a\u2028b\u2029c",
+  "exact": [
+   "a<U+2028>b<U+2029>c"
+  ],
+  "lines": [
+   "a<U+2028>b<U+2029>c"
+  ],
+  "inline": "a<U+2028>b<U+2029>c"
+ },
+ {
+  "name": "new lines and a last one",
+  "in": "one\ntwo\n",
+  "exact": [
+   "one",
+   "two"
+  ],
+  "lines": [
+   "one",
+   "two"
+  ],
+  "inline": "one<U+000A>two<U+000A>"
+ },
+ {
+  "name": "an empty line",
+  "in": "a\n\nb",
+  "exact": [
+   "a",
+   "",
+   "b"
+  ],
+  "lines": [
+   "a",
+   "",
+   "b"
+  ],
+  "inline": "a<U+000A><U+000A>b"
+ },
+ {
+  "name": "nothing",
+  "in": "",
+  "exact": [
+   ""
+  ],
+  "lines": [
+   ""
+  ],
+  "inline": ""
+ },
+ {
+  "name": "tab",
+  "in": "a\tb",
+  "exact": [
+   "a<U+0009>b"
+  ],
+  "lines": [
+   "a    b"
+  ],
+  "inline": "a<U+0009>b"
+ },
+ {
+  "name": "carriage return before a new line",
+  "in": "a\r\nb",
+  "exact": [
+   "a<U+000D>",
+   "b"
+  ],
+  "lines": [
+   "a",
+   "b"
+  ],
+  "inline": "a<U+000D><U+000A>b"
+ },
+ {
+  "name": "carriage return alone",
+  "in": "safe\rrm",
+  "exact": [
+   "safe<U+000D>rm"
+  ],
+  "lines": [
+   "safe<U+000D>rm"
+  ],
+  "inline": "safe<U+000D>rm"
+ },
+ {
+  "name": "colour sequence",
+  "in": "\u001b[31mred\u001b[0m",
+  "exact": [
+   "<U+001B>[31mred<U+001B>[0m"
+  ],
+  "lines": [
+   "red"
+  ],
+  "inline": "<U+001B>[31mred<U+001B>[0m"
+ },
+ {
+  "name": "another escape sequence",
+  "in": "a\u001b[2Jb",
+  "exact": [
+   "a<U+001B>[2Jb"
+  ],
+  "lines": [
+   "a<U+001B>[2Jb"
+  ],
+  "inline": "a<U+001B>[2Jb"
+ },
+ {
+  "name": "many combining marks",
+  "in": "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301",
+  "exact": [
+   "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301<U+0301><U+0301>"
+  ],
+  "lines": [
+   "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301"
+  ],
+  "inline": "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301"
+ },
+ {
+  "name": "our quotation marks",
+  "in": "a\u203a b \u2039c",
+  "exact": [
+   "a\u203a b \u2039c"
+  ],
+  "lines": [
+   "a\u203a b \u2039c"
+  ],
+  "inline": "a<U+203A> b <U+2039>c"
+ },
+ {
+  "name": "tag characters",
+  "in": "a\udb40\udc41\udb40\udc7f",
+  "exact": [
+   "a<U+E0041><U+E007F>"
+  ],
+  "lines": [
+   "a<U+E0041><U+E007F>"
+  ],
+  "inline": "a<U+E0041><U+E007F>"
+ },
+ {
+  "name": "an unfinished colour sequence",
+  "in": "\u001b[31;1 and on",
+  "exact": [
+   "<U+001B>[31;1 and on"
+  ],
+  "lines": [
+   "<U+001B>[31;1 and on"
+  ],
+  "inline": "<U+001B>[31;1 and on"
+ }
+]

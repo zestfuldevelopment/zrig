@@ -120,7 +120,7 @@ private struct Peer {
     }
 
     /// A session with one pending approval.
-    func history(head: Int = 5) throws {
+    func history(head: Int = 5, command: String = "ls", digest: String = "d") throws {
         try attached(head: head)
         try event(1, "session.created", "{}")
         try event(2, "actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
@@ -128,7 +128,7 @@ private struct Peer {
         try event(4, "run.ready", #"{"run":1,"capabilities":{}}"#)
         try event(
             5, "request.opened",
-            #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"ls"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"req_1","revision":1,"digest":"\#(digest)","ask":{"kind":"approval","operation":{"kind":"command","command":"\#(command)"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
     }
 
     func drop() { pipe.toClient.finish() }
@@ -252,12 +252,43 @@ func divergedIsUnknown() async throws {
     // Said once the client is live again, and not before.
     let catchingUp = try await harness.until { $0.attaches == 2 }
     #expect(catchingUp.notices.isEmpty)
+    // The old request is still shown while the state loads. A tap counts for nothing.
+    #expect(await harness.client.send(allow, on: live.view) == false)
     try second.write(
         #"{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":\#(second.number),"cursor":{"incarnation":"inc_1","sequence":5},"event":"r5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"r5"}],"turns":[],"items":[],"requests":[],"unsupported":[]}}}"#)
     let update = try await harness.until { $0.view.sync == .live }
     #expect(update.notices.map(\.outcome) == [nil])
     #expect(update.problem == nil)
     second.drop()
+    #expect(try await second.read() == nil)
+}
+
+@Test("RIG-AUTH-003, RIG-CMD-001: an Allow is not carried to another command under the same request ID", .timeLimit(.minutes(1)))
+func allowStaysWithItsCommand() async throws {
+    var harness = Harness()
+    var first = try await harness.connection()
+    _ = try await first.welcome()
+    try first.history()
+    let live = try await harness.until { $0.view.sync == .live && $0.view.allows(decide) }
+    // Under way when the connection goes.
+    await harness.client.send(allow, on: live.view)
+    _ = try await first.expect("command")
+    first.drop()
+
+    // The log was restored from a copy, in which req_1 asks for something else.
+    var second = try await harness.connection()
+    _ = try await second.welcome()
+    try second.attached(head: 4)
+    _ = try await second.nextAttach()
+    try second.history(command: "rm -r build", digest: "d2")
+    let changed = try await harness.until { $0.attaches == 3 && $0.view.sync == .live }
+    #expect(changed.notices.map(\.outcome) == [nil])
+    #expect(changed.view.allows(decide))
+    // A tap that was made on the old card.
+    #expect(await harness.client.send(allow, on: changed.view) == false)
+    _ = try await harness.until { $0.problem == .outOfDate }
+    second.drop()
+    // Neither the first Allow nor this one went to the host.
     #expect(try await second.read() == nil)
 }
 

@@ -173,6 +173,58 @@ func divergedSnapshot() throws {
     #expect(replica.cursor?.incarnation == IncarnationID("inc_2"))
 }
 
+@Test("RIG-CMD-002: the history counts every attach that does not confirm the position")
+func historyIsCounted() throws {
+    var replica = try waitingForApproval()
+    let first = replica.history
+    replica.disconnected()
+    _ = try attach(&replica, head: 6)
+    #expect(replica.history == first)
+    // The same incarnation, and a position the host does not have.
+    replica.disconnected()
+    _ = try attach(&replica, head: 6, next: "diverged")
+    #expect(replica.history == first + 1)
+}
+
+@Test(
+    "RIG-CMD-002, RIG-AUTH-003: however a position goes unconfirmed, it is counted and nothing is offered",
+    arguments: [("diverged", true), ("events", false), ("snapshot", false)])
+func unconfirmedCountsAndOffersNothing(next: String, named: Bool) throws {
+    var replica = try waitingForApproval()
+    let before = replica.history
+    // After a frame it cannot read, the replica names no position.
+    if !named { replica.unreadable() }
+    replica.disconnected()
+    // A longer history than the one it had.
+    _ = try attach(&replica, head: 9, next: next)
+    #expect(replica.history == before + 1)
+    // The state is not current yet, whether or not the old one still shows.
+    #expect(replica.controls(for: phone).actions.isEmpty)
+}
+
+@Test(
+    "RIG-CMD-002, RIG-AUTH-003: a load that is closed or cut off leaves the old state shown and never takes it for current",
+    arguments: ["host_stopping", "too_slow", "protocol_error", nil])
+func loadThatDoesNotFinish(reason: String?) throws {
+    var replica = try waitingForApproval()
+    let before = replica.history
+    replica.disconnected()
+    // Another history: its state is still to come.
+    _ = try attach(&replica, head: 9, next: "diverged")
+    if let reason {
+        replica.receive(try frame(#"{"kind":"closed","body":{"reason":"\#(reason)"}}"#))
+    } else {
+        replica.disconnected()
+    }
+    #expect(!replica.state.requests.isEmpty)
+    #expect(replica.controls(for: phone).actions.isEmpty)
+    // What is on the screen belongs to the history that is gone, so it is never
+    // named as a position, and whatever comes next is counted again.
+    #expect(position(replica) == nil)
+    _ = try attach(&replica, head: 9)
+    #expect(replica.history == before + 2)
+}
+
 @Test("RIG-AUTH-002: a revoked close is terminal for the view")
 func revoked() throws {
     var replica = try waitingForApproval()
@@ -724,5 +776,5 @@ func refusalWithNoBasis() {
             == "Refused: zrig has not checked version ‹\(String(repeating: "9", count: 24))…› on ‹linux›, and \(cannot)")
     #expect(
         said("1\nAllow once", on: "li\r\nnux")
-            == "Refused: zrig has not checked version ‹1⏎Allow once› on ‹li⏎nux›, and \(cannot)")
+            == "Refused: zrig has not checked version ‹1<U+000A>Allow once› on ‹li<U+000D><U+000A>nux›, and \(cannot)")
 }

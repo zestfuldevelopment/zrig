@@ -2,7 +2,8 @@ import SwiftUI
 import ZrigKit
 
 // Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
-// never parsed as markup or turned into a control (RIG-REN-002).
+// never parsed as markup or turned into a control (RIG-REN-002). It goes through
+// `Shown` first, so that nothing in it is hidden or turns the text around.
 
 /// Items and requests, merged in the order they were committed.
 private enum Entry: Identifiable {
@@ -45,6 +46,17 @@ struct SessionScreen: View {
             .sorted { $0.sequence < $1.sequence }
     }
 
+    /// The height the screen has, which the keyboard takes its part of.
+    @State private var room: CGFloat = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At the accessibility text sizes the words around the transcript are more
+    /// than the screen has room for. Each group of them then keeps a share of it
+    /// and scrolls, so that none is cut off and the transcript keeps the rest.
+    private func share(_ part: CGFloat) -> CGFloat? {
+        typeSize.isAccessibilitySize ? room * part : nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             banner
@@ -60,7 +72,7 @@ struct SessionScreen: View {
                     }
                     ForEach(view.state.unsupported, id: \.first) { unsupported in
                         Label {
-                            Text(verbatim: "Unsupported event: \(unsupported.kind) (\(unsupported.count))")
+                            Text(verbatim: "Unsupported event: \(Shown.inline(unsupported.kind.text)) (\(unsupported.count))")
                         } icon: {
                             Image(systemName: "questionmark.diamond")
                         }
@@ -69,10 +81,14 @@ struct SessionScreen: View {
                     }
                 }
                 .padding()
+                // In another history the same request ID can be another question,
+                // so no card keeps what was chosen or typed on it.
+                .id(model.update.history)
             }
             .defaultScrollAnchor(.bottom)
             footer
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }
         #if DEBUG
             .environment(\.recordTyping, model.record)
             // For a failed UI test: whether the screen or the box was built again.
@@ -83,52 +99,78 @@ struct SessionScreen: View {
 
     private var banner: some View {
         VStack(spacing: 2) {
-            Text(view.connectionLabel)
-                .font(.footnote.weight(.semibold))
-                .accessibilityIdentifier("connection")
-                #if DEBUG
-                    // For the UI test: that the app really did attach again.
-                    .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
-                #endif
-            if let note = view.lastKnownNote {
-                Text(note)
-                    .font(.caption2)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                    .accessibilityIdentifier("last-known")
-            }
-            if view.canRetry {
-                Button("Try again", action: model.retry)
-                    .font(.footnote)
-                    .accessibilityIdentifier("retry")
-            }
-            // The host's own name for what is behind the session, so that a
-            // scripted provider is not taken for a real one.
-            if let run = view.state.run {
-                Text(verbatim: run.label.text)
-                    .font(.caption2)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("provider")
-            }
-            if let note = view.approverNote {
-                Text(note).font(.caption2).accessibilityIdentifier("approver")
-            }
-            if view.state.run?.status == .ended {
-                Text("The provider has stopped").font(.caption2)
-                if let detail = view.state.run?.detail {
-                    Text(verbatim: detail.text).font(.caption2)
+            Scrolls(past: share(0.25), spacing: 2) {
+                Text(view.connectionLabel)
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("connection")
+                    #if DEBUG
+                        // For the UI test: that the app really did attach again.
+                        .accessibilityValue("attached \(model.update.attaches), behind \(model.update.behind)")
+                    #endif
+                if let note = view.lastKnownNote {
+                    Text(note)
+                        .font(.caption2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                        .accessibilityIdentifier("last-known")
+                }
+                if view.canRetry {
+                    Button("Try again", action: model.retry)
+                        .font(.footnote)
+                        .accessibilityIdentifier("retry")
+                }
+                // The host's own name for what is behind the session, so that a
+                // scripted provider is not taken for a real one.
+                if let run = view.state.run {
+                    Text(verbatim: Shown.inline(run.label.text))
+                        .font(.caption2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .accessibilityIdentifier("provider")
+                }
+                if let note = view.approverNote {
+                    Text(note).font(.caption2).accessibilityIdentifier("approver")
+                }
+                if view.state.run?.status == .ended {
+                    Text("The provider has stopped").font(.caption2)
+                    if let detail = view.state.run?.detail {
+                        Text(verbatim: Shown.text(detail.text)).font(.caption2)
+                    }
+                }
+                if let provider = view.state.run?.provider, !provider.isTested {
+                    Text("This provider version is untested on this host").font(.caption2)
+                }
+                if model.isSample {
+                    SampleNotice(model: model)
                 }
             }
-            if let provider = view.state.run?.provider, !provider.isTested {
-                Text("This provider version is untested on this host").font(.caption2)
-            }
-            if model.isSample {
-                SampleNotice(model: model)
-            }
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 6)
         .background(view.sync == .live ? Color.green.opacity(0.15) : Color.orange.opacity(0.2))
+    }
+
+    /// What became of Stop, why it was refused, and what the person can do.
+    @ViewBuilder
+    private func interruption(_ stop: InterruptWords) -> some View {
+        Text(stop.status)
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+            .accessibilityIdentifier("interrupt-status")
+        if let refusal = stop.refusal {
+            // Mostly the provider's, but its adapter can refuse as well.
+            OutsideWords(heading: "The reason given:", words: refusal)
+                .font(.footnote)
+                // More would push the session off the screen, except where this scrolls.
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 6)
+                .accessibilityIdentifier("interrupt-refusal")
+        }
+        if let wayOut = stop.wayOut {
+            Text(wayOut)
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("interrupt-way-out")
+        }
     }
 
     private var interruptible: TurnID? {
@@ -138,69 +180,107 @@ struct SessionScreen: View {
 
     private var footer: some View {
         VStack(spacing: 8) {
-            ForEach(model.notices.prefix(Self.noticesShown), id: \.command.id) { notice in
-                NoticeRow(notice: notice) { model.dismiss(notice) }
-            }
-            if model.notices.count > Self.noticesShown {
-                Text("And \(model.notices.count - Self.noticesShown) more")
+            Scrolls(past: share(0.15), spacing: 8) {
+                ForEach(model.notices.prefix(Self.noticesShown), id: \.command.id) { notice in
+                    NoticeRow(notice: notice) { model.dismiss(notice) }
+                }
+                if model.notices.count > Self.noticesShown {
+                    Text("And \(model.notices.count - Self.noticesShown) more")
+                        .font(.caption2)
+                        .accessibilityIdentifier("more-notices")
+                }
+                if model.update.sending {
+                    Text(
+                        view.isCurrent
+                            ? "Waiting for the host to answer your message"
+                            : "The host had not answered your message."
+                    )
                     .font(.caption2)
-                    .accessibilityIdentifier("more-notices")
+                    .accessibilityIdentifier("sending")
+                }
+                if let problem = model.update.problem {
+                    Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
+                }
+                if let stop = view.interruptWords {
+                    interruption(stop)
+                }
+                if let label = view.submitBlockedLabel {
+                    Text(label).font(.caption2).foregroundStyle(.secondary)
+                }
             }
-            if model.update.sending {
-                Text(
-                    view.isCurrent
-                        ? "Waiting for the host to answer your message"
-                        : "The host had not answered your message."
-                )
-                .font(.caption2)
-                .accessibilityIdentifier("sending")
-            }
-            if let problem = model.update.problem {
-                Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
-            }
-            if let label = view.interruptLabel {
-                Text(label).font(.footnote).accessibilityIdentifier("interrupt-status")
-            }
-            if let label = view.submitBlockedLabel {
-                Text(label).font(.caption2).foregroundStyle(.secondary)
-            }
-            HStack {
+            // At the accessibility sizes the box has the whole width, and the
+            // buttons go below it. The box is the same view either way.
+            let controls =
+                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
+            controls {
                 MessageBox(text: $model.draft, release: released)
                 #if DEBUG
                     .onAppear { model.record("box appears") }
                     .onDisappear { model.record("box goes") }
                 #endif
-                Button("Send") {
-                    #if DEBUG
-                        sendTaps += 1
-                        // For the UI test: a Send that arrives and does nothing.
-                        if model.isSample, ProcessInfo.processInfo.arguments.contains("--sample-dead-send") { return }
-                    #endif
-                    let sending = model.submitDraft()
-                    Task {
-                        await sending.value
-                        // Queued, so make room to read what comes back.
-                        if model.draft.isEmpty {
-                            #if DEBUG
-                                model.record("let go")
-                            #endif
-                            released += 1
+                HStack {
+                    Button("Send") {
+                        #if DEBUG
+                            sendTaps += 1
+                            // For the UI test: a Send that arrives and does nothing.
+                            if model.isSample, ProcessInfo.processInfo.arguments.contains("--sample-dead-send") { return }
+                        #endif
+                        let sending = model.submitDraft()
+                        Task {
+                            await sending.value
+                            // Queued, so make room to read what comes back.
+                            if model.draft.isEmpty {
+                                #if DEBUG
+                                    model.record("let go")
+                                #endif
+                                released += 1
+                            }
                         }
                     }
+                    .disabled(!view.allows(.submit) || model.draftIsBlank || model.update.sending)
+                    .accessibilityIdentifier("send")
+                    #if DEBUG
+                        .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
+                    #endif
+                    Button("Stop", role: .destructive) {
+                        if let turn = interruptible { model.send(.interrupt(turn)) }
+                    }
+                    .disabled(interruptible == nil)
+                    .accessibilityIdentifier("interrupt")
                 }
-                .disabled(!view.allows(.submit) || model.draftIsBlank || model.update.sending)
-                .accessibilityIdentifier("send")
-                #if DEBUG
-                    .accessibilityValue(model.isSample ? "tapped \(sendTaps)" : "")
-                #endif
-                Button("Stop", role: .destructive) {
-                    if let turn = interruptible { model.send(.interrupt(turn)) }
-                }
-                .disabled(interruptible == nil)
-                .accessibilityIdentifier("interrupt")
             }
         }
         .padding()
+    }
+}
+
+/// Its views as they are, or, given a height they may not pass, in a scroll view
+/// that is as tall as they are up to that height.
+private struct Scrolls<Content: View>: View {
+    let most: CGFloat?
+    let spacing: CGFloat
+    let content: Content
+    @State private var height: CGFloat = 0
+
+    init(past most: CGFloat?, spacing: CGFloat, @ViewBuilder content: () -> Content) {
+        self.most = most
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        if let most {
+            ScrollView {
+                VStack(spacing: spacing) { content }
+                    .frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+            }
+            .frame(height: min(height, most))
+            // So that it is seen to have more.
+            .scrollIndicatorsFlash(onAppear: true)
+        } else {
+            content
+        }
     }
 }
 

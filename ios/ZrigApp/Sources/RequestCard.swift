@@ -8,6 +8,8 @@ struct RequestCard: View {
     let view: Checkpoint
     let send: (SessionIntent) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var enabled: Bool {
         view.allows(.decide(request.id, revision: request.revision))
     }
@@ -25,7 +27,8 @@ struct RequestCard: View {
             case .approval(let approval):
                 header(awaited ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
-                    Text(verbatim: reason.text)
+                    OutsideWords(heading: "The provider's reason:", words: reason)
+                        .accessibilityIdentifier("reason-\(request.id)")
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
@@ -47,6 +50,12 @@ struct RequestCard: View {
                             .font(.footnote.weight(.semibold))
                             .accessibilityIdentifier("sandbox-\(request.id)")
                     }
+                    // At these sizes the banner that says it scrolls.
+                    if typeSize.isAccessibilitySize, let note = view.approverNote {
+                        Text(note)
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityIdentifier("approver-\(request.id)")
+                    }
                     options(approval)
                 }
             case .question(let questions):
@@ -56,7 +65,7 @@ struct RequestCard: View {
                         decide(.answers($0))
                     }
                 } else {
-                    ForEach(questions) { Text(verbatim: $0.prompt.text) }
+                    ForEach(questions) { Text(verbatim: Shown.text($0.prompt.text)) }
                 }
             }
             outcome
@@ -105,7 +114,7 @@ struct RequestCard: View {
                 decide(.option(option.id))
             } label: {
                 VStack {
-                    Text(verbatim: option.label.text)
+                    Text(verbatim: Shown.inline(option.label.text))
                     Text(option.consequence).font(.caption2)
                 }
                 .frame(maxWidth: .infinity)
@@ -140,11 +149,12 @@ struct RequestCard: View {
         switch request.reason {
         case .expandsAccess?: return "Refused by the host: it would have widened access, or might have"
         case .notAnswerable?: return "Refused by the host: it could not be answered here"
-        case .interrupted?: why = "the turn was interrupted"
+        // The turn may still be running.
+        case .interrupted?: why = "someone asked to stop the turn"
         case .turnEnded?: why = "the turn ended"
         case .provider?: why = "the provider closed it"
         case .runEnded?: why = "the provider run ended"
-        case let other?: why = other.rawValue
+        case let other?: why = Shown.inline(other.rawValue)
         case nil: why = "no reason given"
         }
         return "Withdrawn without an answer: \(why)"
@@ -156,12 +166,34 @@ struct RequestCard: View {
             if case .approval(let approval) = request.ask,
                 let option = approval.options.first(where: { $0.id == id })
             {
-                return option.label.text
+                return Shown.inline(option.label.text)
             }
-            return id.text
+            return Shown.inline(id.text)
         case .answers(let answers):
-            return answers.flatMap(\.values).map(\.text).joined(separator: ", ")
+            return answers.flatMap(\.values).map { Shown.inline($0.text) }.joined(separator: ", ")
         }
+    }
+}
+
+/// Words from outside, under our heading and behind a bar, so that they do not read as
+/// something zrig says, however they are worded. VoiceOver reads the heading first.
+struct OutsideWords: View {
+    let heading: String
+    let words: WireString
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(heading)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(verbatim: Shown.text(words.text))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 11)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.secondary).frame(width: 3)
+                }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -184,18 +216,18 @@ struct QuestionForm: View {
     var body: some View {
         // Answers are stored in the log, so a secret is never typed here.
         if questions.contains(where: \.secret) {
-            ForEach(questions) { Text(verbatim: $0.prompt.text) }
+            ForEach(questions) { Text(verbatim: Shown.text($0.prompt.text)) }
             Text("This asks for a secret. Answer it on the host.").font(.footnote)
         } else {
             ForEach(questions) { question in
-                Text(verbatim: question.prompt.text)
+                Text(verbatim: Shown.text(question.prompt.text))
                 ForEach(question.options, id: \.self) { option in
                     Button {
                         toggle(option, in: question)
                     } label: {
                         HStack {
                             Image(systemName: (chosen[question.id] ?? []).contains(option) ? "checkmark.circle.fill" : "circle")
-                            Text(verbatim: option.text)
+                            Text(verbatim: Shown.inline(option.text))
                         }
                     }
                     .disabled(!enabled)

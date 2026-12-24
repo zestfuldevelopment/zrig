@@ -82,7 +82,7 @@ public actor SessionClient: SessionSource {
         continuation?.yield(
             SessionUpdate(
                 view: view, problem: problem, notices: notices, sending: sending,
-                attaches: attaches, behind: behind))
+                attaches: attaches, behind: behind, history: replica.history))
     }
 
     /// Closed for a reason that only a person may try past.
@@ -323,6 +323,13 @@ public actor SessionClient: SessionSource {
             body = .interrupt(Interrupt(turn: turn))
         case .decide(let request, let revision, let digest, let answer):
             guard view.allows(.decide(request, revision: revision)) else { return false }
+            // After a change of history the ID and revision can name something
+            // else. The answer is for what was shown (RIG-AUTH-003).
+            guard view.state.requests.first(where: { $0.id == request })?.digest == digest else {
+                problem = .outOfDate
+                publish()
+                return false
+            }
             body = .decide(Decide(request: request, revision: revision, digest: digest, answer: answer))
         }
         // The view still offers an action until its event arrives. Asking twice
