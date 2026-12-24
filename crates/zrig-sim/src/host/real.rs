@@ -141,7 +141,7 @@ impl Scripted {
                 !attempt.delayed && of_it.is_some_and(|d| d.status == DispatchStatus::Refused)
             });
             if is_refused && dead.is_none() {
-                let what = "interrupt refused just before its time was over";
+                let what = "interrupt refused before its time was over";
                 NOTES.with_borrow_mut(|notes| notes.seen.push(what));
             }
         }
@@ -277,8 +277,10 @@ pub(super) struct Model {
     own: u64,
     /// The conversation: each entry and request, with the session and the run it came in.
     said: BTreeMap<String, (u64, u64)>,
-    /// There is a notice or a limit, which are no part of it.
-    remarked: bool,
+    /// There is a notice, which is no part of it.
+    noticed: bool,
+    /// There is a limit, which is no part of it either.
+    limited: bool,
     /// Some of the log is gone.
     history_lost: bool,
     /// Situations that occurred.
@@ -807,9 +809,11 @@ impl Model {
                     self.own += 1;
                     if !self.said.is_empty() {
                         self.seen.push("run started anew below a conversation");
-                    } else if self.remarked {
+                    } else if self.noticed && !self.limited {
                         self.seen
-                            .push("run started anew below nothing but a remark");
+                            .push("run started anew below nothing but a notice");
+                    } else if self.limited && !self.noticed {
+                        self.seen.push("run started anew below nothing but a limit");
                     }
                 }
             }
@@ -913,10 +917,10 @@ impl Model {
                 });
             }
             EventBody::ItemAdded(e) => {
-                if is_remark(&e.kind) {
-                    self.remarked = true;
-                } else {
-                    self.say(e.item.to_string());
+                match e.kind {
+                    ItemKind::Notice => self.noticed = true,
+                    ItemKind::Limit => self.limited = true,
+                    _ => self.say(e.item.to_string()),
                 }
                 if e.kind == ItemKind::Limit {
                     self.seen.push("provider reached a limit");
