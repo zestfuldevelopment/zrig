@@ -68,6 +68,31 @@ fn rig_auth_003_a_session_that_goes_back_to_asking_first_says_so() {
     }
 }
 
+/// Whoever looks at the session later, or from a phone, did not see what `zrig` said before
+/// the start. So each run in this mode says it once, before any turn, and no other run does.
+#[test]
+fn rig_auth_003_each_run_that_reads_by_itself_says_so() {
+    let agent = || json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    for mode in [AskFirst, AskToEdit, ApprovalPosture::ProviderDefault] {
+        for resume in [None, Some("thread-1")] {
+            let mut connection = connect(1, resume, mode);
+            connection.start(&mut Vec::new());
+            let text = "hello".into();
+            operate(&mut *connection, "early", Operation::Submit { text });
+            let (policy, sandbox) = match mode {
+                AskToEdit => agreed(AskToEdit),
+                _ => agreed(AskFirst),
+            };
+            let (events, _) = feed(&mut *connection, &[agent(), opened(policy, sandbox)]);
+            let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+            assert!(events.iter().any(ready), "{mode:?} {resume:?}: {events:?}");
+            let says = |body: &&Body| matches!(body, Body::Notice { message, .. } if message.contains("by itself"));
+            let count = events.iter().filter(says).count();
+            assert_eq!(count, usize::from(mode == AskToEdit), "{mode:?} {resume:?}");
+        }
+    }
+}
+
 /// Neither mode opens with the settings of the other, so none turns into the other.
 #[test]
 fn rig_auth_003_each_mode_opens_only_with_its_own_settings() {

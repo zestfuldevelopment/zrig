@@ -288,6 +288,14 @@ fn shows(replica: &Replica, text: &str) -> bool {
     })
 }
 
+/// Whether the session itself says that Codex reads by itself.
+fn says_it_reads(replica: &Replica) -> bool {
+    let mut items = replica.state().items.iter();
+    items.any(|item| {
+        item.kind == ItemKind::Notice && item.text.contains("Codex reads files and pictures")
+    })
+}
+
 fn ended(replica: &Replica, turns: usize) -> Option<&TurnOutcome> {
     let all = &replica.state().turns;
     all.last().filter(|_| all.len() == turns)?.outcome.as_ref()
@@ -443,6 +451,7 @@ async fn codex_reads_by_itself_in_a_new_session() {
         reads,
         "{about}"
     );
+    // This view comes after the start, and has not seen what `zrig` said before it.
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("list", LIST);
@@ -451,13 +460,19 @@ async fn codex_reads_by_itself_in_a_new_session() {
             answered(view, 1, "I was not allowed to")
         })
         .await;
+        assert!(!says_it_reads(view.replica.as_ref().unwrap()));
         return;
     }
     view.until("what the command has said", |view, _| {
         answered(view, 1, "I see the file")
     })
     .await;
-    let state = view.replica.as_ref().unwrap().state();
+    let replica = view.replica.as_ref().unwrap();
+    assert!(says_it_reads(replica), "{:?}", replica.state().items);
+    let mut last = place.attach(&project);
+    last.until("the notice", |view, _| says_it_reads(view))
+        .await;
+    let state = replica.state();
     assert!(state.requests.is_empty(), "{:?}", state.requests);
     let mut items = state.items.iter();
     let command = items.find(|item| item.kind == ItemKind::Tool).unwrap();
@@ -519,6 +534,7 @@ async fn a_refused_command_does_not_end_the_turn() {
         ended(view.replica.as_ref().unwrap(), 1),
         Some(&TurnOutcome::Completed)
     );
+    assert!(!says_it_reads(view.replica.as_ref().unwrap()));
     let request = &state.requests[0];
     assert_eq!(request.status, RequestStatus::Withdrawn);
     assert_eq!(request.reason, Some(WithdrawReason::ExpandsAccess));
