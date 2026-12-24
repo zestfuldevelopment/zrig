@@ -213,7 +213,7 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 ### How the adapter decides
 
-The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a probed version and host, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
+The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a version and host where that was probed, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
 **A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
@@ -221,7 +221,7 @@ The adapter reports the sandbox as active when Codex names a read-only or writab
 
 The adapter reports `expands` when a known marker is present. It reports `within`, with the probed version and host as the basis, only when all of these hold. Otherwise it reports `unknown`, which the host treats like `expands`:
 
-- The Codex version and host are the ones probed.
+- With this Codex version on this host it was observed that an approved edit changes only what was shown, and that the sandbox Codex names is real. Each counts only where it was observed, like every line of the table above.
 - Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened, and the test command started in it.
 - The request is for a file change. A command is never known to stay inside.
 - The request has only the fields seen in plain requests, and no reason.

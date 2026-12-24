@@ -6,9 +6,9 @@ use std::path::Path;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
     CallbackReply, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame,
-    Input, ItemEnd, ItemId, ItemKind, Level, LineFramer, OpId, OpenSession, Operation, Output,
-    Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope,
-    Subject, TurnEnd, TurnId,
+    Input, ItemEnd, ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation,
+    Output, Probed, ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox,
+    Scope, Subject, TurnEnd, TurnId,
 };
 
 /// Bounds one message. A tool result can hold a whole file.
@@ -566,14 +566,14 @@ impl ClaudeConnection {
             level: Level::Info,
             message: NOT_ALL_INSIDE.into(),
         });
-        if !self.capabilities.is_probed() {
+        if !self.capabilities.is_fully_observed() {
             sink.emit(Body::Notice {
                 level: Level::Warning,
                 message: format!(
-                    "Claude Code {} on {} has not been probed; tested with {}",
+                    "Claude Code {} on {} has not been fully probed; tested with {}",
                     self.capabilities.provider_version,
                     self.capabilities.host,
-                    self.capabilities.probed_on()
+                    self.capabilities.fully_observed_on()
                 ),
             });
         }
@@ -776,8 +776,8 @@ impl ClaudeConnection {
             // says that the mark is the only way out.
             Reach::Unmarked | Reach::Unclear | Reach::Unjudged => return Access::Unknown,
         }
-        // Only on a version and host where this was probed.
-        if self.capabilities.is_probed() && !self.widened && !elsewhere() {
+        // Only on a version and host where edits were probed.
+        if self.capabilities.holds(Limit::FileChange) && !self.widened && !elsewhere() {
             Access::Within(Basis::NeverSandboxed(Probed {
                 provider_version: self.capabilities.provider_version.clone(),
                 host: self.capabilities.host.clone(),
@@ -1972,4 +1972,37 @@ fn result_text(content: &Value) -> Option<String> {
         .filter_map(|block| block["text"].as_str())
         .collect();
     (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything else that the adapter knows about this version and host stays.
+    #[test]
+    fn rig_auth_003_an_edit_needs_the_evidence_about_edits() {
+        let judge = Judge {
+            resolve: crate::resolve_path,
+            config_dirs: Vec::new(),
+            user_dir: None,
+            cwd: "/work".into(),
+        };
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let access = |record: CapabilityRecord| {
+            let host = record.host.clone();
+            let run = ClaudeConnection::new(RunId(1), open.clone(), record, host, judge.clone());
+            let input = json!({"file_path": "/work/a", "content": "x"});
+            run.access("Write", &input, &ItemId("1".into()))
+        };
+        let mut record = crate::capabilities::record();
+        let within = access(record.clone());
+        assert!(matches!(within, Access::Within(Basis::NeverSandboxed(_))));
+        record.observed[0].limits = [Limit::Sandbox, Limit::Approver].into();
+        assert_eq!(access(record), Access::Unknown);
+    }
 }

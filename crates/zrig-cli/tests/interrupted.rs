@@ -70,7 +70,7 @@ impl Chain {
             transport: "none".into(),
             provider_version: "0".into(),
             host: "here".into(),
-            probed: vec![],
+            observed: vec![],
             entries: supported.map(|one| (one, entry.clone())).into(),
         };
         let mut chain = Self {
