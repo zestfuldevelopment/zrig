@@ -153,6 +153,12 @@ func everyCheckpointMatches() throws {
                 let turns = state.turns.filter { state.toolsMayRun(in: $0.id) }.map(\.id.description)
                 #expect(value["turns"] == .array(turns.map(JSONValue.string)), "\(at)")
                 checks += 1
+            case "total_usage":
+                let session = try #require(value["session"], "\(at)").decode(SessionID.self)
+                let state = try #require(replicas[session], "\(at)").state
+                let total = try state.totalUsage.map { try JSONValue(encoding: $0) }
+                #expect(value["total"] == total, "\(at)")
+                checks += 1
             case "status":
                 #expect(try checkpoint(value, ["cursor", "sync", "actions"], at) == value, "\(at)")
                 checks += 1

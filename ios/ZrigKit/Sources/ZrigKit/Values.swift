@@ -16,6 +16,52 @@ public struct ItemKind: OpenValue {
     public static let reasoning = Self(rawValue: "reasoning")
     public static let tool = Self(rawValue: "tool")
     public static let notice = Self(rawValue: "notice")
+    /// The provider says that a limit of the account is reached. Work may still go on, and
+    /// nobody says when the limit is over.
+    public static let limit = Self(rawValue: "limit")
+}
+
+/// What a turn has used so far, as far as the provider says so. A number that is nil was
+/// not reported. That is not zero, and 0 is a measured zero.
+public struct Usage: Hashable, Sendable, Codable {
+    /// All input, with what came from a cache.
+    public var inputTokens: UInt64?
+    /// The part of `inputTokens` that came from a cache.
+    public var cachedInputTokens: UInt64?
+    /// All output, with the reasoning.
+    public var outputTokens: UInt64?
+    /// The provider's own estimate, in millionths of a US dollar. It is not a bill, and a
+    /// view says so.
+    public var estimatedCostUSDMicros: UInt64?
+    /// Something is or may be missing from the numbers.
+    public var partial = false
+
+    private enum CodingKeys: String, CodingKey {
+        case partial
+        case inputTokens = "input_tokens"
+        case cachedInputTokens = "cached_input_tokens"
+        case outputTokens = "output_tokens"
+        case estimatedCostUSDMicros = "estimated_cost_usd_micros"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let body = try decoder.container(keyedBy: CodingKeys.self)
+        inputTokens = try body.decodeIfPresent(UInt64.self, forKey: .inputTokens)
+        cachedInputTokens = try body.decodeIfPresent(UInt64.self, forKey: .cachedInputTokens)
+        outputTokens = try body.decodeIfPresent(UInt64.self, forKey: .outputTokens)
+        estimatedCostUSDMicros = try body.decodeIfPresent(UInt64.self, forKey: .estimatedCostUSDMicros)
+        partial = try body.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+    }
+
+    /// `partial` is left out unless it is true, so that two equal values are written alike.
+    public func encode(to encoder: any Encoder) throws {
+        var body = encoder.container(keyedBy: CodingKeys.self)
+        try body.encodeIfPresent(inputTokens, forKey: .inputTokens)
+        try body.encodeIfPresent(cachedInputTokens, forKey: .cachedInputTokens)
+        try body.encodeIfPresent(outputTokens, forKey: .outputTokens)
+        try body.encodeIfPresent(estimatedCostUSDMicros, forKey: .estimatedCostUSDMicros)
+        if partial { try body.encode(true, forKey: .partial) }
+    }
 }
 
 public struct Support: OpenValue {
