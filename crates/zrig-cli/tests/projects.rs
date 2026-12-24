@@ -5,6 +5,7 @@
 #[path = "../../zrig-terminal/tests/common/pty.rs"]
 mod pty;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -69,13 +70,14 @@ impl Home {
         folder
     }
 
-    fn variables(&self) -> [(&'static str, PathBuf); 5] {
+    fn variables(&self) -> [(&'static str, PathBuf); 6] {
         let path = ["empty", "empty2"].map(|name| self.0.join(name));
         [
             ("HOME", self.0.clone()),
             ("USERPROFILE", self.0.clone()),
             ("XDG_STATE_HOME", self.0.join("s")),
             ("LOCALAPPDATA", self.0.join("s")),
+            ("ZRIG_TEST_PACE_MS", "10".into()),
             // No provider is installed here.
             ("PATH", std::env::join_paths(path).unwrap().into()),
         ]
@@ -1495,6 +1497,211 @@ fn a_replaced_folder_takes_the_session_with_move_only_after_a_yes() {
     assert!(list[0].contains("renamed   (session 1"), "{list:?}");
 }
 
+impl Home {
+    /// Every file of the sessions, with its content.
+    fn all(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut folders = vec![self.0.join("s").join("zrig").join("sessions")];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let content = fs::read(&path).unwrap();
+                    files.insert(path, content);
+                }
+            }
+        }
+        files
+    }
+
+    /// A stopped session in which somebody has asked for something, and nobody has answered
+    /// the request that came of it. The conversation is that of the demo.
+    ///
+    /// If its host was `killed`, the log is as it was in that moment. One that stops notes
+    /// that the run has ended.
+    fn with_a_conversation(&self, folder: &Path, killed: bool) -> PathBuf {
+        self.start(folder, &[]);
+        self.zrig(folder, &["stop"]).says("stopped");
+        let session = self.kept().pop().unwrap();
+        let stored = |folder: &Path| {
+            let files = fs::read_dir(folder).unwrap();
+            let files = files.map(|file| file.unwrap().path());
+            files.filter(|file| {
+                let name = file.file_name().unwrap().to_string_lossy().into_owned();
+                name == "mark" || name.starts_with("log-") || name.starts_with("snap-")
+            })
+        };
+        let demo = self.0.join("s").join("zrig").join("scripted");
+        let copy = || {
+            stored(&session).for_each(|file| fs::remove_file(file).unwrap());
+            for file in stored(&demo) {
+                fs::copy(&file, session.join(file.file_name().unwrap())).unwrap();
+            }
+        };
+        let mut terminal = self.terminal(folder, &["demo"]);
+        terminal.until("> _");
+        terminal.keys("run the tests\r");
+        terminal.until("== your answer to the approval ==");
+        if killed {
+            copy();
+        }
+        terminal.keys(CTRL_Q);
+        terminal.wait();
+        self.zrig(folder, &["demo", "stop"]).says("stopped");
+        if !killed {
+            copy();
+        }
+        session
+    }
+}
+
+const STOPPED: &str = "zrig isn't running this session any more";
+const NO_ANSWER: &str = "This request got no answer before the session stopped.";
+/// The scripted provider closes its request when it is stopped. A killed one cannot.
+const CLOSED: &str = "withdrawn without an answer: the provider closed it";
+
+/// RIG-SES-001, RIG-LIFE-001: a stopped session is read without its provider, and without
+/// a question. It stays as it is, byte for byte.
+#[test]
+fn a_stopped_session_is_read_and_nothing_starts() {
+    for killed in [false, true] {
+        let home = Home::new("read");
+        let folder = home.folder("app");
+        let session = home.with_a_conversation(&folder, killed);
+        let before = home.all();
+        let started = home.runs(&session, "run.starting");
+        let of_the_request = if killed { NO_ANSWER } else { CLOSED };
+
+        // Without a terminal.
+        let said = home.run(&folder, &[]);
+        said.says(STOPPED);
+        for words in [
+            "run the tests",
+            "make test",
+            of_the_request,
+            "This turn was lost",
+        ] {
+            assert!(said.out.contains(words), "no {words:?} in: {}", said.out);
+        }
+        assert!(said.err.contains("nothing was started"), "{}", said.err);
+        assert_eq!(home.all(), before);
+
+        // Two at once.
+        let mut windows = [(); 2].map(|()| home.terminal(&folder, &[]));
+        for terminal in &windows {
+            terminal.until(STOPPED);
+            let shown = terminal.until("Enter start again");
+            assert!(shown.contains(of_the_request), "{shown}");
+            assert!(!shown.contains("your answer"), "{shown}");
+        }
+        for terminal in &mut windows {
+            // Neither answers the request.
+            terminal.keys("\t1");
+            terminal.keys(CTRL_Q);
+            terminal.until("nothing was started. Here, `zrig` shows this session again.");
+            terminal.wait();
+        }
+        assert_eq!(home.all(), before);
+        assert_eq!(home.runs(&session, "run.starting"), started);
+    }
+}
+
+/// RIG-AUTH-003: the Enter that leaves the view is no yes, also if it is pressed twice.
+#[test]
+fn a_stopped_session_starts_only_after_the_question() {
+    let home = Home::new("enter");
+    let folder = home.folder("app");
+    let session = home.with_a_conversation(&folder, false);
+    let before = home.all();
+    let started = home.runs(&session, "run.starting");
+    let ask = || {
+        let terminal = home.terminal(&folder, &[]);
+        terminal.until("Enter start again");
+        terminal.keys("\r\r");
+        sleep(Duration::from_millis(100));
+        terminal.keys("\r");
+        terminal.until("A new start doesn't know this conversation.");
+        terminal.until("Press Enter to start Codex again, or Ctrl-C to leave:");
+        assert_eq!(home.all(), before);
+        terminal
+    };
+    let terminal = ask();
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
+    assert_eq!(home.all(), before);
+    // While nobody has seen the question yet, this leaves too.
+    let terminal = home.terminal(&folder, &[]);
+    terminal.until("Enter start again");
+    terminal.keys("\r");
+    terminal.until("A new start");
+    terminal.keys("\u{3}");
+    terminal.until("nothing was started or changed");
+    assert_eq!(home.all(), before);
+
+    let terminal = ask();
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    assert_eq!(home.runs(&session, "run.starting"), started + 1);
+}
+
+/// In plain mode the question follows below, because what was read stays on the screen.
+#[test]
+fn plain_mode_prints_a_stopped_session_and_then_asks() {
+    let home = Home::new("plain");
+    let folder = home.folder("app");
+    home.with_a_conversation(&folder, false);
+    let before = home.all();
+    let terminal = home.terminal(&folder, &["--plain"]);
+    terminal.until("Press Enter to start Codex again");
+    let shown = terminal.text();
+    assert!(shown.contains(CLOSED), "{shown}");
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
+    assert_eq!(home.all(), before);
+}
+
+/// RIG-SES-003: whoever has started the host meanwhile, there is only one.
+#[test]
+fn whoever_reads_joins_a_host_that_somebody_has_started() {
+    let home = Home::new("meanwhile");
+    let folder = home.folder("app");
+    let session = home.with_a_conversation(&folder, true);
+    let reader = home.terminal(&folder, &[]);
+    reader.until("Enter start again");
+    assert!(home.zrig(&folder, &[]).good);
+    let started = home.runs(&session, "run.starting");
+    // It shows what was there, and is in nobody's way.
+    assert!(reader.text().contains(STOPPED));
+    home.until_ended(&session, started);
+    reader.keys("\r");
+    reader.until("The host goes on without it.");
+    assert_eq!(home.runs(&session, "run.starting"), started);
+}
+
+/// RIG-EVT-005: what is left of a damaged session is not shown as if it were all.
+#[test]
+fn a_damaged_session_is_not_shown_as_a_whole_one() {
+    let home = Home::new("damaged");
+    let folder = home.folder("app");
+    let session = home.with_a_conversation(&folder, false);
+    let log = session.join("log-00000000000000000001");
+    let mut content = fs::read(&log).unwrap();
+    let middle = content.len() / 2;
+    content[middle] ^= 1;
+    fs::write(&log, content).unwrap();
+    let before = home.all();
+    let words = "this session can't be shown as it was stored: what was stored from record";
+    home.run(&folder, &[]).refused(&[words, "--yes"]);
+    let terminal = home.terminal(&folder, &[]);
+    terminal.until(words);
+    terminal.until("Press Enter to go on");
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
+    assert_eq!(home.all(), before);
+}
+
 /// RIG-SES-002: a session whose host has ended does not go on.
 #[test]
 fn leaving_a_view_says_whether_the_session_goes_on() {
@@ -1503,11 +1710,19 @@ fn leaving_a_view_says_whether_the_session_goes_on() {
     home.start(&folder, &[]);
     let mut terminal = home.terminal(&folder, &["--yes"]);
     terminal.until("The provider exited");
-    home.zrig(&folder, &["stop"]).says("stopped");
+    // Whoever only names the folder is somewhere else.
+    let here = "Here, `zrig` shows it, and can start it again.";
+    let said = home.zrig(&home.0, &["stop", "app"]);
+    assert!(said.good && !said.err.contains(here), "{}", said.err);
     terminal.keys(CTRL_Q);
-    let shown = terminal.until("the host of this session has ended");
+    let shown = terminal.until("this session has stopped");
     assert!(!shown.contains("the session goes on"), "{shown}");
     terminal.wait();
+    home.start(&folder, &[]);
+    let said = home.zrig(&folder, &["stop"]);
+    assert!(said.good && said.err.contains(here), "{}", said.err);
+    let said = home.zrig(&folder, &["stop"]);
+    assert!(said.good && !said.err.contains(here), "{}", said.err);
 }
 
 /// Windows gives a folder that is made at once under the old name its old time of creation.
