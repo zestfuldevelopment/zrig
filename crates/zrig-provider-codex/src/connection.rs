@@ -84,6 +84,8 @@ enum Reply {
 
 pub(crate) struct CodexConnection {
     run: RunId,
+    /// See [`Codex::examines`](crate::Codex::examines).
+    examines: bool,
     open: OpenSession,
     capabilities: CapabilityRecord,
     host: String,
@@ -264,9 +266,11 @@ impl CodexConnection {
         open: OpenSession,
         capabilities: CapabilityRecord,
         host: String,
+        examines: bool,
     ) -> Self {
         Self {
             run,
+            examines,
             stored: open.resume.is_some(),
             open,
             // Nothing counts as observed before Codex has said its version.
@@ -536,7 +540,9 @@ impl CodexConnection {
     fn checked(&mut self, sink: &mut Sink, resumed: bool, message: &Value) {
         let exit = message.pointer("/result/exitCode").and_then(Value::as_i64);
         self.sandbox_starts = exit == Some(0);
-        self.ready(sink, resumed);
+        if !self.ready(sink, resumed) {
+            return;
+        }
         let message = match exit {
             Some(0) => return,
             // The time ran out.
@@ -575,10 +581,48 @@ impl CodexConnection {
         }
     }
 
-    fn ready(&mut self, sink: &mut Sink, resumed: bool) {
-        let Some(thread) = self.thread.clone() else {
-            return;
+    /// Why no turn may start: Codex would run commands without asking, and nothing shows
+    /// that its sandbox holds them. It depends on what Codex reports, and not on what the
+    /// host asked for, so that no way to open a session can miss it.
+    fn unheld(&self) -> Option<String> {
+        if self.examines || self.asks_first() || self.sandbox_state() == Sandbox::Active {
+            return None;
+        }
+        let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
+        let why = if !limited {
+            "Codex is set to work without a sandbox that zrig knows".into()
+        } else if self.network == Some(true) {
+            "its sandbox lets commands use the network".into()
+        } else if self.network.is_none() {
+            "Codex did not say whether commands can use the network".into()
+        } else if !self.holds(Limit::Sandbox) {
+            let version = self.version.as_deref().unwrap_or("of an unknown version");
+            format!(
+                "zrig has not checked the sandbox of Codex {version} on {}",
+                self.host
+            )
+        } else {
+            "zrig could not see its sandbox start on this computer".into()
         };
+        Some(format!(
+            "Codex would run commands here without asking, and {why}. So the session was closed \
+             before the first turn."
+        ))
+    }
+
+    /// False if the session was closed instead.
+    fn ready(&mut self, sink: &mut Sink, resumed: bool) -> bool {
+        let Some(thread) = self.thread.clone() else {
+            return false;
+        };
+        if let Some(message) = self.unheld() {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message,
+            });
+            self.close(sink);
+            return false;
+        }
         sink.emit(Body::SessionReady {
             session: Some(ProviderSessionId(thread.clone())),
             resumed,
@@ -614,6 +658,7 @@ impl CodexConnection {
         for (op, text) in std::mem::take(&mut self.held) {
             self.submit(sink, &thread, op, &text);
         }
+        true
     }
 
     /// The reply proves neither success nor failure.
@@ -1577,7 +1622,7 @@ mod tests {
                 .limits
                 .retain(|limit| Some(*limit) != without);
             let (version, host) = (record.provider_version.clone(), record.host.clone());
-            let mut run = CodexConnection::new(RunId(1), open.clone(), record, host);
+            let mut run = CodexConnection::new(RunId(1), open.clone(), record, host, false);
             let mut out = Vec::new();
             let mut sink = Sink {
                 run: RunId(1),
