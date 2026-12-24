@@ -131,8 +131,18 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         Next::Take(session) => {
             // Not the host of a window that has taken the session in the meantime.
             let since = yes.as_ref().map_or(offer.since, |Yes(offer)| offer.since);
-            background::make_way(&session.directory, since, || Sessions::unchanged(&session))?;
-            sessions.move_to(&session, &folder)?
+            let make_way = || {
+                background::make_way(&session.directory, since, || Sessions::unchanged(&session))
+            };
+            make_way()?;
+            match sessions.move_to(&session, &folder) {
+                // That of a window which still waited to start one has just begun.
+                Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                    make_way()?;
+                    sessions.move_to(&session, &folder)?
+                }
+                moved => moved?,
+            }
         }
         Next::Make(provider) => {
             let session = sessions.make(&offer.about)?;
