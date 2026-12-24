@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+you:
+│ Call the project Kiwi.
+assistant:
+│ Done. It is called Kiwi.
+you:
+│ What is the project called?
+assistant:
+│ I don't know. Nobody has told me.
+you:
+│ It is called Kiwi.
+assistant:
+│ Thank you. Before that I didn't know it.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

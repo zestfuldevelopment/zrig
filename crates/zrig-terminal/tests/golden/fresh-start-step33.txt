@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+! The provider is starting.
+notice:
+│ The provider is signed out.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (the provider is not ready)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"not_ready"}
