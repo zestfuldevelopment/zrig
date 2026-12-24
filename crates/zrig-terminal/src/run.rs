@@ -78,6 +78,7 @@ pub fn can_be_interactive() -> bool {
 fn key_of(event: KeyEvent) -> Option<Key> {
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
     let alt = event.modifiers.contains(KeyModifiers::ALT);
+    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
     // A held key must not confirm anything.
     if event.kind == KeyEventKind::Release
         || (event.kind == KeyEventKind::Repeat && event.code == KeyCode::Enter)
@@ -89,11 +90,19 @@ fn key_of(event: KeyEvent) -> Option<Key> {
             'c' => Key::Interrupt,
             'q' | 'd' => Key::Detach,
             'o' => Key::Details,
+            // What every terminal sends for a line feed.
+            'j' => Key::NewLine,
             _ => return None,
         },
         // Ctrl with Alt is how some layouts type ordinary characters.
         KeyCode::Char(c) if ctrl == alt => Key::Char(c),
+        // A terminal that sends the same for `Alt-Enter` as for `Enter` cannot be told
+        // apart here: `Ctrl-J` is the way there.
+        KeyCode::Enter if alt || shift => Key::NewLine,
         KeyCode::Enter => Key::Enter,
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Home => Key::Home,
         KeyCode::Tab => Key::Tab,
         KeyCode::Esc => Key::Esc,
         KeyCode::Backspace => Key::Backspace,
@@ -318,4 +327,28 @@ pub fn plain(
         writeln!(output, "{row}")?;
     }
     output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, held: KeyModifiers) -> Option<Key> {
+        key_of(KeyEvent::new(code, held))
+    }
+
+    #[test]
+    fn rig_ren_001_only_enter_on_its_own_sends() {
+        let none = KeyModifiers::NONE;
+        assert!(matches!(key(KeyCode::Enter, none), Some(Key::Enter)));
+        for held in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+            assert!(matches!(key(KeyCode::Enter, held), Some(Key::NewLine)));
+        }
+        let ctrl = KeyModifiers::CONTROL;
+        assert!(matches!(key(KeyCode::Char('j'), ctrl), Some(Key::NewLine)));
+        assert!(matches!(key(KeyCode::Left, none), Some(Key::Left)));
+        assert!(matches!(key(KeyCode::Right, none), Some(Key::Right)));
+        assert!(matches!(key(KeyCode::Home, none), Some(Key::Home)));
+        assert!(matches!(key(KeyCode::End, none), Some(Key::End)));
+    }
 }

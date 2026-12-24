@@ -5,6 +5,7 @@ mod app;
 mod client;
 #[cfg(feature = "dump")]
 mod dump;
+mod input;
 mod layout;
 mod paint;
 mod plain;

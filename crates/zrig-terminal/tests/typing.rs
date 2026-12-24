@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key};
+use zrig_terminal::{App, Key, REQUEST_DWELL};
 
 /// The text of the message that `Enter` sends.
 fn sent_text(app: &mut App) -> String {
@@ -80,4 +80,144 @@ fn rig_ren_001_end_goes_past_the_start_of_a_waiting_request() {
     let said = shown(&mut app);
     assert!(said.contains("echo step 59."), "{said}");
     assert!(!said.contains("More below"), "{said}");
+}
+
+fn press(app: &mut App, keys: &[Key]) {
+    for key in keys {
+        let effect = app.key(*key, Instant::now());
+        assert!(effect.send.is_empty(), "{key:?} sent something");
+    }
+}
+
+fn write(app: &mut App, text: &str) {
+    press(app, &text.chars().map(Key::Char).collect::<Vec<_>>());
+}
+
+/// The row that holds the draft, and the column of the terminal's cursor in it.
+fn input(app: &mut App) -> (String, Option<usize>) {
+    let screen = app.frame();
+    let (y, row) = screen
+        .rows
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, row)| row.text.starts_with("> "))
+        .unwrap();
+    let column = screen.cursor.map(|(x, at)| {
+        assert_eq!(at, y, "{}", screen_text(&screen));
+        x
+    });
+    (row.text.clone(), column)
+}
+
+#[test]
+fn rig_ren_001_a_new_line_in_the_draft_sends_nothing() {
+    let mut app = app(ready(), (80, 24));
+    write(&mut app, "one");
+    press(&mut app, &[Key::NewLine]);
+    write(&mut app, "two");
+    assert_eq!(input(&mut app).0, "> one⏎two_");
+    assert_eq!(sent_text(&mut app), "one\ntwo");
+}
+
+#[test]
+fn rig_ren_001_the_cursor_moves_in_the_draft() {
+    let mut app = app(ready(), (80, 24));
+    write(&mut app, "helo");
+    assert_eq!(input(&mut app), ("> helo_".to_string(), None));
+    press(&mut app, &[Key::Left]);
+    assert_eq!(input(&mut app), ("> helo".to_string(), Some(5)));
+    write(&mut app, "l");
+    assert_eq!(input(&mut app), ("> hello".to_string(), Some(6)));
+    press(&mut app, &[Key::Home]);
+    assert_eq!(input(&mut app).1, Some(2));
+    // Neither goes past the text.
+    press(
+        &mut app,
+        &[Key::Left, Key::Backspace, Key::Right, Key::Backspace],
+    );
+    assert_eq!(app.draft(), "ello");
+    press(&mut app, &[Key::End, Key::Right]);
+    assert_eq!(input(&mut app), ("> ello_".to_string(), None));
+    // Pasted text goes where the cursor is, and all of it is sent.
+    press(&mut app, &[Key::Left, Key::Left]);
+    app.paste("é漢");
+    assert_eq!(input(&mut app).1, Some(2 + 2 + 3));
+    assert_eq!(sent_text(&mut app), "elé漢lo");
+    // A new draft starts at its start.
+    write(&mut app, "x");
+    assert_eq!(app.draft(), "x");
+}
+
+#[test]
+fn rig_ren_001_a_long_draft_is_shown_around_the_cursor() {
+    let mut app = app(ready(), (40, 24));
+    app.paste(&format!("start {}end", "word ".repeat(20)));
+    let (row, column) = input(&mut app);
+    assert!(row.ends_with("word end_") && column.is_none(), "{row}");
+    press(&mut app, &[Key::Home]);
+    let (row, column) = input(&mut app);
+    assert!(
+        row.starts_with("> start word") && column == Some(2),
+        "{row}"
+    );
+    for _ in 0..50 {
+        press(&mut app, &[Key::Right]);
+    }
+    let (row, column) = input(&mut app);
+    let column = column.unwrap();
+    // The cursor is in the row, with some of what follows after it.
+    assert!(
+        column > 2 && column + 5 < row.chars().count(),
+        "{column} {row}"
+    );
+    assert!(row.chars().count() < 40, "{row}");
+}
+
+/// A character that is written out takes more than one column.
+#[test]
+fn rig_ren_001_the_cursor_stands_right_after_a_written_out_character() {
+    let mut app = app(ready(), (80, 24));
+    app.paste("a\u{202e}b");
+    press(&mut app, &[Key::Left]);
+    let (row, column) = input(&mut app);
+    assert_eq!(row.chars().position(|c| c == 'b'), column, "{row}");
+    assert!(!row.contains('\u{202e}'), "{row:?}");
+}
+
+/// `Alt-Enter` must not confirm a choice.
+#[test]
+fn rig_auth_003_a_new_line_confirms_nothing() {
+    let now = Instant::now();
+    let mut app = app(waiting(), (80, 30));
+    press(&mut app, &[Key::Tab]);
+    app.frame();
+    app.painted(now);
+    let later = now + REQUEST_DWELL;
+    assert!(app.key(Key::Char('1'), later).send.is_empty());
+    app.frame();
+    app.painted(later);
+    let later = later + REQUEST_DWELL;
+    assert!(app.key(Key::NewLine, later).send.is_empty());
+    // `Enter` at the same moment does, so it was the key that made the difference.
+    assert_eq!(app.key(Key::Enter, later).send.len(), 1);
+}
+
+#[test]
+fn rig_ren_001_a_typed_answer_has_new_lines_and_a_cursor_too() {
+    let mut state = waiting();
+    state.requests = vec![questions()];
+    let mut app = app(state, (80, 30));
+    let now = Instant::now();
+    press(&mut app, &[Key::Tab]);
+    app.frame();
+    app.painted(now);
+    assert!(app.key(Key::Char('3'), now + REQUEST_DWELL).send.is_empty());
+    write(&mut app, "ac");
+    press(&mut app, &[Key::NewLine, Key::Left, Key::Left]);
+    write(&mut app, "b");
+    let screen = app.frame();
+    let (x, y) = screen.cursor.unwrap();
+    assert_eq!(screen.rows[y].text, "  answer> abc⏎");
+    assert_eq!(x, "  answer> ab".chars().count());
 }

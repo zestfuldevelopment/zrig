@@ -169,7 +169,9 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Enter` | Confirm a choice, or send the message |
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll. While something goes on below the screen, a line says so |
-| `End` | Go to the newest |
+| `End` | Go to the newest, while nothing is being typed |
+| `Alt-Enter`, `Ctrl-J` | A new line in what is being typed. Neither sends nor confirms. A terminal that sends the same for `Alt-Enter` as for `Enter` cannot be told apart; `Ctrl-J` works there |
+| `←`, `→`, `Home`, `End` | Move in what is being typed |
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
 | `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
