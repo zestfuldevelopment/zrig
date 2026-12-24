@@ -618,6 +618,7 @@ fn serve(
             trusted_workspace: false,
         },
         label: "Scripted provider".into(),
+        directory: None,
         limits: launch.limits,
     };
     runtime
