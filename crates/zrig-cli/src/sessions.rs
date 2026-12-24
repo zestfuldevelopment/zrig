@@ -438,8 +438,8 @@ impl Sessions {
         Ok(session)
     }
 
-    /// Notes that `folder` is the session's from now on. Fails if a host runs, because it
-    /// works in the old one.
+    /// Notes that `folder` is the session's from now on. Fails with `ResourceBusy` if a host
+    /// runs, because it works in the old one.
     pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
         let _alone = self.lock()?;
         Self::unchanged(session)?;
@@ -502,7 +502,7 @@ fn room_for_a_socket(directory: &Path) -> io::Result<()> {
 fn nothing_runs(session: &Session) -> io::Result<()> {
     if background::running(&session.directory)? {
         let words = "the host of this session has just been started. End it first: `zrig stop`";
-        return Err(io::Error::other(words));
+        return Err(io::Error::new(io::ErrorKind::ResourceBusy, words));
     }
     Ok(())
 }
