@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key};
+use zrig_terminal::{App, Key, Line, Plain};
 
 const STILL: &str = "* The turn is still running. Ctrl-Q leaves while it goes on.";
 const NONE_OFFERED: &str = "* Nothing was sent: no interrupt is offered. The turn is still \
@@ -29,13 +29,17 @@ fn running() -> State {
     state
 }
 
-/// A turn runs on a provider that offers no interrupt.
-fn no_interrupt() -> State {
+/// A turn runs, and the provider says this about an interrupt.
+fn running_with(support: Option<Support>) -> State {
     let mut state = running();
-    if let Some(run) = &mut state.run {
-        run.capabilities = Default::default();
-    }
+    let support = support.map(|support| ("interrupt".to_string(), support));
+    state.run.as_mut().unwrap().capabilities = support.into_iter().collect();
     state
+}
+
+/// The provider is known not to have one, so none is offered.
+fn no_interrupt() -> State {
+    running_with(Some(Support::Unsupported))
 }
 
 fn press(app: &mut App) -> bool {
@@ -53,6 +57,44 @@ fn rig_cmd_003_a_second_press_says_that_the_turn_still_runs() {
         assert!(!press(&mut app));
         let said = words(&mut app);
         assert!(said.contains(STILL), "{said}");
+    }
+}
+
+/// RIG-PRV-004: a person can try it where nobody has seen this provider version stop, and
+/// reads that before they do.
+#[test]
+fn rig_cmd_003_an_unchecked_interrupt_is_offered_as_one() {
+    for (support, checked) in [
+        (Some(Support::Supported), true),
+        (Some(Support::Unknown), false),
+        (Some(Support::from("maybe")), false),
+        (None, false),
+    ] {
+        let state = running_with(support.clone());
+        let mut app = app(state.clone(), (80, 24));
+        let said = words(&mut app);
+        let key = if checked {
+            "Ctrl-C interrupt · Ctrl-Q leave"
+        } else {
+            "Ctrl-C interrupt (unchecked) · Ctrl-Q leave"
+        };
+        assert!(said.contains(key), "{support:?}: {said}");
+        let effect = app.key(Key::Interrupt, Instant::now());
+        assert!(!effect.detach && effect.send.len() == 1, "{support:?}");
+
+        let mut printer = Plain::new(client(), 80);
+        let mut said = vec![];
+        for frame in join(state) {
+            said.extend(print(&mut printer, frame, Instant::now()).0);
+        }
+        let offer = if checked {
+            "> you can now: interrupt"
+        } else {
+            "> you can now: interrupt (unchecked)"
+        };
+        assert!(said.iter().any(|row| row == offer), "{support:?}: {said:?}");
+        let line = printer.line("interrupt", Instant::now());
+        assert!(matches!(line, Line::Send(_)), "{support:?}");
     }
 }
 

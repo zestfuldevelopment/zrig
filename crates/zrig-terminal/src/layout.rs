@@ -349,6 +349,16 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     }
 }
 
+/// What an interrupt is called where it is offered. If nobody has seen this version of the
+/// provider stop, that stands next to it, because it is only an attempt then (RIG-PRV-004).
+pub(crate) fn interrupt_word(state: &State) -> &'static str {
+    let run = state.run.as_ref();
+    match run.and_then(|run| run.capabilities.get("interrupt")) {
+        Some(Support::Supported) => "interrupt",
+        _ => "interrupt (unchecked)",
+    }
+}
+
 /// What the program that opens a view knows about where it is.
 #[derive(Clone, Debug, Default)]
 pub struct Here {

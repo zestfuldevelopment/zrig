@@ -171,7 +171,7 @@ detach
 
 Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after the output holding that number was written, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
 
-Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
+Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early. The line that says what can be done now has `interrupt (unchecked)` where the full screen has it.
 
 ## What zrig does not know
 
@@ -195,7 +195,7 @@ A path inside the session's folder is shown from there on, as `./src/main.rs`, a
 | `Alt-Enter`, `Ctrl-J` | A new line in what is being typed. Neither sends nor confirms. A terminal that sends the same for `Alt-Enter` as for `Enter` cannot be told apart; `Ctrl-J` works there |
 | `←`, `→`, `Home`, `End` | Move in what is being typed |
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
-| `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
+| `Ctrl-C` | Interrupt the turn. `(unchecked)` next to it means that nobody has seen this provider version stop, so it is only an attempt. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
 Where a request stops waiting while a person has it on screen, typing is held back until `Esc`, so that a key meant for the answer is never sent as a message. Not so where their own `Ctrl-C` asked to stop its turn and they had not begun to answer it. Until something has been said in a session, the empty message line says how to send.
