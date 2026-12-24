@@ -2356,6 +2356,91 @@ fn an_older_session_does_not_silently_become_the_current_one() {
     fs::write(&file, content).unwrap();
 }
 
+/// RIG-SES-001, RIG-SES-003: a file that can be read again makes its session the current one
+/// again. The host of the older one, which was started meanwhile, must not stay unseen.
+#[test]
+fn a_repaired_file_leads_to_no_second_host() {
+    let home = Home::new("repair");
+    let folder = home.folder("app");
+    let [_, file] = two_sessions(&home, &folder);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    fs::write(&file, content).unwrap();
+
+    let running = || {
+        home.list()
+            .iter()
+            .filter(|it| it.starts_with("running"))
+            .count()
+    };
+    let program = program();
+    for arguments in [&[][..], &another(&program)] {
+        home.zrig(&folder, arguments).refused(&[
+            "still runs for this folder",
+            "session 1",
+            "`zrig stop`",
+        ]);
+        assert_eq!(running(), 1);
+    }
+    home.zrig(&folder, &["stop"]).says("stopped");
+    assert_eq!(running(), 0);
+    let said = home.zrig(&folder, &["--program", &program]);
+    assert!(said.good, "{}", said.err);
+    assert_eq!(running(), 1);
+}
+
+/// RIG-SES-003: the same if the older session was for another folder with this name.
+#[cfg(unix)]
+#[test]
+fn a_replaced_folder_leads_to_no_second_host() {
+    let home = Home::new("repair2");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    let old = home.kept()[0].clone();
+    home.zrig(&folder, &["stop"]).says("stopped");
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    let folder = home.folder("app");
+    let program = program();
+    let terminal = home.terminal(&folder, &another(&program));
+    terminal.until("Type yes to do so");
+    terminal.keys("yes\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    let new = home.kept().into_iter().find(|it| *it != old).unwrap();
+    let file = new.join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+    let named = file.to_str().unwrap();
+    home.zrig(&folder, &[]).refused(&[named, "at a terminal"]);
+    let terminal = home.terminal(&folder, &["--yes"]);
+    let shown = terminal.until("Type yes to do so");
+    assert!(shown.contains("Is it one of another folder?"), "{shown}");
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
+    fs::write(&file, content).unwrap();
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-003: a folder that was renamed while its host runs is still the same one.
+#[cfg(unix)]
+#[test]
+fn a_folder_renamed_while_its_host_runs_gets_no_second_one() {
+    let home = Home::new("renamed");
+    let (folder, renamed) = (home.folder("app"), home.0.join("renamed"));
+    home.start(&folder, &[]);
+    fs::rename(&folder, &renamed).unwrap();
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program];
+    home.zrig(&renamed, &start)
+        .refused(&["still runs for this folder", "`zrig stop`"]);
+    assert_eq!(home.kept().len(), 1);
+    home.zrig(&renamed, &["stop"]).says("stopped");
+    assert!(home.zrig(&renamed, &start).good);
+}
+
 /// Everything in a directory, by name.
 fn content(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all: Vec<_> = fs::read_dir(directory)
