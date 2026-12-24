@@ -115,6 +115,8 @@ struct ToolCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // This is the label of a button, which would centre the lines of a long text.
+            .multilineTextAlignment(.leading)
         }
         .padding(10)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
