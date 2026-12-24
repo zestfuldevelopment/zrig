@@ -84,13 +84,17 @@ pub struct Turn {
 
 /// One attempt. It is requested while `dispatch` is pending or sent, then
 /// acknowledged, refused or unresolved. None of these says that tools have
-/// stopped.
+/// stopped, or that the turn will end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptState {
     pub by: ActorId,
     pub command: CommandId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatch: Option<Dispatch>,
+    /// The turn had not ended in the time that the host allows for that. Views say so
+    /// for as long as it has not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delayed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

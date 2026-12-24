@@ -95,7 +95,8 @@ rules! {
     /// Only with the real session logic. Each command has the outcome and the
     /// effect that the contract gives it, once, and nothing else has one. What a
     /// crash leaves in doubt is unresolved. No approval that may add access stays
-    /// open (RIG-CMD-001/002/004/005/006, RIG-AUTH-003).
+    /// open. A turn that goes on after an interrupt shows, and another attempt is
+    /// possible (RIG-CMD-001/002/003/004/005/006, RIG-AUTH-003).
     Follows,
 }
 
@@ -1354,6 +1355,10 @@ struct World<L: Driven> {
     /// The run of each dispatch, whether it is a message, and whether the driver left
     /// it out because the provider asked for something else by then.
     calls: BTreeMap<DispatchId, (u64, bool, bool)>,
+    /// When the driver's time for an interrupt is over, with its run.
+    due: Vec<(u64, u64, DispatchId)>,
+    /// Interrupts whose time was over.
+    late: BTreeSet<DispatchId>,
     /// How many providers were started.
     starts: u64,
     /// What the provider asked, for each revision that people saw.
@@ -1408,6 +1413,9 @@ struct World<L: Driven> {
 }
 
 const CLIENTS: usize = 3;
+/// From `docs/design/host.md`: how long a turn may go on after an interrupt, in
+/// milliseconds, before the driver says so.
+const LATE: u64 = 10_000;
 /// From `docs/design/host.md`: new fences for one actor in this time.
 const FENCES: usize = 8;
 const FENCE_WINDOW: u64 = 60_000;
@@ -1520,6 +1528,8 @@ impl<L: Driven> World<L> {
             heard: BTreeMap::new(),
             fake: None,
             calls: BTreeMap::new(),
+            due: vec![],
+            late: BTreeSet::new(),
             starts: 0,
             shown: BTreeMap::new(),
             turns: BTreeMap::new(),
@@ -1557,6 +1567,7 @@ impl<L: Driven> World<L> {
         Outside {
             made: &self.made,
             heard: &self.heard,
+            late: &self.late,
             shown: &self.shown,
             turns: &self.turns,
             items: &self.items,
@@ -1868,6 +1879,7 @@ impl<L: Driven> World<L> {
         self.unheard = false;
         self.conns.clear();
         self.given.clear();
+        self.due.clear();
         self.owed.clear();
         self.fencing.clear();
         self.left.extend(NOTES.take().events);
@@ -2038,6 +2050,7 @@ impl<L: Driven> World<L> {
                 }
                 self.settled = self.host.is_some();
                 self.check_queues();
+                self.check_interrupts();
             }
             Err(error) => {
                 self.note(format!("commit failed: {error}"));
@@ -2079,6 +2092,11 @@ impl<L: Driven> World<L> {
             return;
         }
         self.clock += self.rng.range(0, 3_000);
+        let over = self.due.iter().position(|(at, ..)| *at <= self.clock);
+        if let Some(over) = over {
+            let (_, run, dispatch) = self.due.remove(over);
+            self.takes_long(run, dispatch);
+        }
         // Some clients have seen nothing newer by then.
         self.soon = self.soon.saturating_sub(1);
         if self.soon > 0 && self.rng.chance(3) {
@@ -2285,6 +2303,22 @@ impl<L: Driven> World<L> {
             turn,
         };
         self.unheard = true;
+        self.note(format!("run {run}: {signal:?}"));
+        self.input(Input::Provider(Provider::Says(run, signal)));
+    }
+
+    /// The driver's time for an interrupt is over, whatever the provider has said by
+    /// then. A real driver says so once, and not of one that was refused or whose turn
+    /// has ended. This one may, because the two can cross.
+    fn takes_long(&mut self, run: u64, dispatch: DispatchId) {
+        if self.rng.chance(50) {
+            self.news(dispatch.clone());
+        }
+        if self.rng.chance(30) {
+            self.due.push((self.clock, run, dispatch.clone()));
+        }
+        self.late.insert(dispatch.clone());
+        let signal = Signal::InterruptDelayed { dispatch };
         self.note(format!("run {run}: {signal:?}"));
         self.input(Input::Provider(Provider::Says(run, signal)));
     }
@@ -2870,6 +2904,9 @@ impl<L: Driven> World<L> {
                     }
                     let message = matches!(call, zrig_core::Call::Submit { .. });
                     self.calls.insert(id.clone(), (*run, message, left_out));
+                    if matches!(call, zrig_core::Call::Interrupt { .. }) {
+                        self.due.push((self.clock + LATE, *run, id.clone()));
+                    }
                     self.truth.dispatches.get_mut(id)
                 }
                 Effect::Start(run) => self.truth.runs.get_mut(run),
@@ -2923,6 +2960,29 @@ impl<L: Driven> World<L> {
         // The latest commit is always kept.
         let several = events.iter().filter(|e| e.ends_commit).count() > 1;
         Some((events.len(), bytes, over && several))
+    }
+
+    /// What the driver said of a turn that goes on is stored, so people can see it. Of
+    /// an interrupt that was refused there is nothing to say (RIG-CMD-003).
+    fn check_interrupts(&mut self) {
+        let turns = self
+            .truth
+            .state
+            .turns
+            .iter()
+            .filter(|t| t.outcome.is_none());
+        let mut attempts = turns.flat_map(|turn| &turn.interrupts);
+        let silent = attempts.find(|attempt| {
+            let dispatch = attempt
+                .dispatch
+                .as_ref()
+                .filter(|d| self.late.contains(&d.id));
+            !attempt.delayed && dispatch.is_some_and(|d| d.status != DispatchStatus::Refused)
+        });
+        if let Some(attempt) = silent {
+            let detail = format!("the turn goes on, and nobody can see it: {attempt:?}");
+            self.breach(Rule::Follows, detail);
+        }
     }
 
     /// Compare what the host says is waiting with what was not sent.
@@ -3242,7 +3302,15 @@ impl<L: Driven> World<L> {
 
 /// People also interrupt, refuse, and act on what is out of date.
 fn vary(body: CommandBody, state: &State, rng: &mut Rng) -> CommandBody {
-    if let (Some(turn), true) = (state.turns.last(), rng.chance(20)) {
+    let turn = state.turns.last();
+    // A message is refused while a turn runs. So people often stop the turn instead, and
+    // often once more if it goes on.
+    let runs = turn.is_some_and(|turn| turn.outcome.is_none());
+    let often = match body {
+        CommandBody::Submit(_) if runs => 50,
+        _ => 20,
+    };
+    if let (Some(turn), true) = (turn, rng.chance(often)) {
         let turn = turn.id.clone();
         return CommandBody::Interrupt(Interrupt { turn });
     }

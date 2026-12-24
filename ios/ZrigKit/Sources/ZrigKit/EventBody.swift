@@ -20,6 +20,7 @@ enum EventBody {
     case requestDecided(RequestDecided)
     case requestWithdrawn(RequestWithdrawn)
     case interruptRequested(InterruptRequested)
+    case interruptDelayed(InterruptDelayed)
     case dispatchIntended(DispatchIntended)
     case dispatchUpdated(DispatchUpdated)
 
@@ -49,6 +50,7 @@ enum EventBody {
             case "request.decided": body(RequestDecided.self).map { .requestDecided($0) }
             case "request.withdrawn": body(RequestWithdrawn.self).map { .requestWithdrawn($0) }
             case "interrupt.requested": body(InterruptRequested.self).map { .interruptRequested($0) }
+            case "interrupt.delayed": body(InterruptDelayed.self).map { .interruptDelayed($0) }
             case "dispatch.intended": body(DispatchIntended.self).map { .dispatchIntended($0) }
             case "dispatch.updated": body(DispatchUpdated.self).map { .dispatchUpdated($0) }
             default: nil
@@ -166,6 +168,11 @@ struct RequestWithdrawn: Decodable {
     var request: RequestID
     var revision: UInt64
     var reason: WithdrawReason
+}
+
+struct InterruptDelayed: Decodable {
+    var turn: TurnID
+    var dispatch: DispatchID
 }
 
 struct InterruptRequested: Decodable {

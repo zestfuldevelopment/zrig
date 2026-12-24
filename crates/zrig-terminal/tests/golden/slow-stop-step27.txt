@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+! Interrupt requested, not acknowledged; the turn was interrupted.
+  Earlier attempts: 1 refused, 0 unresolved.
+! unsupported event ×6 · actions off ‹interrupt.delayed›
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (an event this version cannot read)
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+--- blocked ---
+{"kind":"submit","reason":"unsupported_event"}

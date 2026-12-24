@@ -26,6 +26,8 @@ pub struct Silent {
     pub sticks: bool,
     /// Says nothing when the provider has exited, as an adapter with a bug might.
     pub forgets_the_exit: bool,
+    /// Expects a receipt for everything but a message, and says nothing until it comes.
+    pub expects_receipts: bool,
     /// Its program says when it works on a turn and when it opens the session, in the words
     /// [`TURN`] and [`OPEN`].
     pub tells: bool,
@@ -50,6 +52,7 @@ impl Default for Silent {
             waits: false,
             sticks: false,
             forgets_the_exit: false,
+            expects_receipts: false,
             tells: false,
             next: Rc::default(),
         }
@@ -77,12 +80,17 @@ impl Connection for Silent {
             out.push(Output::CloseInput);
             return;
         }
-        // The provider closes the request later, when the test says so.
-        if let Operation::Answer { .. } | Operation::Withdraw { .. } | Operation::Interrupt { .. } =
-            operation
-        {
-            out.push(Output::Write(format!("{op}\n").into_bytes()));
-            out.push(event(Body::OpSent { op }));
+        // The provider closes the request or ends the turn later, when the test says so.
+        let line = match &operation {
+            Operation::Answer { .. } | Operation::Withdraw { .. } => Some(format!("{op}\n")),
+            Operation::Interrupt { turn } => Some(format!("{op} {turn}\n")),
+            _ => None,
+        };
+        if let Some(line) = line {
+            out.push(Output::Write(line.into_bytes()));
+            if !self.expects_receipts {
+                out.push(event(Body::OpSent { op }));
+            }
             return;
         }
         let Operation::Submit { text } = operation else {

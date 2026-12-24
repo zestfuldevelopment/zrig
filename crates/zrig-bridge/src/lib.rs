@@ -621,6 +621,7 @@ fn shows_work(signal: &Signal) -> bool {
         }
         Signal::Dispatch { turn, .. } | Signal::ItemStarted { turn, .. } => turn.is_some(),
         Signal::Delayed
+        | Signal::InterruptDelayed { .. }
         | Signal::Ready { .. }
         | Signal::ItemOutput { .. }
         | Signal::ItemEnded { .. }

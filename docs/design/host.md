@@ -84,6 +84,7 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 | Text of one item from the provider | 256 KiB | The rest is left out, and the item says so |
 | What one run adds to the session | 8 MiB of JSON | The provider is stopped, and a notice says why |
 | Time without news about a dispatch | 30 seconds | It is `unresolved`. What the provider says later still counts. |
+| Time for a turn to end after an interrupt | 10 seconds | The session says that the turn goes on, and a person can try again. The provider is told nothing. |
 | Time for a provider to exit after it was asked to | 5 seconds | It is killed |
 | Time that a stop of the host waits for the provider's thread | 11 seconds | The host stops without it. The next start records the run as `lost`. |
 

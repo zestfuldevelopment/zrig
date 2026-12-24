@@ -592,6 +592,14 @@ fn an_answer_or_an_interrupt_does_not_wait_for_the_session() {
             let handed_over: Vec<_> = std::iter::from_fn(|| run.next_act()).collect();
             assert!(matches!(handed_over[..], [Act::Write(_)]), "{context}");
             assert!(!run.is_holding(), "{context}");
+            if let Call::Interrupt { .. } = call {
+                let late = SECOND + Limits::default().interrupt;
+                assert_eq!(run.wake(), Some(late), "{context}");
+                run.tick(late);
+                let dispatch = dispatch.clone();
+                let told = Act::Report(Signal::InterruptDelayed { dispatch });
+                assert_eq!(run.next_act(), Some(told), "{context}");
+            }
             let late = SECOND + Limits::default().news;
             assert_eq!(run.wake(), Some(late), "{context}");
             run.tick(late);

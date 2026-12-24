@@ -1427,6 +1427,11 @@ enum Move {
     ToolEnds,
     TurnEnds,
     RefusesStop,
+    /// The phone's owner tries to stop the turn, however often somebody has before.
+    StopNow,
+    /// The host's time is over for every attempt so far, also for one that is refused or
+    /// was late before.
+    StopsAreLate,
     /// The provider no longer says what it supports.
     LosesSupport,
     RunEnds,
@@ -1439,7 +1444,7 @@ enum Move {
 
 use Move::*;
 
-const MOVES: [Move; 17] = [
+const MOVES: [Move; 19] = [
     Allow,
     Deny,
     Stop,
@@ -1452,6 +1457,8 @@ const MOVES: [Move; 17] = [
     ToolEnds,
     TurnEnds,
     RefusesStop,
+    StopNow,
+    StopsAreLate,
     LosesSupport,
     RunEnds,
     Slows,
@@ -1483,8 +1490,22 @@ struct Race {
     on_its_way: VecDeque<Signal>,
     /// How the tool ended, once the host has heard it.
     tool_outcome: Option<ItemOutcome>,
+    /// The same for the turn, and whether the provider still supports an interrupt.
+    turn_is_over: bool,
+    stoppable: bool,
+    /// Every attempt to stop the turn, and what the host has heard about it.
+    attempts: Vec<Attempt>,
+    /// How often a person has tried again.
+    tries: usize,
     /// Every recorded answer and its sequence.
     answers: Vec<(CommandId, Outcome, u64)>,
+}
+
+#[derive(Clone)]
+struct Attempt {
+    dispatch: DispatchId,
+    refused: bool,
+    late: bool,
 }
 
 impl Race {
@@ -1510,6 +1531,10 @@ impl Race {
             slow: false,
             on_its_way: VecDeque::new(),
             tool_outcome: None,
+            turn_is_over: false,
+            stoppable: true,
+            attempts: Vec::new(),
+            tries: 0,
             answers: Vec::new(),
             host,
         }
@@ -1582,6 +1607,27 @@ impl Race {
                     self.says(refuses(dispatch.id));
                 }
             }
+            StopNow => {
+                self.tries += 1;
+                let turn = self.host.view.turns[0].id.clone();
+                let stop = CommandBody::Interrupt(Interrupt { turn });
+                let id = format!("stop-now-{}", self.tries);
+                outcome = Some(self.send("phone", self.host.command("phone", &id, stop)));
+            }
+            StopsAreLate => {
+                for index in 0..self.attempts.len() {
+                    let attempt = &mut self.attempts[index];
+                    // It is said once, and only of a turn that may still end by it.
+                    let is_news = !attempt.refused && !attempt.late && !self.turn_is_over;
+                    attempt.late |= is_news;
+                    let dispatch = attempt.dispatch.clone();
+                    let step = self.host.signal(Signal::InterruptDelayed { dispatch });
+                    assert_eq!(
+                        (step.events.len(), step.tasks),
+                        (usize::from(is_news), vec![])
+                    );
+                }
+            }
             LosesSupport => {
                 self.supports = false;
                 self.says(supports(BTreeMap::new()));
@@ -1601,6 +1647,7 @@ impl Race {
             }
             Restart => {
                 (self.runs, self.waits, self.slow) = (false, false, false);
+                self.turn_is_over = true;
                 self.on_its_way.clear();
                 assert_eq!(self.host.restart().tasks, []);
             }
@@ -1625,6 +1672,14 @@ impl Race {
         assert_eq!(view.items[0].outcome, expected);
         let may_run = tools_may_run(view, &view.turns[0].id);
         assert_eq!(may_run, self.tool_outcome.is_none());
+
+        // RIG-CMD-003: a person can always try to stop a turn that goes on, unless the
+        // provider cannot or the last attempt may still do it in time.
+        let turn = view.turns[0].id.clone();
+        let offered = controls(view, &actor("laptop")).actions;
+        let offered = offered.contains(&Action::Interrupt { turn });
+        let again = self.attempts.iter().all(|a| a.refused || a.late);
+        assert_eq!(offered, again && self.stoppable && !self.turn_is_over);
         outcome
     }
 
@@ -1641,8 +1696,17 @@ impl Race {
 
     fn arrive(&mut self) {
         while let Some(signal) = self.on_its_way.pop_front() {
-            if let Signal::ItemEnded { outcome, .. } = &signal {
-                self.tool_outcome = Some(outcome.clone());
+            match &signal {
+                Signal::ItemEnded { outcome, .. } => self.tool_outcome = Some(outcome.clone()),
+                Signal::TurnEnded { .. } | Signal::Ended { .. } => self.turn_is_over = true,
+                Signal::Ready { capabilities, .. } => self.stoppable = !capabilities.is_empty(),
+                Signal::Dispatch { dispatch, .. } => {
+                    let mut attempts = self.attempts.iter_mut();
+                    if let Some(attempt) = attempts.find(|a| a.dispatch == *dispatch) {
+                        attempt.refused = true;
+                    }
+                }
+                _ => {}
             }
             let step = self.host.signal(signal);
             self.tell(&step);
@@ -1725,6 +1789,11 @@ impl Race {
                     Call::Interrupt { turn } => {
                         assert_eq!(*turn, TURN);
                         stopping = true;
+                        self.attempts.push(Attempt {
+                            dispatch: dispatch.clone(),
+                            refused: false,
+                            late: false,
+                        });
                     }
                     Call::Answer { request, .. } => {
                         if !self.takes_answer(*request) {
@@ -1793,6 +1862,27 @@ fn whatever_commits_first_counts() {
         (&[Stop, RefusesStop, AllowNow], rejected(Reason::Withdrawn)),
         (&[Stop, Changes, AllowNow], rejected(Reason::Withdrawn)),
         (&[Stop, RefusesStop, Changes, AllowNow], accepted.clone()),
+        // One attempt has to fail or take long before another one makes sense. A turn
+        // that is to stop takes no decisions, however long it takes.
+        (&[Stop, StopNow], rejected(Reason::AlreadyRequested)),
+        (&[Stop, RefusesStop, StopNow], accepted.clone()),
+        (&[Stop, StopsAreLate, StopNow], accepted.clone()),
+        (
+            &[Stop, StopsAreLate, StopNow, StopNow],
+            rejected(Reason::AlreadyRequested),
+        ),
+        (
+            &[Stop, StopsAreLate, Changes, AllowNow],
+            rejected(Reason::Withdrawn),
+        ),
+        (
+            &[Stop, StopsAreLate, TurnEnds, StopNow],
+            rejected(Reason::TurnEnded),
+        ),
+        (
+            &[Stop, StopsAreLate, LosesSupport, StopNow],
+            rejected(Reason::Unsupported),
+        ),
         // The phone was not connected when the provider changed its request.
         (&[Changes, Allow], rejected(Reason::StaleRevision)),
         (&[AsksAgain, Allow], rejected(Reason::StaleRevision)),

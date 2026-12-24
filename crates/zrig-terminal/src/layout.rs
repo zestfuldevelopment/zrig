@@ -396,7 +396,8 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
         }
     };
     page.say(out, Style::Alert, &words);
-    if !earlier.is_empty() {
+    // The numbers would not count an attempt after which the turn went on.
+    if !earlier.is_empty() && !earlier.iter().any(|attempt| attempt.delayed) {
         let count = |status| {
             let with = |i: &&InterruptState| i.dispatch.as_ref().map(|d| d.status) == Some(status);
             earlier.iter().filter(with).count()

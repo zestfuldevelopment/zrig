@@ -243,6 +243,7 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
             status,
             detail: None,
         }),
+        delayed: false,
     };
     state.turns[0].interrupts = vec![interrupt(None)];
     out.push((
