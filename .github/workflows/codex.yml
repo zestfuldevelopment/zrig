@@ -156,8 +156,11 @@ jobs:
       # The zrig command, its host and Codex together.
       - name: Work with Codex through zrig
         run: |
+          # One of the tests makes links, and is not built on Windows.
+          tests=5
+          if [ "$RUNNER_OS" = Windows ]; then tests=4; fi
           cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
-          grep -Eq '^test result: ok\. 3 passed' "$RUNNER_TEMP/zrig.log"
+          grep -Eq "^test result: ok\\. $tests passed" "$RUNNER_TEMP/zrig.log"
 
       # Does not depend on the sandbox, so it runs whatever happened above.
       - name: Check the message format
