@@ -289,14 +289,15 @@ pub fn output(text: &str) -> Vec<EventBody> {
 }
 
 pub fn approval_with(access: Option<Access>) -> Vec<EventBody> {
+    let ask = super::ask(access);
     vec![
         RequestOpened {
             request: RequestId::new("r1").unwrap(),
             revision: 1,
             turn: Some(TurnId::new("t1").unwrap()),
             item: None,
-            ask: super::ask(access),
-            digest: "d1".into(),
+            digest: zrig_core::digest(&ask),
+            ask,
         }
         .into(),
     ]

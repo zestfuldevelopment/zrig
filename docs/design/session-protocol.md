@@ -247,11 +247,12 @@ The first reason that applies is the one reported. Views compare these reasons, 
 | Any command | `not_admitted`, `malformed`, `unknown_command`, `wrong_session`, `wrong_incarnation`, `fenced`, then the recorded answer or `id_reused`, then `not_permitted`, `unsupported_event` | `refused` |
 | `submit` | `not_ready`, `busy` | `rejected` |
 | `interrupt` | `unknown_turn`, `turn_ended`, `not_ready`, `unsupported`, `already_requested` | `rejected` |
-| `decide` | `unknown_request`, `already_decided` or `withdrawn`, `stale_revision`, `interrupted`, `turn_ended`, `not_ready`, `unsupported`, `expands_access`, `not_answerable`, `operation_changed`, `invalid_answer` | `rejected` |
+| `decide` | `unknown_request`, `already_decided` or `withdrawn`, `stale_revision`, `interrupted`, `turn_ended`, `not_ready`, `unsupported_request`, `unsupported`, `expands_access`, `not_answerable`, `operation_changed`, `invalid_answer` | `rejected` |
 
 - The host refuses with `overloaded` when it has too much queued. This can come before any other check.
 - A recorded answer goes only to an actor that still has access. A revoked actor gets no answer, only `closed`.
 - `operation_changed` and `invalid_answer` depend on the command itself, so a view never lists them.
+- `unsupported_request` comes from a view that is [older than the host](#requests). The host knows all that it asks.
 
 In the same state, the host accepts exactly the actions that a view shows as available, unless the command itself is wrong. In Rust both use the same functions. Swift has its own, and the fixtures keep them equal.
 
@@ -260,6 +261,24 @@ In the same state, the host accepts exactly the actions that a view shows as ava
 A request is *pending*, then *decided* or *withdrawn*. Both are final. While it is pending, the provider can replace what it asks with the next revision. What it asks after that is a new request.
 
 `request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
+
+**Nobody can answer what their view does not know in full.** A newer host may ask something with members that an older reader drops. So a reader works out the digest itself, from what it has read. If it gets another one, it shows what it knows, says that there is more, and blocks the answer as `unsupported_request`. It says nothing about the access, because that may hang on what is missing. Once somebody has answered elsewhere, it still says that there is more. A person can answer in a view that is up to date, or interrupt the turn. A request never holds an interrupt back.
+
+Whoever adds something to a request follows two rules:
+
+- **What a person has to know before they agree goes into `ask`.** Then an old view offers no answer.
+- **A member of `ask` with nothing to say is left out,** and a reader keeps apart what is left out, what is empty and what is `false`. Otherwise two versions would get different digests for a request that both know.
+
+A reader may ignore what stands outside `ask`:
+
+| Outside `ask` | An old view that does not know the value or the member | Why it may ignore it |
+| --- | --- | --- |
+| `sandbox` of the run | Takes it for unknown and says so, on the request as well. It never looks like a state that the view knows. Then only a [basis that counts](#approvals) with an unknown sandbox can be allowed. | `ask` says why nothing is added. The host knows the value, and judges the basis again before it takes the answer. |
+| `approver` of the run | Says that nobody knows who decides | It is about what the provider does not ask. It changes nothing about this request. |
+| `directory` and `mode` of the run | Shows no folder, and the word or no mode | They show how the run began and decide nothing. A command names its own folder if the provider tells it. |
+| A new member next to `ask`, for example an expiry | Does not show it | It can only take something away, and the host sees to that itself |
+
+An event of a new kind that changes what an open request means is not `skippable`. Then an old reader offers nothing at all.
 
 `item` names the tool call that cannot go on without the answer. It is left out if the adapter does not know it. While the request is pending and that item has no outcome, a view shows the item as waiting, not as running.
 
@@ -575,12 +594,13 @@ A frame is one JSON object in UTF-8. These rules hold for all of it, also for me
 | Change | What it needs |
 | --- | --- |
 | A new event kind | Nothing more. Its `skippable` flag tells old readers what to do. |
-| A new member that a reader may ignore | Nothing more |
+| A new member in `ask` | Nothing more. Old readers get another digest and [offer no answer](#requests). |
+| A new member anywhere else, which a reader may ignore | Nothing more |
 | A new kind of command, item or host frame, a new reason, a new capability | Nothing more. Old readers keep the text and show it, or ignore the frame. The host refuses a command that it does not know as `unknown_command`. |
 | A new value for `access`, for `mode`, for the outcome of an item or for `stopped_by`, or a new reason in `closed` | Nothing more. Old readers take the first four for unknown and the last for final. |
 | Another meaning for something that exists | A new kind or a new schema |
 | A new kind of client frame | A new schema, because an old host closes the connection on it |
-| A new kind of `ask` or `answer`, or a new value for the outcome of a turn or command, an effect, a scope or a status | A new schema, because an old reader could not read a snapshot that has it |
+| A new kind of `ask`, `answer` or operation, or a new value for the outcome of a turn or command, an effect, a scope or a status | A new schema, because an old reader could not read a snapshot that has it |
 
 ## Limits
 
@@ -616,6 +636,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | A view can tell what the provider knows of the conversation (RIG-SES-003, RIG-REN-001) | The adapter compares the provider's session with the one asked for. The host says which it asked for. The session logic and the projection do the rest. | `fresh-start`, several starts in `tests/session.rs`, and the random runs in `crates/zrig-sim` |
 | The folder and the mode of a run show as it began, and decide nothing (RIG-SES-003, RIG-AUTH-003) | The host takes the mode from what it tells the adapter. The session logic passes both on. | `fresh-start`, `tests/session.rs`, the host's `tests/process.rs`, and the random runs in `crates/zrig-sim` |
 | Usage shows as the provider reported it, each report counts once, and what is missing never shows as zero (RIG-COST-001, RIG-COST-002) | The adapter drops what its provider repeats. [The bridge](bridge.md#usage) adds up what it reports. The session logic, the projection and the sum do the rest. | `usage`, `usage-not-whole`, `usage-zero` and `limit-reached`, `tests/session.rs`, every recorded session in the tests of the bridge, and the random runs in `crates/zrig-sim` |
+| No answer to a request that the view does not know in full, and an answer to each that it does (RIG-AUTH-003, RIG-EVT-003) | Projection. Every reader works out the digest itself. | `newer-host`, `wire/digests.txt`, and the random runs of the replica in `crates/zrig-sim` |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |
@@ -644,7 +665,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 
 A process, a provider session ID and a receipt from the provider are all optional. A provider with neither approvals nor resume fits.
 
-Readers keep and ignore members they do not know. That leaves room for an attestation on a decision, and for an expiry, a destination or an outside policy revision on a request. In v0 none of these grants anything.
+Readers keep members that they do not know, and ignore them outside `ask`. That leaves room for an attestation on a decision, and for an expiry or an outside policy revision on a request. A destination belongs in `ask`. In v0 none of these grants anything.
 
 ## Starting positions
 

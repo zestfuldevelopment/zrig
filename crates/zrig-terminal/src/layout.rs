@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 
 use zrig_core::proto::*;
-use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
+use zrig_core::{ResyncReason, Sync, is_understood, offered, tools_may_run};
 
 use crate::client::Client;
 use crate::text::{self, Measure, clip, width, wrap};
@@ -137,6 +137,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::StaleRevision => "the request changed",
         Reason::OperationChanged => "the operation changed",
         Reason::NotAnswerable => "it cannot be answered here",
+        Reason::UnsupportedRequest => "this version of zrig does not know all of it",
         Reason::InvalidAnswer => "the answer is not valid",
         Reason::CatchingUp => "catching up",
         Reason::Gap => "events are missing",
@@ -707,6 +708,17 @@ pub(crate) fn request_rows(
         ""
     };
     page.line(&mut out, Style::Chrome, &format!("{kind}{changed}{known}:"));
+    let whole = is_understood(request);
+    // Before the rest, which reads as if it were all.
+    if !whole {
+        let words = if refused == Some(&Reason::UnsupportedRequest) {
+            "! This version of zrig does not know all of this request, so it cannot be \
+             answered here. A newer version can answer it."
+        } else {
+            "! This version of zrig does not know all of this request."
+        };
+        page.say(&mut out, Style::Alert, words);
+    }
     match &request.ask {
         Ask::Approval {
             operation,
@@ -727,18 +739,21 @@ pub(crate) fn request_rows(
                     page.say(&mut out, Style::Alert, words);
                 }
             }
-            // The basis given may be one that the run's sandbox no longer bears out.
-            let stale = refused == Some(&Reason::ExpandsAccess);
-            let asked_by = asking_run(state, request);
-            grant_rows(
-                page,
-                &mut out,
-                &request.ask,
-                access,
-                stale,
-                options.len(),
-                asked_by,
-            );
+            // What is missing may be what the access hangs on.
+            if whole {
+                // The basis given may be one that the run's sandbox no longer bears out.
+                let stale = refused == Some(&Reason::ExpandsAccess);
+                let asked_by = asking_run(state, request);
+                grant_rows(
+                    page,
+                    &mut out,
+                    &request.ask,
+                    access,
+                    stale,
+                    options.len(),
+                    asked_by,
+                );
+            }
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
