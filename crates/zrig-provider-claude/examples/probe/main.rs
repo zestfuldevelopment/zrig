@@ -107,7 +107,7 @@ fn main() {
         let configuration = config::paths();
         let resolved = std::fs::canonicalize(&dir).expect("scratch directory");
         let before = config::snapshot(&configuration);
-        probe(&dir, &mut trace);
+        probe(&resolved, &mut trace);
         let after = config::snapshot(&configuration);
         let changed = config::changes(&before, &after, &resolved);
         if !changed.is_empty() {

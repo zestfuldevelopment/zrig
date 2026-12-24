@@ -61,10 +61,8 @@ pub(crate) struct Judge {
     pub config_dirs: Vec<PathBuf>,
     /// The user's own Claude directory.
     pub user_dir: Option<PathBuf>,
-    /// The session's directory.
+    /// The session's directory, given by its real path.
     pub cwd: PathBuf,
-    /// Where it led when the run started, if that could be told.
-    pub opened: Option<PathBuf>,
 }
 
 impl Judge {
@@ -92,7 +90,22 @@ impl Judge {
             .filter(|real| *real != sent)
             .map(|real| quoted(&real.to_string_lossy()))
             .collect();
-        (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")))
+        let writes =
+            (!elsewhere.is_empty()).then(|| format!("Writes to {}", elsewhere.join(" or ")));
+        // Why no edit in this session stays within.
+        let folder = match (self.resolve)(&self.cwd) {
+            Some(real) if real == self.cwd => None,
+            Some(_) => Some(
+                "The project folder was not given by its real path, as when it goes \
+                 through a link.",
+            ),
+            None => Some("Where the project folder leads could not be determined."),
+        };
+        let said: Vec<String> = writes
+            .into_iter()
+            .chain(folder.map(str::to_owned))
+            .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 
     /// Where a write to `path` may land, as a tool may apply `..` before
@@ -139,24 +152,14 @@ impl Judge {
         }
     }
 
-    /// Whether a write lands at the path the user is shown, spelled as shown. The
-    /// session's own directory may be reached through a link, as `/tmp` is on
-    /// macOS, if that still leads where it did.
+    /// Whether a write lands at the path the user is shown, spelled as shown,
+    /// in a session whose directory is still the one its path names. A link
+    /// there may have been moved since the session began, unseen.
     fn lands_as_shown(&self, sent: &Path) -> bool {
-        let Some(real) = self.destinations(sent) else {
-            return false;
-        };
-        let in_session = sent
-            .strip_prefix(&self.cwd)
-            .ok()
-            // The directory itself is not a file in it.
-            .filter(|rest| !rest.as_os_str().is_empty())
-            .and_then(|rest| {
-                let now = (self.resolve)(&self.cwd)?;
-                (self.opened.as_ref() == Some(&now)).then(|| now.join(rest))
-            });
-        real.iter()
-            .all(|real| *real == sent || Some(real) == in_session.as_ref())
+        (self.resolve)(&self.cwd).as_ref() == Some(&self.cwd)
+            && self
+                .destinations(sent)
+                .is_some_and(|real| real.iter().all(|real| real == sent))
     }
 
     /// Whether writing to `path` changes Claude Code's configuration. Both the

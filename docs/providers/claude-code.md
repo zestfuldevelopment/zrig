@@ -218,9 +218,9 @@ The adapter follows links itself, including to files that do not exist yet, and 
 
 #### Where a write goes
 
-A file edit is within the limits only if it lands at the path the user is shown, spelled as shown, or differs from it only because the session's own directory is behind a link, as `/tmp` is on macOS, that still leads where it did when the run started. That directory itself is not a file in it. Anything else is unknown. It does not end what is known, unless it is configuration or cannot be resolved.
+A file edit is within the limits only if it lands at the path the user is shown, spelled as shown, and the session's directory is still the one its path names. Whoever starts the session gives that path with no link in it (`OpenSession.cwd`), also for a resume, so the adapter need not know where a link led before. If the path goes through a link, at the start or later, every edit is unknown and the request says why. Anything else is unknown too. It does not end what is known, unless it is configuration or cannot be resolved.
 
-When the real path is not the path sent, the request's reason gives the real one as well, in quotes, or says that it could not be determined. On Linux and macOS each name that exists is looked up in its folder's listing, because a file system may ignore letter case or accent forms; where a folder cannot be listed, the path cannot be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed.
+When the real path is not the path sent, the request's reason gives the real one as well, in quotes, or says that it could not be determined. On Linux and macOS each name that exists is looked up in its folder's listing, because a file system may ignore letter case or accent forms; where a folder cannot be listed, the path cannot be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed. The check and the write are still separate steps: something outside the run can move a folder or a link in between.
 
 **A second name is seen only on Unix.** Elsewhere the adapter cannot tell that a file has one, so this has to be settled before another system's evidence is accepted.
 

@@ -11,7 +11,8 @@ use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIAB
 
 fn open(trusted: bool) -> OpenSession {
     OpenSession {
-        cwd: "/work".into(),
+        // A real path on every system. It need not exist.
+        cwd: absolute("zrig-claude-tests-work").into(),
         resume: None,
         approvals: ApprovalPosture::AskFirst,
         trusted_workspace: trusted,
@@ -70,6 +71,19 @@ impl Run {
         let mut run = Self::connected(provider(), &{
             let mut open = open(false);
             open.cwd = cwd.into();
+            open
+        });
+        run.submit("go");
+        run.init("s", TESTED_VERSION);
+        run
+    }
+
+    /// Like [`Run::in_directory`], resuming the session.
+    fn resumed_in(cwd: &str) -> Self {
+        let mut run = Self::connected(provider(), &{
+            let mut open = open(false);
+            open.cwd = cwd.into();
+            open.resume = Some(ProviderSessionId("s".into()));
             open
         });
         run.submit("go");
@@ -1437,68 +1451,64 @@ mod links {
         assert_eq!(request.reason, Some(format!("Writes to \"{real}\"")));
     }
 
+    /// The host gives the folder's real path. Given through a link, no edit
+    /// stays within, wherever it lands.
     #[test]
-    fn rig_prv_003_only_the_sessions_own_link_may_change_the_path() {
+    fn rig_auth_003_no_edit_stays_within_when_the_session_folder_is_not_real() {
         let project = Project::new("session");
         std::fs::create_dir_all(project.0.join("real/sub")).expect("directory");
         symlink("real", project.0.join("linked")).expect("link");
-        symlink("sub", project.0.join("real/inner")).expect("link");
+        // Leads nowhere yet.
+        symlink("later", project.0.join("early")).expect("link");
         let session = project.at("linked");
         let mut run = Run::in_directory(&session);
-        let mut judge =
-            |rest: &str| judged(&mut run, "Write", &write_to(&format!("{session}/{rest}")));
-        // Behind the link the session is in, as `/tmp` is on macOS.
-        assert_eq!(judge("a.txt"), outside());
-        assert_eq!(judge("sub/new.txt"), outside());
-        // Behind another one.
-        assert_eq!(judge("inner/a.txt"), Access::Unknown);
-        assert_eq!(judge("sub/../a.txt"), Access::Unknown);
-    }
-
-    #[test]
-    fn rig_auth_003_the_sessions_folder_is_not_a_file_in_it() {
-        let project = Project::new("folder");
-        std::fs::create_dir_all(project.0.join("real")).expect("directory");
-        symlink("real", project.0.join("linked")).expect("link");
-        let session = project.at("linked");
         for path in [
+            format!("{session}/a.txt"),
+            format!("{session}/sub/new.txt"),
             session.clone(),
-            format!("{session}/"),
             format!("{session}/."),
+            // Shown as it lands, but the folder is still not real.
+            project.at("real/a.txt"),
         ] {
-            let mut run = Run::in_directory(&session);
             let judged = judged(&mut run, "Write", &write_to(&path));
             assert_eq!(judged, Access::Unknown, "{path}");
         }
+        let why = |run: &Run| run.requests().pop().expect("a request").reason;
+        assert_eq!(
+            why(&run).as_deref(),
+            Some(
+                "The project folder was not given by its real path, as when it goes \
+                 through a link."
+            )
+        );
+        let mut early = Run::in_directory(&project.at("early"));
+        let file = write_to(&project.at("real/a.txt"));
+        assert_eq!(judged(&mut early, "Write", &file), Access::Unknown);
+        assert_eq!(
+            why(&early).as_deref(),
+            Some("Where the project folder leads could not be determined.")
+        );
     }
 
     #[test]
-    fn rig_auth_003_a_session_folder_leading_elsewhere_than_at_the_start_is_not_followed() {
-        let project = Project::new("retargeted");
-        for dir in ["real", "other"] {
-            std::fs::create_dir_all(project.0.join(dir)).expect("directory");
-        }
-        symlink("real", project.0.join("linked")).expect("link");
-        // A folder link that leads nowhere at the start.
-        symlink("later", project.0.join("early")).expect("link");
-        let mut moved = Run::in_directory(&project.at("linked"));
-        let mut early = Run::in_directory(&project.at("early"));
-        let file = |session: &str| write_to(&format!("{}/a.txt", project.at(session)));
-        assert_eq!(judged(&mut moved, "Write", &file("linked")), outside());
-        assert_eq!(judged(&mut early, "Write", &file("early")), Access::Unknown);
+    fn rig_auth_003_a_session_folder_replaced_by_a_link_is_not_followed() {
+        let project = Project::new("replaced");
+        let here = project.0.join("here");
+        std::fs::create_dir_all(&here).expect("directory");
+        let session = project.at("here");
+        let file = write_to(&project.at("here/a.txt"));
+        let mut run = Run::in_directory(&session);
+        assert_eq!(judged(&mut run, "Write", &file), outside());
 
-        // Windows removes a link to a folder as a folder.
-        let linked = project.0.join("linked");
-        std::fs::remove_file(&linked)
-            .or_else(|_| std::fs::remove_dir(&linked))
-            .expect("unlink");
-        symlink("other", &linked).expect("link");
-        std::fs::create_dir_all(project.0.join("later")).expect("directory");
-        assert_eq!(
-            judged(&mut moved, "Write", &file("linked")),
-            Access::Unknown
-        );
-        assert_eq!(judged(&mut early, "Write", &file("early")), Access::Unknown);
+        std::fs::rename(&here, project.0.join("moved")).expect("moved");
+        symlink("moved", &here).expect("link");
+        assert_eq!(judged(&mut run, "Write", &file), Access::Unknown);
+        // Even where the path sent is where it lands.
+        let real = write_to(&project.at("moved/a.txt"));
+        assert_eq!(judged(&mut run, "Write", &real), Access::Unknown);
+        let mut resumed = Run::resumed_in(&session);
+        assert_eq!(judged(&mut resumed, "Write", &file), Access::Unknown);
+        assert_eq!(judged(&mut resumed, "Write", &real), Access::Unknown);
     }
 
     /// Where the system ignores letter case or accent forms, another spelling
