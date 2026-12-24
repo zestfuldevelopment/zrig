@@ -128,11 +128,13 @@ The provider's own session ID isn't in the log, because it means nothing to a vi
 | `mode` | The provider is told |
 | --- | --- |
 | `edits` | To ask before it changes files |
+| `reads_and_edits` | To ask before it changes files. Its commands run without asking, in a sandbox that can't write and has no network, so it reads by itself, also outside the project. |
 | `sandbox` | To change files and run commands in its sandbox without asking |
-| Another word, or none | Not known. A view says so, also shows the word, and never takes it for one of the two. |
+| Another word, or none | Not known. A view says so, also shows the word, and never takes it for one of these. |
 
-- **It doesn't prove what the provider does.** If the provider doesn't agree to its mode, the adapter ends the run. The user's own rules and hooks can still let something run unasked, and the host can't see whether they do. What is known beyond that is in `run.ready`. The adapter says in a `notice` what the mode leaves open, such as which files the provider can read.
+- **It doesn't prove what the provider does.** If the provider doesn't agree to its mode, the adapter ends the run. The user's own rules and hooks can still let something run unasked, and the host can't see whether they do. What is known beyond that is in `run.ready`. The adapter says in a `notice` what the mode leaves open, such as those rules and hooks.
 - **It decides nothing.** Whether a person can allow something depends on `access` alone, in every mode.
+- **A mode in which more happens unasked has a word of its own.** So a view that doesn't know `reads_and_edits` says that the mode isn't known. If it said `edits`, nobody would learn there that the provider reads by itself.
 
 ### Events a reader cannot use
 

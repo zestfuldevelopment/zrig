@@ -1046,6 +1046,7 @@ fn a_folder_and_a_mode_are_only_shown() {
     for (directory, mode) in [
         (None, None),
         (Some(String::new()), Some("edits")),
+        (None, Some("reads_and_edits")),
         (Some(odd), Some("sandbox")),
         (Some(long), Some("something new")),
     ] {
