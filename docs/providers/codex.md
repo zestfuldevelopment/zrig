@@ -122,6 +122,8 @@ So the adapter looks at each file before it says that an edit stays within the l
 
 **Known limit:** a link that is created between that last check and Codex's write is not noticed. When asking first, a command that Codex runs could do that only if something had allowed the command. Other programs on the computer could do it at any time.
 
+**Not checked:** whether the workspace is still the same folder. If someone puts another real folder in its place, the paths on the card are still right, and the files are the ones in the new folder.
+
 These checks hold only for sessions that ask first. In a session that works in the sandbox, Codex changes files without a request, wherever its sandbox lets it write.
 
 **That includes `/tmp`.** With a writable workspace, a command wrote there without a request. The same holds for the user's temporary directory, according to the sandbox settings that Codex reports. "Works in the sandbox" therefore does not mean "changes only the workspace".
