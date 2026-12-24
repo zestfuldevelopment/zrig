@@ -467,10 +467,8 @@ impl CodexConnection {
                     self.network = result
                         .pointer("/sandbox/networkAccess")
                         .and_then(Value::as_bool);
-                    let limits = [&self.settings[0], &self.settings[1]["type"]];
-                    let agreed = limits == ["untrusted", "workspaceWrite"];
-                    let asks_first = self.open.approvals == ApprovalPosture::AskFirst;
-                    if self.settings[2] != "user" || asks_first && !agreed {
+                    let agreed = limits(self.open.approvals).is_none() || self.keeps_limits();
+                    if self.settings[2] != "user" || !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: self.refusal().into(),
@@ -520,10 +518,16 @@ impl CodexConnection {
             return "Codex did not agree that you decide about its requests, so the session was \
                     closed.";
         }
-        if self.settings[0] != "untrusted" {
-            return "Codex did not agree to ask before running commands, so the session was closed.";
+        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        let policy = limits(self.open.approvals).map(|(policy, _)| policy);
+        if self.policy.as_deref() != policy {
+            return if reads {
+                "Codex did not agree to ask before each edit, so the session was closed."
+            } else {
+                "Codex did not agree to ask before running commands, so the session was closed."
+            };
         }
-        if self.sandbox.as_deref() != Some("readOnly") {
+        if reads || self.sandbox.as_deref() != Some("readOnly") {
             return "Codex did not agree to the sandbox that zrig asked for, so the session was \
                     closed.";
         }
@@ -781,13 +785,20 @@ impl CodexConnection {
         // Codex asks before each command in a project marked untrusted. The policy
         // named `untrusted` did the same and is retired. The sandbox was not
         // carried over on resume, so send both settings each time.
-        if self.open.approvals == ApprovalPosture::AskFirst {
+        //
+        // To let it read by itself, the policy is named: then it asks only about what its
+        // sandbox does not allow. In one that cannot write, that is every edit.
+        if limits(self.open.approvals).is_some() {
             let cwd = self.open.cwd.to_string_lossy();
             // An agent asks in a conversation of its own, which the adapter does not
             // follow. All its requests would be refused, so Codex works without agents.
             params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
             params["config"]["agents"] = json!({"enabled": false});
             params["sandbox"] = json!("workspace-write");
+        }
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            params["approvalPolicy"] = json!("on-request");
+            params["sandbox"] = json!("read-only");
         }
         match self.open.resume.clone() {
             Some(session) => {
@@ -912,9 +923,29 @@ impl CodexConnection {
         self.policy.as_deref() == Some("untrusted")
     }
 
-    /// Within the sandbox only where probes showed that an allowed operation stayed in
-    /// the sandbox. Under other policies Codex uses the same request, with no
-    /// marker, to ask to run a command outside it.
+    /// Codex asks before it starts an edit. Without a sandbox that can write, that also
+    /// holds where commands run unasked.
+    fn asks_before_edits(&self) -> bool {
+        let reads = Some(self.reported()) == limits(ApprovalPosture::AskToEdit);
+        self.asks_first() || reads
+    }
+
+    /// The policy and the sandbox that Codex says are in force.
+    fn reported(&self) -> (&str, &str) {
+        let [policy, sandbox] = [&self.policy, &self.sandbox].map(|said| said.as_deref());
+        (policy.unwrap_or_default(), sandbox.unwrap_or_default())
+    }
+
+    /// Codex reports exactly what the posture of this session needs.
+    fn keeps_limits(&self) -> bool {
+        limits(self.open.approvals) == Some(self.reported())
+    }
+
+    /// Within the limits only where probes showed that an allowed operation stayed in
+    /// them. For a command nothing shows that: Codex uses the same request, with no marker,
+    /// to ask to run one outside the sandbox. An edit writes only the files that it names.
+    /// Where the sandbox cannot write, Codex makes an allowed one outside it, so only the
+    /// checks of the paths keep it in the workspace.
     fn access(&self, subject: &Subject, params: &Value) -> Access {
         const PLAIN: &[&str] = &[
             "availableDecisions",
@@ -955,18 +986,13 @@ impl CodexConnection {
             Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
                 self.holds(Limit::FileChange)
-                    && self.sandbox.as_deref() == Some("workspaceWrite")
+                    && self.keeps_limits()
                     && files(changes).all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } => false,
         };
         match &self.version {
-            Some(version)
-                if self.sandbox_state() == Sandbox::Active
-                    && self.asks_first()
-                    && plain
-                    && inside =>
-            {
+            Some(version) if self.sandbox_state() == Sandbox::Active && plain && inside => {
                 Access::Within(Basis::ProbedCase(Probed {
                     provider_version: version.clone(),
                     host: self.host.clone(),
@@ -1200,15 +1226,18 @@ impl CodexConnection {
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
-                let refused_is_nothing = self.asks_first() && self.holds(Limit::RefusedFileChange);
-                let unasked = self.unasked(&item, ended.as_ref(), &params["item"]);
+                let refused_is_nothing =
+                    self.asks_before_edits() && self.holds(Limit::RefusedFileChange);
+                let warning = self
+                    .unasked(&item, ended.as_ref(), &params["item"])
+                    .or_else(|| self.led_elsewhere(&item, ended.as_ref()));
                 sink.emit(item_ended(
                     item,
                     &params["item"],
                     self.version.is_some(),
                     refused_is_nothing,
                 ));
-                if let Some(message) = unasked {
+                if let Some(message) = warning {
                     sink.emit(Body::Notice {
                         level: Level::Warning,
                         message,
@@ -1344,7 +1373,8 @@ impl CodexConnection {
         shown: Option<&(TurnId, ItemKind)>,
         item: &Value,
     ) -> Option<String> {
-        if item["type"] != "fileChange" || !self.asks_first() || self.requested.contains(id) {
+        if item["type"] != "fileChange" || !self.asks_before_edits() || self.requested.contains(id)
+        {
             return None;
         }
         let mut message = match text(item, "/status") {
@@ -1391,6 +1421,26 @@ impl CodexConnection {
         Some(message)
     }
 
+    /// What to say if a path of an allowed edit leads elsewhere now. It did not when it was
+    /// allowed. Between that check and the write something can put a link in its place, and
+    /// where the sandbox cannot write, Codex makes the edit outside it. So this comes too
+    /// late to stop it, but the person can look.
+    fn led_elsewhere(&self, id: &ItemId, shown: Option<&(TurnId, ItemKind)>) -> Option<String> {
+        let Some((_, ItemKind::FileChange { changes })) = shown else {
+            return None;
+        };
+        if self.asked.get(id) != Some(&true) {
+            return None;
+        }
+        let paths: Vec<&str> = files(changes).map(String::as_str).collect();
+        let why = paths.iter().find_map(|path| self.leads_elsewhere(path))?;
+        let paths = some_of("", &paths);
+        Some(format!(
+            "zrig looked again after this edit: {paths}. {why} It was not so when you allowed the \
+             edit. Check what was changed."
+        ))
+    }
+
     fn too_late(&mut self, ended: impl Fn(&Pending) -> bool) {
         for pending in self.pending.iter_mut().filter(|pending| ended(pending)) {
             if matches!(pending.state, Reply::Awaited) {
@@ -1412,8 +1462,9 @@ impl CodexConnection {
             .filter(|(_, (of, kind))| of == turn && matches!(kind, ItemKind::FileChange { .. }));
         let edits: Vec<ItemId> = edits.map(|(item, _)| item.clone()).collect();
         for item in edits {
-            self.items.remove(&item);
-            let refused = self.asks_first() && self.asked.get(&item) == Some(&false);
+            let ended = self.items.remove(&item);
+            let warning = self.led_elsewhere(&item, ended.as_ref());
+            let refused = self.asks_before_edits() && self.asked.get(&item) == Some(&false);
             sink.emit(Body::ItemEnded {
                 item,
                 end: if refused {
@@ -1424,6 +1475,12 @@ impl CodexConnection {
                 exit_code: None,
                 text: None,
             });
+            if let Some(message) = warning {
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message,
+                });
+            }
         }
     }
 
@@ -1522,6 +1579,16 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .iter()
         .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
         .flatten()
+}
+
+/// The policy and the sandbox that a posture needs, as Codex reports them. None if the
+/// user's own settings decide.
+fn limits(approvals: ApprovalPosture) -> Option<(&'static str, &'static str)> {
+    match approvals {
+        ApprovalPosture::AskFirst => Some(("untrusted", "workspaceWrite")),
+        ApprovalPosture::AskToEdit => Some(("on-request", "readOnly")),
+        ApprovalPosture::ProviderDefault => None,
+    }
 }
 
 /// The first few paths after `before`, and how many more there are. Nothing without any.
