@@ -264,7 +264,7 @@ A named pipe's name is random. The name and its key are in `endpoint.json` in th
 
 **Known limit on Windows, accepted for M0:** a user who opens the pipe for reading very often can push out new local clients before they have proved themselves, or keep the pipe busy, and so delay them. Clients that are already connected are not affected. This was worked out from the code. A sustained attack has not been tried. It has to be closed before the first Windows release. That needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls. The crate [interprocess](https://github.com/kotauskas/interprocess) 2.4.11 looks like a candidate: a safe function reads an access list from text, a listener option applies it, and it supports tokio. It has not been reviewed or tried.
 
-**A client on this computer also shows that it can write to a folder of the host's (RIG-AUTH-003).** A command that a provider runs has the same user as the person, and its sandbox lets it read every file. So neither the user nor a key in a file tells the two apart. What the sandbox takes away is writing outside the project.
+**A client on this computer also shows that it can write to a folder of the host's (RIG-AUTH-003).** A command that a provider runs has the same user as the person, and its sandbox lets it read every file. So neither the user nor a key in a file tells the two apart. What the sandbox takes away is writing outside the project, for whatever the command does itself.
 
 ```text
 client  {"kind":"ask","body":{}}
@@ -276,16 +276,17 @@ client  {"kind":"shown","body":{}}
 - This comes first on a Unix socket, where the endpoint is empty, and right after the proof on a named pipe. The loopback listener doesn't have it.
 - The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
 - The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
-- If the project holds that folder, for example because the project is the home folder, no provider starts, and the run says why.
+- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in such a folder, and none among its own files.
+- A host can also refuse at the first step. The view then hears the reason, like any other.
 - A `zrig` in a container needs that folder too, not only the session directory. If it can't write there, the view says so.
 - An earlier zrig, on either side, is recognised, and the view says that the versions differ.
 
-Tests: `whoever_cannot_write_beside_the_host_is_refused` and `an_earlier_zrig_is_told_that_it_is_one` in `tests/listen.rs`, `no_provider_starts_in_a_project_that_holds_the_files_of_zrig` in `tests/projects.rs` of `zrig-cli`.
+Tests: `whoever_cannot_write_beside_the_host_is_refused`, `an_earlier_zrig_is_told_that_it_is_one` and `a_refusal_at_the_first_step_reaches_the_view` in `tests/listen.rs`. In `tests/projects.rs` of `zrig-cli`: `no_provider_starts_in_a_project_that_holds_the_files_of_zrig`, `no_session_is_made_where_zrig_keeps_its_files` and `clients_show_themselves_in_the_runtime_folder_if_it_is_private`.
 
 **Known limits:**
 - A command that runs outside any sandbox can do all that the user can, and nothing here protects against it.
+- With network access, a command in a sandbox may reach other programs of the user that run things for it. What they run is outside of the sandbox. So this step alone is not enough: while commands have network access, zrig must count the sandbox as unknown.
 - The same goes for a sandbox that the user's own settings, or the provider, let write where zrig has its files. That includes a session directory in a folder for temporary files.
-- On Linux, a provider can start in the home folder. Its commands can then write to the session's own files there. A changed log is noticed as damaged, but one that was forged with care is not.
 - A key in a file, such as the phone's, can be read by every command of a provider. `zrig --phone` says so.
 
 ### Closing

@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key, shown_name};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
-use zrig_host::listen::{Local, Loopback, shown_folder};
+use zrig_host::listen::{Local, Loopback};
 use zrig_proto::{ClientFrame, CloseReason, Closed, Hello, HostFrame, SCHEMA, SessionId};
 
 const KEY: Key = Key(Bytes32([5; 32]));
@@ -36,6 +36,13 @@ async fn receive(stream: &mut (impl AsyncReadExt + Unpin)) -> Option<FromHost> {
             _ => return None,
         }
     }
+}
+
+/// Where the host has asked its clients to make a file.
+fn shown_in(directory: &Path) -> std::path::PathBuf {
+    let text = std::fs::read_to_string(directory.join("endpoint.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["shown"].as_str().unwrap().into()
 }
 
 /// RIG-AUTH-004.
@@ -169,7 +176,10 @@ async fn a_local_client_is_admitted_by_its_user_and_a_file() {
     let root = tempfile::tempdir().unwrap();
     // Left behind by a host that was killed.
     drop(std::os::unix::net::UnixListener::bind(root.path().join("sock")).unwrap());
-    let left = shown_folder(root.path()).unwrap();
+    let session = SessionId::new("s1").unwrap();
+    let killed = Local::bind(root.path(), &session).unwrap();
+    let left = shown_in(root.path());
+    drop(killed);
     std::fs::create_dir(&left).unwrap();
     std::fs::write(left.join("left"), "").unwrap();
     let (mut listener, found) = Local::bind(root.path(), &SessionId::new("s1").unwrap()).unwrap();
@@ -290,6 +300,35 @@ async fn a_refused_view_is_told_so_at_once() {
         assert_eq!(**frame, closed);
         assert!(heard.recv().await.is_none(), "it would be the same again");
     }
+}
+
+/// RIG-PRO-002: a later zrig can refuse at the first step already, for good or for now.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_at_the_first_step_reaches_the_view() {
+    let root = tempfile::tempdir().unwrap();
+    let json = serde_json::json!({ "session": "s1", "shown": root.path() });
+    std::fs::write(root.path().join("endpoint.json"), json.to_string()).unwrap();
+    let host = tokio::net::UnixListener::bind(root.path().join("sock")).unwrap();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let target = Target::local(root.path()).unwrap();
+    let view = Connection::start(target, move |incoming| told.send(incoming).is_ok());
+    let _view = view.unwrap();
+    // It comes again only after the first one, which is not about this client.
+    for reason in [CloseReason::HostStopping, CloseReason::UnsupportedSchema] {
+        let (mut stream, _) = host.accept().await.unwrap();
+        let closed = Closed { reason };
+        let words = frame(&HostFrame::Closed(closed.clone()));
+        stream.write_all(&words).await.unwrap();
+        // Before the client has asked, or after that.
+        drop(stream);
+        let first = heard.recv().await.unwrap();
+        let Incoming::Frame(frame) = &first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(**frame, HostFrame::Closed(closed));
+    }
+    assert!(heard.recv().await.is_none(), "it would be the same again");
 }
 
 /// RIG-AUTH-003: whoever starts to talk without that is not heard. It may be an earlier

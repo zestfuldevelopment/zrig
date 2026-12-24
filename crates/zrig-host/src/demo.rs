@@ -39,7 +39,8 @@ pub fn play_if_asked() {
 
 /// Serves the session in `directory` until Ctrl-C or SIGTERM, and starts one if there is
 /// none. `ready` runs once clients can attach. The script waits for `pace` before each
-/// step. What the provider counts goes to `<directory>.provider.txt`.
+/// step. What the provider counts goes to `<directory>.provider.txt`, and its project is the
+/// empty folder `<directory>.work`.
 pub fn serve(directory: &Path, pace: Duration, ready: impl FnOnce(&Phone)) -> Result<(), Error> {
     serve_until(directory, pace, std::future::pending::<()>(), ready)
 }
@@ -74,6 +75,9 @@ type Made = fn(RunId, &CapabilityRecord) -> Bridge;
 fn setup(directory: &Path, pace: Duration) -> io::Result<Setup<Scripted, Made>> {
     let record = std::path::absolute(directory)?.with_added_extension("provider.txt");
     let pace = pace.as_millis().to_string();
+    // Of its own, because a host starts nothing where its files are.
+    let cwd = std::path::absolute(directory)?.with_added_extension("work");
+    std::fs::create_dir_all(&cwd)?;
     Ok(Setup {
         provider: Scripted {
             program: std::env::current_exe()?,
@@ -83,7 +87,7 @@ fn setup(directory: &Path, pace: Duration) -> io::Result<Setup<Scripted, Made>> 
         },
         bridge: Bridge::new,
         open: OpenSession {
-            cwd: std::env::current_dir()?,
+            cwd,
             resume: None,
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,

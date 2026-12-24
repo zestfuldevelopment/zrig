@@ -71,9 +71,12 @@ impl Home {
 
     fn variables(&self) -> [(&'static str, PathBuf); 5] {
         let path = ["empty", "empty2"].map(|name| self.0.join(name));
+        // A test can make this one, and then the files of zrig are outside of the home.
+        let me = Some(self.0.join("me")).filter(|me| me.exists());
+        let me = me.unwrap_or_else(|| self.0.clone());
         [
-            ("HOME", self.0.clone()),
-            ("USERPROFILE", self.0.clone()),
+            ("HOME", me.clone()),
+            ("USERPROFILE", me),
             ("XDG_STATE_HOME", self.0.join("s")),
             ("LOCALAPPDATA", self.0.join("s")),
             // No provider is installed here.
@@ -90,6 +93,25 @@ impl Home {
     }
 
     fn run(&self, folder: &Path, arguments: &[&str]) -> Said {
+        self.run_until(&[], folder, arguments, |_| true)
+    }
+
+    /// With these variables too. A view stays until it says how the run has ended.
+    fn with(&self, more: &[(&str, &Path)], folder: &Path, arguments: &[&str]) -> Said {
+        let views = arguments.contains(&"--plain");
+        let ends = ["Nothing was started", "The provider exited"];
+        self.run_until(more, folder, arguments, |said| {
+            !views || ends.iter().any(|words| said.contains(words))
+        })
+    }
+
+    fn run_until(
+        &self,
+        more: &[(&str, &Path)],
+        folder: &Path,
+        arguments: &[&str],
+        is_enough: impl Fn(&str) -> bool,
+    ) -> Said {
         // Files, because on Windows a host holds the pipes of the command that started it.
         // Of its own, because two commands may run at the same time.
         static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -99,11 +121,16 @@ impl Home {
             .args(arguments)
             .current_dir(folder)
             .envs(self.variables())
+            .envs(more.iter().copied())
             .stdin(Stdio::piped())
             .stdout(fs::File::create(&out).unwrap())
             .stderr(fs::File::create(&err).unwrap())
             .spawn()
             .unwrap();
+        until("it has said enough", || {
+            let has_ended = child.try_wait().unwrap().is_some();
+            has_ended || is_enough(&fs::read_to_string(&out).unwrap())
+        });
         // A view leaves then. Other commands do not read it.
         let _ = child.stdin.take().unwrap().write_all(b"detach\n");
         let good = child.wait().unwrap().success();
@@ -465,7 +492,8 @@ fn without_a_terminal_a_provider_starts_only_with_yes() {
     home.run(&folder, &[]).refused(&["--yes replaces"]);
 
     // The other questions need a person all the same.
-    home.run(&home.0, &[&["--yes"], &arguments[..]].concat())
+    let me = home.folder("me");
+    home.run(&me, &[&["--yes"], &arguments[..]].concat())
         .refused(&["not a single project", "at a terminal"]);
 }
 
@@ -1578,35 +1606,56 @@ fn rig_cfg_002_a_session_of_another_version_is_refused_and_left_alone() {
 #[test]
 fn a_folder_that_is_too_wide_needs_a_yes() {
     let home = Home::new("wide");
+    let me = home.folder("me");
     let program = program();
     let arguments = ["--provider", "codex", "--program", &program];
-    home.zrig(&home.0, &arguments)
+    home.zrig(&me, &arguments)
         .refused(&["not a single project", "at a terminal"]);
     for answer in ["y\r", "\r"] {
-        let terminal = home.terminal(&home.0, &arguments);
+        let terminal = home.terminal(&me, &arguments);
         terminal.until("Type yes to do so");
         terminal.keys(answer);
         terminal.until("nothing was started or changed");
     }
     assert_eq!(home.kept(), [""; 0].map(PathBuf::from));
 
-    let mut terminal = home.terminal(&home.0, &arguments);
+    let mut terminal = home.terminal(&me, &arguments);
     terminal.until("Type yes to do so");
     terminal.keys("yes\r");
     terminal.until("Press Enter to go on");
     terminal.keys("\r");
-    // Whether it starts there depends on where zrig has its files (RIG-AUTH-003).
-    let has_runtime_folder = std::env::var_os("XDG_RUNTIME_DIR").is_some();
-    terminal.until(if cfg!(target_os = "linux") && has_runtime_folder {
-        "The provider exited"
-    } else {
-        "Nothing was started"
-    });
+    terminal.until("The provider exited");
     terminal.keys(CTRL_Q);
     terminal.until("the session goes on");
     terminal.wait();
     // It is not asked again.
-    assert!(home.zrig(&home.0, &[]).good);
+    assert!(home.zrig(&me, &[]).good);
+    assert_eq!(home.kept().len(), 1);
+}
+
+/// RIG-AUTH-003: a command could pass for the person in all of these, so nobody is asked.
+#[test]
+fn no_session_is_made_where_zrig_keeps_its_files() {
+    let home = Home::new("own");
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    let nothing = |folder: &Path| {
+        home.zrig(folder, &arguments)
+            .refused(&["zrig keeps its own files in", "pass for you"]);
+    };
+    // Also before the first session.
+    nothing(&home.0);
+    assert_eq!(home.kept(), [""; 0].map(PathBuf::from));
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let session = &home.kept()[0];
+    for around in [&home.0, session.parent().unwrap(), session] {
+        nothing(around);
+    }
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    home.zrig(&home.0, &["move", folder.to_str().unwrap()])
+        .refused(&["zrig keeps its own files in"]);
     assert_eq!(home.kept().len(), 1);
 }
 
@@ -1750,42 +1799,64 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
     }
 }
 
-/// RIG-AUTH-003: if the project holds the folder in which a client shows that it can
-/// write, a command of the provider could do that too. So no provider starts there.
+/// RIG-AUTH-003: if the project holds the files of zrig, a command of the provider could pass
+/// for the person. So no provider starts there, also for a session that is there already.
 #[test]
 fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     let home = Home::new("in");
     let folder = home.folder("app");
-    let program = program();
-    let zrig = |runtime: Option<&Path>, arguments: &[&str]| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zrig"));
-        command.args(arguments).current_dir(&folder);
-        command.envs(home.variables());
-        command.env("XDG_STATE_HOME", folder.join("s"));
-        command.env("LOCALAPPDATA", folder.join("s"));
-        command.env_remove("XDG_RUNTIME_DIR");
-        if let Some(runtime) = runtime {
-            command.env("XDG_RUNTIME_DIR", runtime);
-        }
-        // Files, because on Windows a host holds the pipes of the command that started it.
-        let out = home.0.join("said");
-        command.stdout(fs::File::create(&out).unwrap());
-        command.stdin(Stdio::piped()).stderr(Stdio::null());
-        let mut child = command.spawn().unwrap();
-        let mut input = child.stdin.take().unwrap();
-        let text = || fs::read_to_string(&out).unwrap();
-        if arguments[0] != "stop" {
-            until("it says how", || {
-                ["Nothing was started", "The provider exited"]
-                    .iter()
-                    .any(|words| text().contains(words))
-            });
-        }
-        let _ = input.write_all(b"detach\n");
-        drop(input);
-        assert!(child.wait().unwrap().success(), "{}", text());
-        text()
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let state = folder.join("s");
+    fs::rename(home.0.join("s"), &state).unwrap();
+    let zrig = |arguments: &[&str]| {
+        let state = [("XDG_STATE_HOME", &*state), ("LOCALAPPDATA", &*state)];
+        home.with(&state, &folder, arguments)
     };
+    zrig(&["--yes", "--plain"]).says("Nothing was started: zrig keeps files of its own");
+    zrig(&["stop"]).says("stopped");
+}
+
+/// RIG-AUTH-003: the folder in which a client shows that it can write.
+#[cfg(target_os = "linux")]
+#[test]
+fn clients_show_themselves_in_the_runtime_folder_if_it_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("rt");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let session = &home.kept()[0];
+    let private = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    // The home is in `/tmp`, where a sandbox lets commands write.
+    let project = PathBuf::from(format!("/dev/shm/zh-{}", std::process::id()));
+    let runtime = project.join("run");
+    fs::create_dir_all(&runtime).unwrap();
+    let temporary = home.folder("run");
+    private(&temporary, 0o700);
+    for (runtime, mode, is_used) in [
+        (&runtime, 0o700, true),
+        (&runtime, 0o770, false),
+        (&temporary, 0o700, false),
+    ] {
+        private(runtime, mode);
+        let with = [("XDG_RUNTIME_DIR", &**runtime)];
+        let said = home.with(&with, &folder, &["--yes", "--plain"]);
+        assert!(said.good, "{}", said.err);
+        let json = fs::read_to_string(session.join("endpoint.json")).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let around = Path::new(json["shown"].as_str().unwrap()).parent().unwrap();
+        let expected = if is_used { runtime } else { session };
+        assert_eq!(around, expected.canonicalize().unwrap());
+        home.with(&with, &folder, &["stop"]).says("stopped");
+        assert_eq!(fs::read_dir(runtime).unwrap().count(), 0);
+    }
+    // Everything else of zrig is outside of this project.
+    private(&runtime, 0o700);
+    let with = [("XDG_RUNTIME_DIR", &*runtime)];
+    let program = program();
     let start = [
         "--yes",
         "--provider",
@@ -1794,30 +1865,8 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
         &program,
         "--plain",
     ];
-    let said = zrig(None, &start);
-    assert!(said.contains("Nothing was started"), "{said}");
-    zrig(None, &["stop"]);
-    // On Linux, that folder is outside, whatever the project is.
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // The home is in `/tmp`, where a sandbox lets commands write.
-        let runtime = PathBuf::from(format!("/dev/shm/zh-{}", std::process::id()));
-        fs::create_dir(&runtime).unwrap();
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        let said = zrig(Some(&runtime), &["--yes", "--plain"]);
-        assert!(!said.contains("Nothing was started"), "{said}");
-        zrig(Some(&runtime), &["stop"]);
-        // One that others can write to is not used.
-        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o770)).unwrap();
-        let said = zrig(Some(&runtime), &["--yes", "--plain"]);
-        assert!(said.contains("Nothing was started"), "{said}");
-        zrig(Some(&runtime), &["stop"]);
-        fs::remove_dir(&runtime).expect("the host has left nothing there");
-        let temporary = home.folder("run");
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o700)).unwrap();
-        let said = zrig(Some(&temporary), &["--yes", "--plain"]);
-        assert!(said.contains("Nothing was started"), "{said}");
-        zrig(Some(&temporary), &["stop"]);
-    }
+    home.with(&with, &project, &start)
+        .says("Nothing was started: zrig keeps files of its own");
+    home.with(&with, &project, &["stop"]).says("stopped");
+    fs::remove_dir_all(&project).unwrap();
 }

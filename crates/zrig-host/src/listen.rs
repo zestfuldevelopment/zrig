@@ -91,9 +91,9 @@ impl Shown {
 /// Where a client of the host in `directory` shows that it can write. This must not be in
 /// the project, because the provider's commands can write there.
 ///
-/// On Linux it is in the user's runtime folder, which is outside of every project, also if
-/// that is the home folder.
-pub fn shown_folder(directory: &Path) -> io::Result<PathBuf> {
+/// On Linux it is in the user's runtime folder. A sandbox that by mistake lets commands
+/// write beside the session's files still keeps them out of there.
+fn shown_folder(directory: &Path) -> io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     if let Some(runtime) = runtime_folder() {
         let directory = directory.canonicalize()?;
@@ -108,7 +108,7 @@ pub fn shown_folder(directory: &Path) -> io::Result<PathBuf> {
 }
 
 /// Whether whoever can write in `project` can also write in `folder`, or nobody can tell.
-pub(crate) fn is_inside(folder: &Path, project: &Path) -> bool {
+pub fn is_inside(folder: &Path, project: &Path) -> bool {
     #[cfg(unix)]
     let id = |path: &Path| {
         use std::os::unix::fs::MetadataExt;
@@ -170,6 +170,11 @@ pub struct Found {
 }
 
 impl Found {
+    /// Where a client shows that it can write.
+    pub(crate) fn shown(&self) -> Arc<Path> {
+        self.shown.clone()
+    }
+
     /// Describes the endpoint, in a file that only the owner can read. It is
     /// written before the endpoint is of any use, and a client that finds an old
     /// one fails to connect or to authenticate.

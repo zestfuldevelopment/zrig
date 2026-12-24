@@ -184,14 +184,13 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 opened = timeout(CONNECT_TIMEOUT, open(&self.target)) => opened,
                 () = left(&mut self.frames) => return,
             };
-            // The same for as long as that host runs.
-            if matches!(&opened, Ok(Err(error)) if error.kind() == io::ErrorKind::Unsupported) {
-                let reason = CloseReason::UnsupportedSchema;
+            if let Ok(Ok(Opened::Closed(reason))) = opened {
+                let is_final = reason.is_final();
                 let closed = HostFrame::Closed(Closed { reason });
-                (self.deliver)(Incoming::Frame(Box::new(closed)));
-                return;
-            }
-            if let Ok(Ok((stream, decoder))) = opened {
+                if !(self.deliver)(Incoming::Frame(Box::new(closed))) || is_final {
+                    return;
+                }
+            } else if let Ok(Ok(Opened::Open(stream, decoder))) = opened {
                 let since = Instant::now();
                 self.open.store(true, Ordering::SeqCst);
                 let end = self.connection(stream, decoder).await;
@@ -289,6 +288,7 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                     // The host has closed. It may have said why, and that can still be read.
                     _ => {
                         closed = true;
+                        self.open.store(false, Ordering::SeqCst);
                         out.clear();
                     }
                 },
@@ -315,23 +315,32 @@ fn invalid(error: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
+enum Opened {
+    Open(Box<dyn Stream>, Decoder),
+    /// The host is there, and has said why it hears nothing from this client.
+    Closed(CloseReason),
+}
+
 /// Connects and proves both sides to each other where the transport needs it.
-async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
+async fn open(target: &Target) -> io::Result<Opened> {
     match target {
         Target::Directory { directory, session } => {
             let mut local = describe(directory)?;
             if local.session != *session {
                 return Err(invalid("another session runs in this directory"));
             }
-            let folder = local.shown.take().ok_or(io::ErrorKind::Unsupported)?;
+            // An earlier zrig, and that stays so for as long as it runs.
+            let Some(folder) = local.shown.take() else {
+                return Ok(Opened::Closed(CloseReason::UnsupportedSchema));
+            };
             #[cfg(unix)]
             {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
                 let mut stream: Box<dyn Stream> = Box::new(stream);
                 let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-                show(&mut stream, &mut decoder, &folder, &Endpoint::Socket).await?;
+                let closed = show(&mut stream, &mut decoder, &folder, &Endpoint::Socket).await?;
                 decoder.set_limit(MAX_TO_CLIENT);
-                Ok((stream, decoder))
+                Ok(closed.map_or(Opened::Open(stream, decoder), Opened::Closed))
             }
             #[cfg(windows)]
             {
@@ -339,8 +348,8 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
                 let mut stream: Box<dyn Stream> = Box::new(options.open(&local.pipe)?);
                 let at = Endpoint::Pipe(local.pipe);
                 let mut decoder = prove(&mut stream, "local", local.key, at.clone()).await?;
-                show(&mut stream, &mut decoder, &folder, &at).await?;
-                Ok((stream, decoder))
+                let closed = show(&mut stream, &mut decoder, &folder, &at).await?;
+                Ok(closed.map_or(Opened::Open(stream, decoder), Opened::Closed))
             }
         }
         Target::Loopback { port, device, key } => {
@@ -349,29 +358,36 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
             let mut stream: Box<dyn Stream> = Box::new(stream);
             let at = Endpoint::Loopback(*port);
             let decoder = prove(&mut stream, device.as_str(), *key, at).await?;
-            Ok((stream, decoder))
+            Ok(Opened::Open(stream, decoder))
         }
     }
 }
 
 /// Makes the file that the host asks for. If that is not possible, the host says so to the
-/// view, so this is not an error here.
+/// view, so this is not an error here. A host that asks for nothing can say why.
 async fn show(
     stream: &mut Box<dyn Stream>,
     decoder: &mut Decoder,
     folder: &Path,
     at: &Endpoint,
-) -> io::Result<()> {
-    stream.write_all(&said(&FromClient::Ask {})?).await?;
-    let FromHost::Show { nonce } = hear(stream, decoder).await? else {
-        return Err(invalid("the host asks for something else"));
+) -> io::Result<Option<CloseReason>> {
+    // A host that has closed already can have said why, and that can still be read.
+    let _ = stream.write_all(&said(&FromClient::Ask {})?).await;
+    let nonce = match hear(stream, decoder).await? {
+        FromHost::Show { nonce } => nonce,
+        FromHost::Closed { reason } => {
+            let reason = serde_json::from_value(reason.into()).map_err(invalid)?;
+            return Ok(Some(reason));
+        }
+        FromHost::Challenge { .. } => return Err(invalid("the host asks for something else")),
     };
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let _ = options.open(folder.join(shown_name(&nonce, at)));
-    stream.write_all(&said(&FromClient::Shown {})?).await
+    let _ = stream.write_all(&said(&FromClient::Shown {})?).await;
+    Ok(None)
 }
 
 fn said(message: &FromClient) -> io::Result<Vec<u8>> {

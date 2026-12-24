@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use zrig_host::listen::is_inside;
 
 use crate::background;
 
@@ -524,6 +525,12 @@ fn is_same(one: &Path, other: &Path) -> bool {
         let real = |path: &Path| path.canonicalize().ok();
         real(one).is_some_and(|one| Some(one) == real(other))
     }
+}
+
+/// Whether a provider in `folder` could write where `sessions` are kept, or nobody can tell.
+pub fn is_among(folder: &Path, sessions: &Sessions) -> bool {
+    let root = &sessions.root;
+    is_inside(root, folder) || (root.exists() && is_inside(folder, root))
 }
 
 /// Whether a provider in `folder` could work on more than a project: the home folder,

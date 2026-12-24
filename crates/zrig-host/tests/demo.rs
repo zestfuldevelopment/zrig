@@ -88,6 +88,8 @@ async fn start_from<B: run::Bridge>(
     program: PathBuf,
 ) -> (Hosted, SessionId) {
     let directory = root.join("s");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
     let disk = FsDisk::open(&directory).unwrap();
     let mut host: Host<Session, _> =
         Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
@@ -127,7 +129,7 @@ async fn start_from<B: run::Bridge>(
         },
         bridge,
         open: OpenSession {
-            cwd: root.to_owned(),
+            cwd: project,
             resume: (script == Script::OpensAnother).then(|| ProviderSessionId("scripted".into())),
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,

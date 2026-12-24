@@ -9,7 +9,7 @@ use zrig_terminal::Here;
 
 use crate::background::{NoPhone, Offer, Started, Yes};
 use crate::sessions::{
-    About, Found, Named, Place, Session, Sessions, harmless, has_changed, is_wide, shown,
+    About, Found, Named, Place, Session, Sessions, harmless, has_changed, is_among, is_wide, shown,
 };
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -68,7 +68,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
                 "{} Go on with the old session here?{host}",
                 is_another(&session)
             ))?;
-            not_by_accident(&folder)?;
+            not_by_accident(&folder, &sessions)?;
             Next::Take(session)
         }
         (
@@ -90,7 +90,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
                 return Err(refused(why));
             }
             is_of_another_folder(&folder, &unreadable)?;
-            not_by_accident(&folder)?;
+            not_by_accident(&folder, &sessions)?;
             Next::Make(provider.clone())
         }
     };
@@ -346,8 +346,16 @@ fn is_of_another_folder(folder: &Path, unreadable: &[String]) -> io::Result<()> 
     agreed(&question)
 }
 
-/// A provider can work on everything in its folder.
-fn not_by_accident(folder: &Path) -> io::Result<()> {
+/// A provider can work on everything in its folder. If zrig's own files are there, a command
+/// could pass for the person (RIG-AUTH-003), so a yes would not help.
+fn not_by_accident(folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    if is_among(folder, sessions) {
+        return Err(refused(format!(
+            "zrig keeps its own files in {}, so no provider can work there: its commands could \
+             write to them and pass for you. Use a folder that has only the project in it",
+            name(folder)
+        )));
+    }
     if !is_wide(folder, env::home_dir().as_deref())? {
         return Ok(());
     }
@@ -559,7 +567,7 @@ pub fn move_here(old: &Path) -> io::Result<()> {
     if let Found::Nothing { unreadable, .. } = sessions.find(&folder)? {
         is_of_another_folder(&folder, &unreadable)?;
     }
-    not_by_accident(&folder)?;
+    not_by_accident(&folder, &sessions)?;
     sessions.move_to(&session, &folder)?;
     let words = format!("the session goes on in {}. `zrig` opens it", name(&folder));
     writeln!(io::stdout(), "zrig: {words}")

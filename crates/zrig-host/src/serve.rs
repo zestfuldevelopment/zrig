@@ -73,6 +73,7 @@ pub struct Server<P> {
     listeners: Vec<JoinHandle<()>>,
     done: oneshot::Receiver<Result<(), HostError>>,
     port: Option<u16>,
+    shown: Arc<Path>,
 }
 
 impl<P: Send + 'static> Server<P> {
@@ -105,6 +106,7 @@ impl<P: Send + 'static> Server<P> {
             admitted.map_err(io::Error::other)?;
         }
         let (local, found) = Local::bind(directory, host.session())?;
+        let shown = found.shown();
         let loopback = match loopback {
             true => Some(Loopback::bind().await?),
             false => None,
@@ -158,7 +160,13 @@ impl<P: Send + 'static> Server<P> {
             listeners,
             done,
             port,
+            shown,
         })
+    }
+
+    /// Where a client on this computer shows that it can write.
+    pub(crate) fn shown(&self) -> Arc<Path> {
+        self.shown.clone()
     }
 
     /// The loopback port, if there is one.

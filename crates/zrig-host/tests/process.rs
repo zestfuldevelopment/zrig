@@ -255,6 +255,8 @@ impl Test {
         bridge: fn(RunId, &CapabilityRecord) -> B,
     ) -> Self {
         let directory = root.path().join("s");
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let disk = FsDisk::open(&directory).unwrap();
         let host: Host<Session, _> =
             Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
@@ -267,7 +269,7 @@ impl Test {
             },
             bridge,
             open: OpenSession {
-                cwd: root.path().to_owned(),
+                cwd: project,
                 resume: (does == "resumes").then(|| "its session".into()),
                 approvals: match does {
                     "resumes" => ApprovalPosture::ProviderDefault,
