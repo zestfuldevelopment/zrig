@@ -258,6 +258,22 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-another-history")
     }
 
+    /// RIG-AUTH-003: after the history changed, the card with the same ID shows
+    /// what is asked now, unanswered.
+    @MainActor
+    func testAnApprovalFromAnotherHistoryShowsItsOwnCommand() {
+        let app = launch("--sample-vanishing")
+        let card = app.descendants(matching: .any)["request-r1"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.staticTexts["cargo test"].exists)
+
+        tapCounted(app.buttons["sample-history"])
+        XCTAssertTrue(card.staticTexts["cargo publish"].waitForExistence(timeout: 10))
+        XCTAssertFalse(card.staticTexts["cargo test"].exists)
+        XCTAssertFalse(app.staticTexts["decision-r1"].exists)
+        XCTAssertTrue(app.buttons["option-r1-allow"].isEnabled)
+    }
+
     /// RIG-CMD-001: a command that was refused, and one of which nobody knows,
     /// are said in plain words and stay until the person dismisses them.
     @MainActor
