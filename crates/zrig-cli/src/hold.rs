@@ -163,10 +163,12 @@ impl Hold {
         Ok(())
     }
 
-    /// Each request for another run is given out once.
+    /// Each request for another run is given out once, and none after somebody has said stop.
     pub fn is_asked_for_a_run(&self) -> io::Result<Option<Again>> {
         let mut again = None;
-        change(&self.directory, &self.id, |host| again = host.again.take())?;
+        change(&self.directory, &self.id, |host| {
+            again = host.again.take().filter(|_| !host.stop);
+        })?;
         Ok(again)
     }
 }
@@ -472,10 +474,15 @@ pub(crate) mod tests {
         assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         for _ in 0..2 {
             assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
-            assert!(stop(&directory).unwrap().is_some());
             assert_eq!(host.is_asked_for_a_run().unwrap(), Some(again()));
             assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         }
+        // Whichever of the two came first, no provider starts any more.
+        assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
+        assert!(stop(&directory).unwrap().is_some());
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         let said = current(&directory).unwrap().unwrap();
         assert!(said.ready && said.phone && said.stop, "{said:?}");
         assert_eq!(said.over, Some(over));

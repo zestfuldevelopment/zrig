@@ -291,7 +291,7 @@ client  {"kind":"shown","body":{}}
 - This comes first on a Unix socket, where the endpoint is the path of the session directory without links, and right after the proof on a named pipe. The loopback listener doesn't have it.
 - The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
 - The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
-- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in such a folder, and none among its own files.
+- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in a folder that holds the session directories, and none among its own files. If a project holds only the folder that clients show themselves in, a session is made, and the run says why nothing started.
 - A host can also refuse at the first step. The view then hears the reason, like any other.
 - So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result.
 - A `zrig` in a container needs that folder too, not only the session directory, and both at the same path as outside. If one of them doesn't fit, the view says that it was refused.
@@ -304,6 +304,7 @@ Tests: `whoever_cannot_write_beside_the_host_is_refused`, `a_client_answers_only
 - With network access, a command in a sandbox may reach other programs of the user that run things for it. What they run is outside of the sandbox. So this step alone is not enough: while commands have network access, zrig must count the sandbox as unknown.
 - The same goes for a sandbox that the user's own settings, or the provider, let write where zrig has its files. That includes a session directory in a folder for temporary files.
 - A key in a file, such as the phone's, can be read by every command of a provider. `zrig --phone` says so.
+- Whoever can connect to the socket can keep new views out by connecting again and again. They get in nowhere themselves, views that are in already stay, and `zrig stop` still works, because it doesn't use the socket.
 
 ### Closing
 
