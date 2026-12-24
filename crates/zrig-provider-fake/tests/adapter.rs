@@ -3,7 +3,9 @@
 
 use zrig_provider::{Ask as Asked, *};
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, NEVER, Plan, Process, Step};
+use zrig_provider_fake::process::{
+    About, Act, Ask, AskItem, During, NEVER, Plan, Process, Step, Told,
+};
 use zrig_provider_fake::{Micros, OnInterrupt};
 
 const FAKE: Fake = Fake {
@@ -178,6 +180,18 @@ impl Run {
         self.operate(Operation::Interrupt { turn })
     }
 
+    fn confirmed(&self, op: &OpId) -> bool {
+        self.count(|b| matches!(b, Body::OpAcknowledged { op: o, .. } if o == op)) == 1
+    }
+
+    fn ended(&self) -> Vec<TurnEnd> {
+        let end = |body: &Body| match body {
+            Body::TurnEnded { end, .. } => Some(end.clone()),
+            _ => None,
+        };
+        self.seen.iter().filter_map(end).collect()
+    }
+
     fn rejected(&self, op: &OpId) -> Option<Rejection> {
         self.seen.iter().find_map(|body| match body {
             Body::OpRejected { op: o, reason, .. } if o == op => Some(*reason),
@@ -284,6 +298,55 @@ fn an_ignored_interrupt_is_unresolved_when_the_run_ends() {
     let unresolved = |b: &Body| matches!(b, Body::OpUnresolved { op: o } if *o == op);
     assert_eq!(run.count(unresolved), 1);
     assert_eq!(run.closed(RequestClose::RunEnded), 1);
+}
+
+/// RIG-CMD-003: the order is as told, however long each part takes.
+#[test]
+fn a_provider_can_be_told_when_to_go_on_and_when_to_confirm() {
+    let waits = || {
+        let mut plan = plan(vec![Act::Hold, Act::Text("on".into())]);
+        plan.on_interrupt = OnInterrupt::Ack {
+            after: NEVER,
+            late: 0,
+        };
+        let mut run = Run::play(&FAKE, plan, 1_000);
+        let op = run.interrupt();
+        run.wait(1_000_000);
+        assert!(run.ended().is_empty() && !run.confirmed(&op));
+        (run, op)
+    };
+    let tell = |run: &mut Run, told| {
+        run.process.tell(run.now, told);
+        run.wait(1_000);
+    };
+
+    let (mut run, op) = waits();
+    tell(&mut run, Told::Confirm);
+    assert!(run.confirmed(&op));
+    assert_eq!(run.ended(), [TurnEnd::Interrupted]);
+    tell(&mut run, Told::GoOn);
+    assert_eq!(run.ended().len(), 1, "that turn is over");
+
+    let (mut run, op) = waits();
+    tell(&mut run, Told::GoOn);
+    assert_eq!(run.ended(), [TurnEnd::Completed]);
+    assert!(!run.confirmed(&op));
+    tell(&mut run, Told::Confirm);
+    assert!(run.confirmed(&op));
+    assert_eq!(run.ended().len(), 1);
+
+    // Told both before there was anything to do, in the next turn.
+    run.submit();
+    run.wait(50);
+    let op = run.operate(Operation::Interrupt {
+        turn: "7-t1".into(),
+    });
+    run.wait(1);
+    assert!(run.confirmed(&op));
+    run.submit();
+    run.wait(1_000);
+    let ends = [TurnEnd::Completed, TurnEnd::Interrupted, TurnEnd::Completed];
+    assert_eq!(run.ended(), ends);
 }
 
 #[test]

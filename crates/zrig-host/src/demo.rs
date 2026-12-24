@@ -20,7 +20,7 @@ use zrig_proto::{ActorId, CommandKind, SessionId};
 use zrig_provider::*;
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step};
+use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step, Told};
 use zrig_store::{FsDisk, StoreError};
 
 use crate::host::{self, Host, HostError, Ids};
@@ -296,10 +296,23 @@ pub fn plan(pace: Duration) -> Plan {
     }
 }
 
+/// How often a provider that is told what to do looks whether it was.
+const ASK_AGAIN: Duration = Duration::from_millis(10);
+
 /// Plays `plan` on standard input and output until the process has to exit, and returns
 /// its exit code. `record` gets a line for the start, for every operation that arrives
 /// and for every command that takes effect. It is the provider's own count of them.
 pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
+    play_told(plan, record, None)
+}
+
+/// The same for a provider that somebody tells what to do while it runs. `told` is asked
+/// again and again, and returns each thing once.
+pub fn play_told(
+    plan: Plan,
+    record: Option<PathBuf>,
+    mut told: Option<&mut dyn FnMut() -> Option<Told>>,
+) -> io::Result<i32> {
     let mut record = match record {
         Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
         None => None,
@@ -339,6 +352,9 @@ pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
     let (mut received, mut effects) = (0, 0);
     let mut open = true;
     loop {
+        while let Some(what) = told.as_mut().and_then(|told| told()) {
+            process.tell(now(), what);
+        }
         let output = process.read(now());
         for id in &process.received()[received..] {
             note(format!("received {id}"))?;
@@ -355,7 +371,10 @@ pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
             return Ok(exit.code.unwrap_or(1));
         }
         let wait = process.next_wake().map(|at| at.saturating_sub(now()));
-        let wait = Duration::from_micros(wait.unwrap_or(3_600_000_000));
+        let mut wait = Duration::from_micros(wait.unwrap_or(3_600_000_000));
+        if told.is_some() {
+            wait = wait.min(ASK_AGAIN);
+        }
         if !open {
             std::thread::sleep(wait);
             continue;
