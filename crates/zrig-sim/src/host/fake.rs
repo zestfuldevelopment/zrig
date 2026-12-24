@@ -232,7 +232,7 @@ impl Fake {
     }
 }
 
-/// Everything that a bridge can say about the end of an item.
+/// Every outcome of the protocol, some of them with what stopped the item.
 fn ending(roll: u64) -> (ItemOutcome, Option<StoppedBy>) {
     match roll % 11 {
         0 | 1 => (ItemOutcome::Completed, None),
@@ -299,9 +299,10 @@ fn ask(roll: u64) -> Ask {
         options.push(option("deny", Deny, Scope::Once));
     }
     if (roll / 512).is_multiple_of(8) {
-        // Sometimes the denial then has the ID of a grant.
+        // A denial can then have the ID of a grant, and so can another grant.
         let taken = options[(roll / 4096) as usize % options.len()].id.clone();
-        options.push(option(taken.as_str(), Deny, Scope::Once));
+        let effect = [Deny, Allow][(roll / 32768) as usize % 2];
+        options.push(option(taken.as_str(), effect, Scope::Once));
     }
     Ask::Approval {
         operation: Operation::Command {
