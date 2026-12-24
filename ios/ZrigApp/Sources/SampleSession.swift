@@ -44,15 +44,22 @@ actor SampleSession: SessionSource {
     private let newer: Bool
     /// The host is newer, and only its reason about the access is new to this app.
     private let newAccess: Bool
+    /// Messages with emoji that need joiners, and in scripts that run right to left.
+    private let scripts: Bool
+    /// The command can also be allowed for longer, which takes more words to say,
+    /// and no question follows it.
+    private let lasting: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
         unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false,
-        newAccess: Bool = false
+        newAccess: Bool = false, scripts: Bool = false, lasting: Bool = false
     ) {
         self.newAccess = newAccess
         self.newer = newer
+        self.scripts = scripts
+        self.lasting = lasting
         self.refusing = refusing
         self.foreign = foreign
         self.ended = ended
@@ -64,6 +71,9 @@ actor SampleSession: SessionSource {
         self.vanishing = vanishing
         self.streaming = streaming
     }
+
+    private static let longer =
+        #"{"id":"longer","label":"Allow","effect":"allow","scope":"session","ends_turn":true},"#
 
     nonisolated func updates() -> AsyncStream<SessionUpdate> {
         AsyncStream { continuation in
@@ -132,6 +142,7 @@ actor SampleSession: SessionSource {
         if ended { return endTools() }
         if refusing { return refuseStop() }
         if newAccess { return askWithNewAccess() }
+        if scripts { return otherScripts() }
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
             return
@@ -143,10 +154,12 @@ actor SampleSession: SessionSource {
         let more = newer ? #","from_a_newer_host":true"# : ""
         open(
             "r1",
-            #"{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")\#(rewritten ? "publish" : "test")"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]\#(more)}"#)
-        open(
-            "r2",
-            #"{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]\#(more)}"#)
+            #"{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")\#(rewritten ? "publish" : "test")"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},\#(lasting ? Self.longer : ""){"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]\#(more)}"#)
+        if !lasting {
+            open(
+                "r2",
+                #"{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]\#(more)}"#)
+        }
         if newer { answerElsewhere() }
         if revoked || disconnected {
             event(
@@ -200,6 +213,12 @@ actor SampleSession: SessionSource {
         open(
             "r1",
             #"{"kind":"approval","operation":{"kind":"command","command":"cargo bench"},"access":"from_a_newer_host","options":[{"id":"allow","label":"Allow","effect":"allow",\#(option)},{"id":"deny","label":"Deny","effect":"deny",\#(option)}]}"#)
+    }
+
+    private func otherScripts() {
+        event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Emoji: 👨‍👩‍👧 👩🏽‍💻 🏳️‍🌈"}"#)
+        event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"سلام، می‌خواهم ۱۲۳"}"#)
+        event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"שלום עולם, בדיקה 123"}"#)
     }
 
     private func refuseStop() {

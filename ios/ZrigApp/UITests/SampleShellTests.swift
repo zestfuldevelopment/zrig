@@ -36,6 +36,8 @@ final class SampleShellTests: XCTestCase {
         let card = app.descendants(matching: .any)["request-r1"].firstMatch
         let command = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'cargo'")).firstMatch
         XCTAssertEqual(command.label, "cargo <U+202E>test")
+        // Drawn in the order it runs, which only the one view for operations does.
+        XCTAssertEqual(command.identifier, "stored-order")
         attach(app, named: "sample-foreign")
 
         // A reason worded as if zrig said it comes after our heading, all of it.
@@ -157,6 +159,8 @@ final class SampleShellTests: XCTestCase {
         // The record a failure would print holds what was really sent.
         let record = history(app)
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
+        // And it names who let go, for the day a field lets go by itself (ZRIG-91).
+        XCTAssertTrue(record.contains(" focus false, ") && record.contains("resignFirstResponder"), record)
     }
 
     /// At the largest text size the words above and below the transcript scroll
@@ -185,6 +189,182 @@ final class SampleShellTests: XCTestCase {
         for _ in 0..<8 where !approver.exists { app.swipeDown() }
         XCTAssertEqual(approver.label, "It is not known who approves requests")
         attach(app, named: "largest-text-approval")
+    }
+
+    /// Joiners that emoji and some scripts need stay, and nothing of these messages is
+    /// spelled out. Whether they read well is for the picture.
+    @MainActor
+    func testEmojiAndRightToLeftMessagesStayAsWritten() {
+        let app = launch("--sample-scripts")
+        for text in ["Emoji: 👨‍👩‍👧 👩🏽‍💻 🏳️‍🌈", "سلام، می‌خواهم ۱۲۳", "שלום עולם, בדיקה 123"] {
+            let message = app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+            XCTAssertTrue(message.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        attach(app, named: "sample-scripts")
+    }
+
+    private static let largest = [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+    ]
+
+    /// A scroll view takes a tap on any part of a button that shows. An Allow counts
+    /// only with the line that says what it allows on the screen (RIG-AUTH-003).
+    @MainActor
+    func testAnAllowCanBePressedOnlyWithItsConsequenceInSight() {
+        let app = launch("--sample", Self.largest[0], Self.largest[1])
+        XCTAssertTrue(app.descendants(matching: .any)["composer"].firstMatch.waitForExistence(timeout: 10))
+        // The transcript is the tallest of the scroll views.
+        let views = app.scrollViews.allElementsBoundByIndex
+        guard let transcript = views.max(by: { $0.frame.height < $1.frame.height }) else {
+            return XCTFail("no transcript")
+        }
+        let allow = app.buttons["option-r1-allow"]
+        var pressable = false
+        var held = false
+        // From the end upward, a little at a time, so that the button passes both edges.
+        for _ in 0..<60 {
+            // Longer steps until the button is near.
+            let near = allow.exists && allow.frame.maxY > transcript.frame.minY - 100
+            if allow.exists {
+                let button = allow.frame
+                let shown = transcript.frame
+                if allow.isEnabled {
+                    pressable = true
+                    // Its consequence is its lower part, inside the button's own margin.
+                    XCTAssertLessThanOrEqual(button.maxY, shown.maxY + 20, app.debugDescription)
+                    XCTAssertGreaterThanOrEqual(button.midY, shown.minY, app.debugDescription)
+                } else if button.minY < shown.maxY - 20, button.maxY > shown.maxY + 20 {
+                    // Its name shows, and what it allows does not.
+                    held = true
+                }
+                if button.minY > shown.maxY { break }
+            }
+            let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            from.press(
+                forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: near ? 50 : 150)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(pressable, "Allow could never be pressed")
+        XCTAssertTrue(held, "Allow was never seen cut off and held")
+    }
+
+    /// With the keyboard up the transcript is lower than the longest of these lines,
+    /// which can then never be on the screen whole. On its side there is no
+    /// transcript left at all, and the keyboard has to go.
+    @MainActor
+    func testAnAllowTallerThanTheRoomCanBePressedOnceItWasAllRead() {
+        warmUpKeyboard()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let app = launch("--sample-lasting", Self.largest[0], Self.largest[1])
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        focus(composer, in: app)
+        composer.typeText("one\ntwo\nthree")
+        // The one that shows the card, or what comes after it.
+        let transcript = app.scrollViews.containing(
+            NSPredicate(format: "identifier BEGINSWITH 'option-r1-' OR identifier == 'unsupported'")
+        ).firstMatch
+        XCTAssertTrue(transcript.waitForExistence(timeout: 10), app.debugDescription)
+        let shown = transcript.frame
+        // Otherwise this is not that case: its three lines are about 140 points.
+        XCTAssertLessThan(shown.height, 120, app.debugDescription)
+        XCTAssertGreaterThan(shown.height, 30, app.debugDescription)
+        let corner = app.coordinate(withNormalizedOffset: .zero)
+        let high = corner.withOffset(CGVector(dx: shown.midX, dy: shown.minY + 3))
+        let low = corner.withOffset(CGVector(dx: shown.midX, dy: shown.maxY - 3))
+        func drag(from: XCUICoordinate, to: XCUICoordinate) {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        let allow = app.buttons["option-r1-longer"]
+        // Up to the button, to its top, then on down through it, where the line is, as a
+        // reader would. No drag reaches the keyboard. What a lazy stack builds can make
+        // the transcript jump, so this steers by where the button is.
+        for _ in 0..<30 where !allow.exists { drag(from: high, to: low) }
+        for _ in 0..<20 where allow.exists && allow.frame.minY < shown.minY { drag(from: high, to: low) }
+        for _ in 0..<20 where !(allow.exists && allow.isEnabled) { drag(from: low, to: high) }
+        XCTAssertTrue(allow.exists && allow.isEnabled, "Allow never became available\n" + app.debugDescription)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "a drag inside the transcript put the keyboard away")
+        attach(app, named: "largest-text-tall-consequence")
+
+        // A drag on down, to the foot of the screen, puts the keyboard away.
+        drag(from: high, to: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
+
+        focus(composer, in: app)
+        // Upright they have the whole width, so this is how wide their words are.
+        let buttons = [app.buttons["send"], app.buttons["interrupt"]]
+        assertFullSize(buttons, in: app)
+        let whole = buttons.map(\.frame.width)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        for _ in 0..<20 where window.frame.width <= window.frame.height { Thread.sleep(forTimeInterval: 0.5) }
+        XCTAssertGreaterThan(window.frame.width, window.frame.height)
+        let hide = app.buttons["hide-keyboard"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 5), app.debugDescription)
+        // What VoiceOver says for it: the button shows only a picture.
+        XCTAssertEqual(hide.label, "Hide keyboard")
+        attach(app, named: "largest-text-landscape-keyboard")
+        // Beside the box no word is cut short, which would make its button narrower.
+        for (button, width) in zip(buttons, whole) {
+            XCTAssertGreaterThanOrEqual(button.frame.width, width - 1, app.debugDescription)
+        }
+        assertFullSize(buttons, in: app)
+        hide.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
+        attach(app, named: "largest-text-landscape")
+
+        // On its side the card is laid out anew, so the line has to be read again,
+        // and it can be. There is room for it, though not for much more.
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
+        let across = transcript.frame
+        XCTAssertGreaterThan(across.height, 60, app.debugDescription)
+        for _ in 0..<60 where !(allow.exists && allow.isEnabled) {
+            // The line is at the button's foot, which goes just above the transcript's.
+            let off = allow.exists ? allow.frame.maxY - across.maxY + 12 : -across.height
+            // The first few points of a drag do not scroll.
+            let far = min(abs(off) + 10, across.height - 6)
+            let up = off > 0 ? far : -far
+            let from = corner.withOffset(CGVector(dx: across.midX, dy: across.midY + up / 2))
+            drag(from: from, to: from.withOffset(CGVector(dx: 0, dy: -up)))
+        }
+        XCTAssertTrue(
+            allow.exists && allow.isEnabled,
+            "Allow never became available on its side: button \(allow.exists ? allow.frame : .zero), "
+                + "transcript \(across)\n" + app.debugDescription)
+        attach(app, named: "largest-text-landscape-allow")
+    }
+
+    /// With the keyboard up there is least room: the box full, and words above the
+    /// transcript and below it that fill what they may.
+    @MainActor
+    func testWithTheKeyboardUpAtTheLargestSizeStopIsWhole() {
+        warmUpKeyboard()
+        let app = launch("--sample-stop-refused", Self.largest[0], Self.largest[1])
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let connection = app.staticTexts["connection"]
+        let top = connection.frame.minY
+        focus(composer, in: app)
+        composer.typeText("one\ntwo\nthree")
+        assertHolds(composer, "one\ntwo\nthree")
+        let keyboard = app.keyboards.firstMatch.frame
+        attach(app, named: "largest-text-keyboard")
+        assertFullSize([app.buttons["send"], app.buttons["interrupt"]], in: app)
+        for button in [app.buttons["send"], app.buttons["interrupt"]] {
+            XCTAssertLessThanOrEqual(button.frame.maxY, keyboard.minY, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(button.frame.minY, composer.frame.maxY, app.debugDescription)
+        }
+        // What does not fit would be half above the screen and half below it.
+        XCTAssertEqual(connection.frame.minY, top, accuracy: 1, app.debugDescription)
+        // Both groups of words keep at least a line.
+        for words in ["connection", "interrupt-status"] {
+            let group = app.scrollViews.containing(.staticText, identifier: words).firstMatch
+            XCTAssertTrue(group.exists && group.frame.height >= 40, "\(words): \(app.debugDescription)")
+        }
     }
 
     /// What a person sends to an agent is what they typed. iOS turns this typo and
@@ -695,8 +875,20 @@ final class SampleShellTests: XCTestCase {
     }
 
     @MainActor
+    private func assertFullSize(
+        _ buttons: [XCUIElement], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // A line of the largest text is about 63 points high. A button that is lower
+        // has its words drawn smaller than the person asked for.
+        for button in buttons {
+            XCTAssertGreaterThan(button.frame.height, 60, app.debugDescription, file: file, line: line)
+        }
+    }
+
+    @MainActor
     private func attach(_ app: XCUIApplication, named name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        // The whole screen: a picture of the app alone comes out cut off on its side.
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = name
         screenshot.lifetime = .keepAlways
         add(screenshot)

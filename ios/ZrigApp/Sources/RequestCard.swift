@@ -142,18 +142,12 @@ struct RequestCard: View {
             Text("This cannot be answered from here").font(.footnote)
         }
         ForEach(approval.options) { option in
-            Button {
+            OptionButton(option: option, offered: enabled && approval.offers(option)) {
                 decide(.option(option.id))
-            } label: {
-                VStack {
-                    Text(verbatim: Shown.inline(option.label.text))
-                    Text(option.consequence).font(.caption2)
-                }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .disabled(!enabled || !approval.offers(option))
             .accessibilityIdentifier("option-\(request.id)-\(option.id)")
+            // Asked anew, or offering something else: what was read is not this.
+            .id([AnyHashable(request.revision), AnyHashable(option)])
         }
     }
 
@@ -204,6 +198,59 @@ struct RequestCard: View {
         case .answers(let answers):
             return answers.flatMap(\.values).map { Shown.inline($0.text) }.joined(separator: ", ")
         }
+    }
+}
+
+/// One answer to an approval, and how long it holds. An Allow can be pressed
+/// only while the line that says how long is on the screen: a scroll view takes a
+/// tap on whatever part of a button shows, and at the large text sizes that can be
+/// its name alone. `LineReading` has the rule for a line too tall to be on it whole
+/// (RIG-AUTH-003).
+private struct OptionButton: View {
+    let option: ApprovalOption
+    let offered: Bool
+    let press: () -> Void
+    /// What of that line has been on screen, and whether that is enough.
+    @State private var reading = LineReading()
+    @State private var readable = false
+
+    var body: some View {
+        // What holds back an Allow that could otherwise be pressed.
+        let unread = offered && option.effect == .allow && !readable
+        let name = Shown.inline(option.label.text)
+        Button(action: press) {
+            VStack {
+                // Why it is off takes the place of its name, so that nothing moves
+                // as it comes and goes, which would change what is on screen.
+                ZStack {
+                    Text(verbatim: name)
+                        .opacity(unread ? 0 : 1)
+                    if option.effect == .allow {
+                        Text("Scroll to read")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .opacity(unread ? 1 : 0)
+                    }
+                }
+                Text(option.consequence)
+                    .font(.caption2)
+                    .onGeometryChange(for: LineReading.Sight.self, of: Self.sight) { readable = reading.look($0) }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!offered || (option.effect == .allow && !readable))
+        .accessibilityLabel(Text(verbatim: "\(name), \(option.consequence)"))
+        .accessibilityHint(unread ? "Scroll to read how long this holds" : "")
+    }
+
+    nonisolated private static func sight(_ line: GeometryProxy) -> LineReading.Sight {
+        // Without a scroll view around it, nothing of it is out of sight.
+        let shown = line.bounds(of: .scrollView)
+        return LineReading.Sight(
+            height: Double(line.size.height),
+            from: shown.map { Double($0.minY) } ?? -.infinity,
+            to: shown.map { Double($0.maxY) } ?? .infinity)
     }
 }
 

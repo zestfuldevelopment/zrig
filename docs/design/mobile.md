@@ -119,15 +119,31 @@ release build has no way to reach a host.
   sandbox, says why nothing can be chosen (RIG-AUTH-003). If the basis is new to
   this version of the app, only the denial can be chosen. One for a tool that
   never runs in the sandbox says that it runs outside it.
+- An Allow can be pressed only while the line saying how long it holds is on the
+  screen. A scroll view takes a tap on whatever part of a button shows, and at
+  the large text sizes that can be its name alone. A line taller than what the
+  transcript shows can never be whole on it, so it counts once every part of it
+  has been on screen, until the request, the option or the line's height
+  changes. Until then the button says to scroll.
+- Dragging the transcript down puts the keyboard away. What was typed stays. With
+  the phone on its side there can be no transcript left to drag, so a button
+  beside Send does it too.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
 - A pending approval says when the run has no sandbox, or it is not known
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
 - At the accessibility text sizes no words are cut off: those above and below the
-  transcript keep a share of the screen each and scroll, the message box has the
-  whole width with the buttons below it, and a pending approval says for itself
-  who approves.
+  transcript keep at most a share of the screen each and scroll, the message box
+  has the whole width with the buttons below it, and a pending approval says for
+  itself who approves. With the keyboard up there is less room, and those words
+  give up theirs, down to a line each, before Send or Stop is cut.
+- The message box takes at most about a third of the room there is, so it shows
+  fewer lines with the keyboard up, and the transcript keeps some height. With the
+  phone on its side the buttons stay beside the box, and the words around the
+  transcript keep to their shares at every text size.
+  No word on Send or Stop is cut short: the box gives up width for them, and only
+  where the whole width is too narrow are their words drawn smaller.
 - A question with a secret answer is shown but cannot be answered here.
 - A newer host can ask with something that this version does not know. The card
   then says that not all of the request is known here, shows the rest, and offers
@@ -186,6 +202,13 @@ and only while the app shows that the tap never arrived, by the field's focus or
 by a count of taps that a debug build keeps on sample data. A tap that arrives and
 does nothing fails the test, and one test plants such a Send to show that. Every
 tap made again is printed and listed in the CI job summary.
+
+A field has let the keyboard go by itself while a test typed (ZRIG-91), cause
+unknown. So on sample data a debug build records each loss of focus with the call
+stack that took it, and each update of the screen. A failed UI test prints the
+record, and the next such failure names the caller. A failed test with a loss
+that no release explains is named on a `ZRIG-FOCUS` line in the job's summary,
+and CI keeps its record for three days.
 
 `ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a

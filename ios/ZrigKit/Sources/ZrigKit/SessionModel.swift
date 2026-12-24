@@ -20,12 +20,25 @@ public final class SessionModel {
         /// prints it.
         public private(set) var sampleHistory: [String] = []
         private let made = ContinuousClock.now
+        /// The updates of the screen since the last entry, and when the latest came.
+        /// Counted without a word, so that an update draws nothing more than it did:
+        /// they are written with the next entry.
+        @ObservationIgnored private var updates = 0
+        @ObservationIgnored private var updated = 0 as Int64
 
         public func record(_ event: String) {
             guard isSample else { return }
+            // Beside a loss of focus, to show whether the screen was drawn again
+            // (ZRIG-91). A run of updates is one entry, so that it pushes little out.
+            let before = updates == 0 ? [] : ["\(updated) update \(updates)"]
+            updates = 0
+            sampleHistory = Array((sampleHistory + before + ["\(age) \(event)"]).suffix(200))
+        }
+
+        /// Milliseconds since the model was made.
+        private var age: Int64 {
             let age = (ContinuousClock.now - made).components
-            let ms = age.seconds * 1000 + age.attoseconds / 1_000_000_000_000_000
-            sampleHistory = Array((sampleHistory + ["\(ms) \(event)"]).suffix(200))
+            return age.seconds * 1000 + age.attoseconds / 1_000_000_000_000_000
         }
     #endif
     /// Nothing but white space, which is not sent. The terminal has the same rule.
@@ -59,6 +72,12 @@ public final class SessionModel {
 
     func apply(_ next: SessionUpdate) {
         update = next
+        #if DEBUG
+            if isSample {
+                updates += 1
+                updated = age
+            }
+        #endif
     }
 
     public func setActive(_ active: Bool) {

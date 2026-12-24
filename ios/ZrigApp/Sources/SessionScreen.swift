@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ZrigKit
 
 // Everything from the host is drawn with `Text(verbatim:)`: it is data, and is
@@ -34,6 +35,8 @@ struct SessionScreen: View {
     @Bindable var model: SessionModel
     /// Each change lets go of the keyboard.
     @State private var released = 0
+    /// Whether the keyboard is up.
+    @State private var typing = false
     #if DEBUG
         /// For the UI test on sample data: how often Send has run.
         @State private var sendTaps = 0
@@ -49,12 +52,18 @@ struct SessionScreen: View {
     /// The height the screen has, which the keyboard takes its part of.
     @State private var room: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    /// A phone on its side: little height, and width to spare.
+    private var low: Bool { heightClass == .compact }
 
     /// At the accessibility text sizes the words around the transcript are more
-    /// than the screen has room for. Each group of them then keeps a share of it
-    /// and scrolls, so that none is cut off and the transcript keeps the rest.
+    /// than the screen has room for. Each group of them then keeps at most a share
+    /// of it and scrolls, so that none is cut off and the transcript keeps the rest.
+    /// With the keyboard up a group takes less still, down to a line, before Send
+    /// or Stop is cut. A phone on its side does so at every text size.
     private func share(_ part: CGFloat) -> CGFloat? {
-        typeSize.isAccessibilitySize ? room * part : nil
+        typeSize.isAccessibilitySize || low ? room * part : nil
     }
 
     var body: some View {
@@ -86,9 +95,18 @@ struct SessionScreen: View {
                 .id(model.update.history)
             }
             .defaultScrollAnchor(.bottom)
+            // With the box full and the keyboard up there is little room to read in.
+            // A drag gives it back, and what was typed stays in the box.
+            .scrollDismissesKeyboard(.interactively)
             footer
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { room = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            typing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            typing = false
+        }
         #if DEBUG
             .environment(\.recordTyping, model.record)
             // For a failed UI test: whether the screen or the box was built again.
@@ -209,16 +227,36 @@ struct SessionScreen: View {
                 }
             }
             // At the accessibility sizes the box has the whole width, and the
-            // buttons go below it. The box is the same view either way.
+            // buttons go below it, unless the phone is on its side. The box is the
+            // same view either way.
             let controls =
-                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
+                typeSize.isAccessibilitySize && !low
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
             controls {
-                MessageBox(text: $model.draft, release: released)
+                // Its share of what there is, so that with the keyboard up there is
+                // still a transcript to read, and to drag the keyboard away by.
+                MessageBox(text: $model.draft, release: released, tallest: room * 0.3)
                 #if DEBUG
                     .onAppear { model.record("box appears") }
                     .onDisappear { model.record("box goes") }
                 #endif
                 HStack {
+                    // On its side at the large text sizes, no transcript is left to
+                    // drag the keyboard away by.
+                    if low && typing {
+                        Button {
+                            #if DEBUG
+                                model.record("let go")
+                            #endif
+                            // Whichever field has it, the box or an answer's.
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                        }
+                        .accessibilityLabel("Hide keyboard")
+                        .accessibilityIdentifier("hide-keyboard")
+                    }
                     Button("Send") {
                         #if DEBUG
                             sendTaps += 1
@@ -248,9 +286,18 @@ struct SessionScreen: View {
                     .disabled(interruptible == nil)
                     .accessibilityIdentifier("interrupt")
                 }
+                // No word on a button is cut short. On its side the buttons take the
+                // width they need and the box has the rest. Where even the whole width
+                // is too narrow, their words shrink to fit. They never do for want of
+                // height: they keep a whole line, and the words above give way.
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(low ? 1 : 0)
             }
         }
-        .padding()
+        .padding(.horizontal)
+        .padding(.vertical, low ? 8 : 16)
     }
 }
 
@@ -261,6 +308,9 @@ private struct Scrolls<Content: View>: View {
     let spacing: CGFloat
     let content: Content
     @State private var height: CGFloat = 0
+    /// What is kept of the words however short the room is: about a line, to read
+    /// and to scroll by.
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 16
 
     init(past most: CGFloat?, spacing: CGFloat, @ViewBuilder content: () -> Content) {
         self.most = most
@@ -275,7 +325,9 @@ private struct Scrolls<Content: View>: View {
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
             }
-            .frame(height: min(height, most))
+            // Not a set height: where the box and the buttons need the room,
+            // these words give it up and scroll.
+            .frame(minHeight: min(height, most, line), maxHeight: min(height, most))
             // So that it is seen to have more.
             .scrollIndicatorsFlash(onAppear: true)
         } else {
