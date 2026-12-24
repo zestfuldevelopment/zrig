@@ -453,7 +453,7 @@ The test runs each of those commands without the sandbox first, where they all s
 | The person's settings say full access, or have a profile that opens the place and the network, also under the same name | Failed, new and resumed (1 session each) |
 | Codex's own sign-in file is one of the places | A command couldn't read it. Codex itself was still signed in, with a made-up key |
 
-**zrig checks this itself before the first turn.** Codex runs a test command in the sandbox it was started with. It has to be able to open the project and none of the private places. It opens them without reading or printing anything. The session closes if that fails, if no place is named, if one doesn't exist or isn't given by its real path, or if the project lies in one. It also closes if Codex doesn't name this profile for the session, because a session that goes on could have other settings than the process.
+**zrig checks this itself before the first turn.** Codex runs a test command in the sandbox it was started with. It has to be able to open the project and none of the private places. It opens them without reading or printing anything. Only the command's exit code counts: 0 if the project opened and every private place failed to. A missing answer, or any other one, closes the session, because Codex can leave out a part of what a command prints. The session also closes if no place is named, if one doesn't exist or isn't given by its real path, or if the project lies in one. It also closes if Codex doesn't name this profile for the session, because a session that goes on could have other settings than the process.
 
 **OpenAI calls permission profiles a beta** that may change. zrig uses them because they are documented and need no experimental interface, and because the mode doesn't start if they stop working. The name of the profile in Codex's answer (`activePermissionProfile`) is a field that OpenAI marks as experimental. zrig only reads it, and without it the mode doesn't start either.
 
@@ -462,7 +462,7 @@ The test runs each of those commands without the sandbox first, where they all s
 - **A second name.** A private file with a hard link outside these places can be read there (1 run each in 6 set-ups). A command in the sandbox can't create one.
 - **Copies** that the person has made elsewhere, and any other secret on the computer.
 - **What comes later.** Only places that exist when Codex starts are closed.
-- **Tools that don't run in Codex's sandbox,** such as MCP servers in the person's own settings. This was not tried.
+- **MCP servers in the person's own settings.** They are the person's own programs and run outside Codex's sandbox. zrig doesn't keep them out of anything. What they do was not tried.
 
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
 
