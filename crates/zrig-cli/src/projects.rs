@@ -584,26 +584,39 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
         start_over: (!only_read).then(|| ("zrig stop".into(), "zrig".into())),
         folder: Some(session.about.folder.clone()),
     };
-    attach(&session.directory, plain, here, left)?;
+    let after = move |directory: &Path| left(directory, only_read);
+    attach(&session.directory, plain, here, after)?;
     // Without it, the session can still be read. The view has said why nothing runs.
     if let Some(why) = missing.filter(|_| !runs) {
         tell(&format!("zrig: {why}"));
     }
     // To standard error, so that redirected output holds only the session.
-    tell(&left(&session.directory));
+    tell(&left(&session.directory, only_read));
     Ok(())
 }
 
-fn left(directory: &Path) -> String {
+fn left(directory: &Path, only_read: bool) -> String {
     background::left(
         directory,
         "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.",
-        STOPPED,
+        || stopped(directory, only_read),
     )
 }
 
-const STOPPED: &str =
-    "zrig: this session has stopped. Here, `zrig` shows it, and can start it again.";
+/// What `zrig` does next in the folder of a session whose host has ended: it shows a session
+/// that has something to read, and starts one that has nothing. Where no provider may work,
+/// it only shows it.
+fn stopped(session: &Path, only_read: bool) -> &'static str {
+    if only_read {
+        return "zrig: this session has stopped. Here, `zrig` shows it.";
+    }
+    match background::look(session) {
+        Ok(Some(stored)) if has_something(&stored.state) => {
+            "zrig: this session has stopped. Here, `zrig` shows it, and can start it again."
+        }
+        _ => "zrig: this session has stopped. Here, `zrig` starts it again.",
+    }
+}
 
 /// What `zrig` does once everything is asked.
 enum Next {
@@ -1121,8 +1134,11 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     };
     writeln!(io::stdout(), "zrig: {words}")?;
     // Said where `zrig` alone shows what was just stopped.
-    if has_run && folder.is_none() && matches!(sessions.find(&whole), Ok(Found::Session(_))) {
-        tell(STOPPED);
+    if has_run
+        && folder.is_none()
+        && let Ok(Found::Session(session)) = sessions.find(&whole)
+    {
+        tell(stopped(&session.directory, is_among(&whole, &sessions)));
     }
     for it in &unreadable {
         eprintln!("zrig: a session of this folder can't be read. {}", it.why);

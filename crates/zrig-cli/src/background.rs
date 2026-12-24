@@ -193,10 +193,10 @@ pub fn goes_on(directory: &Path) -> io::Result<bool> {
 /// What to say when a view of the session in `directory` has ended.
 ///
 /// One that is asked to stop does not go on, even if it has not ended yet.
-pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
+pub fn left<'a>(directory: &Path, goes_on: &str, has_ended: impl FnOnce() -> &'a str) -> String {
     match self::goes_on(directory) {
         Ok(true) => goes_on.into(),
-        Ok(false) => has_ended.into(),
+        Ok(false) => has_ended().into(),
         Err(error) => format!("zrig: cannot tell whether the session goes on: {error}"),
     }
 }
@@ -826,7 +826,7 @@ mod tests {
         let (_root, directory) = directory();
         let host = take(&directory).unwrap();
         host.is_ready(true).unwrap();
-        let words = || left(&directory, "goes on", "has ended");
+        let words = || left(&directory, "goes on", || "has ended");
         assert_eq!(words(), "goes on");
         assert_eq!(phone(&directory).unwrap(), Ok(phone_file(&directory)));
         assert!(hold::stop(&directory).unwrap().is_some());

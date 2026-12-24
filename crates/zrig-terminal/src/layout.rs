@@ -362,8 +362,9 @@ pub(crate) fn interrupt_word(state: &State) -> &'static str {
 }
 
 /// True after a crash of the host too, when a command may still be running.
-const STOPPED: &str = "! STOPPED: zrig isn't running this session any more. This is what was \
-                       stored. Nothing can be sent.";
+/// In the past tense, because this view doesn't hear of a host that starts later.
+const STOPPED: &str = "! STOPPED: zrig wasn't running this session when this was read. This is what \
+                       was stored. Nothing can be sent.";
 
 const NO_ANSWER: &str = "This request got no answer before the session stopped.";
 

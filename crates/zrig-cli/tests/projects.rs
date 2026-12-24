@@ -2154,7 +2154,7 @@ impl Home {
     }
 }
 
-const STOPPED: &str = "zrig isn't running this session any more";
+const STOPPED: &str = "zrig wasn't running this session when this was read";
 const NO_ANSWER: &str = "This request got no answer before the session stopped.";
 
 /// RIG-SES-001, RIG-LIFE-001: a stopped session is read without its provider, and without
@@ -2305,7 +2305,8 @@ fn leaving_a_view_says_whether_the_session_goes_on() {
     let mut terminal = home.terminal(&folder, &["--yes"]);
     terminal.until("The provider exited");
     // Whoever only names the folder is somewhere else.
-    let here = "Here, `zrig` shows it, and can start it again.";
+    // No turn ran here, so there is nothing to show before the next start.
+    let here = "Here, `zrig` starts it again.";
     let said = home.zrig(&home.0, &["stop", "app"]);
     assert!(said.good && !said.err.contains(here), "{}", said.err);
     terminal.keys(CTRL_Q);
@@ -2317,6 +2318,23 @@ fn leaving_a_view_says_whether_the_session_goes_on() {
     assert!(said.good && said.err.contains(here), "{}", said.err);
     let said = home.zrig(&folder, &["stop"]);
     assert!(said.good && !said.err.contains(here), "{}", said.err);
+}
+
+/// RIG-SES-001: whoever stops a host is told that the session is shown, only where there is
+/// something to show.
+#[test]
+fn after_a_stop_only_a_session_with_something_in_it_is_said_to_be_shown() {
+    let shows = "Here, `zrig` shows it, and can start it again.";
+    let home = Home::new("shows");
+    let folder = home.folder("app");
+    let session = home.with_a_conversation(&folder, false);
+    let started = home.runs(&session, "run.starting");
+    assert!(home.zrig(&folder, &[]).good);
+    assert_eq!(home.runs(&session, "run.starting"), started + 1);
+    let said = home.zrig(&folder, &["stop"]);
+    assert!(said.good && said.err.contains(shows), "{}", said.err);
+    // And it does.
+    home.run(&folder, &[]).says(STOPPED);
 }
 
 /// RIG-SES-003: also if it is made at once, and has the old one's time.
@@ -3549,7 +3567,11 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
         assert!(!said.out.contains("start over"), "{}", said.out);
         said.says("you can now: nothing");
     }
-    zrig(&folder, &["stop"]).says("stopped");
+    // Here `zrig` only shows it, so starting it again is not promised.
+    let said = zrig(&folder, &["stop"]);
+    said.says("stopped");
+    let shows = "this session has stopped. Here, `zrig` shows it.";
+    assert!(said.err.contains(shows), "{}", said.err);
     // Another one can't be made beside it.
     let program = program();
     zrig(

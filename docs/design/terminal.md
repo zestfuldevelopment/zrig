@@ -60,7 +60,8 @@ If the provider's program is not found, nothing is made, and the message says wh
 - **`Enter` starts nothing yet.** It leads to the question that comes before every start, which also says that a new start doesn't know this conversation. What was typed before half a second of quiet doesn't count, so an `Enter` that was pressed twice is no yes.
 - **With `--plain`** the session is printed, and the question follows. Without a terminal, or if the output goes elsewhere, it is printed, nothing is started, and `zrig` succeeds.
 - **With `--yes`, `--provider`, `--program` or `--phone`** somebody has asked for a start, and goes to the question at once.
-- **If a host runs by then,** `zrig` joins it as always.
+- **If a host runs by then,** `zrig` joins it as always. A view that is open doesn't hear of one that starts later, so it says what was so when it read the session.
+- **A session without a turn** has nothing to show, and `zrig` goes to the question at once. So `zrig stop`, and leaving a view whose host has ended, say that `zrig` shows the session only where it will.
 - **If events are lost,** what is left is not shown as if it were all. `zrig` says why, and asks as before. A last line that was cut off in the middle of writing is no loss: it was never confirmed, and it stays in the file.
 
 An older session of the folder can't be shown yet, nor the one of a folder that was replaced. In plain mode the conversation is printed again after a start.

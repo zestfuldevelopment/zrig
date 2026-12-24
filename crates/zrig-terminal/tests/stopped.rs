@@ -47,8 +47,8 @@ fn an_open_request_and_a_running_turn_are_shown_as_past() {
         screen,
         "\
 zrig · stopped · was waiting for an answer · ‹Fake provider›
-! STOPPED: zrig isn't running this session any more. This
-  is what was stored. Nothing can be sent.
+! STOPPED: zrig wasn't running this session when this was
+  read. This is what was stored. Nothing can be sent.
 Asks before edits, except what your own rules or hooks
   allow.
 ! This turn was lost, and zrig doesn't know what it did
@@ -86,8 +86,8 @@ fn plain_mode_writes_the_same_and_offers_nothing() {
     let rows: Vec<&str> = printed.lines().map(str::trim_end).collect();
     let expected = "\
 zrig · session ‹ses-1›
-! STOPPED: zrig isn't running this session any more. This
-  is what was stored. Nothing can be sent.
+! STOPPED: zrig wasn't running this session when this was
+  read. This is what was stored. Nothing can be sent.
 Asks before edits, except what your own rules or hooks
   allow.
 ! This turn was lost, and zrig doesn't know what it did

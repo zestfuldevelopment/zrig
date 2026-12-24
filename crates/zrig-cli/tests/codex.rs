@@ -635,7 +635,7 @@ async fn starting_over_names_a_request_that_nobody_answered() {
     place.zrig(&project, &["stop"]);
     let said = place.read(&project);
     for words in [
-        "zrig isn't running this session any more",
+        "zrig wasn't running this session when this was read",
         "write the file",
         "This request got no answer before the session stopped.",
     ] {
