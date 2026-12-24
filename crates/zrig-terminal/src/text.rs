@@ -4,6 +4,7 @@
 //! [`Untrusted`]. It has no `Display` and no accessor outside this crate, so the
 //! renderer can only obtain a printable string through the functions here.
 
+use unicode_bidi::{BidiClass, bidi_class};
 use unicode_general_category::{GeneralCategory as Category, get_general_category};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -19,6 +20,32 @@ pub(crate) fn lines(text: &str) -> Vec<String> {
 /// Lines for text a person is about to approve. Nothing is dropped.
 pub(crate) fn exact_lines(text: &str) -> Vec<String> {
     split(text, Fidelity::Exact).0
+}
+
+/// Whether a terminal that reorders text would move `c`: a letter written right
+/// to left, or an Arabic digit, by its direction class.
+pub(crate) fn reorders(c: char) -> bool {
+    matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN)
+}
+
+/// Lines of [`exact_lines`] with every such character written out, so that what
+/// remains is drawn in the order it is stored. A mark on one is written out with
+/// it.
+pub(crate) fn in_stored_order(lines: &[String]) -> Vec<String> {
+    let spell = |line: &String| {
+        let mut out = String::new();
+        let mut written_out = false;
+        for c in line.chars() {
+            written_out = reorders(c) || (written_out && is_mark(c));
+            if written_out {
+                escape(c, &mut out);
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    lines.iter().map(spell).collect()
 }
 
 /// As [`lines`] for text still arriving: anything that could be drawn
