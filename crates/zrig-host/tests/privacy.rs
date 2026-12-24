@@ -133,6 +133,7 @@ async fn a_whole_run() {
             trusted_workspace: false,
         },
         label: "Scripted provider".into(),
+        directory: None,
         limits: run::Limits::default(),
     };
     let hosted = Hosted::start(host, &directory, loopback, setup)

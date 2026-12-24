@@ -106,6 +106,7 @@ async fn a_host() {
             trusted_workspace: false,
         },
         label: "Test provider".into(),
+        directory: None,
         limits: run::Limits::default(),
     };
     let hosted = Hosted::start(host, &directory, false, setup).await.unwrap();

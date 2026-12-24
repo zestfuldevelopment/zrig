@@ -1,5 +1,6 @@
 //! The providers that a person can choose. Only this file knows their names.
 
+use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use zrig_host::service::{Error, Started, serve_agreed};
 use zrig_provider::{ApprovalPosture, OpenSession, current_host};
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
-use crate::sessions::{Mode, Session};
+use crate::sessions::{Mode, Session, shown};
 
 pub const CODEX: &str = "codex";
 
@@ -111,6 +112,7 @@ pub fn serve(
                 bridge: Bridge::new,
                 open,
                 label: "Codex".into(),
+                directory: Some(shown(&about.folder, env::home_dir().as_deref())),
                 limits: Limits::default(),
             };
             let agreed = Some(agreed);

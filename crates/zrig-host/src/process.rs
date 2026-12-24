@@ -48,6 +48,9 @@ pub struct Setup<P, F> {
     pub open: OpenSession,
     /// What people see as the provider's name.
     pub label: String,
+    /// Where the provider works, as people read it: every view gets it. The provider gets
+    /// `open.cwd`.
+    pub directory: Option<String>,
     pub limits: Limits,
 }
 
@@ -201,7 +204,7 @@ impl Hosted {
         };
         let start = Start {
             label: setup.label.clone(),
-            directory: None,
+            directory: setup.directory.clone(),
             mode: mode(setup.open.approvals),
             continues: setup.open.resume.is_some(),
         };
