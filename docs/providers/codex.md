@@ -261,6 +261,14 @@ In one run of `refuse-access` Codex used an escalation where a retry was expecte
 
 An allowed file change through a symbolic link to a folder outside the workspace failed, and nothing was written outside (2 runs). [Other links are different](#which-file-an-edit-reaches).
 
+### Can commands use the network?
+
+The user's own Codex settings can let commands in the sandbox use the network. Codex passes that on to a session that zrig opens, new or resumed, and reports it as `networkAccess`. A command with the network can reach more than the sandbox shows. So unless Codex reports `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
+
+Observed with 0.179.0 on Linux ARM64, new and resumed, 1 run each (`tests/sandbox/network.rs`). Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
+
+**This doesn't stop a command that needs no approval.** A session that leaves the policy to Codex runs commands in the sandbox without asking, also with the network. A session that asks first allows none.
+
 ### Does the sandbox start?
 
 Codex reports a sandbox even where it cannot start. Observed with codex-cli 0.179.0 on Linux ARM64, with a stand-in for the model and no account. An outer `bwrap --disable-userns` around the probe blocked the sandbox:

@@ -87,6 +87,8 @@ pub(crate) struct CodexConnection {
     /// The approval policy and sandbox Codex says are in force.
     policy: Option<String>,
     sandbox: Option<String>,
+    /// Whether commands in that sandbox can use the network, if Codex said so.
+    network: Option<bool>,
     /// The sandbox check has been sent, and whether the session was resumed. The
     /// session is not ready until the check is answered.
     checking: Option<bool>,
@@ -264,6 +266,7 @@ impl CodexConnection {
             thread: None,
             policy: None,
             sandbox: None,
+            network: None,
             checking: None,
             sandbox_starts: false,
             settings: Default::default(),
@@ -423,6 +426,9 @@ impl CodexConnection {
                     self.settings = settings(result, "sandbox");
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
+                    self.network = result
+                        .pointer("/sandbox/networkAccess")
+                        .and_then(Value::as_bool);
                     let limits = [&self.settings[0], &self.settings[1]["type"]];
                     let agreed = limits == ["untrusted", "workspaceWrite"];
                     let asks_first = self.open.approvals == ApprovalPosture::AskFirst;
@@ -547,6 +553,20 @@ impl CodexConnection {
         });
         if self.stored {
             self.tell_resumable(sink);
+        }
+        let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
+        if limited && self.network != Some(false) {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: if self.network == Some(true) {
+                    "Codex lets commands use the network, so zrig cannot tell what they reach, and \
+                     you cannot approve anything in this session."
+                } else {
+                    "Codex did not say whether commands can use the network, so you cannot approve \
+                     anything in this session."
+                }
+                .into(),
+            });
         }
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
@@ -838,11 +858,14 @@ impl CodexConnection {
     }
 
     /// Codex names the sandbox, probes showed that these two hold, and a command
-    /// started in it. The setting without one was never probed, so it is unknown.
+    /// started in it. The setting without one was never probed, so it is unknown. So is
+    /// one that lets commands use the network, or does not say.
     fn sandbox_state(&self) -> Sandbox {
         match self.sandbox.as_deref() {
             Some("workspaceWrite" | "readOnly")
-                if self.holds(Limit::Sandbox) && self.sandbox_starts =>
+                if self.holds(Limit::Sandbox)
+                    && self.sandbox_starts
+                    && self.network == Some(false) =>
             {
                 Sandbox::Active
             }
@@ -1453,6 +1476,7 @@ mod tests {
             });
             run.policy = Some("untrusted".into());
             run.sandbox = Some("workspaceWrite".into());
+            run.network = Some(false);
             run.sandbox_starts = true;
             run.settings[2] = json!("user");
             let change = FileChange {
