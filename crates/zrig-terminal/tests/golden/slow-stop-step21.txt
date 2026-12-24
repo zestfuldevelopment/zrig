@@ -1,0 +1,36 @@
+zrig · connected · working · ‹Fake provider›
+! Interrupt refused by the provider; the turn has not ended.
+  Earlier attempts: 0 refused, 1 unresolved.
+question:
+question 1 of 1:
+│ Go on?
+  withdrawn without an answer: the turn was interrupted
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> (wait until this has finished)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_1"}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

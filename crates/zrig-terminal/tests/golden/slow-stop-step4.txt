@@ -1,0 +1,37 @@
+zrig · connected · waiting for an answer · ‹Fake provider›
+question:
+question 1 of 1:
+│ Go on?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+== your answer to the question ==
+  [1] ‹yes›
+  [2] ‹no›
+  Press Tab to answer.
+> (press Tab to answer the request first)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_1"}
+{"kind":"decide","request":"req_1","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"busy"}

@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+! Interrupt refused by the provider; the turn completed anyway.
+  Earlier attempts: 0 refused, 1 unresolved.
+question:
+question 1 of 1:
+│ Go on?
+  withdrawn without an answer: the turn was interrupted
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---

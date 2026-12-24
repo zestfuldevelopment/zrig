@@ -567,6 +567,7 @@ fn a_request_of_an_interrupted_turn_offers_no_choice() {
         by: id("phone"),
         command: id("cmd-7"),
         dispatch: None,
+        delayed: false,
     }];
     let mut app = app(state.clone(), (80, 40));
     let screen = shown(&mut app, Instant::now());
@@ -1696,6 +1697,7 @@ fn rig_ren_001_a_tool_shows_how_it_ended_and_whether_it_may_still_be_running() {
             by: id("me"),
             command: id("cmd-9"),
             dispatch: None,
+            delayed: false,
         }];
         let mut tool = item("t1", 7, ItemKind::Tool, "");
         tool.turn = Some(id("turn-1"));

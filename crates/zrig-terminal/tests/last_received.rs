@@ -186,6 +186,7 @@ fn rig_ren_001_the_run_and_the_turn_are_told_as_they_stood() {
         by: id("me"),
         command: id("cmd-9"),
         dispatch: None,
+        delayed: false,
     };
     let interrupting = {
         let mut state = ready();
