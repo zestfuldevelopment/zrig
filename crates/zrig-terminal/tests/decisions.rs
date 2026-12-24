@@ -1930,3 +1930,124 @@ fn rig_ren_001_a_message_that_is_not_whole_says_so() {
         }
     }
 }
+
+const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
+
+/// Two approvals wait on a run that says this about its sandbox.
+fn two_waiting(sandbox: Option<Sandbox>) -> State {
+    let mut state = waiting();
+    state
+        .requests
+        .push(request("req-2", 8, approval_of(command("ls"))));
+    state.run.as_mut().unwrap().sandbox = sandbox;
+    state
+}
+
+#[test]
+fn rig_auth_003_a_sandbox_that_nobody_knows_of_is_said_on_the_session_and_each_approval() {
+    for (sandbox, times) in [(None, 3), (Some(Sandbox::Active), 0)] {
+        let mut app = app(two_waiting(sandbox.clone()), (80, 60));
+        let screen = shown(&mut app, Instant::now());
+        assert_eq!(screen.matches("command:").count(), 2, "{screen}");
+        let said = screen.matches(UNKNOWN_SANDBOX).count();
+        assert_eq!(said, times, "{sandbox:?}: {screen}");
+        let (out, _) = plain_after(two_waiting(sandbox.clone()), &[]);
+        let said = out.matches(UNKNOWN_SANDBOX).count();
+        assert_eq!(said, times, "{sandbox:?}: {out}");
+    }
+}
+
+/// Codex says so only once a command has started.
+#[test]
+fn rig_ren_001_the_unknown_sandbox_goes_when_the_run_reports_an_active_one() {
+    let mut app = app(two_waiting(None), (80, 60));
+    app.receive(snapshot(21, two_waiting(Some(Sandbox::Active))));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains(UNKNOWN_SANDBOX), "{screen}");
+}
+
+/// A run that is still starting has had no chance to say.
+#[test]
+fn rig_ren_001_a_starting_run_is_not_said_to_have_an_unknown_sandbox() {
+    let mut state = ready();
+    state.run.as_mut().unwrap().status = RunStatus::Starting;
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    assert!(!screen.contains(UNKNOWN_SANDBOX), "{screen}");
+    let (out, _) = plain_after(state, &[]);
+    assert!(!out.contains(UNKNOWN_SANDBOX), "{out}");
+}
+
+#[test]
+fn rig_ren_001_plain_mode_says_the_unknown_sandbox_once() {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut rows = Vec::new();
+    for frame in join(ready()) {
+        rows.extend(print(&mut printer, frame, printed).0);
+    }
+    let rows = rows.join("\n");
+    assert_eq!(rows.matches(UNKNOWN_SANDBOX).count(), 1, "{rows}");
+    // Other banners come and go, and their end is still said.
+    let mut rows = printer.disconnected();
+    for frame in [
+        welcome(),
+        on(2, attached(20, Next::Snapshot)),
+        on(2, snapshot(20, ready())),
+    ] {
+        rows.extend(print(&mut printer, frame, printed).0);
+    }
+    let rows = rows.join("\n");
+    assert!(rows.contains("DISCONNECTED"), "{rows}");
+    assert!(rows.contains("State is current again."), "{rows}");
+    assert!(!rows.contains(UNKNOWN_SANDBOX), "{rows}");
+}
+
+#[test]
+fn rig_auth_003_an_unknown_sandbox_that_appears_later_has_to_be_read_before_approval() {
+    let mut app = app(two_waiting(Some(Sandbox::Active)), (80, 60));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('1')]);
+    app.receive(snapshot(21, two_waiting(None)));
+    let queued = person.now + Duration::from_secs(1);
+    assert!(app.key(Key::Enter, queued).send.is_empty());
+
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(two_waiting(Some(Sandbox::Active))) {
+        print(&mut printer, frame, printed);
+    }
+    let later = printed + REQUEST_DWELL;
+    let rows = print(&mut printer, snapshot(21, two_waiting(None)), later)
+        .0
+        .join("\n");
+    assert_eq!(rows.matches(UNKNOWN_SANDBOX).count(), 3, "{rows}");
+    for line in ["answer 1 1", "answer 2 1"] {
+        assert!(
+            matches!(printer.line(line, later), Line::Reply(_)),
+            "{line}"
+        );
+    }
+}
+
+/// The line about the session is far above by the time a second approval comes, so
+/// that one says it again for itself.
+#[test]
+fn rig_auth_003_plain_mode_says_the_unknown_sandbox_with_a_later_approval_too() {
+    let printed = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    let mut first = Vec::new();
+    for frame in join(waiting()) {
+        first.extend(print(&mut printer, frame, printed).0);
+    }
+    let first = first.join("\n");
+    // Once for the session and once on the approval.
+    assert_eq!(first.matches(UNKNOWN_SANDBOX).count(), 2, "{first}");
+    let state = two_waiting(None);
+    let second = print(&mut printer, snapshot(21, state), printed + REQUEST_DWELL);
+    let second = second.0.join("\n");
+    assert!(second.contains("== request 2 =="), "{second}");
+    assert_eq!(second.matches(UNKNOWN_SANDBOX).count(), 1, "{second}");
+    let card = second.find("== request 2 ==");
+    assert!(card < second.find(UNKNOWN_SANDBOX), "{second}");
+}

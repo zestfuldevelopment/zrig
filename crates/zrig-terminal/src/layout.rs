@@ -327,6 +327,8 @@ pub(crate) struct Can {
     send: bool,
     /// How to ask the turn to stop once more, if that is offered.
     again: Option<&'static str>,
+    /// The view says by itself that no sandbox is known of, so the banners leave it out.
+    pub(crate) says_unknown_sandbox: bool,
 }
 
 impl Can {
@@ -337,6 +339,7 @@ impl Can {
         Self {
             send: offered.contains(&Action::Submit),
             again: offered.iter().any(interrupt).then_some(again),
+            says_unknown_sandbox: false,
         }
     }
 }
@@ -414,7 +417,9 @@ fn run_banners(
             }
         }
         if run.status != RunStatus::Ended {
-            if let Some(words) = sandbox_words(run.sandbox.as_ref()) {
+            let said =
+                run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
+            if let Some(words) = sandbox_words(run.sandbox.as_ref()).filter(|_| said) {
                 page.say(out, Style::Alert, words);
             }
             untested_rows(page, out, run.provider.as_ref());
@@ -546,10 +551,25 @@ fn interrupt_rows(
     }
 }
 
-/// Said wherever something could be allowed while nothing confines it.
+const UNKNOWN_SANDBOX: &str = "! It is not known whether the provider has a sandbox.";
+
+/// Whether the session has to say that no sandbox is known of. A run that is still
+/// starting has had no chance to say.
+pub(crate) fn unknown_sandbox(state: &State) -> bool {
+    let ready = |run: &Run| run.status == RunStatus::Ready && run.sandbox.is_none();
+    state.run.as_ref().is_some_and(ready)
+}
+
+pub(crate) fn unknown_sandbox_rows(page: Page, out: &mut Vec<Row>) {
+    page.say(out, Style::Alert, UNKNOWN_SANDBOX);
+}
+
+/// Said wherever something could be allowed while nothing confines it, or nothing says
+/// whether anything does.
 fn sandbox_words(sandbox: Option<&Sandbox>) -> Option<&'static str> {
     match sandbox {
-        None | Some(Sandbox::Active) => None,
+        None => Some(UNKNOWN_SANDBOX),
+        Some(Sandbox::Active) => None,
         Some(Sandbox::Inactive) => {
             Some("! NO SANDBOX: whatever is allowed runs with your own access.")
         }
@@ -804,8 +824,13 @@ pub(crate) fn request_rows(
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
-                if let Some(words) = sandbox_words(run.and_then(|r| r.sandbox.as_ref())).or(outside)
-                {
+                let sandbox = run.and_then(|r| r.sandbox.as_ref());
+                // Outside the sandbox, it does not matter whether there is one.
+                let words = match sandbox {
+                    None => outside.or_else(|| sandbox_words(sandbox)),
+                    Some(_) => sandbox_words(sandbox).or(outside),
+                };
+                if let Some(words) = words {
                     page.say(&mut out, Style::Alert, words);
                 }
             }

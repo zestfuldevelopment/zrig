@@ -93,7 +93,7 @@ An approval is hard to take back, so it takes deliberate input.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
 - A file change that also moves a file shows both paths.
-- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
+- When the run says it has no sandbox, the session and each waiting approval say that whatever is allowed runs with the user's own access. When a ready run does not say whether it has one, they say that this is not known, in the words the phone uses. Plain mode says this of the session once, not with every change of the banners. A tool that the sandbox never covers is marked as running outside it. If a sandbox warning first appears after a request was shown, the request has to be read again: plain mode gives it a new number.
 - When the run says the provider may approve in the user's place, or does not say who decides approvals, the view says so.
 - Several questions are answered one at a time, each shown before it can be answered. A secret cannot be given here.
 - A request whose turn was interrupted or is over offers no choices, and the view says why.
@@ -181,7 +181,6 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 ## Limitations
 
 - After a final close the view offers no way to try again; the command has to be started again.
-- A sandbox is warned about only when the run says it has none, or reports a state this version does not know. A run that does not say is not warned about.
 - In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
 - On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.

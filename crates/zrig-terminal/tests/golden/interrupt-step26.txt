@@ -1,9 +1,9 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-  withdrawn without an answer: someone asked to stop the turn
-approval needed:
+! It is not known whether the provider has a sandbox.
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 approval request:
 command:
 │ make install

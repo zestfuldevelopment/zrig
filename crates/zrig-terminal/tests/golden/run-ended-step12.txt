@@ -1,12 +1,11 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 ! The turn was lost: what it did last is unknown. Check what it
   changed, then send your message again.
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 2. They are not sent again.
-  │ Deny
-  unresolved whether the provider has it; it is not sent again
 approval request:
 command:
 │ make install
@@ -24,6 +23,7 @@ command:
 approval needed:
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 == your answer to the approval ==
   [1] (allow once) ‹Allow once›
   [2] (deny) ‹Deny›

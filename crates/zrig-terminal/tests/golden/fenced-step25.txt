@@ -1,5 +1,6 @@
 zrig · connected · working · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 approval request:
 command:
 │ make install
@@ -11,7 +12,6 @@ notice:
 │ one
 notice:
 │ two
-
 
 
 

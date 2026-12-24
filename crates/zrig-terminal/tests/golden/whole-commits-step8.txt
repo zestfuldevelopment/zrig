@@ -1,7 +1,7 @@
 zrig · catching up · was idle · ‹Fake provider›
 ! CATCHING UP: newer state has not arrived. Actions are off.
 ! It is not known who decides approvals in this run.
-
+! It is not known whether the provider has a sandbox.
 
 
 

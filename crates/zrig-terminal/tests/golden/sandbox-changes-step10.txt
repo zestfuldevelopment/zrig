@@ -1,13 +1,15 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-approval needed (1 of 5):
+! It is not known whether the provider has a sandbox.
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 ! What showed that it adds no access does not hold for this run's
   sandbox, so it cannot be allowed.
 approval needed (2 of 5):
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 approval needed (3 of 5):
 command:
 │ make install
@@ -15,17 +17,15 @@ command:
 approval needed (4 of 5):
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 ! What showed that it adds no access does not hold for this run's
   sandbox, so it cannot be allowed.
 approval needed (5 of 5):
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 ! The reason it gives for adding no access is not one this version
   knows, so it cannot be allowed. The host declines it.
-
-
-
-
 == your answer to the approval (1 of 5) ==
   Answering is off: it would or might widen the provider's access.
 > (press Tab to answer the request first)
