@@ -169,7 +169,10 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
 
 /// The recordings are from before the adapter turned agents and the network off. These
 /// settings, with exactly these values, are all that may be new in what it sends.
+///
+/// A session that goes on names its policy since it can have been in another mode.
 fn as_recorded(message: &mut Value) {
+    let resumes = message["method"] == "thread/resume";
     let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) else {
         return;
     };
@@ -183,6 +186,9 @@ fn as_recorded(message: &mut Value) {
         params.remove("config");
     } else {
         assert_eq!(config.remove("agents"), Some(json!({"enabled": false})));
+        if resumes {
+            assert_eq!(params.remove("approvalPolicy"), Some(json!("untrusted")));
+        }
     }
 }
 
