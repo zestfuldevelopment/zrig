@@ -126,6 +126,25 @@ impl Scripted {
             }) if dead.is_none() => Some(*resets_at),
             _ => None,
         };
+        // RIG-CMD-003: nobody waits for one that was refused, so the log says nothing.
+        if let Cause::Provider(Run::Signal {
+            signal: Signal::InterruptDelayed { dispatch },
+            ..
+        }) = &cause
+        {
+            let turns = self.state().turns.iter();
+            let mut attempts = turns
+                .filter(|turn| turn.outcome.is_none())
+                .flat_map(|turn| &turn.interrupts);
+            let is_refused = attempts.any(|attempt| {
+                let of_it = attempt.dispatch.as_ref().filter(|d| d.id == *dispatch);
+                !attempt.delayed && of_it.is_some_and(|d| d.status == DispatchStatus::Refused)
+            });
+            if is_refused && dead.is_none() {
+                let what = "interrupt refused just before its time was over";
+                NOTES.with_borrow_mut(|notes| notes.seen.push(what));
+            }
+        }
         let Decision {
             events,
             effects,
@@ -258,6 +277,8 @@ pub(super) struct Model {
     own: u64,
     /// The conversation: each entry and request, with the session and the run it came in.
     said: BTreeMap<String, (u64, u64)>,
+    /// There is a notice or a limit, which are no part of it.
+    remarked: bool,
     /// Some of the log is gone.
     history_lost: bool,
     /// Situations that occurred.
@@ -786,6 +807,9 @@ impl Model {
                     self.own += 1;
                     if !self.said.is_empty() {
                         self.seen.push("run started anew below a conversation");
+                    } else if self.remarked {
+                        self.seen
+                            .push("run started anew below nothing but a remark");
                     }
                 }
             }
@@ -889,7 +913,9 @@ impl Model {
                 });
             }
             EventBody::ItemAdded(e) => {
-                if !is_remark(&e.kind) {
+                if is_remark(&e.kind) {
+                    self.remarked = true;
+                } else {
                     self.say(e.item.to_string());
                 }
                 if e.kind == ItemKind::Limit {
@@ -1192,10 +1218,18 @@ mod tests {
                 assert!(judged(&world, log, &shown).is_err(), "nobody asked");
                 shown.insert(key(two), world.shown[&key(one)].clone());
                 assert!(judged(&world, log, &shown).is_err(), "one shown twice");
+                *cases.entry("two requests").or_default() += 1;
             }
         }
         let reached: Vec<_> = cases.keys().copied().collect();
-        let all = ["no item", "no turn", "old item", "old turn", "operation"];
+        let all = [
+            "no item",
+            "no turn",
+            "old item",
+            "old turn",
+            "operation",
+            "two requests",
+        ];
         assert_eq!(reached, all, "{cases:?}");
     }
 
@@ -1444,10 +1478,10 @@ mod tests {
     /// driver says so, and every view shows it.
     #[test]
     fn a_turn_that_goes_on_is_said_once_and_only_then() {
-        let mut said = 0;
+        let (mut said, mut hidden, mut made_up) = (0, 0, 0);
         for seed in (0..150).step_by(3) {
-            // Few seeds have one, and two are enough.
-            if said > 1 {
+            // Few seeds have one, and these are enough.
+            if said > 1 && hidden > 0 && made_up > 0 {
                 break;
             }
             let world = played(seed);
@@ -1500,12 +1534,16 @@ mod tests {
             let Some(attempt) = attempts.into_iter().next() else {
                 continue;
             };
+            // The host said it and no view shows it, or the other way round.
+            hidden += u64::from(attempt.delayed);
+            made_up += u64::from(!attempt.delayed);
             attempt.delayed = !attempt.delayed;
             let found = Model::default().judge(log, &state, &world.outside());
             let found = found.expect_err("a view shows something else");
             assert!(found.contains("not shown as the host said"), "{found}");
         }
-        assert!(said > 1, "{said}");
+        let cases = (said, hidden, made_up);
+        assert!(said > 1 && hidden > 0 && made_up > 0, "{cases:?}");
     }
 
     /// RIG-CMD-004: an interrupt goes to the turn that the person saw.

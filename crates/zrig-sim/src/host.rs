@@ -363,6 +363,8 @@ struct Notes {
     items: Vec<ItemId>,
     /// What must not follow from its cause.
     wrong: Vec<String>,
+    /// Situations that only the logic can tell, because the log says nothing of them.
+    seen: Vec<&'static str>,
     /// Each command, and the digest that the host gave it.
     digests: Vec<(String, String)>,
 }
@@ -2014,13 +2016,15 @@ impl<L: Driven> World<L> {
         };
         let done = host.input(self.clock, input);
         self.name(said);
-        let (causes, digests, wrong) = NOTES.with_borrow_mut(|notes| {
+        let (causes, digests, wrong, seen) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
                 std::mem::take(&mut notes.wrong),
+                std::mem::take(&mut notes.seen),
             )
         });
+        seen.into_iter().for_each(|what| self.hit(what));
         if let Some(what) = wrong.first() {
             self.breach(Rule::Follows, what.clone());
         }
@@ -2289,8 +2293,11 @@ impl<L: Driven> World<L> {
         if !L::REAL {
             return self.input(Input::Provider(Provider::Took(dispatch)));
         }
-        let (run, message, left_out) = self.calls[&dispatch];
-        if left_out {
+        let (.., left_out) = self.calls[&dispatch];
+        // Few get as far as an answer, so more of these are refused.
+        let fake = self.fake.as_ref();
+        let answers = fake.is_some_and(|fake| fake.has_answer(&dispatch));
+        if left_out || (answers && self.rng.chance(40)) {
             status = DispatchStatus::Refused;
         } else {
             status = [
@@ -2305,6 +2312,11 @@ impl<L: Driven> World<L> {
                 self.given.push(dispatch.clone());
             }
         }
+        self.says_of(dispatch, status);
+    }
+
+    fn says_of(&mut self, dispatch: DispatchId, status: DispatchStatus) {
+        let (run, message, _) = self.calls[&dispatch];
         let heard = self.heard.get(&dispatch);
         let is_final = heard.is_some_and(|heard| {
             heard.contains(&DispatchStatus::Acknowledged)
@@ -2336,8 +2348,10 @@ impl<L: Driven> World<L> {
     /// then. A real driver says so once, and not of one that was refused or whose turn
     /// has ended. This one may, because the two can cross.
     fn takes_long(&mut self, run: u64, dispatch: DispatchId) {
-        if self.rng.chance(50) {
-            self.news(dispatch.clone());
+        match self.rng.range(0, 4) {
+            0 => self.says_of(dispatch.clone(), DispatchStatus::Refused),
+            1 => self.news(dispatch.clone()),
+            _ => {}
         }
         if self.rng.chance(30) {
             self.due.push((self.clock, run, dispatch.clone()));
