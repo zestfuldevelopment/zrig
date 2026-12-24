@@ -413,3 +413,44 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_target_of_a_move_leads_elsewher
         "{events:?}"
     );
 }
+
+/// An edit that Codex made without a request (RIG-AUTH-003). The path alone would look
+/// as if it stayed in the project.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_edit_without_a_request_says_that_a_path_is_a_link() {
+    let place = Place::new();
+    place.link("outside/o", "away");
+    let open = OpenSession {
+        cwd: place.at("work"),
+        resume: None,
+        approvals: ApprovalPosture::AskFirst,
+        trusted_workspace: false,
+    };
+    for (name, link) in [("away", true), ("a", false)] {
+        let mut connection = codex().connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let path = place.at("work").join(name);
+        let started = file_item(json!([{"path": path, "kind": {"type": "update"},
+            "diff": "x"}]));
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let mut opened = opened("untrusted", "workspaceWrite");
+        opened["result"]["cwd"] = json!(place.at("work"));
+        let agent = format!("zrig/{TESTED_VERSION} (test)");
+        let messages = [
+            json!({"id": 1, "result": {"userAgent": agent}}),
+            opened,
+            json!({"method": "turn/started",
+                "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+            started,
+            completed,
+        ];
+        let (events, _) = feed(&mut *connection, &messages);
+        let said = notices(&events);
+        let last = said.last().expect("a notice");
+        assert!(last.contains("without asking you"), "{said:?}");
+        assert_eq!(last.contains("goes through a link"), link, "{said:?}");
+    }
+}
