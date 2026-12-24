@@ -17,6 +17,9 @@ use crate::background;
 
 const FORMAT: u64 = 1;
 const ABOUT: &str = "session.json";
+/// Next to it, once somebody has decided about the mode. Not in it, because an older zrig
+/// would then refuse a session in which nothing has changed.
+const ASKED: &str = "mode.asked";
 
 /// What `session.json` says. A member that this version does not know could be about what
 /// the provider may do, so it is refused and not passed over.
@@ -40,8 +43,26 @@ pub struct About {
 pub enum Mode {
     /// The provider is told to ask before it changes files, and the person approves each
     /// edit that it asks for. What else it asks for is refused. The person's own rules for
-    /// the provider can still let something run unasked, which zrig can't see.
+    /// the provider can still let something run unasked, which zrig can't see. For a
+    /// provider that needs commands to read text, this means that it can't.
     Edits,
+    /// The same for edits, but the provider reads files by itself, also outside the folder.
+    /// Its commands can't write. A session of the other mode gets this one only after a yes
+    /// at the computer (RIG-AUTH-003).
+    ReadsAndEdits,
+}
+
+impl Mode {
+    /// As a person names it, and as `session.json` has it.
+    pub const NAMES: [(&str, Self); 2] = [
+        ("reads_and_edits", Self::ReadsAndEdits),
+        ("edits", Self::Edits),
+    ];
+
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::NAMES.into_iter();
+        all.find_map(|(its, mode)| (its == name).then_some(mode))
+    }
 }
 
 /// Tells a folder from another one that was made later under the same name. A device
@@ -87,14 +108,19 @@ impl Identity {
 
 impl About {
     /// For a session that `folder` does not have yet.
-    pub fn new(folder: &Path, provider: &str, program: Option<PathBuf>) -> io::Result<Self> {
+    pub fn new(
+        folder: &Path,
+        provider: &str,
+        program: Option<PathBuf>,
+        mode: Mode,
+    ) -> io::Result<Self> {
         let folder = real(folder)?;
         Ok(Self {
             format: FORMAT,
             identity: Identity::of(&folder)?,
             folder,
             provider: provider.to_owned(),
-            mode: Mode::Edits,
+            mode,
             program,
         })
     }
@@ -151,6 +177,15 @@ pub enum Place {
 }
 
 impl Session {
+    /// Whether somebody has already decided about its mode.
+    pub fn keeps_its_mode(&self) -> bool {
+        self.directory.join(ASKED).exists()
+    }
+
+    pub fn keep_its_mode(&self) -> io::Result<()> {
+        fs::write(self.directory.join(ASKED), "")
+    }
+
     pub fn place(&self) -> Place {
         self.about.place()
     }
@@ -390,6 +425,19 @@ impl Sessions {
         Ok(session)
     }
 
+    /// Changes what the provider may do from the next start on. Only for somebody who has
+    /// been asked about this at the computer. Fails if a host runs, because it keeps the old
+    /// mode, and if anything has changed since they were asked.
+    pub fn use_mode(&self, session: &Session, mode: Mode) -> io::Result<Session> {
+        let _alone = self.lock()?;
+        Self::unchanged(session)?;
+        nothing_runs(session)?;
+        let mut session = session.clone();
+        session.about.mode = mode;
+        write(&session)?;
+        Ok(session)
+    }
+
     /// Notes that `folder` is the session's from now on. Fails if a host runs, because it
     /// works in the old one.
     pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
@@ -610,7 +658,7 @@ mod tests {
         }
 
         fn make(&self, folder: &Path) -> Session {
-            let about = About::new(folder, "one", None).unwrap();
+            let about = About::new(folder, "one", None, Mode::Edits).unwrap();
             self.sessions.make(&about).unwrap()
         }
 
@@ -637,7 +685,7 @@ mod tests {
         assert_eq!(computer.found(&one), Found::Session(first.clone()));
         assert_eq!(computer.found(&two), Found::Session(second));
         // A second call makes no second session, whatever it asks for.
-        let about = About::new(&one, "two", None).unwrap();
+        let about = About::new(&one, "two", None, Mode::Edits).unwrap();
         let again = computer.sessions.make(&about).unwrap();
         assert_eq!(again, first);
         assert_eq!(first.directory.file_name().unwrap().len(), 16);
@@ -803,7 +851,7 @@ mod tests {
     fn no_session_is_made_for_a_folder_that_has_come_since() {
         let computer = Computer::new();
         let folder = computer.folder("a");
-        let about = About::new(&folder, "one", None).unwrap();
+        let about = About::new(&folder, "one", None, Mode::Edits).unwrap();
         fs::rename(&folder, computer.folder("b").join("old")).unwrap();
         computer.folder("a");
         let why = computer.sessions.make(&about).unwrap_err().to_string();

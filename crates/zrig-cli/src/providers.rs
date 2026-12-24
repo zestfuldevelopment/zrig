@@ -9,7 +9,7 @@ use zrig_host::process::Setup;
 use zrig_host::program::Exactly;
 use zrig_host::run::Limits;
 use zrig_host::service::{Error, Started, serve_agreed};
-use zrig_provider::{ApprovalPosture, OpenSession, current_host};
+use zrig_provider::{ApprovalPosture, OpenSession, Provider, current_host};
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
 use crate::sessions::{Mode, Session};
@@ -51,45 +51,78 @@ pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<
     Some(format!("{why} Name the program with --program <path>."))
 }
 
-/// What a person has to know about what the provider may do.
-pub fn rules(provider: &str, mode: Mode) -> String {
+/// What a person has to know about what the provider may do, one thing in each row. Short,
+/// because it is there to be read before every start. The rest is in the documentation.
+pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     let here = current_host();
-    // Only the provider itself can say which version it is, and it has not started yet.
     // What is true only of this provider comes with its name.
-    let (tested, reading, network) = match provider {
+    let (tested, reading) = match provider {
         CODEX => (
             TESTED_HOSTS
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
             // It has no other tool for text, and a refusal reaches the model without a reason.
             // For pictures it has one, and Codex runs that by itself.
-            // It leaves AGENTS.md out because zrig opens every project as untrusted. Whether
-            // there is one depends on the person's settings, so this is always said.
-            " Codex can't read text files here, because it needs commands for that, and it \
-             doesn't get the project's AGENTS.md. Put what it needs to see into your message. \
-             It can open pictures without asking, also outside this folder.",
-            // What zrig does, not what comes of it: that was checked with one version.
-            ". zrig tells Codex to give commands in its sandbox no network access, for now",
+            // It leaves the project's AGENTS.md out because zrig opens every project as
+            // untrusted, and gets the person's own. Whether there is one depends on the
+            // person's settings, so this is always said.
+            ", so Codex can't read text files or the project's AGENTS.md: put what it needs \
+             into your message. It can open any picture unasked.",
         ),
-        _ => (None, "", ""),
+        _ => (None, "."),
     };
     let provider = name(provider);
     let edits = match tested {
-        Some(version) => format!(
-            "You approve each edit that {provider} asks for, if zrig has checked your version \
-             of {provider}: that is {version}. With another one, zrig refuses"
-        ),
-        None => format!(
-            "zrig refuses each edit that {provider} asks for, because its approvals have not \
-             been checked on {here}"
-        ),
+        // Only the provider itself can say which version it is, and it has not started yet.
+        Some(version) => {
+            format!("{provider} asks you before each. zrig refuses them if it isn't {version}.")
+        }
+        None => format!("zrig refuses them all. They haven't been checked on {here}."),
     };
+    let own = format!(
+        "  Your own {provider} rules and hooks can let edits and commands through unasked."
+    );
     match mode {
-        Mode::Edits => format!(
-            "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses.\
-             {reading} Your own rules and hooks in {provider} can still let commands run{network}"
-        ),
+        // Offered only where all of this was checked, see `new_mode`.
+        Mode::ReadsAndEdits => vec![
+            "  Reading: without asking, also outside the project. All of it goes to OpenAI.".into(),
+            format!(
+                "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
+                 session ends."
+            ),
+            format!(
+                "  Commands: no writing, no network. {provider} knows AGENTS.md only if it opens it."
+            ),
+            own,
+        ],
+        Mode::Edits => vec![
+            format!("  Edits: {edits}"),
+            format!("  Commands: zrig refuses them{reading}"),
+            own,
+        ],
     }
+}
+
+/// The mode of a new session: that in which the provider reads by itself, if its adapter
+/// can keep what this promises on this system.
+pub fn new_mode(provider: &str) -> Mode {
+    if provider == CODEX && Codex::default().can_run(ApprovalPosture::AskToEdit) {
+        Mode::ReadsAndEdits
+    } else {
+        Mode::Edits
+    }
+}
+
+/// What somebody has to know before they let the provider read by itself in a session in
+/// which it could not until now.
+pub fn what_changes(provider: &str) -> Vec<String> {
+    let provider = name(provider);
+    vec![
+        format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
+        format!("  New: {provider} reads without asking, also outside the project."),
+        "  What it reads goes to OpenAI.".into(),
+        format!("  As before: {provider} asks you before each edit."),
+    ]
 }
 
 /// Runs the host of `session` in this process. Its first run starts only with the program
@@ -113,6 +146,7 @@ pub fn serve(
         resume: None,
         approvals: match about.mode {
             Mode::Edits => ApprovalPosture::AskFirst,
+            Mode::ReadsAndEdits => ApprovalPosture::AskToEdit,
         },
         trusted_workspace: false,
     };
