@@ -33,6 +33,17 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+Clippy can also check the code for the other systems without a runner. That finds code that doesn't compile there, and imports that only one system uses. It runs no tests. Run it before you push a change to Rust code:
+
+```sh
+rustup target add x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-unknown-linux-gnu
+cargo clippy --workspace --all-targets --locked --keep-going \
+  --target x86_64-pc-windows-msvc --target aarch64-apple-darwin \
+  --target x86_64-unknown-linux-gnu -- -D warnings
+```
+
+Tried on ARM64 Linux. To leave your own toolchain as it is, set `RUSTUP_HOME` to a new directory for both commands.
+
 ## The `codex` workflow
 
 `.github/workflows/codex.yml` runs the tests that need Codex, which `ci.yml` leaves out. It covers the same four systems on standard runners. It is started by hand and is not a required check:
