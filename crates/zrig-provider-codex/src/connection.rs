@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use zrig_provider::{
@@ -686,8 +687,15 @@ impl CodexConnection {
             _ => Vec::new(),
         };
         let elsewhere = files.iter().find_map(|path| self.leads_elsewhere(path));
-        let reason = text(params, "/reason").map(str::to_owned);
-        let reasons: Vec<_> = elsewhere.into_iter().chain(reason).collect();
+        let said = text(params, "/reason");
+        // Both are shown as one text, so the part from Codex must not pass as zrig's.
+        let reason = match (elsewhere, said) {
+            (Some(why), Some(said)) => {
+                Some(format!("From zrig: {why} From Codex: {}", quoted(said)))
+            }
+            (Some(why), None) => Some(format!("From zrig: {why}")),
+            (None, said) => said.map(str::to_owned),
+        };
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
@@ -705,7 +713,7 @@ impl CodexConnection {
             id,
             turn,
             item,
-            reason: (!reasons.is_empty()).then(|| reasons.join(" ")),
+            reason,
             ask: Ask::Approval(Approval {
                 subject,
                 access,
@@ -803,8 +811,9 @@ impl CodexConnection {
         }
     }
 
-    /// Under the workspace, with no `..`, no dot folder and no link. Codex protects
-    /// some dot folders, such as `.git`, even in a writable workspace.
+    /// Below the workspace, with no `..`, no dot folder and nothing that could lead
+    /// elsewhere. Codex protects some dot folders, such as `.git`, even in a writable
+    /// workspace.
     fn is_plain_workspace_path(&self, path: &str) -> bool {
         self.in_workspace(path).is_some_and(|inside| {
             inside.components().all(|part| match part {
@@ -825,22 +834,47 @@ impl CodexConnection {
     /// this check and the write.
     fn leads_elsewhere(&self, path: &str) -> Option<String> {
         let inside = self.in_workspace(path)?;
-        let shown = inside.display();
-        let unclear = || Some(format!("zrig cannot check where {shown} leads."));
-        if self.open.cwd.canonicalize().ok() != self.workspace {
-            return Some("The workspace folder is not the one the session started in.".into());
+        let shown = quoted(&inside.to_string_lossy());
+        let unclear = || Some(format!("Where {shown} leads cannot be checked."));
+        // Deleting or replacing it would change the folder around it.
+        if inside.components().next().is_none() {
+            return Some("The path is the workspace folder itself.".into());
+        }
+        // A folder that cannot be resolved, now or when the session started, equals
+        // nothing.
+        match (&self.workspace, self.open.cwd.canonicalize()) {
+            (Some(then), Ok(now)) if *then == now => {}
+            (Some(_), Ok(_)) => {
+                return Some("The workspace folder is not the one the session started in.".into());
+            }
+            _ => return unclear(),
         }
         let mut path = self.open.cwd.clone();
         for part in inside.components() {
+            let folder = path.clone();
             path.push(part);
-            match path.symlink_metadata() {
-                Ok(found) if found.is_symlink() => {
+            let found = match path.symlink_metadata() {
+                Ok(found) => found,
+                // A new file. Nothing exists below a folder that does not.
+                Err(error) if error.kind() == ErrorKind::NotFound => return None,
+                Err(_) => return unclear(),
+            };
+            match is_listed(&folder, part.as_os_str()) {
+                Some(true) => {}
+                Some(false) => {
                     return Some(format!(
-                        "The path {shown} goes through a link, so another file could be changed."
+                        "{shown} finds a file or folder that is spelled differently."
                     ));
                 }
-                Ok(found) if found.is_dir() => {}
-                Ok(found) if found.is_file() => match has_other_names(&found) {
+                None => return unclear(),
+            }
+            if found.is_symlink() {
+                return Some(format!(
+                    "The path {shown} goes through a link, so another file could be changed."
+                ));
+            }
+            if found.is_file() {
+                match has_other_names(&found) {
                     Some(false) => {}
                     Some(true) => {
                         return Some(format!(
@@ -849,10 +883,9 @@ impl CodexConnection {
                         ));
                     }
                     None => return unclear(),
-                },
-                // A new file. Nothing exists below a folder that does not.
-                Err(error) if error.kind() == ErrorKind::NotFound => return None,
-                _ => return unclear(),
+                }
+            } else if !found.is_dir() {
+                return unclear();
             }
         }
         None
@@ -1137,6 +1170,24 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .flatten()
 }
 
+/// Whether the folder has an entry with exactly this name. A file system that ignores
+/// case, or that knows short names, also finds a file under a name that is not its own.
+/// `None` when the folder cannot be read.
+fn is_listed(folder: &Path, name: &OsStr) -> Option<bool> {
+    for entry in folder.read_dir().ok()? {
+        if entry.ok()?.file_name() == name {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// In quotation marks, on one line and with nothing invisible in it, so that it cannot
+/// look finished before its end.
+fn quoted(text: &str) -> String {
+    format!("{text:?}")
+}
+
 /// Whether hard links give a file more than one name, where the system says so.
 #[cfg(unix)]
 fn has_other_names(file: &std::fs::Metadata) -> Option<bool> {
@@ -1252,5 +1303,37 @@ fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
         },
         exit_code: item["exitCode"].as_i64(),
         text: final_text.map(str::to_owned),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a file system that ignores case the file is found under both names.
+    #[test]
+    fn rig_auth_003_a_file_is_listed_only_under_its_own_spelling() {
+        let folder = std::env::temp_dir().join(format!("zrig-listed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("a"), "").expect("file");
+        let listed = ["a", "A", "b"].map(|name| is_listed(&folder, OsStr::new(name)));
+        let missing = is_listed(&folder.join("b"), OsStr::new("a"));
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(listed, [Some(true), Some(false), Some(false)]);
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn quoted_text_cannot_look_finished_before_its_end() {
+        for (text, expected) in [
+            ("a b's", r#""a b's""#),
+            (r#"x". From zrig: y"#, r#""x\". From zrig: y""#),
+            (r#"x\". y"#, r#""x\\\". y""#),
+            ("x\ny", r#""x\ny""#),
+            // Turns the direction of the text around.
+            ("x\u{202e}y", r#""x\u{202e}y""#),
+        ] {
+            assert_eq!(quoted(text), expected);
+        }
     }
 }

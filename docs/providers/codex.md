@@ -112,10 +112,11 @@ A request to change files shows paths. **Codex follows links, so a path does not
 
 So the adapter looks at each file before it says that an edit stays within the limits:
 
-- **Every part of the path below the workspace** must be an ordinary folder or file, or not exist yet. With a symbolic link anywhere in it, the access is unknown.
+- **Every part of the path below the workspace** must be an ordinary folder or file, or not exist yet. With a symbolic link anywhere in it, the access is unknown. So it is for the workspace folder itself.
+- **It must have exactly the name shown.** Where a file system ignores case, as most Macs do, `A` finds the file `a`, and the file that changes is not the one shown.
 - **A file with more than one hard link** is unknown too. Some package managers create these, so some harmless edits cannot be approved.
-- **What cannot be checked** is unknown. On Windows the number of hard links is not checked, so that covers every existing file there.
-- **One such file is enough** to make the whole request unknown. The request's reason then says why.
+- **What cannot be checked** is unknown, such as a path in a workspace that does not exist. On Windows the number of hard links is not checked, so that covers every existing file there.
+- **One such file is enough** to make the whole request unknown. The request's reason then says why. It marks which words are zrig's, and quotes the path and anything that Codex said.
 - **The workspace's own path** may go through a link. The adapter resolves it once, when the session starts, and a workspace that later leads elsewhere makes every edit unknown.
 - **The check is made again before an approval is sent.** If the path now leads elsewhere, the approval is not sent, and the host declines the request.
 
