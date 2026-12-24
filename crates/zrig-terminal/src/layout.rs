@@ -7,12 +7,14 @@
 //! cannot wrap. We wrap it ourselves and never leave that to the terminal.
 
 use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use zrig_core::proto::*;
 use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
 
 use crate::answered;
 use crate::client::Client;
+use crate::paths;
 use crate::restart;
 use crate::text::{self, Measure, clip, width, wrap};
 use crate::usage;
@@ -344,6 +346,9 @@ pub struct Here {
     /// The commands that end this host and start another: stop, then start.
     /// Without them, no view says how to start over.
     pub start_over: Option<(String, String)>,
+    /// The session's folder on this machine, with links resolved. Paths inside it are
+    /// shown from there on; without it every path is shown whole.
+    pub folder: Option<PathBuf>,
 }
 
 impl Here {
@@ -745,15 +750,21 @@ pub(crate) fn banners(page: Page, here: &Here, state: &State, sync: &Sync, can: 
 
 /// What a tool does or asks to do. With `exact`, every byte is shown, and where
 /// a terminal could reorder some of them, shown again in the order stored.
-pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operation, exact: bool) {
+pub(crate) fn operation_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    operation: &Operation,
+    exact: bool,
+    folder: Option<&Path>,
+) {
     if !exact {
-        return operation_as(page, out, operation, Shown::ToRead);
+        return operation_as(page, out, operation, Shown::ToRead, folder);
     }
-    operation_as(page, out, operation, Shown::Exactly);
+    operation_as(page, out, operation, Shown::Exactly, folder);
     if may_be_reordered(operation) {
         let why = "! Some terminals reorder these letters. In the order that runs:";
         page.say(out, Style::Alert, why);
-        operation_as(page, out, operation, Shown::InStoredOrder);
+        operation_as(page, out, operation, Shown::InStoredOrder, folder);
     }
 }
 
@@ -781,7 +792,13 @@ enum Shown {
     InStoredOrder,
 }
 
-fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Shown) {
+fn operation_as(
+    page: Page,
+    out: &mut Vec<Row>,
+    operation: &Operation,
+    shown: Shown,
+    folder: Option<&Path>,
+) {
     let exact = shown != Shown::ToRead;
     let show = |out: &mut Vec<Row>, value: &str| match shown {
         Shown::ToRead => page.quote(out, "  ", &text::lines(value), false),
@@ -795,8 +812,12 @@ fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Sh
             page.say(out, Style::Chrome, "command:");
             show(out, command);
             if let Some(directory) = directory {
-                page.say(out, Style::Chrome, "in directory:");
-                show(out, directory);
+                if paths::is_folder(folder, directory) {
+                    page.say(out, Style::Chrome, "in the session's folder.");
+                } else {
+                    page.say(out, Style::Chrome, "in directory:");
+                    show(out, &paths::shown(folder, directory));
+                }
             }
         }
         Operation::FileChange { changes } => {
@@ -809,10 +830,10 @@ fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Sh
                     let kind = text::quoted(&change.change, 16);
                     page.line(out, Style::Chrome, &format!("file change {kind}:"));
                 }
-                show(out, &change.path);
+                show(out, &paths::shown(folder, &change.path));
                 if let Some(to) = &change.moved_to {
                     page.say(out, Style::Chrome, "moved to:");
-                    show(out, to);
+                    show(out, &paths::shown(folder, to));
                 }
                 page.say(out, Style::Chrome, "diff:");
                 show(out, &change.diff);
@@ -856,6 +877,7 @@ pub(crate) fn request_rows(
     refused: Option<&Reason>,
     known: &str,
     current: bool,
+    folder: Option<&Path>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let kind = match (&request.ask, request.status) {
@@ -881,7 +903,7 @@ pub(crate) fn request_rows(
                 page.say(&mut out, Style::Chrome, "the provider's reason:");
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
-            operation_rows(page, &mut out, operation, true);
+            operation_rows(page, &mut out, operation, true, folder);
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
@@ -1312,6 +1334,7 @@ fn item_rows(
     item: &Item,
     details: bool,
     current: bool,
+    folder: Option<&Path>,
 ) -> Vec<Row> {
     let mut out = Vec::new();
     let empty = |l: &[String]| l.iter().all(String::is_empty);
@@ -1332,7 +1355,7 @@ fn item_rows(
         let output = text::lines(&item.text);
         if details {
             if let Some(operation) = &item.operation {
-                operation_rows(page, &mut out, operation, false);
+                operation_rows(page, &mut out, operation, false, None);
             }
             if !empty(&output) {
                 page.say(&mut out, Style::Chrome, "output:");
@@ -1345,11 +1368,16 @@ fn item_rows(
                 Some(Operation::FileChange { changes }) => changes.first().map_or("", |c| &c.path),
                 None => "",
             };
-            let first = clip(&text::lines(first)[0], page.width.saturating_sub(8));
+            let first = match &item.operation {
+                Some(Operation::FileChange { .. }) => paths::shown(folder, first),
+                _ => first.into(),
+            };
+            let first = clip(&text::lines(&first)[0], page.width.saturating_sub(8));
             page.quote(&mut out, "  ", &[first], false);
             if let Some(Operation::FileChange { changes }) = &item.operation {
                 if let Some(to) = changes.first().and_then(|c| c.moved_to.as_ref()) {
-                    let to = clip(&text::lines(to)[0], page.width.saturating_sub(8));
+                    let to = paths::shown(folder, to);
+                    let to = clip(&text::lines(&to)[0], page.width.saturating_sub(8));
                     page.say(&mut out, Style::Chrome, "moved to:");
                     page.quote(&mut out, "  ", &[to], false);
                 }
@@ -1438,11 +1466,14 @@ pub(crate) fn transcript(
     details: bool,
     focus: Option<&RequestId>,
     kept: &[(Spot, Vec<Row>)],
+    here: &Here,
 ) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
     let mut rows = Vec::new();
     let mut at = None;
     let (state, me) = (client.state(), client.actor());
     let current = *client.sync() == Sync::Live;
+    // Details show every path whole.
+    let folder = here.folder.as_deref().filter(|_| !details);
     // What was kept after `from` and before `to`, in the order it came.
     let between = |rows: &mut Vec<Row>, from: u64, to: u64| {
         for (spot, lines) in kept {
@@ -1463,7 +1494,7 @@ pub(crate) fn transcript(
         match entry {
             Entry::FreshStart(_) => fresh_start_rows(page, &mut rows, state),
             Entry::Item(item) => {
-                rows.extend(item_rows(page, state, me, item, details, current));
+                rows.extend(item_rows(page, state, me, item, details, current, folder));
                 if !details {
                     for request in &state.requests {
                         if let Some((id, words)) = short_answer(state, me, request)
@@ -1487,7 +1518,9 @@ pub(crate) fn transcript(
                 }
                 let refused = refused.as_ref();
                 if !short {
-                    rows.extend(request_rows(page, request, state, refused, &known, current));
+                    rows.extend(request_rows(
+                        page, request, state, refused, &known, current, folder,
+                    ));
                     if focus == Some(&request.id) {
                         at = Some(start..rows.len());
                     }

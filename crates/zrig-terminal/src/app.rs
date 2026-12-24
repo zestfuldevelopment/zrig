@@ -1226,7 +1226,8 @@ impl App {
         let mut room = height - head.len() - controls.len();
         let kept = self.record_rows(page);
         let focus = self.focus.as_ref();
-        let (body, focused) = transcript(page, &self.client, self.details, focus, &kept);
+        let (body, focused) =
+            transcript(page, &self.client, self.details, focus, &kept, &self.here);
         let chosen = self.scroll.top;
         // Where the transcript starts when it has `room` rows.
         let view = |room: usize| {

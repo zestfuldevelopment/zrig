@@ -170,6 +170,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     }
     let here = Here {
         start_over: Some(("zrig stop".into(), "zrig".into())),
+        folder: Some(session.about.folder.clone()),
     };
     attach(&session.directory, plain, here, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.

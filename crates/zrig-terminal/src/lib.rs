@@ -8,6 +8,7 @@ mod dump;
 mod input;
 mod layout;
 mod paint;
+mod paths;
 mod plain;
 mod restart;
 mod run;

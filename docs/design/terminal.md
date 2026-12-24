@@ -159,6 +159,10 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 
 Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 
+## Paths
+
+A path inside the session's folder is shown from there on, as `./src/main.rs`, and a command's directory that is the folder itself as "in the session's folder". That holds only where it leaves no doubt which file is meant: the path starts with the folder as it is written, has no `..` in it, and no part of it below the folder is a link. Everything else is shown whole, and so is every path in the details. A view that does not know the folder on its own machine shows every path whole.
+
 ## Keys
 
 | Key | Effect |

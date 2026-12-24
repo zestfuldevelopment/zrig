@@ -116,6 +116,7 @@ fn rig_ren_001_a_view_that_is_not_current_asks_for_nothing() {
 fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
     let told = |stop: &str, start: &str| Here {
         start_over: Some((stop.into(), start.into())),
+        ..Here::default()
     };
     let cases = [
         (
@@ -181,6 +182,7 @@ fn rig_cmd_003_the_way_to_end_a_turn_is_the_one_the_view_was_handed() {
         (
             Here {
                 start_over: Some(("zrig demo stop".into(), "zrig demo".into())),
+                ..Here::default()
             },
             Some("zrig demo stop"),
         ),

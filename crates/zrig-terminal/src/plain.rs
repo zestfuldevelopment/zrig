@@ -417,7 +417,8 @@ impl Plain {
         if item.kind == ItemKind::Tool {
             page.line(&mut rows, Style::Chrome, &heading);
             if let Some(operation) = &item.operation {
-                operation_rows(page, &mut rows, operation, false);
+                let folder = self.here.folder.as_deref();
+                operation_rows(page, &mut rows, operation, false, folder);
             }
             if !body.is_empty() {
                 page.say(&mut rows, Style::Chrome, "output:");
@@ -544,7 +545,10 @@ impl Plain {
                 page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
                 let refused = self.client.unanswerable(request);
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, state, refused, "", true));
+                let folder = self.here.folder.as_deref();
+                rows.extend(request_rows(
+                    page, request, state, refused, "", true, folder,
+                ));
                 if waiting {
                     self.how_to_answer(request, number, &mut rows);
                 } else {
