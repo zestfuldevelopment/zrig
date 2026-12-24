@@ -21,6 +21,7 @@ mod stand_in;
 use host::{Host, Options, Trace, command};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use zrig_provider::{
@@ -79,6 +80,9 @@ macro_rules! observed {
     ($($arg:tt)*) => { println!("   observed: {}", format_args!($($arg)*)) };
 }
 
+/// Set by a probe whose own check did not hold.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
 fn main() {
     let wanted: Vec<String> = std::env::args().skip(1).collect();
     let version = Command::new("claude")
@@ -128,6 +132,9 @@ fn main() {
     if ran == 0 {
         let names: Vec<&str> = PROBES.iter().map(|(n, _)| *n).collect();
         println!("usage: probe <name>... | all\nnames: {}", names.join(", "));
+    }
+    if FAILED.load(Ordering::Relaxed) {
+        std::process::exit(1);
     }
 }
 
