@@ -17,8 +17,8 @@ in directory:
 
 
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 > (press Tab to answer the request first)
 Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details

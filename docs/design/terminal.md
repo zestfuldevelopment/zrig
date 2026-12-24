@@ -109,7 +109,7 @@ An approval is hard to take back, so it takes deliberate input.
 - The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
 - Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
 - A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
-- The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
+- The options are the ones `offered()` in core lists. They are numbered in one order whatever the provider's: allow, deny, deny and end the turn, the narrower scope first. Nothing is marked until a person marks it, and an answer names the choice by its ID. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant; a label that only repeats our words is left out.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
 - A decision repeats the request ID, revision and digest of what was shown. A new revision clears the choice.
 - A file change that also moves a file shows both paths.
@@ -177,11 +177,15 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 
 Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 
+## Paths
+
+A path inside the session's folder is shown from there on, as `./src/main.rs`, and a command's directory that is the folder itself as "in the session's folder". That holds only where it leaves no doubt which file is meant: the path starts with the folder as it is written, has no `..` in it, and no part of it below the folder is a link. Everything else is shown whole, and so is every path in the details. A view that does not know the folder on its own machine shows every path whole.
+
 ## Keys
 
 | Key | Effect |
 | --- | --- |
-| `Tab` | Go to the next waiting request, then back to the composer |
+| `Tab` | Go to the next waiting request, then back to the composer. The footer offers it only where it leads to one |
 | `1`–`9`, `↑`, `↓` | Choose |
 | `Space` | Mark or unmark, where a question takes several answers |
 | `Enter` | Confirm a choice, or send the message |
@@ -193,6 +197,8 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
 | `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
+
+Where a request stops waiting while a person has it on screen, typing is held back until `Esc`, so that a key meant for the answer is never sent as a message. Not so where their own `Ctrl-C` asked to stop its turn and they had not begun to answer it. Until something has been said in a session, the empty message line says how to send.
 
 A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. So it does while the view catches up after a reconnect and the last state heard had no turn running: one may run by now. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 

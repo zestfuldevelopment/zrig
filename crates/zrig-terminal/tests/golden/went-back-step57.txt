@@ -24,8 +24,8 @@ command:
 
 
 == your answer to the approval ==
-  [1] (allow once) ‹Allow once›
-  [2] (deny) ‹Deny›
+  [1] (allow once)
+  [2] (deny)
   Press Tab to answer.
 * The state could not be continued, so it was asked for again.
 > (press Tab to answer the request first)

@@ -29,7 +29,7 @@ zrig · catching up · was idle · ‹Fake provider›
 
 
 > (catching up)
-Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"catching_up"}

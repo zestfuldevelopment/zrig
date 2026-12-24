@@ -47,6 +47,21 @@ fn program() -> String {
     program.to_str().unwrap().to_owned()
 }
 
+/// Like `until`, for a sentence that can be broken between two rows.
+fn until_words(terminal: &Terminal, words: &str) {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let shown = terminal.text();
+        let shown: Vec<&str> = shown.split_whitespace().collect();
+        let shown = shown.join(" ");
+        if shown.contains(words) {
+            return;
+        }
+        assert!(Instant::now() < until, "{words:?} never shown:\n{shown}");
+        sleep(Duration::from_millis(50));
+    }
+}
+
 impl Home {
     fn new(name: &str) -> Self {
         // Short, because the path of a Unix socket is limited.
@@ -122,13 +137,17 @@ impl Home {
     }
 
     fn terminal(&self, folder: &Path, arguments: &[&str]) -> Terminal {
+        self.terminal_of(200, folder, arguments)
+    }
+
+    fn terminal_of(&self, columns: u16, folder: &Path, arguments: &[&str]) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
         command.args(arguments);
         command.cwd(folder);
         for (name, value) in self.variables() {
             command.env(name, value);
         }
-        Terminal::run(command, 200, 34)
+        Terminal::run(command, columns, 34)
     }
 
     /// Where the sessions are kept.
@@ -470,6 +489,27 @@ fn nobody_is_asked_again_while_the_provider_runs() {
     terminal.until("The provider is starting.");
     leave(terminal);
     assert_eq!(home.runs(&home.kept()[0], "run.starting"), 1);
+}
+
+/// RIG-REN-001: what is to be read before a start is not cut inside a word.
+#[test]
+fn rig_ren_001_the_start_question_breaks_between_words() {
+    let home = Home::new("wrap");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    // In a pipe each is one line, for whatever reads it.
+    let piped = home.run(&folder, &arguments);
+    let line = piped.err.lines().next().unwrap();
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert!(words.len() > 20, "{line}");
+
+    let terminal = home.terminal_of(50, &folder, &arguments);
+    let shown = terminal.until("Ctrl-C to leave");
+    let shown: Vec<&str> = shown.split_whitespace().collect();
+    let found = shown.windows(words.len()).any(|at| at == words);
+    assert!(found, "{words:?}\n{shown:?}");
+    terminal.keys("\u{3}");
 }
 
 /// RIG-AUTH-003: a pipe confirms nothing. Neither does a person who can't see the question.
@@ -1622,7 +1662,7 @@ fn a_stopped_session_starts_only_after_the_question() {
         terminal.keys("\r\r");
         sleep(Duration::from_millis(100));
         terminal.keys("\r");
-        terminal.until("A new start doesn't know this conversation.");
+        until_words(&terminal, "A new start doesn't know this conversation.");
         terminal.until("Press Enter to start Codex again, or Ctrl-C to leave:");
         assert_eq!(home.all(), before);
         terminal
@@ -2128,7 +2168,7 @@ fn rig_life_001_the_view_of_a_folder_names_its_commands() {
     };
     let view = home.terminal(&folder, &[]);
     view.until("Codex exited with code 101.");
-    view.until("A new start doesn't know this conversation.");
+    until_words(&view, "A new start doesn't know this conversation.");
     // The host lets it in, also if nobody names it now.
     view.until("With --phone, a phone on this computer can");
     view.until("Press Enter to go on");
@@ -2216,7 +2256,7 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
         let terminal = ask(arguments);
         update();
         terminal.keys("\r");
-        terminal.until(WHY);
+        until_words(&terminal, WHY);
         let session = home.kept().remove(0);
         home.until_ended(&session, run);
         leave(terminal);
@@ -2224,7 +2264,7 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
         let terminal = ask(&[]);
         terminal.until("Codex could not be started.");
         terminal.until("The session's last note on it: ");
-        terminal.until(WHY);
+        until_words(&terminal, WHY);
         terminal.keys("\r");
         home.until_ended(&session, run + 1);
         terminal.until("The provider exited with code 101");

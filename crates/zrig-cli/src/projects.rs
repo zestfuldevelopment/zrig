@@ -26,6 +26,21 @@ fn name(folder: &Path) -> String {
     shown(folder, env::home_dir().as_deref())
 }
 
+/// Something to read before a start, on standard error. At a terminal it breaks between
+/// words, so that none is cut at the edge.
+fn tell(line: &str) {
+    let size = io::stderr()
+        .is_terminal()
+        .then(|| crossterm::terminal::size().ok());
+    // Narrower than this, breaking it helps nobody. Much wider is hard to read.
+    let Some(Some((columns @ 20.., _))) = size else {
+        return eprintln!("{line}");
+    };
+    for row in zrig_terminal::hanging(line, usize::from(columns.min(80)), "zrig: ".len()) {
+        eprintln!("{row}");
+    }
+}
+
 /// How a person starts this session's provider.
 fn provider_of(session: &Session) -> &str {
     &session.about.provider
@@ -141,14 +156,16 @@ fn read(session: &Session, plain: bool) -> io::Result<Option<Seen>> {
                 HostError::Unreadable(why) => why,
                 other => other.to_string(),
             };
-            eprintln!("zrig: this session can't be shown as it was stored: {why}.");
+            tell(&format!(
+                "zrig: this session can't be shown as it was stored: {why}."
+            ));
             return Ok(Some(Seen::Nothing));
         }
     };
-    if show(stored, plain)? {
+    if show(stored, &session.about.folder, plain)? {
         return Ok(Some(Seen::All));
     }
-    eprintln!("zrig: nothing was started. Here, `zrig` shows this session again.");
+    tell("zrig: nothing was started. Here, `zrig` shows this session again.");
     Ok(None)
 }
 
@@ -158,7 +175,7 @@ fn has_something(state: &State) -> bool {
 }
 
 /// True if somebody may want to start it again.
-fn show(stored: Stored, plain: bool) -> io::Result<bool> {
+fn show(stored: Stored, folder: &Path, plain: bool) -> io::Result<bool> {
     let stored = Snapshot {
         schema: SCHEMA,
         session: stored.session,
@@ -168,12 +185,16 @@ fn show(stored: Stored, plain: bool) -> io::Result<bool> {
         state: stored.state,
     };
     let me = ActorId::new(LOCAL_DEVICE).expect("the name is valid");
+    let here = Here {
+        folder: Some(folder.to_owned()),
+        ..Here::default()
+    };
     if !plain && zrig_terminal::can_be_interactive() {
-        return Ok(zrig_terminal::read_stopped(stored, me)? == Read::StartAgain);
+        return Ok(zrig_terminal::read_stopped(stored, me, here)? == Read::StartAgain);
     }
     let mut out = io::stdout().lock();
     let width = width(out.is_terminal(), crossterm::terminal::size);
-    zrig_terminal::print_stopped(stored, me, &mut out, width)?;
+    zrig_terminal::print_stopped(stored, me, here, &mut out, width)?;
     // Whoever writes it to a file wants this session there once.
     Ok(somebody_is_there() && out.is_terminal())
 }
@@ -221,16 +242,16 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
     // A faster window may have started another one.
     has_no_host(&before)?;
     for words in left_behind(&before) {
-        eprintln!("zrig: {words}.");
+        tell(&format!("zrig: {words}."));
     }
     let number = before.about.number;
     let next = sessions.next(&before, &folder, &provider)?;
-    eprintln!(
+    tell(&format!(
         "zrig: this will be session {} of {}. Session {number} stays as it is. `zrig list` shows \
          it, but no command opens it again yet.",
         next.number,
         name(&folder),
-    );
+    ));
     open(
         Next::Another(before, next),
         go,
@@ -306,20 +327,23 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
         _ => None,
     };
     if let Some(ended) = &ended {
-        eprintln!(
+        tell(&format!(
             "zrig: {} {}. The host goes on without it. A command that it had started may \
              still be running. A new start doesn't know this conversation.",
             providers::name(&about.provider),
             ended.how()
-        );
+        ));
         if let Some(said) = ended.said() {
-            eprintln!("zrig: The session's last note on it: {}", harmless(said));
+            tell(&format!(
+                "zrig: The session's last note on it: {}",
+                harmless(said)
+            ));
         }
     }
     let (place, rules) = (name(folder), providers::rules(&about.provider, about.mode));
-    eprintln!("zrig: the folder is {place}, and {rules}.");
+    tell(&format!("zrig: the folder is {place}, and {rules}."));
     if let Some(program) = &about.program {
-        eprintln!("zrig: The program is {}.", name(program));
+        tell(&format!("zrig: The program is {}.", name(program)));
     }
     // The host knows best where it finds the program, but that one can be gone by now.
     let found = |about: &About| {
@@ -341,9 +365,9 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
         _ => false,
     };
     if go.phone || lets_in {
-        eprintln!(
+        tell(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
-             requests until the host stops."
+             requests until the host stops.",
         );
     }
     // Nobody has to read this again when they come back to a provider that runs. Without a
@@ -440,6 +464,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
     }
     let here = Here {
         start_over: Some(("zrig stop".into(), "zrig".into())),
+        folder: Some(session.about.folder.clone()),
     };
     attach(&session.directory, plain, here, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.
@@ -447,7 +472,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
         eprintln!("zrig: {why}");
     }
     // To standard error, so that redirected output holds only the session.
-    eprintln!("{}", left(&session.directory));
+    tell(&left(&session.directory));
     Ok(())
 }
 
@@ -611,7 +636,7 @@ fn has_read(
     }
     let mut to = "go on".to_owned();
     if seen == Seen::All {
-        eprintln!("zrig: A new start doesn't know this conversation.");
+        tell("zrig: A new start doesn't know this conversation.");
         to = format!("start {} again", providers::name(&offer.about.provider));
         // The Enter that has led here may have been pressed twice.
         if !zrig_terminal::forget_typed(QUIET)? {
@@ -697,7 +722,7 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     let was_running = background::stop(&session.directory)?;
     say_stopped(was_running)?;
     if was_running && folder.is_none() && matches!(session.place(), Place::Same) {
-        eprintln!("{STOPPED}");
+        tell(STOPPED);
     }
     Ok(())
 }

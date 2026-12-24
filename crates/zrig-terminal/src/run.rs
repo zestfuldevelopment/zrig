@@ -160,10 +160,10 @@ fn cannot_be_read() -> io::Error {
 }
 
 /// Shows a session that has no host, in full-screen mode.
-pub fn read_stopped(stored: Snapshot, me: ActorId) -> io::Result<Read> {
+pub fn read_stopped(stored: Snapshot, me: ActorId, here: Here) -> io::Result<Read> {
     let client = Client::stopped(stored, me).ok_or_else(cannot_be_read)?;
     let nowhere = |_: &ClientFrame| Err(io::ErrorKind::NotConnected.into());
-    let again = full_screen(client, Here::default(), mpsc::channel(), nowhere)?;
+    let again = full_screen(client, here, mpsc::channel(), nowhere)?;
     Ok(if again { Read::StartAgain } else { Read::Leave })
 }
 
@@ -171,11 +171,12 @@ pub fn read_stopped(stored: Snapshot, me: ActorId) -> io::Result<Read> {
 pub fn print_stopped(
     stored: Snapshot,
     me: ActorId,
+    here: Here,
     output: &mut dyn Write,
     width: u16,
 ) -> io::Result<()> {
     let client = Client::stopped(stored, me).ok_or_else(cannot_be_read)?;
-    let mut printer = Plain::new(client, width);
+    let mut printer = Plain::new(client, width).here(here);
     let greeting = printer.greeting();
     for row in greeting.into_iter().chain(printer.stored()) {
         writeln!(output, "{row}")?;

@@ -29,7 +29,7 @@ assistant (cut off):
 tool [still running, turn ended] command
   │ make serve
 > _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---

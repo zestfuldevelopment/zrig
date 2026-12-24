@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Instant;
 
+use zrig_core::Sync;
 use zrig_core::proto::*;
-use zrig_core::{Sync, offered};
 
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
+use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
@@ -430,7 +431,8 @@ impl Plain {
         if item.kind == ItemKind::Tool {
             page.line(&mut rows, Style::Chrome, &heading);
             if let Some(operation) = &item.operation {
-                operation_rows(page, &mut rows, operation, false);
+                let folder = self.here.folder.as_deref();
+                operation_rows(page, &mut rows, operation, false, folder);
             }
             if !body.is_empty() {
                 page.say(&mut rows, Style::Chrome, "output:");
@@ -561,7 +563,10 @@ impl Plain {
                 let refused = self.client.unanswerable(request);
                 let refused = refused.as_ref();
                 let current = !self.client.is_stopped();
-                rows.extend(request_rows(page, request, state, refused, "", current));
+                let folder = self.here.folder.as_deref();
+                rows.extend(request_rows(
+                    page, request, state, refused, "", current, folder,
+                ));
                 if was_open(&self.client, request) {
                     unanswered_rows(page, &mut rows);
                 } else if waiting {
@@ -618,7 +623,7 @@ impl Plain {
         }
         match &request.ask {
             Ask::Approval { .. } => {
-                let options = offered(&request.ask);
+                let options = in_order(&request.ask);
                 for (i, option) in options.iter().enumerate() {
                     let ours = effect_words(option);
                     option_rows(page, rows, i + 1, &ours, &option.label, false);
@@ -789,7 +794,7 @@ fn answer_from(request: &Request, value: &str) -> Result<Answer, &'static str> {
     };
     match &request.ask {
         Ask::Approval { .. } => {
-            let option = *offered(&request.ask).get(index(value)?).ok_or(NO_SUCH)?;
+            let option = *in_order(&request.ask).get(index(value)?).ok_or(NO_SUCH)?;
             Ok(Answer::Option {
                 option: option.id.clone(),
             })

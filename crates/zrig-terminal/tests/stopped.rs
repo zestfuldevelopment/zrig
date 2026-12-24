@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Client, Key, print_stopped};
+use zrig_terminal::{App, Client, Here, Key, print_stopped};
 
 fn stored(state: State) -> Snapshot {
     let HostFrame::Snapshot(mut stored) = snapshot(20, state) else {
@@ -24,7 +24,7 @@ fn read(state: State) -> App {
 
 fn printed(state: State) -> String {
     let mut out = Vec::new();
-    print_stopped(stored(state), id("me"), &mut out, 60).unwrap();
+    print_stopped(stored(state), id("me"), Here::default(), &mut out, 60).unwrap();
     String::from_utf8(out).unwrap()
 }
 

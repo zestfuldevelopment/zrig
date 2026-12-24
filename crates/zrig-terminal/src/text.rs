@@ -256,6 +256,23 @@ fn clip_in(s: &str, max: usize, measure: Measure) -> String {
     out
 }
 
+/// A safe line in rows of at most `max` columns that break between words, those after
+/// the first set in by `indent`.
+pub fn hanging(line: &str, max: usize, indent: usize) -> Vec<String> {
+    let mut rows = wrap(line, max, Measure::Cautious, true);
+    let first = rows.remove(0);
+    let rest = rows.concat();
+    let mut rows = vec![first.trim_end().to_string()];
+    if !rest.is_empty() {
+        let room = max.saturating_sub(indent);
+        let more = wrap(&rest, room, Measure::Cautious, true);
+        // A space that no longer fitted is at the start of the row after.
+        let set_in = |row: &String| format!("{}{}", " ".repeat(indent), row.trim());
+        rows.extend(more.iter().map(set_in));
+    }
+    rows
+}
+
 /// Splits a safe line into rows of at most `max` columns. With `words`, rows
 /// break after a space where possible. No character is lost unless it is wider
 /// than a whole row. Earlier rows never change when text is appended.
@@ -369,6 +386,21 @@ mod tests {
     fn scrub_catches_what_was_not_sanitised() {
         assert_eq!(scrub("a\u{1b}[2J\u{202e}"), "a\u{fffd}[2J\u{fffd}");
         assert_eq!(scrub("│ \u{200e}שלום"), "│ \u{200e}שלום");
+    }
+
+    #[test]
+    fn rig_ren_001_a_hanging_line_breaks_between_words() {
+        let line = "zrig: the sandbox does not limit reading anything";
+        assert_eq!(
+            hanging(line, 20, 6),
+            [
+                "zrig: the sandbox",
+                "      does not limit",
+                "      reading",
+                "      anything"
+            ]
+        );
+        assert_eq!(hanging("short", 20, 6), ["short"]);
     }
 
     #[test]

@@ -276,6 +276,7 @@ pub fn decided(mut state: State, option: &str, by: &str, status: DispatchStatus)
 pub fn started() -> Here {
     Here {
         start_over: Some(("zrig stop".into(), "zrig".into())),
+        ..Here::default()
     }
 }
 

@@ -221,3 +221,64 @@ fn rig_ren_001_a_typed_answer_has_new_lines_and_a_cursor_too() {
     assert_eq!(screen.rows[y].text, "  answer> abc⏎");
     assert_eq!(x, "  answer> ab".chars().count());
 }
+
+#[test]
+fn rig_ren_001_the_first_screen_says_how_to_send() {
+    const HOW: &str = "Type a message, Enter sends. Alt-Enter: new line.";
+    let mut empty = app(ready(), (80, 24));
+    assert!(shown(&mut empty).contains(HOW), "{}", shown(&mut empty));
+    write(&mut empty, "h");
+    assert!(!shown(&mut empty).contains(HOW));
+    assert!(shown(&mut empty).contains("> h_"));
+    let mut said = waiting();
+    said.requests.clear();
+    let mut later = app(said, (80, 24));
+    assert!(!shown(&mut later).contains(HOW), "{}", shown(&mut later));
+}
+
+#[test]
+fn rig_ren_001_tab_is_offered_only_where_a_request_waits() {
+    let mut none = app(ready(), (80, 24));
+    assert!(!shown(&mut none).contains("Tab answer"));
+    let mut one = app(waiting(), (80, 30));
+    assert!(shown(&mut one).contains("Tab answer"));
+    // At the last one, `Tab` only leaves.
+    press(&mut one, &[Key::Tab]);
+    assert!(!shown(&mut one).contains("Tab answer"));
+}
+
+/// The waiting request is gone because somebody asked to stop its turn.
+fn interrupted() -> State {
+    let mut state = waiting();
+    state.requests[0].status = RequestStatus::Withdrawn;
+    state.requests[0].reason = Some(WithdrawReason::Interrupted);
+    state
+}
+
+/// Whether what is typed after the request has gone goes into the draft. `before` is
+/// pressed while it waits.
+fn types_on(before: &[Key]) -> bool {
+    let now = Instant::now();
+    let mut app = app(waiting(), (80, 30));
+    app.frame();
+    app.painted(now);
+    for key in before {
+        app.key(*key, now + REQUEST_DWELL);
+        app.frame();
+        app.painted(now + REQUEST_DWELL);
+    }
+    app.receive(snapshot(21, interrupted()));
+    app.frame();
+    press(&mut app, &[Key::Char('x')]);
+    app.draft() == "x"
+}
+
+#[test]
+fn rig_cmd_003_ones_own_ctrl_c_does_not_hold_back_typing() {
+    assert!(types_on(&[Key::Interrupt]));
+    assert!(types_on(&[Key::Tab, Key::Interrupt]));
+    // Somebody else's: a key for the request may still be on its way.
+    assert!(!types_on(&[]));
+    // So may one where an answer was begun.
+    assert!(!types_on(&[Key::Tab, Key::Char('1'), Key::Interrupt]));
+}

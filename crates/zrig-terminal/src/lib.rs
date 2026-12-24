@@ -2,12 +2,14 @@
 
 mod answered;
 mod app;
+mod choices;
 mod client;
 #[cfg(feature = "dump")]
 mod dump;
 mod input;
 mod layout;
 mod paint;
+mod paths;
 mod plain;
 mod restart;
 mod run;
@@ -23,5 +25,5 @@ pub use run::{
     Deliver, Incoming, Read, Session, can_be_interactive, forget_typed, interactive, plain,
     print_stopped, read_stopped,
 };
-pub use text::Measure;
+pub use text::{Measure, hanging};
 pub use zrig_core;

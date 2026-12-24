@@ -21,7 +21,7 @@ tool [running] command
 
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
-Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt · Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"turn-1"}
 --- blocked ---
