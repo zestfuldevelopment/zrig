@@ -46,7 +46,7 @@ const FAULTS: [&str; 31] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 38] = [
+const SITUATIONS: [&str; 42] = [
     "answer left out, because the request changed",
     "client told: accepted",
     "client told: refused",
@@ -61,6 +61,7 @@ const SITUATIONS: [&str; 38] = [
     "interrupt accepted while the turn goes on",
     "message accepted",
     "older copy put back",
+    "provider reached a limit",
     "provider waits on after it refused an answer",
     "rejected: already decided",
     "rejected: already requested",
@@ -82,9 +83,12 @@ const SITUATIONS: [&str; 38] = [
     "run goes on with its session",
     "run started anew below a conversation",
     "snapshot for a client past its limit",
+    "sum of what the turns used is not whole",
+    "sum of what the turns used is whole",
     "turn goes on after a confirmed interrupt",
     "turn goes on after an interrupt",
     "unanswered command survived a crash",
+    "usage reported after the end of its turn",
 ];
 
 #[test]
