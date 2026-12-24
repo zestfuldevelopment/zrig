@@ -144,8 +144,10 @@ pub struct Run<B> {
     warning: Option<String>,
     stopping: bool,
     kill_at: Option<u64>,
-    /// What each open item has said.
+    /// What each open item has said, and what was said outside one.
     items: BTreeMap<Name, Said>,
+    /// Every item that has started, also those that have ended.
+    started: BTreeSet<Name>,
     /// How much of this run is in the session, in bytes of JSON.
     added: usize,
     /// It has said too much. Only its end and news about dispatches still count.
@@ -178,6 +180,7 @@ impl<B: Bridge> Run<B> {
             stopping: false,
             kill_at: None,
             items: BTreeMap::new(),
+            started: BTreeSet::new(),
             added: 0,
             cut_off: false,
             ended: false,
@@ -514,7 +517,14 @@ impl<B: Bridge> Run<B> {
                 text,
                 operation,
             } => {
-                let mut said = Said::default();
+                // The session has it by now, so another start is no news.
+                if !self.started.insert(item) {
+                    return None;
+                }
+                let mut said = Said {
+                    open: true,
+                    ..Said::default()
+                };
                 let text = said.add(text, most).unwrap_or_default();
                 self.items.insert(item, said);
                 Some(Signal::ItemStarted {
@@ -526,7 +536,11 @@ impl<B: Bridge> Run<B> {
                 })
             }
             Signal::ItemOutput { item, text } => {
-                let text = self.items.entry(item).or_default().add(text, most)?;
+                let said = self.items.entry(item).or_default();
+                let text = said.add(text, most)?;
+                if !said.open {
+                    self.added += REST;
+                }
                 Some(Signal::ItemOutput { item, text })
             }
             Signal::ItemEnded {
@@ -537,14 +551,18 @@ impl<B: Bridge> Run<B> {
                 exit_code,
             } => {
                 let said = self.items.remove(&item).unwrap_or_default();
-                let shown = said.shown;
+                let (open, shown) = (said.open, said.shown);
                 let text = match text {
                     Some(text) => Some(ends(text, most)),
                     // What came in pieces stays as it is, unless some of it was left out.
                     None => said.start.is_some().then(|| said.text(most)),
                 };
                 if text.is_some() {
-                    self.added -= shown;
+                    if open {
+                        self.added -= shown;
+                    } else {
+                        self.added += REST;
+                    }
                 }
                 Some(Signal::ItemEnded {
                     item,
@@ -623,9 +641,12 @@ fn exit_code(input: &Input) -> Option<i64> {
     }
 }
 
-/// What an open item has said.
+/// What an item has said.
 #[derive(Default)]
 struct Said {
+    /// Whether the item goes on. Then the text of its end replaces all this. Before its start
+    /// and after its end, the session makes an entry of its own of everything that is said.
+    open: bool,
     /// All of it, in bytes.
     total: usize,
     /// What the session shows of it, in bytes of JSON.
@@ -724,10 +745,11 @@ fn with_commas(number: usize) -> String {
     text
 }
 
+/// What an entry has besides its text: names, IDs and the like. In bytes.
+const REST: usize = 256;
+
 /// About how much this adds to the session.
 fn size(signal: &Signal) -> usize {
-    /// Names, IDs and the like.
-    const REST: usize = 256;
     match signal {
         Signal::ItemStarted {
             text, operation, ..

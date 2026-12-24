@@ -7,9 +7,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use plain::*;
-use zrig_core::{Asked, Call, Name, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Start, Task};
 use zrig_host::run::{Act, Bridge, Limits, Run, Seen};
-use zrig_proto::{DispatchId, DispatchStatus, ItemOutcome};
+use zrig_proto::{
+    Cursor, DispatchId, DispatchStatus, EventId, IncarnationId, ItemOutcome, SessionId,
+};
 use zrig_provider::*;
 
 const LIMITS: Limits = Limits {
@@ -316,17 +318,17 @@ fn said_after(
     (before, after)
 }
 
-fn starts() -> Output {
-    starts_with("")
+fn starts_with(text: &str) -> Output {
+    event(tool("i", text))
 }
 
-fn starts_with(text: &str) -> Output {
+fn tool(item: &str, text: &str) -> Body {
     let (name, input) = (text.to_owned(), String::new());
-    event(Body::ItemStarted {
+    Body::ItemStarted {
         turn: "t".into(),
-        item: "i".into(),
+        item: item.into(),
         kind: ItemKind::OtherTool { name, input },
-    })
+    }
 }
 
 /// RIG-REN-001: the errors of a build are at the end of its log, so the end stays too.
@@ -552,18 +554,11 @@ fn an_output_counts_the_same_however_it_arrives() {
     let fit = |pieces: &[&str], whole: Option<&str>| {
         let (mut run, script) = start_with(Silent::default(), limits);
         for commands in 0.. {
-            script.borrow_mut().push(starts());
-            for text in pieces {
-                let (item, text) = ("i".into(), (*text).to_owned());
-                let output = event(Body::ItemOutput { item, text });
-                script.borrow_mut().push(output);
-            }
-            script.borrow_mut().push(event(Body::ItemEnded {
-                item: "i".into(),
-                end: ItemEnd::Completed,
-                exit_code: None,
-                text: whole.map(str::to_owned),
-            }));
+            let item = format!("i{commands}");
+            let mut says = vec![tool(&item, "")];
+            says.extend(pieces.iter().map(|text| goes_on(&item, text)));
+            says.push(ends(&item, whole));
+            script.borrow_mut().extend(says.into_iter().map(event));
             run.seen(1, read());
             if acts(&mut run).contains(&Act::Kill) {
                 return commands;
@@ -593,6 +588,177 @@ fn an_exit_that_the_adapter_does_not_report_ends_the_run_too() {
     run.seen(1, exited(Some(3)));
     assert_eq!(acts(&mut run), [Act::Report(ended(Some(3)))]);
     assert!(run.has_ended());
+}
+
+/// A run with the real bridge, and the real session logic that it reports to.
+struct Whole {
+    run: Run<zrig_bridge::Bridge>,
+    script: Script,
+    session: Session,
+    events: u64,
+    ids: u64,
+    stopped: bool,
+}
+
+impl Whole {
+    fn start(limits: Limits) -> Self {
+        let connection = Silent::default();
+        let script = connection.next.clone();
+        let bridge = zrig_bridge::Bridge::new(RunId(1), &connection.record);
+        let mut whole = Self {
+            run: Run::start(Box::new(connection), bridge, limits, 0),
+            script,
+            session: Session::new(),
+            events: 0,
+            ids: 0,
+            stopped: false,
+        };
+        whole.takes(zrig_core::Input::Created);
+        whole.takes(zrig_core::Input::StartRun(Start::default()));
+        whole.says(ready(Sandbox::Active));
+        whole
+    }
+
+    /// The provider says this, and the session gets what the run reports of it.
+    fn says(&mut self, body: Body) {
+        self.script.borrow_mut().push(event(body));
+        self.run.seen(1, read());
+        while let Some(act) = self.run.next_act() {
+            match act {
+                Act::Report(signal) => self.takes(zrig_core::Input::Signal { run: 1, signal }),
+                Act::Kill => self.stopped = true,
+                act => panic!("{act:?}"),
+            }
+        }
+    }
+
+    fn takes(&mut self, input: zrig_core::Input) {
+        let ids = &mut self.ids;
+        let step = self.session.decide(input, &mut || {
+            *ids += 1;
+            format!("id-{ids}")
+        });
+        for (index, body) in step.events.iter().enumerate() {
+            self.events += 1;
+            let event = zrig_proto::Event::new(
+                SessionId::new("s").unwrap(),
+                Cursor {
+                    incarnation: IncarnationId::new("i").unwrap(),
+                    sequence: self.events,
+                },
+                EventId::new(format!("e-{}", self.events)).unwrap(),
+                0,
+                body,
+                index + 1 == step.events.len(),
+            );
+            self.session.apply(&event);
+        }
+    }
+
+    /// What a view gets that attaches, in bytes.
+    fn size(&self) -> usize {
+        serde_json::to_vec(self.session.state()).unwrap().len()
+    }
+}
+
+fn begins(item: &str) -> Body {
+    Body::ItemStarted {
+        turn: "t".into(),
+        item: item.into(),
+        kind: ItemKind::Message,
+    }
+}
+
+fn goes_on(item: &str, text: &str) -> Body {
+    Body::ItemOutput {
+        item: item.into(),
+        text: text.into(),
+    }
+}
+
+fn ends(item: &str, text: Option<&str>) -> Body {
+    Body::ItemEnded {
+        item: item.into(),
+        end: ItemEnd::Completed,
+        exit_code: None,
+        text: text.map(str::to_owned),
+    }
+}
+
+/// Only while an item goes on does its last text take the place of what it has said. What is
+/// said before its start or after its end stands in the session as entries of its own.
+#[test]
+fn what_is_said_outside_an_item_counts_in_full() {
+    let limits = Limits {
+        item: 1_000,
+        run: 50_000,
+        ..LIMITS
+    };
+    // An adapter says one of these again and again, each time with a new name to use.
+    type Says = fn(new: &str, long: &str) -> Vec<Body>;
+    let rounds: [(&str, Says); 6] = [
+        ("another end", |_, long| {
+            vec![goes_on("over", long), ends("over", Some("x"))]
+        }),
+        ("another start", |_, long| {
+            vec![
+                begins("over"),
+                goes_on("over", long),
+                ends("over", Some("x")),
+            ]
+        }),
+        ("a late start", |new, long| {
+            vec![goes_on(new, long), begins(new), ends(new, Some("x"))]
+        }),
+        ("no start", |new, long| {
+            vec![goes_on(new, long), ends(new, Some("x"))]
+        }),
+        ("short outputs", |_, _| vec![goes_on("over", "x")]),
+        ("short ends", |_, _| vec![ends("over", Some("x"))]),
+    ];
+    let long = "x".repeat(1_000);
+    let mut too_much = Vec::new();
+    for (what, says) in rounds {
+        let mut whole = Whole::start(limits);
+        whole.says(begins("over"));
+        whole.says(ends("over", None));
+        let mut all = (0..).flat_map(|round| says(&format!("new-{round}"), &long));
+        // Each round adds an entry, so one of the two happens.
+        while !whole.stopped && whole.size() <= limits.run {
+            whole.says(all.next().unwrap());
+        }
+        if whole.size() > limits.run {
+            too_much.push(what);
+        }
+    }
+    assert_eq!(too_much, [""; 0], "of {} bytes", limits.run);
+}
+
+/// The session has an item once, so another start changes nothing.
+#[test]
+fn an_item_that_starts_again_keeps_what_it_has_said() {
+    let limits = Limits {
+        item: 40,
+        run: 50_000,
+        ..LIMITS
+    };
+    let text = |again: Option<Body>| {
+        let mut whole = Whole::start(limits);
+        whole.says(begins("i"));
+        whole.says(goes_on("i", "The beginning.\n"));
+        again.into_iter().for_each(|body| whole.says(body));
+        whole.says(goes_on("i", &"A line in the middle.\n".repeat(9)));
+        whole.says(goes_on("i", "The end.\n"));
+        whole.says(ends("i", None));
+        let [item] = &whole.session.state().items[..] else {
+            panic!("{:?}", whole.session.state().items);
+        };
+        item.text.clone()
+    };
+    let once = text(None);
+    assert!(once.starts_with("The begin"), "{once}");
+    assert!(once.ends_with("The end.\n"), "{once}");
+    assert_eq!(text(Some(begins("i"))), once);
 }
 
 /// Notes what the adapter says once the run has judged it.
