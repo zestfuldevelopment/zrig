@@ -254,6 +254,7 @@ struct Codex {
     waiting: VecDeque<Value>,
     next_id: u64,
     home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Codex {
@@ -272,9 +273,55 @@ fn errors(home: &Path) -> fs::File {
     log.open(home.join(ERRORS)).expect("log")
 }
 
-/// What is left to tell about a Codex that sent nothing more: whether it still runs, and
-/// the end of what it wrote about errors. The folder and everything in it are made up.
-fn silent(child: &mut Child, home: &Path) -> String {
+/// The last messages to and from a Codex, with their times. Kept to show if it goes
+/// silent, so that the last request without an answer can be seen.
+struct Messages {
+    began: Instant,
+    last: VecDeque<String>,
+}
+
+impl Messages {
+    fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            last: VecDeque::new(),
+        }
+    }
+
+    /// `way` is `>` for what Codex is told, and `<` for what it says.
+    fn note(&mut self, way: char, text: &str) {
+        for line in text.lines() {
+            if self.last.len() == 40 {
+                self.last.pop_front();
+            }
+            let at = self.began.elapsed().as_secs_f64();
+            let line: String = line.chars().take(200).collect();
+            self.last.push_back(format!("{at:7.3}s {way} {line}"));
+        }
+    }
+}
+
+/// Where a Codex that hangs is at, as far as this computer can tell. Only a Mac has the
+/// tool for it.
+fn stacks(pid: u32) -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let pid = pid.to_string();
+    let sample = Command::new("sample")
+        .args([&*pid, "3", "-mayDie"])
+        .output();
+    let Ok(sample) = sample else {
+        return "no stack sample".into();
+    };
+    let said = String::from_utf8_lossy(&sample.stdout);
+    said.lines().take(400).collect::<Vec<_>>().join("\n")
+}
+
+/// What is left to tell about a Codex that sent nothing more: whether it still runs, what
+/// was said last, where it is at, and the end of what it wrote about errors. The folder and
+/// everything in it are made up.
+fn silent(child: &mut Child, home: &Path, messages: &Messages) -> String {
     // A process that is ending has a moment to do so.
     std::thread::sleep(Duration::from_secs(1));
     let ended = child.try_wait();
@@ -282,7 +329,16 @@ fn silent(child: &mut Child, home: &Path) -> String {
     let said = String::from_utf8_lossy(&said);
     let mut last: Vec<_> = said.lines().rev().take(40).collect();
     last.reverse();
-    format!("process {ended:?}, its errors:\n{}", last.join("\n"))
+    let stacks = match ended {
+        Ok(None) => stacks(child.id()),
+        _ => String::new(),
+    };
+    let messages: Vec<&str> = messages.last.iter().map(String::as_str).collect();
+    format!(
+        "process {ended:?}\nthe last messages:\n{}\n{stacks}\nits errors:\n{}",
+        messages.join("\n"),
+        last.join("\n")
+    )
 }
 
 impl Codex {
@@ -324,6 +380,7 @@ impl Codex {
             waiting: VecDeque::new(),
             next_id: 0,
             home: home.to_owned(),
+            said: Messages::new(),
         };
         let info = json!({"clientInfo": {"name": "zrig-test", "version": "0"}});
         codex.request("initialize", &info);
@@ -332,6 +389,7 @@ impl Codex {
     }
 
     fn send(&mut self, message: &Value) {
+        self.said.note('>', &message.to_string());
         writeln!(self.input, "{message}").expect("codex reads");
         self.input.flush().expect("codex reads");
     }
@@ -356,10 +414,12 @@ impl Codex {
     }
 
     fn receive(&mut self, awaited: &str) -> Value {
-        self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
-            let left = silent(&mut self.child, &self.home);
+        let message = self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
+            let left = silent(&mut self.child, &self.home, &self.said);
             panic!("no {awaited} ({why})\n{left}")
-        })
+        });
+        self.said.note('<', &message.to_string());
+        message
     }
 }
 
@@ -850,6 +910,7 @@ struct Adapted {
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
     home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Adapted {
@@ -894,6 +955,7 @@ impl Adapted {
             output,
             out,
             home: case.home.clone(),
+            said: Messages::new(),
         }
     }
 
@@ -906,8 +968,9 @@ impl Adapted {
             for output in std::mem::take(&mut self.out) {
                 match output {
                     Output::Write(bytes) => {
+                        self.said.note('>', &String::from_utf8_lossy(&bytes));
                         if let Err(why) = self.input.write_all(&bytes) {
-                            let left = silent(&mut self.child, &self.home);
+                            let left = silent(&mut self.child, &self.home, &self.said);
                             panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
                         }
                     }
@@ -924,9 +987,10 @@ impl Adapted {
             }
             let bytes = self.output.recv_timeout(STEP);
             let bytes = bytes.unwrap_or_else(|why| {
-                let left = silent(&mut self.child, &self.home);
+                let left = silent(&mut self.child, &self.home, &self.said);
                 panic!("Codex went silent ({why}): {events:?}\n{left}")
             });
+            self.said.note('<', &String::from_utf8_lossy(&bytes));
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
