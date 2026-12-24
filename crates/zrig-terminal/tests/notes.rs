@@ -339,7 +339,7 @@ fn replaced(app: &mut App, head: u64, state: State) {
     app.receive(on(2, snapshot(head, state)));
 }
 
-const EARLIER: &str = "Before the session's history changed";
+const EARLIER: &str = "Before the session was loaded again";
 
 /// The older copy holds the question, and nobody has answered it there. It may
 /// have gone on since, further than what was seen.
@@ -426,18 +426,45 @@ fn rig_evt_005_what_happens_in_the_new_history_comes_after_an_older_note() {
     );
 }
 
-/// Without the word `diverged`: a history read from the start that ends before
-/// what was seen.
+/// Without the word `diverged`: a history read from the start, which may end
+/// before what was seen or well after it.
 #[test]
-fn rig_evt_005_a_history_that_went_back_is_another_one() {
+fn rig_evt_005_a_history_read_again_from_the_start_may_be_another_one() {
+    for head in [12, 30] {
+        let (mut app, person) = lost((100, 40));
+        app.unreadable();
+        app.disconnected();
+        app.receive(welcome());
+        app.receive(on(2, attached(head, Next::Snapshot)));
+        app.receive(on(2, snapshot(head, waiting())));
+        app.key(Key::Esc, later(person.now, 1));
+        for seconds in [2, 8, 9] {
+            let screen = shown(&mut app, later(person.now, seconds));
+            assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+            assert!(!screen.contains(LOST), "{screen}");
+        }
+    }
+}
+
+/// Until the new state is there, the old one still stands on the screen. What
+/// is newer in it says nothing about the note.
+#[test]
+fn rig_evt_005_no_line_goes_while_the_session_is_loaded_again() {
     let (mut app, person) = lost((100, 40));
-    app.unreadable();
+    app.receive(snapshot(22, went_on(won())));
     app.disconnected();
     app.receive(welcome());
-    app.receive(on(2, attached(12, Next::Snapshot)));
-    app.receive(on(2, snapshot(12, waiting())));
-    let screen = shown(&mut app, later(person.now, 1));
-    row_of(&screen, EARLIER);
+    app.receive(on(2, attached(3, Next::Diverged)));
+    for seconds in [1, 7, 8] {
+        let screen = shown(&mut app, later(person.now, seconds));
+        assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+    }
+    app.receive(on(2, snapshot(3, ready())));
+    for seconds in [9, 30] {
+        let screen = shown(&mut app, later(person.now, seconds));
+        // At the foot, where nothing newer has pushed it up.
+        assert!(row_of(&screen, EARLIER) > 30, "{screen}");
+    }
 }
 
 /// Every answer that is turned down stands where it was sent, whatever the

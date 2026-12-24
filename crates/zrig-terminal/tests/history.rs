@@ -210,3 +210,157 @@ fn rig_auth_003_nor_do_typed_words() {
     let screen = screen_text(&app.frame());
     assert!(screen.contains("answer> _"), "{screen}");
 }
+
+/// Keys pressed while the new history is on its way neither open a request nor
+/// end the hold on typing.
+#[test]
+fn rig_auth_003_keys_pressed_while_loading_do_not_end_the_hold() {
+    for (next, waits) in [(waiting(), true), (ready(), false)] {
+        let mut app = app(waiting(), (80, 40));
+        let mut person = Person::new(&mut app);
+        person.press(&mut app, &[Key::Tab]);
+        lose(&mut app, Way::Diverged);
+        app.receive(answer(Way::Diverged));
+        let keys = [
+            Key::Tab,
+            Key::Tab,
+            Key::Esc,
+            Key::Char('1'),
+            Key::Backspace,
+            Key::Char('y'),
+            Key::Enter,
+        ];
+        assert!(person.press(&mut app, &keys).is_empty());
+        app.paste("yes");
+        app.receive(on(2, snapshot(20, next)));
+        draw(&mut app, person.now);
+        let screen = screen_text(&app.frame());
+        assert!(
+            screen.contains("The session was loaded again. Press Esc before you type."),
+            "{waits}: {screen}"
+        );
+        assert_eq!(app.draft(), "");
+        let sent = person.press(&mut app, &[Key::Char('1'), Key::Enter]);
+        assert!(sent.is_empty(), "{waits}");
+        assert_eq!(app.draft(), "");
+        // Once current, `Esc` ends it as ever.
+        person.press(&mut app, &[Key::Esc]);
+        let screen = screen_text(&app.frame());
+        assert!(!screen.contains("loaded again"), "{screen}");
+    }
+}
+
+/// With nothing open, a request cannot be opened from the state that is about
+/// to be replaced, and a message can still be written.
+#[test]
+fn rig_auth_003_no_request_opens_while_loading() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    lose(&mut app, Way::Diverged);
+    app.receive(answer(Way::Diverged));
+    person.press(&mut app, &[Key::Tab]);
+    assert_eq!(app.focus(), None);
+    app.receive(on(2, snapshot(20, ready())));
+    // The one that stood there is gone, which holds typing back as ever.
+    let screen = screen_text(&app.frame());
+    assert!(screen.contains("A request stopped waiting."), "{screen}");
+    person.press(&mut app, &[Key::Esc, Key::Char('h'), Key::Char('i')]);
+    assert_eq!(app.draft(), "hi");
+}
+
+fn happened(sequence: u64, body: EventBody) -> HostFrame {
+    let event = Event::new(
+        session(),
+        cursor(sequence),
+        id(&format!("n-{sequence}")),
+        0,
+        &body,
+        true,
+    );
+    HostFrame::Event(event)
+}
+
+/// A history read again event by event: a request appears before the state is
+/// current.
+fn replayed(digest: &str) -> Vec<HostFrame> {
+    let admitted = |actor: &str| {
+        ActorAdmitted {
+            actor: id(actor),
+            label: "Terminal".into(),
+            can: vec![CommandKind::Submit, CommandKind::Decide],
+        }
+        .into()
+    };
+    let starting = RunStarting {
+        run: 1,
+        label: "Fake provider".into(),
+    };
+    let started = RunReady {
+        run: 1,
+        capabilities: Default::default(),
+        sandbox: None,
+        approver: Some(Approver::User),
+        provider: None,
+    };
+    let opened = RequestOpened {
+        request: id("req-1"),
+        revision: 1,
+        turn: None,
+        item: None,
+        ask: approval().ask,
+        digest: digest.into(),
+    };
+    [
+        admitted("me"),
+        starting.into(),
+        started.into(),
+        opened.into(),
+        admitted("phone"),
+    ]
+    .into_iter()
+    .zip(1..)
+    .map(|(body, sequence)| happened(sequence, body))
+    .collect()
+}
+
+#[test]
+fn rig_auth_003_plain_mode_prints_a_request_again_only_once() {
+    let now = Instant::now();
+    for digest in ["digest-req-1-1", "digest-other"] {
+        let mut printer = Plain::new(client(), 80);
+        for frame in join(waiting()) {
+            print(&mut printer, frame, now);
+        }
+        printer.unreadable();
+        printer.disconnected();
+        print(&mut printer, welcome(), now);
+        let mut rows = print(&mut printer, on(2, attached(5, Next::Events)), now).0;
+        for frame in replayed(digest) {
+            rows.extend(print(&mut printer, frame, now).0);
+        }
+        let rows = rows.join("\n");
+        assert_eq!(rows.matches("== request").count(), 1, "{rows}");
+        assert_eq!(rows.matches("Read").count(), 1, "{rows}");
+    }
+}
+
+/// A request that was gone when the session was loaded again, and whose name
+/// is used later, is new.
+#[test]
+fn rig_auth_003_a_name_used_again_later_is_printed_as_a_new_request() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(waiting()) {
+        print(&mut printer, frame, now);
+    }
+    printer.disconnected();
+    print(&mut printer, welcome(), now);
+    print(&mut printer, answer(Way::Diverged), now);
+    print(&mut printer, on(2, snapshot(20, ready())), now);
+    let rows = print(&mut printer, on(2, snapshot(21, waiting())), now).0;
+    let rows = rows.join("\n");
+    assert!(rows.contains("== request 2 =="), "{rows}");
+    assert!(!rows.contains("Read"), "{rows}");
+    let read = now + REQUEST_DWELL;
+    assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+}

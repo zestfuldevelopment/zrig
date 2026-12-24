@@ -29,7 +29,7 @@ const MIN_TRANSCRIPT: usize = 3;
 pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
 pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
 const LOST: &str = "Your answer was not applied: another came first.";
-const LOST_EARLIER: &str = "Before the session's history changed, your answer was not applied: \
+const LOST_EARLIER: &str = "Before the session was loaded again, your answer was not applied: \
                             another came first.";
 const ENDED: &str = "The request you were answering is no longer waiting.";
 
@@ -108,8 +108,8 @@ struct Told {
     painted: Option<Instant>,
     stay: Stay,
     foot: Foot,
-    /// The history has changed since. No request or step of this one is the
-    /// one the note is about, whatever its name or number.
+    /// The session has been loaded again since. No request or step is now known
+    /// to be the one the note is about, whatever its name or number.
     earlier: bool,
 }
 
@@ -213,8 +213,7 @@ pub struct App {
     /// One of those stopped waiting without an answer from here. Keys meant
     /// for it may still arrive, so none is taken as a message until Esc.
     held: bool,
-    /// The host has not confirmed where this view was, and the state is not
-    /// current yet.
+    /// The session is being loaded again, and the state is not current yet.
     reloading: bool,
     /// Why typing is held back is that the session was loaded again.
     reloaded: bool,
@@ -292,21 +291,18 @@ impl App {
             .cloned()
             .collect();
         let reaction = self.client.receive(frame);
-        self.reloading |= reaction.unconfirmed;
+        if reaction.reloaded.is_some() {
+            self.reloading = true;
+            self.forget_card();
+        }
         let waiting = self.answerable();
         if others.iter().any(|id| !waiting.contains(id)) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
         let effect = self.react(reaction);
-        if self.reloading {
-            // Also the frame that makes the state current: keys pressed before
-            // it were pressed at what stood there before.
-            self.forget_card();
-            self.reloading = *self.client.sync() != Sync::Live;
-        } else {
-            self.check_focus(shown);
-        }
+        self.check_focus(shown);
+        self.reloading &= *self.client.sync() != Sync::Live;
         effect
     }
 
@@ -361,7 +357,7 @@ impl App {
         for text in reaction.returned {
             self.give_back(text);
         }
-        let changed = reaction.history_changed;
+        let changed = reaction.reloaded;
         if let Some(head) = changed {
             for told in &mut self.told {
                 told.earlier = true;
@@ -519,6 +515,13 @@ impl App {
 
     pub fn key(&mut self, key: Key, now: Instant) -> Effect {
         self.typed_at = Some(now);
+        // While the session is loaded again, `Tab` would open a request of a
+        // state that is about to be replaced, and `Esc` would end the hold on
+        // typing before the new one is there. Every other key is held by it.
+        let held = self.reloaded && matches!(key, Key::Esc);
+        if self.reloading && (held || matches!(key, Key::Tab)) {
+            return Effect::default();
+        }
         match key {
             Key::Detach => {
                 return Effect {
@@ -896,7 +899,7 @@ impl App {
         let newest = newest(state);
         let mut kept = Vec::new();
         for (i, told) in self.told.iter().enumerate() {
-            if self.laid_told.contains(&i) && newest <= told.stay.after {
+            if self.laid_told.contains(&i) && (self.reloading || newest <= told.stay.after) {
                 continue;
             }
             let mut rows = Vec::new();
@@ -1216,12 +1219,19 @@ impl App {
         let state = self.client.state();
         let newest = newest(state);
         let laid = std::mem::take(&mut self.laid_told);
+        // What stands there while the session is loaded says nothing about what
+        // is newer, so no line goes by it.
+        let reloading = self.reloading;
         for (i, told) in self.told.iter_mut().enumerate() {
             if !laid.contains(&i) {
                 told.stay.since = None;
                 continue;
             }
             told.painted.get_or_insert(at);
+            if reloading {
+                told.stay.since = None;
+                continue;
+            }
             // Gone from the next screen, not from the one just written.
             let held = held_by_conversation(state, &told.note, told.earlier);
             let over = told.stay.over(at, newest) && held;
@@ -1231,7 +1241,7 @@ impl App {
         }
         let laid = std::mem::take(&mut self.laid_notice);
         if let Some(Notice::Ended(stay)) = &mut self.notice {
-            if !laid {
+            if !laid || reloading {
                 stay.since = None;
             } else if stay.over(at, newest) {
                 self.notice = None;

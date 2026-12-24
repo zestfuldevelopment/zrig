@@ -49,8 +49,8 @@ struct Listed {
     since: Option<Instant>,
     status: RequestStatus,
     receipt: &'static str,
-    /// Printed before the session was loaded again, so its number names
-    /// nothing.
+    /// Printed before the session was loaded again, and waiting now: to be
+    /// printed again.
     stale: bool,
 }
 
@@ -70,8 +70,8 @@ pub struct Plain {
     /// The last state shown was not current.
     behind: bool,
     said_loading: bool,
-    /// The host has not confirmed where this view was, and the state is not
-    /// current yet.
+    /// The session is being loaded again after requests were printed, and the
+    /// state is not current yet. No request is printed until it is.
     reloading: bool,
 }
 
@@ -122,7 +122,7 @@ impl Plain {
     /// Takes a frame from the host: rows to append and frames to send.
     pub fn receive(&mut self, frame: HostFrame) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
-        self.reloading |= reaction.unconfirmed;
+        self.reloading |= reaction.reloaded.is_some() && !self.requests.is_empty();
         self.react(reaction)
     }
 
@@ -196,11 +196,17 @@ impl Plain {
         let page = self.page;
         let mut head = Vec::new();
         // A request of the same name need not be the same request
-        // (RIG-AUTH-003), so one that waits is printed and read again.
+        // (RIG-AUTH-003), so one that waits is printed and read again, and one
+        // that is gone is forgotten.
         if self.reloading && *self.client.sync() == Sync::Live {
             self.reloading = false;
-            for listed in self.requests.values_mut() {
-                listed.stale = true;
+            let state = self.client.state();
+            self.requests
+                .retain(|id, _| state.requests.iter().any(|r| r.id == *id));
+            for request in pending(state) {
+                if let Some(listed) = self.requests.get_mut(&request.id) {
+                    listed.stale = true;
+                }
             }
         }
         // While the history first loads, what it passes through is not news.
@@ -252,7 +258,10 @@ impl Plain {
         for entry in timeline(&state) {
             match entry {
                 Entry::Item(item) => self.item(&state, item, &mut out),
-                Entry::Request(request) => self.request(&state, request, &mut out),
+                Entry::Request(request) if !self.reloading => {
+                    self.request(&state, request, &mut out)
+                }
+                Entry::Request(_) => {}
             }
         }
 
@@ -391,9 +400,7 @@ impl Plain {
                 || k.digest != request.digest
                 || (waiting && k.sandbox != sandbox)
         };
-        let mut stale = known.is_some_and(|k| k.stale);
-        if known.is_none_or(|k| changed(k) || (waiting && k.stale)) {
-            stale = false;
+        if known.is_none_or(|k| changed(k) || k.stale) {
             if let Some(known) = known {
                 let words = if changed(known) {
                     "* A request changed. Read it again."
@@ -438,7 +445,7 @@ impl Plain {
                 since,
                 status: request.status,
                 receipt,
-                stale,
+                stale: false,
             },
         );
         if !rows.is_empty() {
