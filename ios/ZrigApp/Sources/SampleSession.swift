@@ -28,11 +28,15 @@ actor SampleSession: SessionSource {
     /// A turn's text keeps arriving, as in a real session, so that a test can type
     /// meanwhile.
     private let streaming: Bool
+    /// The provider's version is one that nothing was checked on, and the host
+    /// gives no basis for the approval.
+    private let unchecked: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
-        unsettled: Bool = false, disconnected: Bool = false
+        unsettled: Bool = false, disconnected: Bool = false, unchecked: Bool = false
     ) {
+        self.unchecked = unchecked
         self.unsettled = unsettled
         self.revoked = revoked
         self.disconnected = disconnected
@@ -86,7 +90,8 @@ actor SampleSession: SessionSource {
         event("session.created", #"{"title":"Sample"}"#)
         event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
-        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#)
+        let provider = #","provider":{"version":"9.9.9","host":"sample-host","tested":[]}"#
+        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}\#(unchecked ? provider : "")}"#)
         if unsettled { leaveUnsettled() }
         if idle && disconnected { replica.disconnected() }
         if idle || unsettled { return }
@@ -100,7 +105,7 @@ actor SampleSession: SessionSource {
         event("sample.unknown", "{}", skippable: true)
         event(
             "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo test"}\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)

@@ -27,6 +27,20 @@ final class SampleShellTests: XCTestCase {
     }
 
     @MainActor
+    func testAnApprovalWithNoBasisOnAnUncheckedVersionSaysSo() {
+        let app = launch("--sample-unchecked")
+
+        let refused = app.staticTexts.matching(identifier: "refused-r1").firstMatch
+        XCTAssertTrue(refused.waitForExistence(timeout: 10))
+        XCTAssertEqual(
+            refused.label,
+            "Refused: zrig has not checked version 9.9.9 on sample-host, "
+                + "and cannot tell whether this would widen access")
+        XCTAssertFalse(app.buttons["option-r1-allow"].exists)
+        attach(app, named: "sample-unchecked")
+    }
+
+    @MainActor
     func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
         let app = launch("--sample")
 

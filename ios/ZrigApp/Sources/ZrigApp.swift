@@ -56,6 +56,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample") {
             return SampleSession()
         }
+        if arguments.contains("--sample-unchecked") {
+            return SampleSession(unchecked: true)
+        }
         if arguments.contains("--sample-idle") {
             return SampleSession(idle: true)
         }
