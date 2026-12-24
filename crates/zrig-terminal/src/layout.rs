@@ -926,8 +926,6 @@ pub(crate) fn identity(request: &Request) -> String {
     format!(" rev {} ‹{id}›", request.revision)
 }
 
-/// The parts of a request a person needs to read before answering it. `refused`
-/// is why core would take no answer to it. `known` follows the heading.
 /// Whether somebody can still answer a request.
 pub(crate) enum Chance<'a> {
     /// Unless this speaks against it.
@@ -936,6 +934,8 @@ pub(crate) enum Chance<'a> {
     Never,
 }
 
+/// The parts of a request a person needs to read before answering it. `refused`
+/// is why core would take no answer to it. `known` follows the heading.
 pub(crate) fn request_rows(
     page: Page,
     request: &Request,
@@ -945,6 +945,10 @@ pub(crate) fn request_rows(
     current: bool,
     folder: Option<&Path>,
 ) -> Vec<Row> {
+    let (refused, is_over) = match chance {
+        Chance::Unless(refused) => (refused, false),
+        Chance::Never => (None, true),
+    };
     let mut out = Vec::new();
     let kind = match (&request.ask, request.status) {
         (Ask::Approval { .. }, RequestStatus::Pending) if current => "approval needed",
@@ -970,9 +974,9 @@ pub(crate) fn request_rows(
                 page.quote(&mut out, "", &text::lines(reason), true);
             }
             operation_rows(page, &mut out, operation, true, folder);
-            let Chance::Unless(refused) = chance else {
+            if is_over {
                 return out;
-            };
+            }
             if request.status == RequestStatus::Pending {
                 let outside = (*access == Some(Access::NeverSandboxed))
                     .then_some("! It runs OUTSIDE the sandbox, which does not limit it.");
