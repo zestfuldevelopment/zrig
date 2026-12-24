@@ -69,13 +69,29 @@ struct RequestCard: View {
         if approval.access == .expands {
             return "Refused: allowing this would give the provider more access"
         }
-        if approval.access?.isWithin != true {
+        guard let access = approval.access else { return noBasis }
+        if !access.isWithin {
             return "Refused: the host cannot say whether this would widen access"
         }
         if request.status == .pending && !approval.staysWithin(view.state.run) {
             return "Cannot be allowed: it was judged under another sandbox state"
         }
         return nil
+    }
+
+    /// The host gave no basis. A version that zrig has not checked is named,
+    /// being the likely reason, where the request is from the run now showing.
+    private var noBasis: String {
+        let cannot = "cannot tell whether this would widen access"
+        let turn = view.state.turns.first { $0.id == request.turn }
+        let current = turn.map { $0.run == view.state.run?.id } ?? (request.status == .pending)
+        guard current, let provider = view.state.run?.provider, !provider.isTested else {
+            return "Refused: zrig \(cannot)"
+        }
+        guard let version = provider.version else {
+            return "Refused: zrig does not know the provider's version, and \(cannot)"
+        }
+        return "Refused: zrig has not checked version \(version.text) on \(provider.host.text), and \(cannot)"
     }
 
     private func header(_ title: String) -> some View {
