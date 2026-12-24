@@ -673,8 +673,12 @@ fn a_replaced_folder_reaches_the_session_only_after_a_yes() {
 fn a_host_that_nobody_can_tell_about_hides_no_other() {
     let home = Home::new("unclear");
     home.start(&home.folder("a"), &[]);
-    let said = home.kept()[0].with_added_extension("host");
+    let first = home.kept()[0].clone();
+    let said = first.with_added_extension("host");
     home.start(&home.folder("b"), &[]);
+    // Its host writes this file once more when its provider has ended, over what the test
+    // has damaged.
+    home.until_ended(&first, 1);
     let before = fs::read(&said).unwrap();
     fs::write(&said, "{").unwrap();
     let list = home.zrig(&home.0, &["list"]);
