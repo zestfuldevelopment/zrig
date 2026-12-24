@@ -136,10 +136,17 @@ impl Fake {
         }
         if !self.ready {
             // Some cannot start, and say why.
-            self.fails = more.is_multiple_of(32);
+            self.fails = more.is_multiple_of(16);
             if self.fails {
                 let text = "cannot start".into();
-                return say(Signal::Notice { text });
+                return say(match more / 16 % 4 {
+                    // Most say a limit, because a notice can come from elsewhere too.
+                    0 => Signal::Notice { text },
+                    _ => Signal::Limit {
+                        text,
+                        resets_at: None,
+                    },
+                });
             }
             self.ready = true;
             return say(self.says_ready(more));

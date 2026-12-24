@@ -1,7 +1,7 @@
 {
   "name": "sandbox-changes",
   "requirements": ["RIG-AUTH-003", "RIG-REN-001"],
-  "about": "An approval says how the adapter knows that nothing is added to the provider's access. What that is worth depends on the sandbox, which can change during a run. One request for each basis is pending while the sandbox is active, then unknown, then inactive. A basis that does not fit blocks the approval, and so does one that this version does not know. The next revision of the first request has a basis that fits. Who decides approvals changes too.",
+  "about": "An approval says how the adapter knows that nothing is added to the provider's access. What that is worth depends on the sandbox, which can change during a run. One request for each basis is pending while the sandbox is active, then unknown, then inactive. A basis that does not fit blocks the approval. One that this version does not know comes from a newer host, which may be waiting for a person. So it can be declined, but not allowed. The next revision of the first request has a basis that fits. Who decides approvals changes too.",
   "events": [
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1,"kind":"session.created","skippable":false,"ends_commit":false,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_terminal","label":"Terminal","can":["decide"]}},
@@ -41,8 +41,8 @@
         ],
         "unsupported": []
       },
-      "actions": [{"kind":"decide","request":"req_1","revision":1},{"kind":"decide","request":"req_2","revision":1},{"kind":"decide","request":"req_3","revision":1}],
-      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_4","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_5","revision":1,"reason":"expands_access"}]
+      "actions": [{"kind":"decide","request":"req_1","revision":1},{"kind":"decide","request":"req_2","revision":1},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_5","revision":1}],
+      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_4","revision":1,"reason":"expands_access"}]
     }},
     {"offered": {"session":"ses_1","request":"req_1","options":["allow_once","deny"]}},
     {"offered": {"session":"ses_1","request":"req_2","options":["allow_once","deny"]}},
@@ -70,11 +70,11 @@
         ],
         "unsupported": []
       },
-      "actions": [{"kind":"decide","request":"req_2","revision":1},{"kind":"decide","request":"req_3","revision":1}],
-      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_1","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_4","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_5","revision":1,"reason":"expands_access"}]
+      "actions": [{"kind":"decide","request":"req_2","revision":1},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_5","revision":1}],
+      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_1","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_4","revision":1,"reason":"expands_access"}]
     }},
     {"deliver": ["e11"]},
-    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_4","revision":1}],"blocked":[{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_1","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_2","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_5","revision":1,"reason":"expands_access"}]}},
+    {"controls": {"session":"ses_1","viewer":"act_terminal","actions":[{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_4","revision":1},{"kind":"decide","request":"req_5","revision":1}],"blocked":[{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_1","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_2","revision":1,"reason":"expands_access"}]}},
     {"offered": {"session":"ses_1","request":"req_4","options":["allow_once","deny"]}},
     {"deliver": ["e12"]},
     {"expect": {
@@ -98,8 +98,8 @@
         ],
         "unsupported": []
       },
-      "actions": [{"kind":"decide","request":"req_1","revision":2},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_4","revision":1}],
-      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_2","revision":1,"reason":"expands_access"},{"kind":"decide","request":"req_5","revision":1,"reason":"expands_access"}]
+      "actions": [{"kind":"decide","request":"req_1","revision":2},{"kind":"decide","request":"req_3","revision":1},{"kind":"decide","request":"req_4","revision":1},{"kind":"decide","request":"req_5","revision":1}],
+      "blocked": [{"kind":"submit","reason":"not_permitted"},{"kind":"decide","request":"req_2","revision":1,"reason":"expands_access"}]
     }}
   ]
 }

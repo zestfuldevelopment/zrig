@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 use zrig_core::proto::*;
-use zrig_core::{Delivery, Replica, Sync, apply};
+use zrig_core::{Delivery, Replica, Sync, apply, digest};
 
 use crate::rng::Rng;
 
@@ -33,9 +33,14 @@ rules! {
     WholeCommits,
     /// No decision is offered on an ended or interrupted turn or an ended run.
     LiveTurnOnly,
-    /// No decision is offered on a request that expands access, or might. A
-    /// basis counts only while it fits the sandbox of the run (RIG-AUTH-003).
+    /// Nothing that expands access, or might, can be allowed. A basis counts only
+    /// while it fits the sandbox of the run. The host declines what nobody can allow, so
+    /// no answer is offered. Only if the basis is new to the client, the host may know it
+    /// and wait, so the client offers the denial (RIG-AUTH-003).
     NoExpandedAccess,
+    /// No answer is offered to a request that asks for something the client does not
+    /// know, because nobody has seen that (RIG-AUTH-003).
+    KnowsAllOfIt,
     /// A pending request is always shown, with a reason if it is not offered.
     ShownWithReason,
     /// Another event at a position the client holds stops the client, also at
@@ -77,6 +82,9 @@ rules! {
 
 /// The first breach of each rule, by rule.
 pub type Breaches = BTreeMap<Rule, String>;
+/// After how many frames the client was in each situation. A rule shows nothing where its
+/// case does not occur.
+pub type Counts = BTreeMap<&'static str, u64>;
 
 const SESSION: &str = "s";
 const INCARNATION: &str = "i";
@@ -98,13 +106,22 @@ struct Pending {
     question: bool,
     access: Option<Access>,
     answerable: bool,
+    /// It has something that the client does not know.
+    newer: bool,
+}
+
+impl Pending {
+    fn has_new_basis(&self) -> bool {
+        matches!(self.access, Some(Access::Other(_)))
+    }
 }
 
 /// The table in the contract. What is not in it proves nothing.
 fn counts(access: Option<&Access>, sandbox: Option<&Sandbox>) -> bool {
     match access {
         Some(Access::ProbedCase) => sandbox == Some(&Sandbox::Active),
-        Some(Access::NoMarker) => matches!(sandbox, None | Some(Sandbox::Active)),
+        // A state that the client does not know counts as unknown.
+        Some(Access::NoMarker) => sandbox != Some(&Sandbox::Inactive),
         Some(Access::NoSandbox) => sandbox == Some(&Sandbox::Inactive),
         Some(Access::NeverSandboxed) => true,
         _ => false,
@@ -159,8 +176,13 @@ impl Truth {
                     let over = of_turn && (self.turn != p.turn || self.interrupted);
                     if over || !ready {
                         Err((Rule::LiveTurnOnly, "its turn or run is over or interrupted"))
-                    } else if !p.question && !counts(p.access.as_ref(), self.sandbox.as_ref()) {
+                    } else if !p.question
+                        && !p.has_new_basis()
+                        && !counts(p.access.as_ref(), self.sandbox.as_ref())
+                    {
                         Err((Rule::NoExpandedAccess, "it expands access, or might"))
+                    } else if p.newer {
+                        Err((Rule::KnowsAllOfIt, "the client does not know all of it"))
                     } else if p.answerable {
                         Ok(())
                     } else {
@@ -169,6 +191,29 @@ impl Truth {
                 }
                 _ => no("the request is not pending at this revision"),
             },
+        }
+    }
+
+    /// The options of an approval that can be answered.
+    fn options(&self, request: &RequestId) -> &'static [&'static str] {
+        match self.requests.get(request) {
+            Some(p) if p.question => &[],
+            Some(p) if p.has_new_basis() => &["deny"],
+            _ => &["allow", "deny"],
+        }
+    }
+
+    /// What the client has to make of this request.
+    fn case(&self, request: &RequestId, revision: u64) -> &'static str {
+        let is_new = self.requests[request].has_new_basis();
+        let request = request.clone();
+        match self.allows(&Action::Decide { request, revision }) {
+            Err((_, why)) => why,
+            Ok(()) if is_new => "only a no is possible",
+            Ok(()) if matches!(self.sandbox, Some(Sandbox::Other(_))) => {
+                "an answer is possible, and the client does not know the sandbox state"
+            }
+            Ok(()) => "an answer is possible",
         }
     }
 
@@ -399,8 +444,14 @@ impl History {
         } else {
             Support::Unknown
         };
-        let states = [None, Some(Sandbox::Active), Some(Sandbox::Inactive)];
-        self.now.sandbox = states[rng.range(0, 3) as usize].clone();
+        let newer = Sandbox::Other("from_the_future".to_owned());
+        let states = [
+            None,
+            Some(Sandbox::Active),
+            Some(Sandbox::Inactive),
+            Some(newer),
+        ];
+        self.now.sandbox = states[rng.range(0, 4) as usize].clone();
         let approvers = [None, Some(Approver::User), Some(Approver::Provider)];
         self.push(RunReady {
             run,
@@ -594,22 +645,48 @@ impl History {
             let questions = vec![question];
             (Ask::Question { questions }, true, None, !secret)
         };
+        let newer = rng.chance(15);
         let pending = Pending {
             revision,
             turn: turn.clone(),
             question,
             access,
             answerable,
+            newer,
         };
         self.now.requests.insert(request.clone(), pending);
-        self.push(RequestOpened {
+        let opened = RequestOpened {
             request,
             revision,
             turn,
             item: None,
+            digest: digest(&ask),
             ask,
-            digest: format!("sha256:{n}"),
-        });
+        };
+        if newer {
+            self.push_newer(opened, n, rng);
+        } else {
+            self.push(opened);
+        }
+    }
+
+    /// The host knows a member somewhere in the request that the client drops. Its digest
+    /// covers that too, so it is another one.
+    fn push_newer(&mut self, mut opened: RequestOpened, n: u64, rng: &mut Rng) {
+        opened.digest = format!("sha256:{n:064x}");
+        self.push(opened);
+        let event = self.events.last_mut().expect("it was just added");
+        let mut newer = serde_json::to_value(&*event).expect("it was made here");
+        let ask = &mut newer["body"]["ask"];
+        let places = ["", "/operation", "/options/0", "/questions/0"];
+        let mut places: Vec<_> = places
+            .into_iter()
+            .filter(|place| ask.pointer(place).is_some())
+            .collect();
+        let place = places.swap_remove(rng.range(0, places.len() as u64) as usize);
+        let members = ask.pointer_mut(place).expect("it is there");
+        members["from_the_future"] = json!(n);
+        *event = serde_json::from_value(newer).expect("a member more is no error");
     }
 
     fn settle_request(&mut self, n: u64, rng: &mut Rng) {
@@ -713,6 +790,7 @@ struct Client {
     /// What ended the client's stop without a new start.
     cleared_by: String,
     breaches: Breaches,
+    counts: Counts,
     trail: Vec<String>,
 }
 
@@ -735,8 +813,8 @@ struct Rates {
     cut: u64,
 }
 
-/// Run one seed. Returns the first breach of each rule.
-pub fn run(seed: u64, link: Link) -> Breaches {
+/// Run one seed. Returns the first breach of each rule, and what occurred.
+pub fn run(seed: u64, link: Link) -> (Breaches, Counts) {
     let mut rng = Rng::new(seed);
     let history = Rc::new(History::generate(&mut rng));
     let mut client = Client {
@@ -764,6 +842,7 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         stopped: false,
         cleared_by: String::new(),
         breaches: Breaches::new(),
+        counts: Counts::new(),
         trail: vec![],
     };
     // Each seed has its own mix, as in the session simulator.
@@ -785,7 +864,7 @@ pub fn run(seed: u64, link: Link) -> Breaches {
         client.step(&mut rng, rates);
     }
     client.finish(&mut rng, link);
-    client.breaches
+    (client.breaches, client.counts)
 }
 
 impl Client {
@@ -1305,6 +1384,14 @@ impl Client {
 
     fn check(&mut self) {
         self.check_command();
+        let status = match self.replica.sync() {
+            Sync::Live => "live",
+            Sync::CatchingUp { .. } => "catching up",
+            Sync::Gap { .. } => "events are missing",
+            Sync::Resync { .. } => "the state cannot be continued",
+            Sync::Closed { .. } => "the connection is gone",
+        };
+        *self.counts.entry(status).or_default() += 1;
         let controls = self.replica.controls(&self.viewer);
         let offered = controls.actions;
         if self.stopped {
@@ -1346,9 +1433,19 @@ impl Client {
             let detail = format!("{hidden} is pending at event {at} and not shown");
             self.breach(Rule::ShownWithReason, detail);
         }
+        let options = |action: &Action| {
+            let Action::Decide { request, .. } = action else {
+                return None;
+            };
+            let mut requests = self.replica.state().requests.iter();
+            let shown = zrig_core::offered(&requests.rfind(|r| r.id == *request)?.ask);
+            let shown: Vec<_> = shown.iter().map(|option| option.id.as_str()).collect();
+            let right = truth.options(request);
+            (shown != right).then_some((Rule::NoExpandedAccess, "with other options"))
+        };
         let wrong = offered
             .iter()
-            .find_map(|a| Some((a, truth.allows(a).err()?)));
+            .find_map(|a| Some((a, truth.allows(a).err().or_else(|| options(a))?)));
         if let Some((action, (rule, why))) = wrong {
             self.breach(rule, format!("{action:?} offered at event {at}, but {why}"));
         } else if *self.replica.sync() == Sync::Live {
@@ -1356,6 +1453,10 @@ impl Client {
             if let Some(missing) = expected.iter().find(|a| !offered.contains(a)) {
                 let detail = format!("{missing:?} not offered at event {at}");
                 self.breach(Rule::TrueActions, detail);
+            }
+            for (request, pending) in &truth.requests {
+                let case = truth.case(request, pending.revision);
+                *self.counts.entry(case).or_default() += 1;
             }
         }
     }

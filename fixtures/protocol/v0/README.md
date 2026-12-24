@@ -45,6 +45,8 @@ The files in `wire` hold text, because a JSON parser would hide what they are ab
 | `same.txt` | The frames of one group are equal. Empty lines separate the groups |
 | `different.txt` | No two frames of one group are equal |
 
+`digests.txt` has no frames. Each line is a digest, a space and an `ask`. A reader works out the same digest from what it has read (RIG-AUTH-003).
+
 ## Changing them
 
 Expected values are written by hand from [the contract](../../../docs/design/session-protocol.md). When a result differs, work out which side is wrong before you change either.

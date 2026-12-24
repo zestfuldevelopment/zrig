@@ -1,0 +1,44 @@
+zrig · connected · waiting for an answer · ‹Fake provider›
+│ +b
+approval needed (3 of 8):
+! This version of zrig does not know all of this request, so it cannot
+   be answered here. A newer version can answer it.
+command:
+│ make d
+question (4 of 8):
+! This version of zrig does not know all of this request, so it cannot
+   be answered here. A newer version can answer it.
+question 1 of 1:
+│ Which profile?
+approval needed (5 of 8):
+command:
+│ make f
+question (6 of 8):
+question 1 of 1:
+│ Which profile?
+approval needed (7 of 8):
+command:
+│ make h
+approval needed (8 of 8):
+! This version of zrig does not know all of this request, so it cannot
+   be answered here. A newer version can answer it.
+command:
+│ make i
+== your answer to the approval (1 of 8) ==
+  [1] (allow once) ‹Allow once›
+  [2] (deny) ‹Deny›
+  Press Tab to answer.
+> (press Tab to answer the request first)
+Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"interrupt","turn":"trn_1"}
+{"kind":"decide","request":"req_1","revision":2}
+{"kind":"decide","request":"req_6","revision":1}
+{"kind":"decide","request":"req_7","revision":1}
+{"kind":"decide","request":"req_8","revision":1}
+--- blocked ---
+{"kind":"submit","reason":"busy"}
+{"kind":"decide","request":"req_3","revision":1,"reason":"unsupported_request"}
+{"kind":"decide","request":"req_4","revision":1,"reason":"unsupported_request"}
+{"kind":"decide","request":"req_5","revision":1,"reason":"unsupported_request"}
+{"kind":"decide","request":"req_9","revision":1,"reason":"unsupported_request"}

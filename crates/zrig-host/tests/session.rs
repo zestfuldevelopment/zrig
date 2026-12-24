@@ -881,7 +881,8 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
         }
         assert_eq!(world.effects.len(), done, "nothing reaches the provider");
 
-        // Also refused while it is open, should the host not have closed it.
+        // Nobody could allow it either, should the host not have closed it. With a value from
+        // a newer host, a person could still say no.
         let mut state = State::default();
         for event in on_disk(&disk) {
             zrig_core::apply(&mut state, &event);
@@ -891,8 +892,16 @@ fn an_approval_with_unknown_access_is_declined_and_nobody_can_allow_it() {
         }
         let request = &state.requests[0];
         assert_eq!(request.status, RequestStatus::Pending);
-        let allowed = zrig_core::check_decide(&state, &actor("phone"), &request.id, 1);
-        assert_eq!(allowed, Err(Reason::ExpandsAccess), "{access:?}");
+        let answered = zrig_core::check_decide(&state, &actor("phone"), &request.id, 1);
+        let is_new = matches!(access, Some(Access::Other(_)));
+        let expected = if is_new {
+            Ok(())
+        } else {
+            Err(Reason::ExpandsAccess)
+        };
+        assert_eq!(answered, expected, "{access:?}");
+        let offered = zrig_core::offered(&request.ask);
+        assert!(offered.iter().all(|o| o.id.as_str() == "no"), "{access:?}");
     }
 }
 

@@ -159,6 +159,9 @@ public struct Reason: OpenValue {
     /// Made before the host found out that the log had lost events.
     public static let fenced = Self(rawValue: "fenced")
     public static let wrongIncarnation = Self(rawValue: "wrong_incarnation")
+    /// The host is newer, and the request has something that this version does not
+    /// know. Nobody agrees to what they were not shown.
+    public static let unsupportedRequest = Self(rawValue: "unsupported_request")
     public static let catchingUp = Self(rawValue: "catching_up")
     public static let gap = Self(rawValue: "gap")
     public static let resync = Self(rawValue: "resync")
@@ -302,6 +305,9 @@ public struct Access: OpenValue {
     public var isWithin: Bool {
         [.noSandbox, .noMarker, .neverSandboxed, .probedCase].contains(self)
     }
+
+    /// Whether a newer host says something here that this version cannot judge.
+    public var isNew: Bool { !isWithin && self != .expands }
 }
 
 /// Who decides what the provider would ask about.

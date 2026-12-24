@@ -152,8 +152,8 @@ The protocol does not say how the host ends a request that is `not_answerable`. 
 | A request that would expand access or might | RIG-AUTH-003 |
 | A request with two options of the same ID, also when both are grants, which nobody can answer | RIG-AUTH-003 |
 | An answer or a denial that the provider does not take | RIG-CMD-006, RIG-AUTH-003 |
-| A turn that goes on after an interrupt, confirmed or not, and another attempt. A refusal just before the time for it is over. | RIG-CMD-003 |
-| A run that begins anew below a conversation or below nothing but a notice, or goes on with its session, in a folder and a mode that are known or not. The provider confirms that it goes on at once, later or never, also when nobody asked. | RIG-SES-003, RIG-REN-001 |
+| A turn that goes on after an interrupt, confirmed or not, and another attempt. A refusal before the time for it is over. | RIG-CMD-003 |
+| A run that begins anew below a conversation or below nothing but a notice or a limit, or goes on with its session, in a folder and a mode that are known or not. The provider confirms that it goes on at once, later or never, also when nobody asked. | RIG-SES-003, RIG-REN-001 |
 | What a turn has used, reported before its end, after it or never, for a turn that nobody knows, or by a run that has ended. Numbers are missing, zero or larger than any reader takes. A limit of the account, with and without a time. | RIG-COST-001, RIG-COST-002 |
 
 The test fails if its seeds miss one of the situations that it lists.
@@ -168,10 +168,12 @@ Not covered here: questions, file changes, and the translation in a real adapter
 
 `replica.rs` makes a history of random commits and sends it to a real replica, on an ordered link and on one that loses, repeats and reorders frames. The host can be restored to an older copy. After every frame, what the replica shows and offers is compared with a model that was written from [the session protocol](session-protocol.md) and not from the replica's code.
 
-- **What it offers:** exactly the actions that are possible. None after a contradiction, none from inside a commit, none on an ended or interrupted turn, and none that expand access or might.
+- **What it offers:** exactly the actions that are possible. None after a contradiction, none from inside a commit, none on an ended or interrupted turn, and none that expand access or might. A reason about the access that is new to the client leaves the denial and nothing else. In some histories the host is newer than the client. A request can have a member that the client does not know, and then no answer to it is offered. The sandbox can be in a state that the client does not know, which counts as unknown.
 - **What it notices:** the model notes every event and every end of a commit that the host has said, whether the client applied it or not. It then contradicts one of them. The client has to stop, and only an attach that the host answers without confirming the position starts a new history.
 - **What it sends:** commands again only after a confirmed attach, and new ones with the fence and incarnation on the screen.
 - **How it recovers:** a client that does what its status asks for gets back to live.
+
+The test fails if its seeds miss one of the situations that it lists, such as a request that the client does not know in full.
 
 Histories here are shorter than the 256 events that a replica has to remember, so that limit is not tested here.
 

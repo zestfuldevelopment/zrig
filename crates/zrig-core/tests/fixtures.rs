@@ -407,7 +407,7 @@ fn new_events_are_written_like_the_shared_ones() {
     let mut kinds = BTreeSet::new();
     for fixture in load() {
         // These have members that no version writes yet.
-        if fixture.name == "unknown-events" {
+        if ["unknown-events", "newer-host"].contains(&fixture.name.as_str()) {
             continue;
         }
         for read in fixture.events.iter().map(event) {
@@ -423,17 +423,42 @@ fn new_events_are_written_like_the_shared_ones() {
     assert_eq!(kinds, all.collect());
 }
 
-/// RIG-AUTH-003: a fixture never shows a digest that its request does not have.
+/// RIG-AUTH-003: a fixture never shows a digest that its request does not have. A reader
+/// gets the same one exactly when it knows all that is asked.
 #[test]
 fn every_request_has_its_own_digest() {
-    let mut checks = 0;
+    let (mut whole, mut in_part) = (0, 0);
     for fixture in load() {
         for value in &fixture.events {
             if let Ok(EventBody::RequestOpened(opened)) = event(value).decode() {
-                assert_eq!(opened.digest, digest(&opened.ask), "{}", fixture.name);
-                checks += 1;
+                let known = json!(opened.ask) == value["body"]["ask"];
+                let same = opened.digest == digest(&opened.ask);
+                assert_eq!(same, known, "{}: {}", fixture.name, value["id"]);
+                *(if known { &mut whole } else { &mut in_part }) += 1;
             }
         }
+    }
+    assert!(whole > 0 && in_part > 0);
+}
+
+/// RIG-AUTH-003: every reader works out the same digest from what it has read. Otherwise
+/// a view would offer no answer to a request that it knows in full.
+#[test]
+fn every_reader_works_out_the_same_digest() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/protocol/v0/wire/digests.txt"
+    );
+    let text = std::fs::read_to_string(file).unwrap();
+    let mut checks = 0;
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (expected, ask) = line.split_once(' ').unwrap();
+        let ask: Ask = serde_json::from_str(ask).unwrap();
+        assert_eq!(digest(&ask), expected, "{line}");
+        checks += 1;
     }
     assert!(checks > 0);
 }
