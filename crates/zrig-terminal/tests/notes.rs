@@ -104,11 +104,15 @@ fn rig_ren_001_with_nothing_newer_the_note_stays_at_the_foot() {
     let (mut app, person) = lost((72, 40));
     for seconds in [5, 60, 600] {
         let screen = shown(&mut app, later(person.now, seconds));
+        // The one with a star is at the foot.
         row_of(&screen, LOST);
+        assert!(screen.contains(&format!("* {LOST}")), "{screen}");
     }
     let (mut app, person) = refused((72, 32));
-    let screen = shown(&mut app, later(person.now, 60));
-    row_of(&screen, "Refused, nothing happened");
+    shown(&mut app, later(person.now, 60));
+    let screen = shown(&mut app, later(person.now, 61));
+    let row = row_of(&screen, "Refused, nothing happened");
+    assert!(row > 10, "at the foot: {screen}");
 }
 
 #[test]
