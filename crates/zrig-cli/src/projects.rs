@@ -1,0 +1,279 @@
+//! The commands for the sessions of a person's folders.
+
+use std::env;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use crate::sessions::{Found, Session, is_wide, shown};
+use crate::{Go, attach, background, providers, say_stopped};
+
+fn refused(words: impl Into<String>) -> io::Error {
+    io::Error::other(words.into())
+}
+
+fn name(folder: &Path) -> String {
+    shown(folder, env::home_dir().as_deref())
+}
+
+/// How a person starts this session's provider.
+fn provider_of(session: &Session) -> &str {
+    &session.about.provider
+}
+
+/// Goes to the session of this folder. Only `--provider` makes one.
+pub fn go(go: Go, plain: bool) -> io::Result<()> {
+    let choices = providers::NAMES.join(", ");
+    if let Some(provider) = &go.provider
+        && !providers::NAMES.contains(&provider.as_str())
+    {
+        return Err(refused(format!(
+            "there is no provider \"{provider}\". There is: {choices}"
+        )));
+    }
+    if let Some(program) = &go.program
+        && !(program.is_absolute() && program.is_file())
+    {
+        return Err(refused(format!(
+            "--program needs the whole path of a file, and \"{}\" is none",
+            program.display()
+        )));
+    }
+    let folder = env::current_dir()?;
+    let sessions = background::sessions()?;
+    let session = match (sessions.find(&folder)?, &go.provider) {
+        (Found::Session(session), _) => session,
+        (Found::Replaced(session), _) => {
+            let question = format!(
+                "{} is not the folder that this session was for: that one had the same name. \
+                 Go on with the old session here?",
+                name(&folder)
+            );
+            agreed(&question)?;
+            if background::running(&session.directory) {
+                return Err(must_stop(&session));
+            }
+            sessions.move_to(&session, &folder)?
+        }
+        (
+            Found::Nothing {
+                around,
+                gone,
+                unreadable,
+            },
+            None,
+        ) => {
+            let mut words = nothing_here(&folder, around.as_ref(), &gone);
+            for why in unreadable {
+                words += &format!("\nA session cannot be read. {why}");
+            }
+            return Err(refused(words));
+        }
+        (Found::Nothing { unreadable, .. }, Some(provider)) => {
+            // Before anything is made.
+            if let Some(why) = providers::missing(provider, go.program.as_deref(), &folder) {
+                return Err(refused(why));
+            }
+            is_of_another_folder(&folder, &unreadable)?;
+            not_by_accident(&folder)?;
+            sessions.make(&folder, provider, go.program.clone())?
+        }
+    };
+    if let Some(provider) = &go.provider
+        && provider != provider_of(&session)
+    {
+        return Err(refused(format!(
+            "this folder has a session with {}, and it stays with that provider. `zrig` returns \
+             to it",
+            provider_of(&session)
+        )));
+    }
+    let runs = background::running(&session.directory);
+    if runs && go.phone && background::phone(&session.directory).is_none() {
+        return Err(refused(
+            "the host of this session runs, and no phone may connect to it. Use `zrig stop`, \
+             and then `zrig --phone`",
+        ));
+    }
+    let mut session = session;
+    if let Some(program) = go.program
+        && session.about.program.as_ref() != Some(&program)
+    {
+        if runs {
+            return Err(must_stop(&session));
+        }
+        session = sessions.use_program(&session, program)?;
+    }
+    let about = &session.about;
+    let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
+    background::start_session(&session.directory, go.phone)?;
+    attach(&session.directory, plain)?;
+    // Without it, the session can still be read. The view has said why nothing runs.
+    if let Some(why) = missing.filter(|_| !runs) {
+        eprintln!("zrig: {why}");
+    }
+    // To standard error, so that redirected output holds only the session.
+    eprintln!(
+        "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host."
+    );
+    Ok(())
+}
+
+fn must_stop(session: &Session) -> io::Error {
+    let folder = name(&session.about.folder);
+    refused(format!(
+        "the host of this session is running. End it first: `zrig stop` in {folder}"
+    ))
+}
+
+/// What a person can do in a folder without a session.
+fn nothing_here(folder: &Path, around: Option<&Session>, gone: &[Session]) -> String {
+    let mut words = format!("{} has no session.\n", name(folder));
+    for provider in providers::NAMES {
+        words += &format!("  zrig --provider {provider}   starts one here\n");
+    }
+    words += "  zrig demo               shows a scripted one, without any AI";
+    if let Some(around) = around {
+        let folder = name(&around.about.folder);
+        words += &format!("\nThere is a session in {folder}. Go there to return to it.");
+    }
+    if !gone.is_empty() {
+        words += "\nThese sessions have a folder that is not there any more:";
+        for session in gone {
+            words += &format!("\n  {}", name(&session.about.folder));
+        }
+        words +=
+            "\nIf this is one of them under a new name, `zrig move <old folder>` goes on with it.";
+    }
+    words
+}
+
+/// There must not be a second session for one folder, and only a person knows whose the
+/// unreadable ones are. Once the folder has a session, nobody is asked again.
+fn is_of_another_folder(folder: &Path, unreadable: &[String]) -> io::Result<()> {
+    if unreadable.is_empty() {
+        return Ok(());
+    }
+    let question = format!(
+        "a session cannot be read, so it is not known whether it belongs to this folder.\n  \
+         {}\nIs {} another folder, which needs a session of its own?",
+        unreadable.join("\n  "),
+        name(folder)
+    );
+    agreed(&question)
+}
+
+/// A provider can work on everything in its folder.
+fn not_by_accident(folder: &Path) -> io::Result<()> {
+    if !is_wide(folder, env::home_dir().as_deref())? {
+        return Ok(());
+    }
+    let question = format!(
+        "{} is not a single project. The provider could work on everything in it. Start here?",
+        name(folder)
+    );
+    agreed(&question)
+}
+
+/// Only a person at a terminal can agree.
+fn agreed(question: &str) -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    if !input.is_terminal() || !io::stderr().is_terminal() {
+        return Err(refused(format!(
+            "{question} Only somebody at a terminal can say yes"
+        )));
+    }
+    eprint!("zrig: {question} Type yes to do so: ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if answer.trim() == "yes" {
+        Ok(())
+    } else {
+        Err(refused("nothing was started or changed"))
+    }
+}
+
+/// The session of `folder`, or of the one that the person is in.
+fn chosen(folder: Option<&Path>) -> io::Result<Option<Session>> {
+    let folder = match folder {
+        Some(folder) => folder.to_owned(),
+        None => env::current_dir()?,
+    };
+    background::sessions()?.named(&folder)
+}
+
+fn no_session(folder: Option<&Path>) -> io::Error {
+    let folder = folder.map_or_else(|| "this folder".into(), name);
+    refused(format!(
+        "{folder} has no session. `zrig list` shows the ones that there are"
+    ))
+}
+
+pub fn stop(folder: Option<&Path>) -> io::Result<()> {
+    let session = chosen(folder)?.ok_or_else(|| no_session(folder))?;
+    say_stopped(background::stop(&session.directory)?)
+}
+
+pub fn phone(folder: Option<&Path>) -> io::Result<()> {
+    let session = chosen(folder)?.ok_or_else(|| no_session(folder))?;
+    let Some(file) = background::phone(&session.directory) else {
+        return Err(refused(if background::running(&session.directory) {
+            "no phone may connect to this session. Use `zrig stop`, and then `zrig --phone`"
+        } else {
+            "no host is running; `zrig --phone` starts one that a phone can reach"
+        }));
+    };
+    writeln!(io::stdout(), "{}", file.display())
+}
+
+pub fn list() -> io::Result<()> {
+    let (sessions, unreadable) = background::sessions()?.all()?;
+    let mut out = io::stdout().lock();
+    if sessions.is_empty() && unreadable.is_empty() {
+        return writeln!(out, "zrig: there are no sessions");
+    }
+    for session in &sessions {
+        let state = if background::running(&session.directory) {
+            "running"
+        } else {
+            "stopped"
+        };
+        let gone = if session.about.folder.is_dir() {
+            ""
+        } else {
+            "   (the folder is gone)"
+        };
+        let folder = name(&session.about.folder);
+        writeln!(out, "{state}  {:8}  {folder}{gone}", provider_of(session))?;
+    }
+    for why in unreadable {
+        writeln!(out, "unreadable  {why}")?;
+    }
+    Ok(())
+}
+
+/// Goes on in this folder with the session of one that is not there any more.
+pub fn move_here(old: &Path) -> io::Result<()> {
+    if old.exists() {
+        return Err(refused(format!(
+            "{} is still there, so its session stays there",
+            name(old)
+        )));
+    }
+    let session = chosen(Some(old))?.ok_or_else(|| no_session(Some(old)))?;
+    if background::running(&session.directory) {
+        return Err(refused(format!(
+            "the host of this session still works with the old path. Use `zrig stop \"{}\"` first",
+            old.display()
+        )));
+    }
+    let folder: PathBuf = env::current_dir()?;
+    let sessions = background::sessions()?;
+    if let Found::Nothing { unreadable, .. } = sessions.find(&folder)? {
+        is_of_another_folder(&folder, &unreadable)?;
+    }
+    not_by_accident(&folder)?;
+    sessions.move_to(&session, &folder)?;
+    let words = format!("the session goes on in {}. `zrig` opens it", name(&folder));
+    writeln!(io::stdout(), "zrig: {words}")
+}

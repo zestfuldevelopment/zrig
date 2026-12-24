@@ -11,6 +11,10 @@ publish.workspace = true
 name = "zrig"
 path = "src/main.rs"
 
+[[test]]
+name = "named_program"
+harness = false
+
 [features]
 # Test-only: lets `ZRIG_DUMP` write session content to disk.
 dump = ["zrig-terminal/dump"]
@@ -19,12 +23,16 @@ fast-script = []
 
 [dependencies]
 crossterm = "0.29"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 uuid = { version = "1", features = ["v4"] }
+zrig-bridge = { path = "../zrig-bridge" }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
 zrig-host = { path = "../zrig-host", features = ["demo"] }
+zrig-provider = { path = "../zrig-provider" }
+zrig-provider-codex = { path = "../zrig-provider-codex" }
 zrig-store = { path = "../zrig-store" }
 zrig-terminal = { path = "../zrig-terminal" }
 
@@ -33,7 +41,13 @@ workspace = true
 
 [dev-dependencies]
 portable-pty = "0.9"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 vt100 = "0.18"
+zrig-proto = { path = "../zrig-proto" }
 # The tests run the script faster than a person wants to see it, and have the
 # views write what they hold.
 zrig-cli = { path = ".", features = ["dump", "fast-script"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["process"] }

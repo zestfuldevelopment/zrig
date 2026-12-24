@@ -1,5 +1,5 @@
-//! The host that `zrig` starts by itself, so that a person needs no directory
-//! and no second terminal. It runs the scripted provider: nothing real is run.
+//! The hosts that `zrig` starts by itself, so that a person needs no directory
+//! and no second terminal: one for each session, and one for the demo.
 
 use std::env;
 use std::ffi::OsString;
@@ -12,10 +12,17 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_host::demo;
+use zrig_host::service::{Error, Phone};
 use zrig_store::{FsDisk, StoreError};
 
-/// The argument that makes `zrig` the host itself.
-pub const SERVE: &str = "--serve-scripted";
+use crate::providers;
+use crate::sessions::{Sessions, private_directory};
+
+/// The arguments that make `zrig` the host itself.
+pub const SERVE_DEMO: &str = "--serve-scripted";
+pub const SERVE: &str = "--serve";
+/// After [`SERVE`] and the directory: a phone may connect.
+const WITH_PHONE: &str = "--phone";
 
 /// How long the scripted provider waits before each step: long enough for a
 /// person to put a phone away in the middle of a turn.
@@ -24,8 +31,8 @@ const PACE: Duration = Duration::from_millis(3000);
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(50);
 
-/// Where the session of `zrig` is kept, for this user only.
-pub fn directory() -> io::Result<PathBuf> {
+/// Where everything of `zrig` is kept, for this user only.
+fn state() -> io::Result<PathBuf> {
     let set = |name: &str| {
         env::var_os(name)
             .map(PathBuf::from)
@@ -41,7 +48,15 @@ pub fn directory() -> io::Result<PathBuf> {
             "no home directory to keep a session in",
         )
     })?;
-    Ok(state.join("zrig").join("scripted"))
+    Ok(state.join("zrig"))
+}
+
+pub fn demo_directory() -> io::Result<PathBuf> {
+    Ok(state()?.join("scripted"))
+}
+
+pub fn sessions() -> io::Result<Sessions> {
+    Ok(Sessions::new(state()?.join("sessions")))
 }
 
 /// The file whose presence asks the host of `directory` to stop.
@@ -61,7 +76,7 @@ fn phone_file(directory: &Path) -> PathBuf {
 
 /// Whether a host runs in `directory`. A killed one leaves its files behind,
 /// but not its hold on the session.
-fn running(directory: &Path) -> bool {
+pub fn running(directory: &Path) -> bool {
     // Asked only of a directory that a host has written to: opening makes one.
     directory.join("endpoint.json").exists()
         && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
@@ -88,15 +103,25 @@ fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
     fs::rename(new, phone_file(directory))
 }
 
+pub fn start_demo(directory: &Path) -> io::Result<()> {
+    start(directory, &[SERVE_DEMO.into(), directory.into()])
+}
+
+pub fn start_session(directory: &Path, phone: bool) -> io::Result<()> {
+    let mut arguments = vec![SERVE.into(), directory.into()];
+    arguments.extend(phone.then(|| WITH_PHONE.into()));
+    start(directory, &arguments)
+}
+
 /// Starts a host in `directory` unless one runs there, and returns once clients
 /// can find it. It goes on after this process has ended.
-pub fn start(directory: &Path) -> io::Result<()> {
+fn start(directory: &Path, arguments: &[OsString]) -> io::Result<()> {
     let parent = directory.parent().expect("it is below the state directory");
     private_directory(parent)?;
     let log = File::create(log_file(directory))?;
     let mut command = Command::new(env::current_exe()?);
     command
-        .args([OsString::from(SERVE), directory.into()])
+        .args(arguments)
         .current_dir(parent)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -118,14 +143,6 @@ pub fn start(directory: &Path) -> io::Result<()> {
         }
         sleep(LOOK);
     }
-}
-
-fn private_directory(directory: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(directory)
 }
 
 /// Keeps Ctrl-C in the terminal, and closing it, away from the host.
@@ -153,17 +170,50 @@ fn pace() -> Duration {
     PACE
 }
 
-/// The host itself, in the process that [`start`] made.
-pub fn serve(directory: &Path) -> ExitCode {
+/// The host itself, in the process that [`start`] made. `None` if the arguments are not
+/// for that.
+pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
+    let (word, rest) = arguments.split_first()?;
+    let (directory, phone) = match rest {
+        [directory] => (Path::new(directory), false),
+        [directory, word] if word == WITH_PHONE => (Path::new(directory), true),
+        _ => return None,
+    };
+    if word == SERVE_DEMO {
+        return Some(until_stopped(directory, |asked, ready| {
+            demo::serve_until(directory, pace(), asked, |phone| ready(Some(phone)))
+        }));
+    }
+    (word == SERVE).then(|| {
+        until_stopped(directory, |asked, ready| {
+            let session = Sessions::at(directory).map_err(|error| Error::Other(error.into()))?;
+            providers::serve(&session, phone, asked, |started| {
+                ready(started.phone.as_ref());
+            })
+        })
+    })
+}
+
+/// Runs `host` until somebody asks it to stop with [`stop`].
+fn until_stopped(
+    directory: &Path,
+    host: impl FnOnce(oneshot::Receiver<()>, &mut dyn FnMut(Option<&Phone>)) -> Result<(), Error>,
+) -> ExitCode {
     let stop = stop_file(directory);
     // Where an earlier build put the key, with less to protect it.
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     let (ask, asked) = oneshot::channel::<()>();
-    let served = demo::serve_until(directory, pace(), asked, |phone| {
-        let line = serde_json::to_vec(phone).expect("it has only plain values");
-        if let Err(error) = tell_the_phone(directory, &line) {
-            eprintln!("a phone cannot be told where the session is: {error}");
+    let mut ask = Some(ask);
+    let served = host(asked, &mut |phone| {
+        // One that a killed host left behind has a port that is somebody else's now.
+        let _ = fs::remove_file(phone_file(directory));
+        if let Some(phone) = phone {
+            let line = serde_json::to_vec(phone).expect("it has only plain values");
+            if let Err(error) = tell_the_phone(directory, &line) {
+                eprintln!("a phone cannot be told where the session is: {error}");
+            }
         }
+        let (stop, ask) = (stop.clone(), ask.take().expect("a host is ready once"));
         // Left over from a time when no host was there to take it.
         let _ = fs::remove_file(&stop);
         std::thread::spawn(move || {
@@ -180,7 +230,7 @@ pub fn serve(directory: &Path) -> ExitCode {
             ExitCode::SUCCESS
         }
         // Another host has the directory, and the file is its own.
-        Err(demo::Error::InUse) => ExitCode::SUCCESS,
+        Err(Error::InUse) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
