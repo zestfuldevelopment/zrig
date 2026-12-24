@@ -29,12 +29,12 @@ command:
   [2] (deny) ‹Deny›
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt (unchecked) · Ctrl-Q leave · Tab answer · Ctrl-O detai…
 --- offered ---
+{"kind":"interrupt","turn":"trn_1"}
 {"kind":"decide","request":"req_1","revision":1}
 {"kind":"decide","request":"req_2","revision":1}
 {"kind":"decide","request":"req_3","revision":1}
 {"kind":"decide","request":"req_4","revision":1}
 --- blocked ---
 {"kind":"submit","reason":"busy"}
-{"kind":"interrupt","turn":"trn_1","reason":"unsupported"}

@@ -12,7 +12,7 @@ use zrig_core::{Sync, offered};
 use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
     Can, Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
-    identity, option_rows, pending, place, reason_words, status_line, transcript,
+    identity, interrupt_word, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
 use crate::usage;
@@ -1094,11 +1094,12 @@ impl App {
             .iter()
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
-            "Ctrl-C interrupt · Ctrl-Q leave"
+            let interrupt = interrupt_word(self.client.state());
+            format!("Ctrl-C {interrupt} · Ctrl-Q leave")
         } else if self.turn_unknown() || self.client.running_turn().is_some() {
-            "Ctrl-Q leave"
+            "Ctrl-Q leave".to_string()
         } else {
-            "Ctrl-C/Ctrl-Q leave"
+            "Ctrl-C/Ctrl-Q leave".to_string()
         };
         page.line(
             &mut out,

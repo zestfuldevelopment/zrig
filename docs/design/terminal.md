@@ -151,7 +151,7 @@ detach
 
 Requests are numbered as printed, and a new revision gets a new number. An answer is refused unless it arrives at least 500 ms after the output holding that number was written, so `yes |`, or a line prepared in advance, decides nothing. `answer` takes one part per question, separated by `;`: choice numbers, joined by `,` where several may be chosen, or `=words` for a typed answer. `text` answers a single question with the rest of the line.
 
-Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
+Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early. The line that says what can be done now has `interrupt (unchecked)` where the full screen has it.
 
 ## Keys
 
@@ -164,7 +164,7 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
-| `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
+| `Ctrl-C` | Interrupt the turn. `(unchecked)` next to it means that nobody has seen this provider version stop, so it is only an attempt. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
 A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. So it does while the view catches up after a reconnect and the last state heard had no turn running: one may run by now. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.

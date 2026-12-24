@@ -11,10 +11,10 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Can, Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch,
-    operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
-    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, unknown_sandbox,
-    unknown_sandbox_rows, unsupported_rows,
+    Can, Entry, Here, Page, Row, Style, effect_words, interrupt_word, item_heading,
+    message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
+    request_rows, resolution_rows, state_banners, text_status, timeline, tool_name, tool_status,
+    unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -571,7 +571,7 @@ impl Plain {
             let word = match action {
                 Action::Decide { request, .. } => format!("answer {}", self.number(&request)),
                 Action::Submit => "say".to_string(),
-                Action::Interrupt { .. } => "interrupt".to_string(),
+                Action::Interrupt { .. } => interrupt_word(self.client.state()).to_string(),
             };
             if !can.contains(&word) {
                 can.push(word);
