@@ -18,14 +18,19 @@
 //! On Windows nothing here says which process serves a pipe, so both sides prove
 //! a key of the run. It is in a file in the session's directory until the one
 //! connection is taken, and the file's name, which the program gets as an
-//! argument, says which key it holds. So a program that is started again cannot
-//! be given another program's key and pipe.
+//! argument, says which key it holds. So a program that is started again takes
+//! no other key than the run's.
 //!
-//! Another program of the user can be quicker and take the one connection. The
-//! program then finds nobody and refuses, so nothing is allowed by mistake, but
-//! the other can have requests appear that the provider never made. The host's
-//! own socket has the same limit. On Windows other users can also open the pipe
-//! to read, which keeps the program waiting. A run then gets no channel.
+//! Another program of the user, or a command whose sandbox lets it connect, can
+//! be quicker and take the one connection. The program then finds nobody and
+//! refuses, but the other can have requests appear that the provider never made.
+//! On Unix nothing is allowed by mistake that way. On Windows that does not
+//! always hold, because the key is all that tells the host from another: a
+//! program that got it while its file was there can pass for the host, and what
+//! reaches the provider then need not come from the host. The file stays if the
+//! host is killed before the connection is taken. Other users of a Windows
+//! machine can also open the pipe to read, which keeps the program waiting, and
+//! a run then gets no channel.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
