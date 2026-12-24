@@ -20,9 +20,10 @@
 | `zrig demo`, `zrig demo stop`, `zrig demo phone` | The same for one scripted session, which belongs to no folder |
 | `zrig attach <session directory>` | Attaches to a host that something else runs |
 
-Three options go with `zrig`, `zrig --provider` and `zrig new`:
+Four options go with `zrig`, `zrig --provider` and `zrig new`:
 
 - `--program <path>` names the provider's program by its whole path. It also counts inside the project, because somebody chose that very file (RIG-AUTH-003). The session keeps it. No environment variable and no file in the project can set it.
+- `--mode edits` names what the provider may do. So far there is only this mode, so nobody needs the option. A script that names it never gets another one, and a mode that this zrig doesn't have is refused before anything starts (RIG-AUTH-003, RIG-CFG-002).
 - `--yes` replaces pressing Enter before the provider starts, for a script. It answers no other question.
 - `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does.
 
@@ -52,7 +53,7 @@ If the provider's program is not found, nothing is made, and the message says wh
 - **Nothing can be sent.** Scrolling, details and leaving work. All other keys and pasted text do nothing.
 - **`Enter` starts nothing yet.** It leads to the question that comes before every start, which also says that a new start doesn't know this conversation. What was typed before half a second of quiet doesn't count, so an `Enter` that was pressed twice is no yes.
 - **With `--plain`** the session is printed, and the question follows. Without a terminal, or if the output goes elsewhere, it is printed, nothing is started, and `zrig` succeeds.
-- **With `--yes`, `--provider`, `--program` or `--phone`** somebody has asked for a start, and goes to the question at once.
+- **With `--yes`, `--provider`, `--mode`, `--program` or `--phone`** somebody has asked for a start, and goes to the question at once.
 - **If a host runs by then,** `zrig` joins it as always.
 - **If events are lost,** what is left is not shown as if it were all. `zrig` says why, and asks as before. A last line that was cut off in the middle of writing is no loss: it was never confirmed, and it stays in the file.
 

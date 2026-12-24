@@ -16,9 +16,9 @@ use background::NoPhone;
 use zrig_core::proto::{CommandId, SessionId};
 use zrig_terminal::{Here, Session};
 
-const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--yes] [--plain]
-       zrig [--program <path>] [--phone] [--yes] [--plain]
-       zrig new --provider <name> [--program <path>] [--phone] [--yes] [--plain]
+const USAGE: &str = "usage: zrig --provider <name> [<option>...] [--plain]
+       zrig [<option>...] [--plain]
+       zrig new --provider <name> [<option>...] [--plain]
        zrig stop [--yes] [<folder>]
        zrig phone [<folder>]
        zrig list
@@ -44,6 +44,10 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
   demo     see a scripted session. No AI takes part, and nothing is run
   attach   follow and answer the session of another host on this computer
 
+options:
+  --mode     what the provider may do. So far there is only `edits`: it is told to
+             ask before it changes files, and zrig refuses its commands. Named in
+             a script, the mode is never another one than the script expects
   --program  the whole path of the provider's program, if it is not on PATH
              or is inside the project. The session keeps it
   --phone    let a phone on this computer connect, until the host stops
@@ -57,6 +61,7 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Go {
     provider: Option<String>,
+    mode: Option<String>,
     program: Option<PathBuf>,
     phone: bool,
     /// Start the provider without waiting for Enter.
@@ -134,6 +139,7 @@ fn go(args: &[OsString]) -> Option<Go> {
             "--provider" if go.provider.is_none() => {
                 go.provider = Some(args.next()?.to_str()?.to_owned());
             }
+            "--mode" if go.mode.is_none() => go.mode = Some(args.next()?.to_str()?.to_owned()),
             "--program" if go.program.is_none() => go.program = Some(args.next()?.into()),
             _ => return None,
         }
@@ -332,12 +338,20 @@ mod tests {
                 program: program.map(PathBuf::from),
                 phone,
                 yes: false,
+                mode: None,
             })
         };
         let yes = Command::Go(Go {
             yes: true,
             ..Go::default()
         });
+        let in_mode = |mode: &str| {
+            Command::Go(Go {
+                mode: Some(mode.to_owned()),
+                yes: true,
+                ..Go::default()
+            })
+        };
         let a = || PathBuf::from("a");
         let new = |provider: Option<&str>| {
             Command::New(Go {
@@ -350,6 +364,9 @@ mod tests {
             ("--plain", go(None, None, false), true),
             ("--phone", go(None, None, true), false),
             ("--yes", yes, false),
+            ("--yes --mode edits", in_mode("edits"), false),
+            // Whether there is such a mode is not for the reader of the line.
+            ("--mode other --yes", in_mode("other"), false),
             ("--provider codex", go(Some("codex"), None, false), false),
             (
                 "--phone --program /p --provider codex --plain",
@@ -380,6 +397,8 @@ mod tests {
             "--provider",
             "--provider codex --provider codex",
             "--program",
+            "--mode",
+            "--mode edits --mode edits",
             "--phone --phone",
             "--yes --yes",
             "stop a --yes",

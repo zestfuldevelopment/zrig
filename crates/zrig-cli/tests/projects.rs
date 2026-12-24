@@ -626,6 +626,39 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     assert!(said.err.contains(&rows.join("\n")), "{}", said.err);
 }
 
+/// RIG-AUTH-003, RIG-CFG-002: a mode is named because of what it allows, so another one
+/// never takes its place.
+#[test]
+fn a_mode_that_there_is_not_starts_nothing() {
+    let home = Home::new("mode");
+    let folder = home.folder("app");
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program, "--yes"];
+    for unknown in ["sandbox", "Edits", ""] {
+        let said = home.run(&folder, &[&start[..], &["--mode", unknown]].concat());
+        said.refused(&[&format!("no mode \"{unknown}\""), "There is: edits"]);
+    }
+    assert!(home.kept().is_empty());
+    let said = home.run(&folder, &[&start[..], &["--mode", "edits"]].concat());
+    assert!(said.good, "{}", said.err);
+    let session = home.kept().remove(0);
+    home.until_ended(&session, 1);
+
+    // Neither while its host runs nor after that.
+    for _ in 0..2 {
+        let said = home.run(&folder, &["--yes", "--mode", "sandbox"]);
+        said.refused(&["no mode \"sandbox\""]);
+        home.run(&folder, &["stop"]);
+    }
+    let said = home.run(
+        &folder,
+        &[&["new"], &start[..], &["--mode", "sandbox"]].concat(),
+    );
+    said.refused(&["no mode \"sandbox\""]);
+    assert_eq!(home.kept(), std::slice::from_ref(&session));
+    assert_eq!(home.runs(&session, "run.starting"), 1);
+}
+
 /// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
 #[test]
 fn what_is_read_before_a_start_has_five_rows() {
@@ -1730,6 +1763,27 @@ fn plain_mode_prints_a_stopped_session_and_then_asks() {
     assert!(shown.contains(NO_ANSWER), "{shown}");
     terminal.keys("no\r");
     terminal.until("nothing was started or changed");
+    assert_eq!(home.all(), before);
+}
+
+/// RIG-AUTH-003: whoever names one of these asks for a start. Without a terminal that is
+/// refused, and it doesn't succeed by only showing the session.
+#[test]
+fn what_is_named_for_a_start_is_not_passed_over() {
+    let home = Home::new("named");
+    let folder = home.folder("app");
+    home.with_a_conversation(&folder, false);
+    let before = home.all();
+    assert!(home.run(&folder, &[]).good);
+    let program = program();
+    for named in [
+        &["--mode", "edits"][..],
+        &["--phone"],
+        &["--provider", "codex"],
+        &["--program", &program],
+    ] {
+        home.run(&folder, named).refused(&["--yes replaces"]);
+    }
     assert_eq!(home.all(), before);
 }
 

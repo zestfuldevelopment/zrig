@@ -14,7 +14,7 @@ use zrig_terminal::{Here, Read};
 
 use crate::background::{NoPhone, Offer, Started, Yes};
 use crate::sessions::{
-    About, Found, Named, Place, Session, Sessions, harmless, has_changed, is_wide, shown,
+    About, Found, Mode, Named, Place, Session, Sessions, harmless, has_changed, is_wide, shown,
 };
 use crate::{Go, attach, background, providers, say_stopped, width};
 
@@ -61,6 +61,15 @@ fn checked(go: &Go) -> io::Result<PathBuf> {
             "there is no provider \"{provider}\". There is: {choices}"
         )));
     }
+    // Never another one in its place: somebody may have named it because of what it allows.
+    if let Some(mode) = &go.mode
+        && Mode::named(mode).is_none()
+    {
+        let choices = Mode::NAMES.map(|(name, _)| name).join(", ");
+        return Err(refused(format!(
+            "this zrig has no mode \"{mode}\". There is: {choices}"
+        )));
+    }
     if let Some(program) = &go.program
         && !(program.is_absolute() && program.is_file())
     {
@@ -90,7 +99,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
             // Everything else asks for a start.
-            let only_opens = !go.yes && !go.phone && go.provider.is_none() && go.program.is_none();
+            let only_opens = go == Go::default();
             if only_opens {
                 seen = match read(&session, plain)? {
                     Some(seen) => seen,

@@ -59,6 +59,16 @@ pub enum Mode {
     Edits,
 }
 
+impl Mode {
+    /// As a person names it, and as `session.json` has it.
+    pub const NAMES: [(&str, Self); 1] = [("edits", Self::Edits)];
+
+    pub fn named(name: &str) -> Option<Self> {
+        let mut all = Self::NAMES.into_iter();
+        all.find_map(|(its, mode)| (its == name).then_some(mode))
+    }
+}
+
 /// Tells a folder from another one that was made later under the same name. A device
 /// number is left out, because it can change when the computer starts again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
