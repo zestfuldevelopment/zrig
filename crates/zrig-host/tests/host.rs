@@ -718,14 +718,19 @@ fn a_session_without_a_host_can_be_looked_at_and_stays_as_it_is() {
             world.pump().unwrap();
         }
         world.assert_converged(&["terminal", "phone"]);
-        let shown = world.clients["phone"].replica.state().clone();
+        let mut replica = world.clients["phone"].replica.clone();
+        let (shown, position) = (replica.state().clone(), replica.attach());
         drop(world);
         let snapshot = zrig_store::read(&mut disk.clone()).unwrap().snapshot;
         assert_eq!(snapshot.is_some(), limits.records_per_snapshot == 4);
         let before = content(&disk);
-        let state = look(&disk).unwrap().unwrap();
-        assert_eq!(state, shown);
-        assert_eq!(state.requests[0].status, RequestStatus::Pending);
+        let stored = look(&disk).unwrap().unwrap();
+        assert_eq!(stored.state, shown);
+        assert_eq!(stored.state.requests[0].status, RequestStatus::Pending);
+        // Exactly where a client that has seen everything is.
+        let after = position.after.unwrap();
+        assert_eq!((stored.cursor, stored.event), (after.cursor, after.event));
+        assert_eq!(stored.session, position.session);
         assert_eq!(content(&disk), before);
     }
 }
@@ -752,8 +757,8 @@ fn a_session_that_has_lost_events_is_not_taken_for_a_whole_one() {
     assert_eq!(disk.content(log), before);
     // A last record that was cut off is another matter: nobody has seen it.
     torn.corrupt(log, |content| content.extend([1, 2, 3]));
-    let state = look::<Session, _>(&mut torn.clone()).unwrap().unwrap();
-    assert_eq!(state.items.len(), 1);
+    let stored = look::<Session, _>(&mut torn.clone()).unwrap().unwrap();
+    assert_eq!(stored.state.items.len(), 1);
 }
 
 /// Lost history may have held a revocation, so devices have to pair again. This
