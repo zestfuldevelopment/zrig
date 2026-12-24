@@ -423,6 +423,25 @@ fn new_events_are_written_like_the_shared_ones() {
     assert_eq!(kinds, all.collect());
 }
 
+/// RIG-AUTH-003: each name has the word that the example shows, and a word without a name is
+/// none of them. The Swift client compares its own names with the same example.
+#[test]
+fn each_mode_has_the_word_of_the_example() {
+    use RunMode::{Edits, ReadsAndEdits, Sandbox};
+    let examples = load();
+    let example = examples.iter().find(|one| one.name == "fresh-start");
+    let starts = example.unwrap().events.iter().filter(|event| {
+        let (session, kind) = (&event["session"], &event["kind"]);
+        session == "ses_1" && kind == "run.starting"
+    });
+    let modes = starts.filter_map(|event| event["body"].get("mode"));
+    let modes: Vec<RunMode> = modes
+        .map(|word| serde_json::from_value(word.clone()).unwrap())
+        .collect();
+    let unknown = RunMode::Other("something new".into());
+    assert_eq!(modes, [Edits, ReadsAndEdits, Sandbox, unknown]);
+}
+
 /// RIG-AUTH-003: a fixture never shows a digest that its request does not have. A reader
 /// gets the same one exactly when it knows all that is asked.
 #[test]
