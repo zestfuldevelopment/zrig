@@ -125,7 +125,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 **A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
-**Nothing that a provider started goes on without it,** whether it was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish.
+**The host also ends what a provider has started,** whether the provider was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish. The table says what the host can't reach. That goes on, also after `zrig stop`.
 
 | | How | What it doesn't reach |
 | --- | --- | --- |
@@ -133,6 +133,11 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. | A process that somebody else starts for the provider, such as a service |
 
 **If the host itself crashes,** Windows ends the job, and with it the provider and all that it started. On Unix the provider's input closes, and it is up to the provider to exit. What it started can go on there.
+
+Observed with Codex 0.179.0 and a stand-in for the model, on Linux and on an ARM64 Mac (ZRIG-110). Each command that Codex runs has a group of its own, so the host's kill doesn't reach it:
+
+- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds. A command that had started a session of its own went on.
+- **If Codex itself is killed on a Mac, its running command can go on,** and nobody sees it any more. In 10 runs each, one that prints nothing went on every time, and so did one that had printed everything before. One that printed again after the kill ended every time. The same is to be expected if Codex crashes there, or if the host has to kill it. On Linux the command ended with Codex.
 
 The process gets only the environment variables that its adapter names.
 
