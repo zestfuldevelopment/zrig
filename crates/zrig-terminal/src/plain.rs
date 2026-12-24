@@ -145,7 +145,8 @@ impl Plain {
         self.client.hear(&mut heard);
         let unsettled = self.client.unsettled();
         let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
-        let notes: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
+        let heard = heard.notes.into_iter().map(|(note, _)| note);
+        let notes: Vec<Note> = heard.chain(unknown).collect();
         let mut rows = Vec::new();
         if !pending(self.client.state()).is_empty() {
             let words = if *self.client.sync() == Sync::Live {
@@ -156,7 +157,7 @@ impl Plain {
             self.page.say(&mut rows, Style::Chrome, words);
         }
         for note in &notes {
-            note_rows(self.page, &self.client, note, &mut rows);
+            note_rows(self.page, &self.client, note, false, &mut rows);
         }
         texts(rows)
     }
@@ -240,8 +241,8 @@ impl Plain {
         }
 
         let mut notes = Vec::new();
-        for note in &reaction.notes {
-            note_rows(page, &self.client, note, &mut notes);
+        for (note, _) in &reaction.notes {
+            note_rows(page, &self.client, note, false, &mut notes);
         }
         if !notes.is_empty() {
             self.last_item = None;

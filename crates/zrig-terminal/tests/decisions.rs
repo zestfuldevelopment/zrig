@@ -970,7 +970,11 @@ fn rig_ren_001_lines_about_commands_do_not_push_the_request_off_the_screen() {
     }
     let lines = |screen: &str| screen.matches("Unknown outcome").count();
     assert_eq!(lines(&screen), 2, "{screen}");
-    assert!(!screen.contains("Refused"), "{screen}");
+    // The refused one has no line at the foot. The conversation has it, after
+    // the history that was replaced since.
+    let (conversation, foot) = screen.split_once("== your answer").expect(&screen);
+    assert!(!foot.contains("Refused"), "{screen}");
+    assert!(conversation.contains("Refused"), "{screen}");
     // The newest of the unknown ones.
     assert!(screen.contains("\u{2039}f\u{203a}"), "{screen}");
     assert!(

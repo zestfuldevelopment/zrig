@@ -327,5 +327,156 @@ fn rig_ren_001_a_lost_answer_stays_in_a_history_without_its_question() {
     draw(&mut app, person.now);
     app.key(Key::Esc, later(person.now, 1));
     let screen = shown(&mut app, later(person.now, 2));
-    row_of(&screen, LOST);
+    row_of(&screen, EARLIER);
+}
+
+/// As after `lost`, and then the host's history is replaced by one that ends at
+/// `head` with this state (RIG-EVT-005).
+fn replaced(app: &mut App, head: u64, state: State) {
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(head, Next::Diverged)));
+    app.receive(on(2, snapshot(head, state)));
+}
+
+const EARLIER: &str = "Before the session's history changed";
+
+/// The older copy holds the question, and nobody has answered it there. It may
+/// have gone on since, further than what was seen.
+#[test]
+fn rig_evt_005_a_note_from_before_says_nothing_about_an_unanswered_question() {
+    for head in [12, 30] {
+        let (mut app, person) = lost((100, 40));
+        replaced(&mut app, head, waiting());
+        for seconds in [1, 6, 7] {
+            let screen = shown(&mut app, later(person.now, seconds));
+            row_of(&screen, EARLIER);
+            assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+            assert!(!screen.contains(LOST), "{screen}");
+            assert!(!screen.contains("answered:"), "{screen}");
+        }
+        assert!(!app.leaving().join("\n").contains("answered:"));
+    }
+}
+
+/// A new incarnation, read from the start.
+#[test]
+fn rig_evt_005_a_new_incarnation_is_another_history() {
+    let (mut app, person) = lost((100, 40));
+    app.unreadable();
+    app.disconnected();
+    app.receive(welcome());
+    let mut answer = on(2, attached(30, Next::Snapshot));
+    let mut state = on(2, snapshot(30, waiting()));
+    if let (HostFrame::Attached(a), HostFrame::Snapshot(s)) = (&mut answer, &mut state) {
+        a.incarnation = id("inc-2");
+        s.cursor.incarnation = id("inc-2");
+    }
+    app.receive(answer);
+    app.receive(state);
+    let screen = shown(&mut app, later(person.now, 1));
+    row_of(&screen, EARLIER);
+}
+
+/// A reconnect to the same history leaves a note where it was.
+#[test]
+fn rig_ren_001_an_ordinary_reconnect_leaves_a_note_as_it_was() {
+    let (mut app, person) = lost((72, 40));
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(21, Next::Snapshot)));
+    app.receive(on(2, snapshot(21, won())));
+    let screen = shown(&mut app, later(person.now, 1));
+    assert_eq!(screen.matches(LOST).count(), 1, "{screen}");
+    assert!(screen.contains("answered:"), "{screen}");
+    assert!(!screen.contains(EARLIER), "{screen}");
+}
+
+/// A new run uses the same names again. What it decided is not what was lost.
+#[test]
+fn rig_evt_005_an_older_note_does_not_quote_the_new_answer_of_the_same_name() {
+    let (mut app, person) = lost((100, 40));
+    replaced(&mut app, 12, won());
+    app.key(Key::Esc, later(person.now, 1));
+    let screen = shown(&mut app, later(person.now, 2));
+    let written = app.leaving().join("\n");
+    for text in [screen, written] {
+        assert!(!text.contains(LOST), "{text}");
+        assert!(!text.contains("* Your answer"), "{text}");
+    }
+}
+
+/// The new history counts from lower numbers. What happens in it is newer than
+/// the note all the same.
+#[test]
+fn rig_evt_005_what_happens_in_the_new_history_comes_after_an_older_note() {
+    let (mut app, person) = lost((100, 40));
+    replaced(&mut app, 3, ready());
+    draw(&mut app, later(person.now, 1));
+    // Lower than where the answer was sent in the old one.
+    let mut next = went_on(ready());
+    next.items[0].sequence = 4;
+    app.receive(on(2, snapshot(4, next)));
+    shown(&mut app, later(person.now, 2));
+    shown(&mut app, later(person.now, 7));
+    let screen = shown(&mut app, later(person.now, 8));
+    assert!(
+        row_of(&screen, EARLIER) < row_of(&screen, "cargo test"),
+        "{screen}"
+    );
+}
+
+/// Without the word `diverged`: a history read from the start that ends before
+/// what was seen.
+#[test]
+fn rig_evt_005_a_history_that_went_back_is_another_one() {
+    let (mut app, person) = lost((100, 40));
+    app.unreadable();
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(12, Next::Snapshot)));
+    app.receive(on(2, snapshot(12, waiting())));
+    let screen = shown(&mut app, later(person.now, 1));
+    row_of(&screen, EARLIER);
+}
+
+/// Every answer that is turned down stands where it was sent, whatever the
+/// reason and however late the news.
+#[test]
+fn rig_ren_001_a_rejected_answer_stands_where_it_was_sent() {
+    let mut app = app(waiting(), (72, 40));
+    let mut person = Person::new(&mut app);
+    app.key(Key::Tab, person.now);
+    draw(&mut app, person.now);
+    let out = person.press(&mut app, &APPROVE);
+    let mut state = went_on(waiting());
+    state.requests[0].status = RequestStatus::Withdrawn;
+    state.requests[0].reason = Some(WithdrawReason::Provider);
+    app.receive(snapshot(22, state));
+    let reason = Reason::Withdrawn;
+    app.receive(result(&out[0], Outcome::Rejected { reason }));
+    draw(&mut app, person.now);
+    shown(&mut app, later(person.now, 5));
+    let screen = shown(&mut app, later(person.now, 6));
+    assert!(
+        row_of(&screen, "* Rejected:") < row_of(&screen, "cargo test"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn rig_ren_001_a_refused_message_stands_where_it_was_sent() {
+    let mut app = app(ready(), (72, 40));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Char('g'), Key::Char('o'), Key::Enter]);
+    app.receive(snapshot(21, answered()));
+    let reason = Reason::Overloaded;
+    app.receive(result(&out[0], Outcome::Refused { reason }));
+    draw(&mut app, person.now);
+    shown(&mut app, later(person.now, 5));
+    let screen = shown(&mut app, later(person.now, 6));
+    assert!(
+        row_of(&screen, "Refused, nothing happened") < row_of(&screen, "Something newer."),
+        "{screen}"
+    );
 }

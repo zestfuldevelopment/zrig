@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use zrig_core::proto::*;
 use zrig_core::{Sync, offered};
 
-use crate::client::{Client, Note, Reaction};
+use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
     MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
     option_rows, pending, place, reason_words, status_line, transcript,
@@ -29,6 +29,8 @@ const MIN_TRANSCRIPT: usize = 3;
 pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
 pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
 const LOST: &str = "Your answer was not applied: another came first.";
+const LOST_EARLIER: &str = "Before the session's history changed, your answer was not applied: \
+                            another came first.";
 const ENDED: &str = "The request you were answering is no longer waiting.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -106,13 +108,9 @@ struct Told {
     painted: Option<Instant>,
     stay: Stay,
     foot: Foot,
-}
-
-/// The sequence of the newest tool, request or message.
-fn newest(state: &State) -> u64 {
-    let items = state.items.iter().map(|i| i.sequence);
-    let requests = state.requests.iter().map(|r| r.sequence);
-    items.chain(requests).max().unwrap_or(0)
+    /// The history has changed since. No request or step of this one is the
+    /// one the note is about, whatever its name or number.
+    earlier: bool,
 }
 
 /// Whether the conversation shows how this request ended.
@@ -128,9 +126,10 @@ fn ended(state: &State, id: &RequestId) -> bool {
 }
 
 /// Whether the conversation holds what this note says.
-fn held_by_conversation(state: &State, note: &Note) -> bool {
+fn held_by_conversation(state: &State, note: &Note, earlier: bool) -> bool {
     match note {
-        Note::Lost(id) => ended(state, id),
+        // An earlier one is in the conversation as a line of its own.
+        Note::Lost(id) => earlier || ended(state, id),
         Note::Rejected(_) | Note::Refused(..) => true,
         // It asks for something to be checked.
         Note::Unknown(_) => false,
@@ -204,8 +203,6 @@ pub struct App {
     laid_told: Vec<usize>,
     /// Whether the notice is in it.
     laid_notice: bool,
-    /// The newest sequence there was when each answer was sent.
-    answered_at: Vec<(RequestId, u64)>,
     /// When the key being taken was typed.
     typed_at: Option<Instant>,
     presented: Option<Presented>,
@@ -251,7 +248,6 @@ impl App {
             told: Vec::new(),
             laid_told: Vec::new(),
             laid_notice: false,
-            answered_at: Vec::new(),
             typed_at: None,
             presented: None,
             laid_waiting: None,
@@ -339,17 +335,26 @@ impl App {
         for text in reaction.returned {
             self.give_back(text);
         }
+        let changed = reaction.history_changed;
+        if let Some(head) = changed {
+            for told in &mut self.told {
+                told.earlier = true;
+                told.stay.after = head;
+            }
+            if let Some(Notice::Ended(stay)) = &mut self.notice {
+                stay.after = head;
+            }
+        }
         if !reaction.notes.is_empty() {
             self.notice = None;
-            for note in reaction.notes {
-                // A lost answer is older than whatever came after it was sent,
-                // also if the news arrives later than those steps.
-                let sent = match &note {
-                    Note::Lost(id) => self.answered_at.iter().rfind(|(r, _)| r == id),
-                    _ => None,
-                };
-                let after = sent.map_or_else(|| newest(self.client.state()), |&(_, at)| at);
+            for (note, sent) in reaction.notes {
+                // The news of a command is older than whatever came after it was
+                // sent, also if it arrives later than those steps.
+                let after = sent
+                    .or(changed)
+                    .unwrap_or_else(|| newest(self.client.state()));
                 self.told.push(Told {
+                    earlier: changed.is_some(),
                     note,
                     painted: None,
                     stay: Stay::after(after),
@@ -704,8 +709,6 @@ impl App {
         if frame.is_none() {
             return self.refuse("Not sent. Answering is off.");
         }
-        let sent = newest(self.client.state());
-        self.answered_at.push((request.id.clone(), sent));
         self.leave_request();
         self.move_on();
         Self::sending(frame)
@@ -734,12 +737,14 @@ impl App {
         self.client.hear(&mut heard);
         let unsettled = self.client.unsettled();
         let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
-        let still: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
+        let heard = heard.notes.into_iter().map(|(note, _)| note);
+        let still: Vec<Note> = heard.chain(unknown).collect();
         let page = Page::new(self.size.0, Measure::Normal);
         let mut rows = Vec::new();
         let told = self.told.iter().filter(|t| t.foot != Foot::Dismissed);
-        for note in told.map(|t| &t.note).chain(&still) {
-            note_rows(page, &self.client, note, &mut rows);
+        let told = told.map(|t| (&t.note, t.earlier));
+        for (note, earlier) in told.chain(still.iter().map(|note| (note, false))) {
+            note_rows(page, &self.client, note, earlier, &mut rows);
         }
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
@@ -756,7 +761,8 @@ impl App {
         let (mut rows, mut laid) = (Vec::new(), Vec::new());
         for &i in &order {
             let mut block = Vec::new();
-            note_rows(page, &self.client, &self.told[i].note, &mut block);
+            let told = &self.told[i];
+            note_rows(page, &self.client, &told.note, told.earlier, &mut block);
             let count_line = usize::from(laid.len() + 1 < order.len());
             let space = most.saturating_sub(rows.len() + count_line);
             if block.len() > space {
@@ -868,12 +874,12 @@ impl App {
             let spot = match &told.note {
                 // Its question shows the answer that counted. A new history
                 // need not hold the question.
-                Note::Lost(id) if state.requests.iter().any(|r| r.id == *id) => {
+                Note::Lost(id) if !told.earlier && state.requests.iter().any(|r| r.id == *id) => {
                     page.say(&mut rows, Style::Alert, &format!("  {LOST}"));
                     Spot::Request(id.clone())
                 }
                 Note::Lost(_) | Note::Rejected(_) | Note::Refused(..) => {
-                    note_rows(page, &self.client, &told.note, &mut rows);
+                    note_rows(page, &self.client, &told.note, told.earlier, &mut rows);
                     Spot::After(told.stay.after)
                 }
                 Note::Unknown(_) => continue,
@@ -1184,7 +1190,8 @@ impl App {
             }
             told.painted.get_or_insert(at);
             // Gone from the next screen, not from the one just written.
-            let over = told.stay.over(at, newest) && held_by_conversation(state, &told.note);
+            let held = held_by_conversation(state, &told.note, told.earlier);
+            let over = told.stay.over(at, newest) && held;
             if over && told.foot == Foot::Shown {
                 told.foot = Foot::Left;
             }
@@ -1213,8 +1220,17 @@ impl App {
 }
 
 /// Says what happened to a command.
-pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<Row>) {
+/// `earlier` is whether the history has changed since the note was made.
+pub(crate) fn note_rows(
+    page: Page,
+    client: &Client,
+    note: &Note,
+    earlier: bool,
+    out: &mut Vec<Row>,
+) {
     match note {
+        // The question it was about is not one that can be looked up now.
+        Note::Lost(_) if earlier => page.say(out, Style::Alert, &format!("* {LOST_EARLIER}")),
         Note::Lost(id) => {
             page.say(out, Style::Alert, &format!("* {LOST}"));
             let state = client.state();

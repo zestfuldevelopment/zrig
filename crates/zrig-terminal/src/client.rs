@@ -23,9 +23,21 @@ pub enum Note {
 #[derive(Debug, Default)]
 pub struct Reaction {
     pub send: Vec<ClientFrame>,
-    pub notes: Vec<Note>,
+    /// What became of commands, each with the sequence of the newest step there
+    /// was when it was sent, if that step is part of this history.
+    pub notes: Vec<(Note, Option<u64>)>,
     /// Text of the messages the host turned down, to give back to their author.
     pub returned: Vec<String>,
+    /// The host's history is no longer the one this client was following. The
+    /// number is where the new one ended when the client learned of it.
+    pub history_changed: Option<u64>,
+}
+
+/// The sequence of the newest tool, request or message.
+pub(crate) fn newest(state: &State) -> u64 {
+    let items = state.items.iter().map(|i| i.sequence);
+    let requests = state.requests.iter().map(|r| r.sequence);
+    items.chain(requests).max().unwrap_or(0)
 }
 
 pub struct Client {
@@ -34,6 +46,10 @@ pub struct Client {
     /// The host has the position that the latest attach named.
     confirmed: bool,
     dropped: bool,
+    /// For each open command, the newest step there was when it was sent.
+    sent: Vec<(CommandId, u64)>,
+    /// How far the history that this client follows has been seen.
+    reached: Option<Cursor>,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
 
@@ -46,6 +62,8 @@ impl Client {
             actor: None,
             confirmed: false,
             dropped: false,
+            sent: Vec::new(),
+            reached: None,
             new_id: Box::new(new_id),
         }
     }
@@ -176,6 +194,10 @@ impl Client {
             self.cursor().cloned(),
             matches!(frame, HostFrame::Snapshot(_)),
         );
+        let attached = match &frame {
+            HostFrame::Attached(a) => Some((a.incarnation.clone(), a.head, a.next)),
+            _ => None,
+        };
         let delivery = self.replica.receive(frame);
         #[cfg(feature = "dump")]
         if let Some(viewer) = &self.actor
@@ -185,6 +207,24 @@ impl Client {
         }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
+            if let Some((incarnation, head, next)) = attached {
+                // The host says `diverged` only of a position that was named to it.
+                let replaced = self
+                    .reached
+                    .as_ref()
+                    .is_some_and(|r| r.incarnation != incarnation || head < r.sequence);
+                if replaced || next == Next::Diverged {
+                    out.history_changed = Some(head);
+                    self.sent.clear();
+                    self.reached = Some(Cursor {
+                        incarnation,
+                        sequence: head,
+                    });
+                }
+            }
+        }
+        if *self.replica.sync() == Sync::Live {
+            self.reached = self.replica.cursor().cloned();
         }
         let again = self.replica.resend().into_iter();
         out.send.extend(again.map(ClientFrame::Command));
@@ -196,6 +236,8 @@ impl Client {
     /// person has to hear.
     pub(crate) fn hear(&mut self, out: &mut Reaction) {
         for Settled { command, outcome } in self.replica.settled() {
+            let sent = self.sent.iter().position(|(id, _)| *id == command.id);
+            let sent = sent.map(|at| self.sent.swap_remove(at).1);
             let note = match &outcome {
                 Some(Outcome::Accepted) => continue,
                 Some(Outcome::Rejected { reason }) => match (reason, &command.body) {
@@ -215,7 +257,7 @@ impl Client {
             {
                 out.returned.push(submit.text);
             }
-            out.notes.push(note);
+            out.notes.push((note, sent));
         }
     }
 
@@ -229,6 +271,7 @@ impl Client {
         if error.kind() != io::ErrorKind::InvalidInput {
             return None;
         }
+        self.sent.retain(|(id, _)| *id != command.id);
         match self.replica.forget(&command.id)?.body {
             CommandBody::Submit(submit) => Some(Some(submit.text)),
             _ => Some(None),
@@ -238,6 +281,8 @@ impl Client {
     fn command(&mut self, body: CommandBody) -> Option<ClientFrame> {
         let actor = self.actor.as_ref()?;
         let command = self.replica.command(actor, (self.new_id)(), body)?;
+        self.sent
+            .push((command.id.clone(), newest(self.replica.state())));
         Some(ClientFrame::Command(command))
     }
 
