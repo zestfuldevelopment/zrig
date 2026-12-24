@@ -375,6 +375,16 @@ func sharedRawText() throws {
     }
 }
 
+@Test("RIG-AUTH-003: each mode has the word that the shared example shows")
+func eachModeHasTheWordOfTheExample() throws {
+    let example = try #require(try load().first { $0.name == "fresh-start" })
+    let modes = try example.events.compactMap { event -> RunMode? in
+        guard try text(event["session"]) == "ses_1", try text(event["kind"]) == "run.starting" else { return nil }
+        return try event["body"]?["mode"]?.decode(RunMode.self)
+    }
+    #expect(modes == [.edits, .readsAndEdits, .sandbox, RunMode(rawValue: "something new")])
+}
+
 // The table that says how text from outside is drawn, here as in the terminal.
 
 private struct Drawn: Decodable {
