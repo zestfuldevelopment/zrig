@@ -91,6 +91,16 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
 
 Each command has a process group of its own, so killing Codex's group does not reach it. A command that detached itself from Codex goes on in every case. On Windows this was not run.
 
+On a Mac it depends on what the command does next, because nothing but its closed output ends it. Codex was killed while a command ran, 10 runs each ([run 51593542704](https://github.com/zestfuldevelopment/zrig/actions/runs/51593542704)):
+
+| The command | It went on to its end |
+| --- | --- |
+| Prints nothing | 10 of 10 |
+| Prints once more after the kill | 0 of 10 |
+| Has printed everything before the kill | 10 of 10 |
+
+The comparison of the operations therefore uses a command that prints nothing. On a Mac it shows this row as a known gap, and fails if the gap is no longer there. Earlier results that show the row as expected on a Mac came from a command that printed at about the time of the kill.
+
 ## Long command output
 
 Codex passes on a command's output in pieces while it runs (`outputDelta`), and once more when it ends (`aggregatedOutput`). Neither is always whole. Observed with codex-cli 0.179.0 and the stand-in on Linux ARM64, asking first with the command allowed, 4 runs per row:
@@ -513,7 +523,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `refuse-begun` | With the stand-in only, because it needs `on-request` in `CODEX_HOME`: Codex had written the first file when it asked. Refused, the change was reported as ended (2 runs) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
-| `exit-running` | Killed while a command ran. The file never appeared |
+| `exit-running` | Killed while a command ran that prints nothing. On Linux the file never appeared. [On a Mac it did](#what-the-host-must-handle), 10 of 10 runs |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
 | `saved-trust` | Signed out, in its own `CODEX_HOME` and a Git repository. No trust was saved (2 runs). Leaves no trace |
 | `withdraw` | Request closed without an answer. The turn completed. No file (1 run) |
