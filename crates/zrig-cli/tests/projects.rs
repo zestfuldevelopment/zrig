@@ -1813,10 +1813,18 @@ fn a_yes_counts_after_the_program_has_moved() {
 #[cfg(unix)]
 #[test]
 fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
     const EARLIER: &str = "Something that an earlier run had started may still be running.";
     let home = Home::new("note");
     let folder = home.folder("app");
-    assert!(!home.start(&folder, &[]).err.contains(EARLIER));
+    // A run that goes on until its input closes. One that has ended by itself would have
+    // been seen to leave nothing.
+    let program = home.0.join("provider");
+    fs::write(&program, "#!/bin/sh\nexec /bin/cat >/dev/null\n").unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program.to_str().unwrap();
+    let first = home.zrig(&folder, &["--provider", "codex", "--program", program]);
+    assert!(first.good && !first.err.contains(EARLIER), "{}", first.err);
     home.zrig(&folder, &["stop"]).says("stopped");
     let said = home.zrig(&folder, &[]);
     assert!(said.good, "{}", said.err);

@@ -838,8 +838,6 @@ mod tests {
     use super::*;
     use crate::hold::tests::{directory, take};
 
-    /// RIG-LIFE-001: a later run can't tell what is left of an earlier one.
-    #[cfg(unix)]
     #[test]
     fn a_host_that_is_slow_to_go_is_said_once() {
         let now = Instant::now();
@@ -849,6 +847,8 @@ mod tests {
         assert!(!waiting.say_if_slow(now + SLOW * 2));
     }
 
+    /// RIG-LIFE-001: a later run can't tell what is left of an earlier one.
+    #[cfg(unix)]
     #[test]
     fn a_note_about_an_earlier_run_stays() {
         let root = tempfile::tempdir().unwrap();
