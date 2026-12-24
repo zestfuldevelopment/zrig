@@ -110,8 +110,14 @@ blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml in
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox/file_changes.rs"
-reason = "its 10 tests run the installed codex against a local stand-in for the model"
+reason = "its 15 tests run the installed codex against a local stand-in for the model"
 runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Last passed 2026-12-24 in run 51565290033 on Linux ARM64, Linux x86-64 and macOS ARM64, at b65806b. Not built on Windows"
+blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
+
+[[omitted_tests]]
+file = "crates/zrig-provider-codex/tests/sandbox/reads.rs"
+reason = "its 7 tests run the installed codex against a local stand-in for the model"
+runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Not run there yet. Passed 2026-12-24 on a Linux ARM64 computer. Not built on Windows"
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
