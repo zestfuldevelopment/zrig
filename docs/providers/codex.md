@@ -217,11 +217,13 @@ So the adapter looks at each file before it says that an edit stays within the l
 - **The workspace's own path** must be the real folder, with no link in it. Whoever opens the session resolves it once and keeps it for a resume. If it's a link, or has become one since, every edit is unknown. On macOS ARM64 such an edit also fails after it is allowed, and nothing is written, while Codex on Linux makes it. On Windows, a network folder given as `\\server\share` counts as unknown as well, because Windows resolves it to a longer form.
 - **The check is made again before an approval is sent.** If the path now leads elsewhere, the approval is not sent, and the host declines the request.
 
-**Known limit:** a link that is created between that last check and Codex's write is not noticed. When asking first, a command that Codex runs could do that only if something had allowed the command. Other programs on the computer could do it at any time.
+**Known limit:** a link that is created between that last check and Codex's write is noticed only afterwards. No command that Codex runs in its sandbox could do that where it [reads by itself](#reading-by-itself), and when asking first only if something had allowed the command. Other programs on the computer could do it at any time.
+
+**So the adapter looks again after each allowed edit.** If a path leads elsewhere now, a notice names it: "zrig looked again after this edit". What happens to the edit depends on the mode. With a folder swapped for a link in just that moment, Codex's sandbox stopped the edit when asking first. Where Codex reads by itself, it wrote the file outside the workspace, because it makes an allowed edit without a sandbox there. The notice came in both cases (`tests/sandbox/reads.rs`, 0.179.0 on Linux ARM64).
 
 **Not checked:** whether the workspace is still the same folder. If someone puts another real folder in its place, the paths on the card are still right, and the files are the ones in the new folder.
 
-These checks hold only for sessions that ask first. In a session that works in the sandbox, Codex changes files without a request, wherever its sandbox lets it write.
+These checks hold only for sessions that ask before each edit. In one that leaves the policy to Codex, it changes files without a request, wherever its sandbox lets it write.
 
 **That includes `/tmp`.** With a writable workspace, a command wrote there without a request. The same holds for the user's temporary directory, according to the sandbox settings that Codex reports. "Works in the sandbox" therefore does not mean "changes only the workspace".
 
@@ -235,7 +237,7 @@ A `PermissionRequest` hook of the user's own can do the same. With a trusted hoo
 
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
-**An edit that Codex didn't ask about is named.** In a session that asks first, the adapter notes every edit that Codex sent a request for. If one ends as made without a request, a notice follows it: "Codex made this edit without asking you", with the first files. It adds that a hook of the user's own may have allowed it, because Codex doesn't say what did. A place outside the project or in `.git` is named, and so is a path that goes through a link. This doesn't prevent the edit.
+**An edit that Codex didn't ask about is named.** In a session that asks before each edit, the adapter notes every edit that Codex sent a request for. If one ends as made without a request, a notice follows it: "Codex made this edit without asking you", with the first files. It adds that a hook of the user's own may have allowed it, because Codex doesn't say what did. A place outside the project or in `.git` is named, and so is a path that goes through a link. This doesn't prevent the edit.
 
 - **A failed edit is named too.** With such a hook, a patch for two files wrote the first and failed at the second (2 runs, same version, host and stand-in). Without a hook, no edit failed without a request: a patch that didn't fit its file never became an edit (3 kinds, 2 runs each).
 - **An edit that a hook refused is not named.** Nothing was written (2 runs).
@@ -292,10 +294,10 @@ The adapter reports the sandbox as active when Codex names a read-only or writab
 The adapter reports `expands` when a known marker is present. It reports `within`, with the probed version and host as the basis, only when all of these hold. Otherwise it reports `unknown`, which the host treats like `expands`:
 
 - With this Codex version on this host it was observed that an approved edit changes only what was shown, and that the sandbox Codex names is real. Each counts only where it was observed, like every line of the table above.
-- Codex reported the asking-first policy and a read-only or writable-workspace sandbox when the session opened, and the test command started in it.
+- Codex reported exactly the policy and the sandbox that the mode needs when the session opened, and the test command started in it: `untrusted` with a writable workspace, or `on-request` with a read-only sandbox.
 - The request is for a file change. A command is never known to stay inside.
 - The request has only the fields seen in plain requests, and no reason.
-- The file change is inside the workspace and not under a dot folder. File changes in a read-only sandbox are unknown.
+- The file change is inside the workspace and not under a dot folder.
 
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
@@ -314,7 +316,7 @@ Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the netw
 | Session | Their settings | Codex reported | A command that tried to open a network connection |
 | --- | --- | --- | --- |
 | Without zrig's setting | `network_access = true` | `true` | Connected |
-| zrig, new and resumed, in both modes | The same | `false` | Did not connect. Tried with the policy left to Codex, because zrig refuses commands when it asks first |
+| zrig, new and resumed, in every mode | The same | `false` | Did not connect. Tried with the policy left to Codex, because zrig refuses commands when it asks first |
 | zrig, asks first | A named permission profile with the network | `false` | Not tried in a session. With the reported sandbox it did not connect |
 | zrig, policy left to Codex | A named permission profile with the network | **`true`** | Not tried in a session. With the reported sandbox it connected |
 
@@ -377,13 +379,13 @@ The table shows what happened when the adapter still reported plain commands as 
 
 The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
 
-**Codex can't read text files when it asks first.** It has no tool of its own for text files and uses commands such as `cat` and `rg`. It asks before each of them, and zrig refuses commands. So the model sees only what the person writes, and pictures, unless their own rules allow such a command. Whether that should change is John's decision (ZRIG-44). Until then zrig says so before a session starts.
+**Codex can't read text files when it asks first.** It has no tool of its own for text files and uses commands such as `cat` and `rg`. It asks before each of them, and zrig refuses commands. So the model sees only what the person writes, and pictures, unless their own rules allow such a command. zrig says so before a session starts. John decided on 2026-12-24 that Codex may read by itself in a mode of its own ([Reading by itself](#reading-by-itself)).
 
-**It can open pictures without asking, also outside the project.** Its tool `view_image` needs no command, and Codex sends no request for it. Both a picture in the workspace and one outside went to the model (3 of 3 runs with 0.179.0 and the stand-in on Linux ARM64, asking first). A text file did not. In the reviewer's runs, switching the tool off with `tools.view_image` or `features.view_image_tool` had no effect. zrig says this before a session starts.
+**It can open pictures without asking, also outside the project.** Its tool `view_image` needs no command, and Codex sends no request for it. Both a picture in the workspace and one outside went to the model (3 of 3 runs with 0.179.0 and the stand-in on Linux ARM64, asking first). A text file did not. In the reviewer's runs, switching the tool off with `tools.view_image` or `features.view_image_tool` had no effect. zrig says this before a session starts. The view shows the path of each picture, and a notice says if it is outside the project, or if zrig can't tell.
 
 **The project's `AGENTS.md` is missing too.** zrig opens every project as untrusted, and Codex then leaves that file out. The one in the person's Codex folder still arrives. Observed with 0.179.0 on Linux ARM64, without a model: 5 sessions with an untrusted project, and 1 with a trusted one, which had it. zrig says this too before a session starts. It doesn't mark a project as trusted for it, because Codex then also loads the project's own settings, hooks and command rules (read in the source of 0.179.0, not tried).
 
-So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking.
+So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking. On 2026-12-24 a mode was added in which Codex [reads by itself](#reading-by-itself).
 
 On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
 
@@ -421,6 +423,34 @@ Codex calls two of these events unstable. For each new version, `tests/schema.rs
 Not tried: an agent that starts another one, several at once, and how often a real model starts any.
 
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). But if the user's own settings choose the writable sandbox, a request with no sandbox saves trust too (12 of 12 runs with 0.179.0, in a Git repository). So a session that leaves the policy to Codex can cause it. The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
+
+### Reading by itself
+
+In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and the sandbox `read-only`, and otherwise sends the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
+
+**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`), which is Linux ARM64 with 0.179.0 so far. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
+
+| What Codex does | What happened |
+| --- | --- |
+| Reads or lists files with a command | It ran without a request, **also outside the project** |
+| Writes with a command: a new, changed, removed or moved file, a folder, outside the project, in `/tmp`, in the temporary folder, in Codex's own settings | The command failed, and nothing had changed (20 sessions, each with all of them) |
+| Connects to a port on the same computer with a command | It failed, and nothing connected (the same 20 sessions) |
+| Connects to another program's Unix socket with a command | It failed (1 session) |
+| Asks to run a command outside the sandbox | A request came, and zrig refuses it |
+| Edits a file in the project | A request came each time, also for a second edit of the same file. A command afterwards still could not write that file |
+| Edits through a link, or in `.git` | A request came, and it cannot be allowed |
+
+The test runs each of those commands without the sandbox first, where they all succeed.
+
+**What Codex reads goes to OpenAI,** and nobody is asked about it. The sandbox limits writing, not reading: Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
+
+**A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
+
+**What stays as it is when asking first:** a rule or a hook of the person's own can [let commands out](#the-users-own-rules-and-hooks-let-commands-out-unasked) without a request.
+
+**A session can change between the two modes,** but Codex carries its policy over when a session goes on. The setting for the project doesn't replace it. So a session that goes back to asking first names the retired `untrusted` policy. Without that, Codex kept `on-request`, and the adapter closed the session. Observed with 0.179.0, and in the answers of 0.180.0, on Linux ARM64.
+
+Not seen: a real model in this mode, and macOS. On a Mac, Linux x86-64 and Windows zrig doesn't offer it.
 
 ### Other systems
 
