@@ -88,6 +88,31 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-newer-host")
     }
 
+    /// RIG-AUTH-003, RIG-EVT-003: a reason about the access that this app does not know leaves
+    /// only the denial, and the card says why.
+    @MainActor
+    func testANewReasonAboutTheAccessLeavesOnlyTheDenial() {
+        let app = launch("--sample-new-access")
+
+        let deny = app.buttons["option-r1-deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        XCTAssertTrue(deny.isEnabled)
+        XCTAssertFalse(app.buttons["option-r1-allow"].isEnabled)
+        let refused = app.staticTexts.matching(identifier: "refused-r1").firstMatch
+        let unknown = "This version of zrig does not know what allowing this adds to the provider's access"
+        XCTAssertEqual(
+            refused.label,
+            "\(unknown), so it cannot be allowed here. A newer version may be able to allow it.")
+        attach(app, named: "sample-new-access")
+
+        deny.tap()
+        let decision = app.staticTexts.matching(identifier: "decision-r1").firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 5))
+        XCTAssertEqual(decision.label, "Deny, chosen by Phone")
+        // No version can allow it any more.
+        XCTAssertEqual(refused.label, "\(unknown).")
+    }
+
     @MainActor
     func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
         let app = launch("--sample")
