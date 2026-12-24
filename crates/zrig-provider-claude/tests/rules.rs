@@ -1408,7 +1408,7 @@ mod links {
             let path = rest
                 .split('/')
                 .fold(project.0.clone(), |path, part| path.join(part));
-            Some(format!("Writes to {}", path.display()))
+            Some(format!("Writes to \"{}\"", path.display()))
         };
         assert_eq!(shown("plain.txt"), (outside(), None));
         assert_eq!(
@@ -1419,6 +1419,22 @@ mod links {
             shown("innocent.txt"),
             (Access::Expands, real(".claude/settings.json"))
         );
+    }
+
+    /// A file name is the model's to choose, and reads among the adapter's words.
+    #[cfg(unix)]
+    #[test]
+    fn rig_auth_003_a_file_name_cannot_read_as_the_adapters_words() {
+        let project = Project::new("quoted");
+        std::fs::create_dir_all(project.0.join("real")).expect("directory");
+        symlink("real", project.0.join("far")).expect("link");
+        let input = write_to(&project.at("far/a\". It stays inside.\nDone"));
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("t1", "Write", &input);
+        run.asks_tool("t1", "Write", &input);
+        let request = run.requests().pop().expect("a request");
+        let real = project.at("real/a\u{fffd}. It stays inside.\u{fffd}Done");
+        assert_eq!(request.reason, Some(format!("Writes to \"{real}\"")));
     }
 
     #[test]
@@ -1471,8 +1487,12 @@ mod links {
         assert_eq!(judged(&mut moved, "Write", &file("linked")), outside());
         assert_eq!(judged(&mut early, "Write", &file("early")), Access::Unknown);
 
-        std::fs::remove_file(project.0.join("linked")).expect("unlink");
-        symlink("other", project.0.join("linked")).expect("link");
+        // Windows removes a link to a folder as a folder.
+        let linked = project.0.join("linked");
+        std::fs::remove_file(&linked)
+            .or_else(|_| std::fs::remove_dir(&linked))
+            .expect("unlink");
+        symlink("other", &linked).expect("link");
         std::fs::create_dir_all(project.0.join("later")).expect("directory");
         assert_eq!(
             judged(&mut moved, "Write", &file("linked")),
@@ -1527,7 +1547,7 @@ mod links {
         let replaced = run.requests().pop().expect("replaced");
         assert_eq!(
             replaced.reason,
-            Some(format!("Writes to {}", project.at("b.txt")))
+            Some(format!("Writes to \"{}\"", project.at("b.txt")))
         );
         run.answer(&shown.id, "allow-1");
         assert!(run.allowed());

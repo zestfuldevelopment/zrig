@@ -217,9 +217,9 @@ The adapter follows links itself, including to files that do not exist yet, and 
 
 #### Where a write goes
 
-A file edit is within the limits only if it lands at the path the user is shown, or differs from it only because the session's own directory is behind a link, as `/tmp` is on macOS. Anything else is unknown. It does not end what is known, unless it is configuration or cannot be resolved.
+A file edit is within the limits only if it lands at the path the user is shown, spelled as shown, or differs from it only because the session's own directory is behind a link, as `/tmp` is on macOS, that still leads where it did when the run started. That directory itself is not a file in it. Anything else is unknown. It does not end what is known, unless it is configuration or cannot be resolved.
 
-When the real path is not the path sent, the request's reason gives the real one as well, or says that it could not be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed.
+When the real path is not the path sent, the request's reason gives the real one as well, in quotes, or says that it could not be determined. On Linux and macOS each name that exists is looked up in its folder's listing, because a file system may ignore letter case or accent forms; where a folder cannot be listed, the path cannot be determined. The adapter follows the path again when the user allows, and replaces the request if the destination or the answer changed.
 
 The file system is read through `ClaudeCode::resolve`, which by default follows nothing: every file edit is then unknown, and counts as one that may have changed the policy. A host that runs Claude Code on its own machine sets `resolve_path`. One that runs it elsewhere must not, since the adapter cannot tell by itself.
 
