@@ -531,6 +531,8 @@ impl App {
         if self.reloading {
             return;
         }
+        // A terminal hands pasted line ends over as carriage returns.
+        let text = &text.replace("\r\n", "\n").replace('\r', "\n");
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
             None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
@@ -648,6 +650,8 @@ impl App {
                     }
                 } else if self.client.offered().contains(&Action::Submit) {
                     let text = std::mem::take(&mut self.draft);
+                    // What was just sent, and the answer to it, are at the end.
+                    self.scroll.top = None;
                     self.move_on();
                     return Self::sending(self.client.submit(text));
                 } else {
