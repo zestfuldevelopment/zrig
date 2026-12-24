@@ -8,6 +8,8 @@ struct RequestCard: View {
     let view: Checkpoint
     let send: (SessionIntent) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var enabled: Bool {
         view.allows(.decide(request.id, revision: request.revision))
     }
@@ -46,6 +48,12 @@ struct RequestCard: View {
                         Text(warning)
                             .font(.footnote.weight(.semibold))
                             .accessibilityIdentifier("sandbox-\(request.id)")
+                    }
+                    // At these sizes the banner that says it scrolls.
+                    if typeSize.isAccessibilitySize, let note = view.approverNote {
+                        Text(note)
+                            .font(.footnote.weight(.semibold))
+                            .accessibilityIdentifier("approver-\(request.id)")
                     }
                     options(approval)
                 }
