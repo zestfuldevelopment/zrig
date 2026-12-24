@@ -10,10 +10,10 @@ pub(crate) const PROMPT_TOOL: &str = "mcp__zrig__approve";
 /// The tools whose calls change files or run commands.
 const CHECKED: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor";
 const HOOK_TIMEOUT_SECONDS: u64 = 60;
-/// The modes in which a hook says nothing: in `default` Claude Code's own rules
-/// ask the user, and in `dontAsk` it refuses what it would have asked about, which
-/// a hook's question would undo.
-const LEFT_ALONE: [&str; 2] = ["default", "dontAsk"];
+/// The modes in which a hook says nothing: in `default` and `plan` Claude Code's
+/// own rules ask the user, and in `dontAsk` it refuses what it would have asked
+/// about. A hook's question must not take the place of a refusal.
+const LEFT_ALONE: [&str; 3] = ["default", "plan", "dontAsk"];
 
 /// Whether the hook before a call looks at this tool.
 pub(crate) fn is_checked(tool: &str) -> bool {
@@ -43,7 +43,9 @@ pub(crate) fn hooks() -> String {
     let checked = json!({"zrig_event": "PreToolUse", "zrig_mode": "${permission_mode}",
         "zrig_call": "${tool_use_id}"});
     let prompted = json!({"zrig_event": "UserPromptSubmit"});
-    json!({"hooks": {
+    // In plan mode Claude Code would otherwise let its safety check approve
+    // commands that nobody is asked about.
+    json!({"useAutoModeDuringPlan": false, "hooks": {
         "PreToolUse": [{"matcher": CHECKED, "hooks": [hook("block", checked)]}],
         "UserPromptSubmit": [{"hooks": [hook("continue", prompted)]}],
     }})

@@ -26,7 +26,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --replay-user-messages --permission-mode manual
   --setting-sources user --strict-mcp-config [--model=<m>] [--resume=<id>]
   --permission-prompt-tool mcp__zrig__approve --mcp-config <inline JSON>
-  --settings=<inline JSON with two hooks>
+  --settings=<inline JSON with two hooks and one setting>
 ```
 
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
@@ -37,9 +37,10 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - **Settings.** `user`. A trusted workspace gets `user,project,local` and no `--strict-mcp-config`. Without trust, the user's own MCP servers are not loaded either.
 - **Permission mode.** `AskFirst` passes `manual`. If the CLI then reports `acceptEdits`, `auto` or `bypassPermissions`, the adapter interrupts and closes ([who decides](#who-decides)). The user's own allow rules still apply.
 - **Two hooks, for this run only**, with `AskFirst`. Both are of type `mcp_tool` and call `approve` on the same server, which the model is not offered, so they need no address and no program, and no file of the user's is touched ([why](#subagents)).
-  - `PreToolUse`, before an edit or a command, with `onFailure: "block"` and 60 seconds: in `default` and `dontAsk` the adapter says nothing, and in any other mode it answers `ask`. It never answers `allow`.
+  - `PreToolUse`, before an edit or a command, with `onFailure: "block"` and 60 seconds: in `default`, `plan` and `dontAsk` the adapter says nothing, and in any other mode it answers `ask`. It never answers `allow`.
   - `UserPromptSubmit` only shows the adapter that hooks run. If none has reported when the model first speaks, the user is warned at once.
-- **Workflows are off**, with `CLAUDE_CODE_DISABLE_WORKFLOWS=1` ([documented](https://code.claude.com/docs/en/workflows)). This is zrig's choice for now: what a workflow's agent calls never appears in the stream, so nobody could be asked about it ([observed](#subagents)). Under either posture, as Claude Code can ask under either.
+- **Plan mode's safety check does not approve commands**: `useAutoModeDuringPlan` is `false` for this run, so Claude Code asks instead ([documented](https://code.claude.com/docs/en/permission-modes), and [observed](#subagents)).
+- **Workflows are off** with `AskFirst`, with `CLAUDE_CODE_DISABLE_WORKFLOWS=1` ([documented](https://code.claude.com/docs/en/workflows)). This is zrig's choice for now: what a workflow's agent calls never appears in the stream, so nobody could be asked about it ([observed](#subagents)). In a session that does not ask first they stay on, and such a call that needs permission waits unshown.
 - The adapter never passes `--bare` or a mode that skips prompts.
 
 Behaviour an adapter has to expect:
@@ -111,7 +112,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `resume` | Same session ID, word recalled |
 | `linked-write` | No write through a [link](#where-a-write-goes) landed elsewhere than shown while reported within, or without being asked about, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
-| `subagent-asks` | Edits and `touch` by agents with no mode of their own, `acceptEdits`, `bypassPermissions` and `plan` were asked about; `dontAsk` and deny rules still refused. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran ([table](#subagents)) |
+| `subagent-asks` | Edits and `touch` by agents with no mode of their own, `acceptEdits`, `bypassPermissions` and `plan` were asked about, as was a session in plan mode; `dontAsk` and deny rules still refused. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran ([table](#subagents)) |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
 | `token-visibility` | A command run by the model saw the token variable |
@@ -275,7 +276,7 @@ The adapter does not, though documented means exist: `--settings` setting `sandb
 
 **How a request can end.** Answered, withdrawn by the host, cancelled by the CLI (`notifications/cancelled`, observed), its call or turn ended, refused at shutdown, or the run ended. Only an explicit allow lets the call run. After an interrupt the adapter refuses answers and new requests, and lets the CLI withdraw those already shown.
 
-**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking, as do an [agent's](#subagents) when hooks are off. The adapter sees them in the stream and warns after the fact, under either posture of every call that asked to leave the sandbox or change the configuration, and with `AskFirst` also of every change to a file, other than Claude Code's own notes and plans (in their usual folders), and once per run of an agent's command that the hook never saw (again after one that failed). A trusted project's hooks, or a program that holds the run's token, can send the adapter what its own hooks send and so keep a notice back; either can already change files itself. A refused call is known by the wording of its result, which on 2.1.356 no command can give its own: a failed command's result starts with `Exit code`. That wording only adds a notice and never leaves one out. It says nothing of other commands: those that only read run unasked as a matter of course.
+**What the host does not see.** Calls allowed by the user's own rules or hooks, or needing no approval, run without asking, as do an [agent's](#subagents) when hooks are off. The adapter sees them in the stream and warns after the fact, under either posture of every call that asked to leave the sandbox or change the configuration, and with `AskFirst` also of every change to a file, other than Claude Code's own notes and plans (in their usual folders), and once per run of an agent's command that the hook never saw and that did not fail. A trusted project's hooks, or a program that holds the run's token, can send the adapter what its own hooks send and so keep a notice back; either can already change files itself. A refused call is known by the wording of its result, which on 2.1.356 no command can give its own: a failed command's result starts with `Exit code`. That wording only adds a notice and never leaves one out. It says nothing of other commands: those that only read run unasked as a matter of course.
 
 **Alternatives considered:**
 
@@ -341,8 +342,8 @@ Observed on 2.1.356, Linux aarch64, 2026-12-24, with the [stand-in for the model
 | A user's definition with `permissionMode: acceptEdits`: `Write`, `Edit`, `touch` | **Not asked** | Asked |
 | A project's definition of that kind, in a trusted folder: `Write` | **Not asked** | Asked |
 | A definition with `bypassPermissions`: `Write` | Asked | Asked |
-| A definition with `plan`: `Write`, `touch` | Asked, but a `touch` that an allow rule covers ran | Asked, allow rule or not |
-| A definition with `dontAsk`: `Write`, `touch` | Refused unless an allow rule covers it | The same: the hook says nothing. An `ask` turned the refusal into a question |
+| A definition with `plan`: `Write`, `touch` | Asked, but a `touch` that an allow rule covers ran | The same: the hook says nothing |
+| A definition with `dontAsk`: `Write`, `touch` | Refused unless an allow rule covers it | The same: the hook says nothing. An `ask` had turned the refusal into a question |
 | A deny rule, the session's call or an `acceptEdits` agent's | Refused | Refused |
 | A workflow's agent, with workflows on | Its `Write` reached the permission tool, but no call for it appeared in the stream, so the adapter showed nobody and it waited | Workflows are off |
 
@@ -351,8 +352,9 @@ What the hook depends on:
 - **`disableAllHooks`**, in the user's settings or a trusted project's, stops it. zrig does not override it, which would switch the user's other hooks on again. The user is warned at the start, and after each file that changed unasked.
 - **Managed settings** can restrict hooks to the organisation's own. Unknown: not tried.
 - **A hook that fails refuses the call:** an error from the adapter, no answer within its 60 seconds, or no connection. Each was observed, the 60 seconds as 3. Claude Code tells only the model why, so the adapter warns the user and names the call. With two edits at once, the second hook ran only after the first edit's request was answered, so its time does not run while a person decides.
-- The user's allow rules and hooks still apply in `default` and `dontAsk`, to the session and to its agents. A hook that asked about everything would override them; zrig does not. In any other mode zrig asks even where a rule allows the call. The vendor [documents](https://code.claude.com/docs/en/hooks) that deny and ask rules are evaluated whatever a hook answers.
-- **A session in plan mode** asks too. Claude Code documents that its safety check may approve commands there by itself; zrig asks the user instead. The stand-in has no such check, so only the question was observed. Agents in such a session were not probed: starting one needs the check.
+- The user's allow rules and hooks still apply in `default`, `plan` and `dontAsk`, to the session and to its agents. A hook that asked about everything would override them; zrig does not. In any other mode zrig asks even where a rule allows the call. The vendor [documents](https://code.claude.com/docs/en/hooks) that deny and ask rules are evaluated whatever a hook answers.
+- **A session in plan mode** is left to Claude Code, which asks. Without `useAutoModeDuringPlan: false` the stand-in session's command went to the safety check, which the stand-in does not have, and nobody was asked. Agents in such a session were not probed: starting one needs the check.
+- **An agent with `permissionMode: auto`** is answered with `ask`, so what its safety check would have refused may go to the user instead. Not probed.
 
 ## Undocumented dependencies
 

@@ -487,7 +487,9 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             before["hooks"][0]["input"]["zrig_mode"],
             "${permission_mode}"
         );
-        assert_eq!(added.as_object().map(|settings| settings.len()), Some(1));
+        // Plan mode is not to approve commands by itself.
+        assert_eq!(added["useAutoModeDuringPlan"], false);
+        assert_eq!(added.as_object().map(|settings| settings.len()), Some(2));
         assert!(!spec.pass_env.iter().any(|name| name == "CLAUDECODE"));
         // Each documented sign-in route needs its variables.
         for name in [
@@ -499,6 +501,18 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             assert!(spec.pass_env.iter().any(|passed| passed == name), "{name}");
         }
     }
+    // Where the user's own settings are in charge, none of it is changed.
+    let mut own = open(false);
+    own.approvals = ApprovalPosture::ProviderDefault;
+    let spec = provider().launch(&own, Some(&callback)).expect("a command");
+    assert!(
+        !spec
+            .args
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("--settings="))
+    );
+    let set: Vec<&str> = spec.set_env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(set, [TOKEN_VARIABLE]);
 }
 
 #[test]
@@ -951,17 +965,17 @@ fn rig_auth_003_an_agents_unasked_command_is_said_once() {
     agent_calls(&mut run, "other", "mcp__db__run", &touch());
     run.says(&result_of("other", false));
     assert_eq!(notices(&run), Vec::<&str>::new());
-    // A failed one may not have run: it is said, and so is the next.
-    for (id, failed) in [("f", true), ("a", false), ("b", false)] {
+    // A failed one may not have run: nothing is said, nor is the telling used.
+    agent_calls(&mut run, "f", "Bash", &touch());
+    run.says(&result_of("f", true));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    for id in ["a", "b"] {
         agent_calls(&mut run, id, "Bash", &touch());
-        run.says(&result_of(id, failed));
+        run.says(&result_of(id, false));
     }
-    let told = notices(&run);
-    assert_eq!(told.len(), 2, "{told:?}");
-    for one in told {
-        assert!(one.starts_with("Claude Code did not ask you about an agent's command"));
-        assert!(one.ends_with("touch x"));
-    }
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code ran an agent's command without asking you")
+            && one.ends_with("touch x")));
 }
 
 #[test]
@@ -975,6 +989,21 @@ fn rig_auth_003_nothing_is_said_of_unasked_calls_that_the_users_own_settings_gov
     run.says(&result_of("u", false));
     let ours = |one: &&&str| one.contains("without asking") || one.contains("did not ask");
     assert_eq!(notices(&run).iter().filter(ours).count(), 0);
+}
+
+#[test]
+fn rig_auth_003_a_request_refused_unshown_leaves_no_mark() {
+    let mut run = Run::start(TESTED_VERSION);
+    let file = write_to(&absolute("p/.claude/settings.json"));
+    run.calls_tool("t", "Write", &file);
+    run.asks_tool("t", "Write", &write_to(&absolute("p/a.txt")));
+    assert_eq!(run.requests(), []);
+    run.says(&result_of("t", false));
+    let told = notices(&run);
+    assert!(
+        told.iter()
+            .any(|m| m.starts_with("Claude Code did not ask you about a change"))
+    );
 }
 
 #[test]
@@ -1012,15 +1041,14 @@ fn rig_auth_003_a_hook_insists_on_a_question_unless_claude_code_asks_or_refuses(
     let mut run = Run::start(TESTED_VERSION);
     // Claude Code's own rules already ask here, and a command that only reads
     // goes on running without a question. In `dontAsk` it refuses, which a
-    // question would undo.
-    for mode in ["default", "dontAsk"] {
+    // question must not replace.
+    for mode in ["default", "plan", "dontAsk"] {
         assert_eq!(run.hook(9, "PreToolUse", Some(mode)), json!({}), "{mode}");
     }
     for mode in [
         Some("acceptEdits"),
         Some("auto"),
         Some("bypassPermissions"),
-        Some("plan"),
         Some("new"),
         Some("${permission_mode}"),
         Some(""),
@@ -1082,12 +1110,10 @@ fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
         );
     }
     let told = notices(&run);
-    assert_eq!(told.len(), 3, "{told:?}");
+    assert_eq!(told.len(), 2, "{told:?}");
     assert!(told[0].starts_with("Claude Code could not get zrig's check"));
-    // For the call itself, and again for the next, which surely ran.
-    for one in &told[1..] {
-        assert!(one.starts_with("Claude Code did not ask you about an agent's command"));
-    }
+    // The next surely ran.
+    assert!(told[1].starts_with("Claude Code ran an agent's command without asking you"));
 
     // Nor is it said of a call a person was asked about, which had passed its
     // hook, or of a tool the hook does not look at.

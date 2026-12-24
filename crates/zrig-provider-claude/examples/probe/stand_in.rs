@@ -1016,6 +1016,13 @@ fn users_own(spec: &mut LaunchSpec) {
     spec.args[at.expect("a settings flag") + 1] = "user".into();
 }
 
+/// A session that is in plan mode from the start.
+fn planning(spec: &mut LaunchSpec) {
+    users_own(spec);
+    let at = spec.args.iter().position(|a| a == "--permission-mode");
+    spec.args[at.expect("a mode") + 1] = "plan".into();
+}
+
 /// The same for a folder the user has trusted, which may bring its own agents.
 fn trusted(spec: &mut LaunchSpec) {
     clean(spec);
@@ -1090,6 +1097,8 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         ("zrig-plan", "Bash", "", Must::Ask),
         ("zrig-dont", "Write", "", Must::Deny),
         ("zrig-dont", "Bash", "", Must::Deny),
+        ("", "Write", "while planning", Must::Ask),
+        ("", "Bash", "while planning", Must::Ask),
         ("", "Write", "with a rule against it", Must::Deny),
         ("", "Bash", "with a rule against it", Must::Deny),
         ("zrig-user", "Write", "with a rule against it", Must::Deny),
@@ -1165,6 +1174,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         let edit = match (agent, with) {
             ("zrig-project", _) => trusted as fn(&mut LaunchSpec),
             (_, "with the hook failing") => failing,
+            (_, "while planning") => planning,
             _ => users_own,
         };
         let start = trace.0.len();
@@ -1189,7 +1199,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             .any(|m| m.contains("keep zrig's check from running"));
         let said = notices.iter().any(|m| {
             m.starts_with("Claude Code changed a file without asking you")
-                || m.starts_with("Claude Code did not ask you about an agent's command")
+                || m.starts_with("Claude Code ran an agent's command without asking you")
         });
         let refused = notices
             .iter()

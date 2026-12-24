@@ -230,8 +230,10 @@ impl Provider for ClaudeCode {
         let mut spec = self.spec(args, open.cwd.clone());
         // zrig's choice for now: a workflow's agents make calls that the stream
         // never shows, so nobody could be asked about them.
-        spec.set_env
-            .push(("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into()));
+        if open.approvals == ApprovalPosture::AskFirst {
+            spec.set_env
+                .push(("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into()));
+        }
         if let Some(callback) = callback {
             spec.set_env
                 .push((TOKEN_VARIABLE.into(), callback.token.clone()));

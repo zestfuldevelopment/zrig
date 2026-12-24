@@ -120,6 +120,9 @@ pub(crate) struct ClaudeConnection {
     asked: BTreeSet<String>,
     /// Tool calls a hook has looked at, of this turn or still open.
     looked_at: BTreeSet<String>,
+    /// Calls a request has been opened for. `asked` also holds those refused
+    /// unshown, so it does not say that a person was asked.
+    shown: BTreeSet<String>,
     /// The user has been told that an agent's command ran unasked.
     told_of_command: bool,
     /// One of this run's hooks has reported, or the user has been told that
@@ -132,6 +135,9 @@ pub(crate) struct ClaudeConnection {
     widened: bool,
     /// Tool calls refused by a decision made here.
     denied: BTreeSet<String>,
+    /// Calls refused without a request being opened. They end as not run, and
+    /// count for nothing else.
+    unshown: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
     submitted: VecDeque<(OpId, String)>,
     /// Interrupt control requests not yet answered.
@@ -313,11 +319,13 @@ impl ClaudeConnection {
             pending: Vec::new(),
             asked: BTreeSet::new(),
             looked_at: BTreeSet::new(),
+            shown: BTreeSet::new(),
             told_of_command: false,
             hooks_known: false,
             approver: None,
             widened: false,
             denied: BTreeSet::new(),
+            unshown: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
             interrupting: false,
@@ -572,7 +580,7 @@ impl ClaudeConnection {
     /// Only for a call the hook looks at: there are hooks only when asking
     /// first, and a call a person was asked about had passed its hook.
     fn say_refused_by_hook(&mut self, sink: &mut Sink, item: &ItemId) {
-        if self.open.approvals != ApprovalPosture::AskFirst || self.asked.contains(&item.0) {
+        if self.open.approvals != ApprovalPosture::AskFirst || self.shown.contains(&item.0) {
             return;
         }
         let call = self.items.get(item).and_then(|item| item.call.as_ref());
@@ -602,7 +610,7 @@ impl ClaudeConnection {
     /// Running unasked is out of the ordinary only when asking first, save for
     /// a call that expands what the session may do.
     fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, failed: bool) {
-        if self.asked.contains(&item.0) {
+        if self.shown.contains(&item.0) {
             return;
         }
         let Some(Item {
@@ -640,18 +648,17 @@ impl ClaudeConnection {
             // session's own would.
             (None, Some(command))
                 if asks_first
+                    && !failed
                     && runs_commands
                     && parent.is_some()
                     && !self.looked_at.contains(&item.0)
                     && !self.told_of_command =>
             {
-                // A failed one may not have run, so it does not use up the
-                // telling.
-                self.told_of_command = !failed;
+                self.told_of_command = true;
                 (
-                    "Claude Code did not ask you about an agent's command, and zrig's check did \
-                     not see it. If it ran, it may only read, or your rules or the agent's \
-                     settings allowed it. This is said once",
+                    "Claude Code ran an agent's command without asking you, and without zrig's \
+                     check. It may only read, or your rules or the agent's settings allow it. \
+                     This is said once",
                     command,
                 )
             }
@@ -924,6 +931,7 @@ impl ClaudeConnection {
         self.refuse_for_call(sink, tool_use);
         // A refused call that nevertheless succeeded was not declined.
         let declined = self.denied.remove(tool_use) && failed;
+        let unshown = self.unshown.remove(tool_use) && failed;
         // Asked or not, and even if it failed part way.
         if !declined && self.could_have_widened(&item) {
             self.widen(sink);
@@ -957,7 +965,7 @@ impl ClaudeConnection {
             }
             return;
         }
-        let end = if declined {
+        let end = if declined || unshown {
             ItemEnd::NotRun
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
@@ -1002,15 +1010,17 @@ impl ClaudeConnection {
         for item in ended {
             self.end_item(sink, &item, ItemEnd::Unresolved, None);
         }
+        self.asked.clear();
         // A background agent's call is still known to have been asked about.
         let items = &self.items;
-        self.asked
+        self.shown
             .retain(|id| items.contains_key(&ItemId(id.clone())));
         self.looked_at
             .retain(|id| items.contains_key(&ItemId(id.clone())));
         self.streaming.clear();
         self.message = None;
         self.denied.clear();
+        self.unshown.clear();
 
         // `usage` covers this turn but not its subagents. `modelUsage` covers
         // them, as a total for the whole session, so it gives the turn's share
@@ -1223,13 +1233,13 @@ impl ClaudeConnection {
                      differs from the call."
                 .to_owned(),
         };
-        self.denied.insert(waiting.ask.tool_use_id);
         sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, &why));
         sink.unrecognized("permission request that differs from its call");
         sink.emit(Body::Notice {
             level: Level::Warning,
             message: why,
         });
+        self.unshown.insert(waiting.ask.tool_use_id);
     }
 
     fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
@@ -1238,6 +1248,7 @@ impl ClaudeConnection {
             rpc_id,
             ask,
         } = waiting;
+        self.shown.insert(ask.tool_use_id.clone());
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
         let questions = (ask.tool == "AskUserQuestion")
             .then(|| questions(&ask.input))
