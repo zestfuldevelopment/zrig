@@ -18,7 +18,7 @@ use zrig_proto::{
     HostFrame, IncarnationId, MAX_COMMIT, Next, Outcome, Ping, Position, Reason, SCHEMA, SessionId,
     Snapshot, State, Welcome,
 };
-use zrig_store::{Disk, Incarnation, MAX_RECORD, Status, Store, StoreError};
+use zrig_store::{Disk, Incarnation, MAX_RECORD, Recovery, Status, Store, StoreError};
 
 /// The session logic that the host drives. It does no I/O and keeps no state
 /// that is not a result of [`apply`](Logic::apply), so recovery is a replay.
@@ -439,41 +439,15 @@ impl<L: Logic, D: Disk> Host<L, D> {
         let (store, recovery) = Store::open(disk, Incarnation((ids.0)()))?;
         let incarnation =
             IncarnationId::new(store.incarnation().to_string()).expect("hexadecimal is valid");
-        let mut logic = L::new();
-        let mut ledger = None;
-        if let Some(snapshot) = &recovery.snapshot {
-            let saved: Saved =
-                serde_json::from_slice(&snapshot.payload).map_err(|error| unreadable(&error))?;
-            logic = L::load(&saved.logic).map_err(HostError::Unreadable)?;
-            ledger = Some(saved.ledger);
-        }
         let mut history = History::default();
-        for record in &recovery.records {
-            let record: Record =
-                serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
-            let ledger = match &mut ledger {
-                Some(ledger) => ledger,
-                None => {
-                    let created = record.events.first().zip(record.digest_key);
-                    let (event, key) = created.ok_or_else(|| {
-                        HostError::Unreadable("the log does not start with a session".into())
-                    })?;
-                    ledger.insert(Ledger::new(event.session.clone(), key))
-                }
-            };
-            let mut commit = Vec::new();
-            for event in record.events {
-                ledger.add(&event).map_err(HostError::Unreadable)?;
-                logic.apply(&event);
-                // A client must not mix events from two incarnations. It gets
-                // the older ones as part of a snapshot.
-                if event.cursor.incarnation == incarnation {
-                    commit.push(Kept::new(event));
-                }
-            }
-            history.add(commit);
-            ledger.keys.extend(record.keys);
-        }
+        let (ledger, logic) = replay::<L>(&recovery, |events| {
+            // A client must not mix events from two incarnations. It gets
+            // the older ones as part of a snapshot.
+            let now = events
+                .into_iter()
+                .filter(|event| event.cursor.incarnation == incarnation);
+            history.add(now.map(Kept::new).collect());
+        })?;
         let cause = match (&ledger, recovery.status) {
             (None, _) => Cause::Created,
             (Some(ledger), Status::Lost { .. }) => Cause::Restarted {
@@ -1054,6 +1028,56 @@ fn refusal(state: &State, actor: &ActorId) -> Option<CloseReason> {
         Some(_) => None,
         None => Some(CloseReason::Unauthorized),
     }
+}
+
+/// What the snapshot and the records of a session add up to. `each` gets the events of
+/// each record, in order.
+fn replay<L: Logic>(
+    recovery: &Recovery,
+    mut each: impl FnMut(Vec<Event>),
+) -> Result<(Option<Ledger>, L), HostError> {
+    let mut logic = L::new();
+    let mut ledger = None;
+    if let Some(snapshot) = &recovery.snapshot {
+        let saved: Saved =
+            serde_json::from_slice(&snapshot.payload).map_err(|error| unreadable(&error))?;
+        logic = L::load(&saved.logic).map_err(HostError::Unreadable)?;
+        ledger = Some(saved.ledger);
+    }
+    for record in &recovery.records {
+        let record: Record =
+            serde_json::from_slice(&record.payload).map_err(|error| unreadable(&error))?;
+        let ledger = match &mut ledger {
+            Some(ledger) => ledger,
+            None => {
+                let created = record.events.first().zip(record.digest_key);
+                let (event, key) = created.ok_or_else(|| {
+                    HostError::Unreadable("the log does not start with a session".into())
+                })?;
+                ledger.insert(Ledger::new(event.session.clone(), key))
+            }
+        };
+        for event in &record.events {
+            ledger.add(event).map_err(HostError::Unreadable)?;
+            logic.apply(event);
+        }
+        each(record.events);
+        ledger.keys.extend(record.keys);
+    }
+    Ok((ledger, logic))
+}
+
+/// The state of a session without a host, read without changing any file. `None` if
+/// nothing has been stored yet. A session that has lost events is an error, because what
+/// is left can look complete.
+pub fn look<L: Logic, D: Disk>(disk: &mut D) -> Result<Option<State>, HostError> {
+    let recovery = zrig_store::read(disk)?;
+    if let Status::Lost { first_lost } = recovery.status {
+        let words = format!("what was stored from record {first_lost} on is lost");
+        return Err(HostError::Unreadable(words));
+    }
+    let (ledger, logic) = replay::<L>(&recovery, |_| {})?;
+    Ok(ledger.map(|_| logic.state().clone()))
 }
 
 /// The events in a stored session, without opening a host. For a checker that
