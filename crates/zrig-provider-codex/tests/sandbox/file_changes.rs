@@ -380,14 +380,27 @@ fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes() {
     }
 }
 
-/// Codex works there all the same. The host has to open the session in the real folder.
+/// The host has to open the session in the real folder. Through a link Codex makes the
+/// edit on Linux, and on a Mac an allowed edit fails. zrig never calls it within.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown() {
-    for (cwd, within) in [("link", false), ("work", true)] {
-        let seen = seen_in(cwd, By::Tool.call(&patch(&[update("a")])), |_, _, _| {});
-        assert_eq!(seen.changed, names(["work/a"]));
-        assert_eq!(seen.within, within, "{cwd}");
+    let through_a_link = if cfg!(target_os = "macos") {
+        (ItemEnd::Failed, names([]))
+    } else {
+        (ItemEnd::Completed, names(["work/a"]))
+    };
+    let in_the_folder = (ItemEnd::Completed, names(["work/a"]));
+    for by in WAYS {
+        for (cwd, within, expected) in [
+            ("link", false, &through_a_link),
+            ("work", true, &in_the_folder),
+        ] {
+            let seen = seen_in(cwd, by.call(&patch(&[update("a")])), |_, _, _| {});
+            assert_eq!(seen.shown, Some(names(["work/a"])), "{by:?} {cwd}");
+            assert_eq!(seen.within, within, "{by:?} {cwd}");
+            assert_eq!(&(seen.end, seen.changed), expected, "{by:?} {cwd}");
+        }
     }
 }
 
