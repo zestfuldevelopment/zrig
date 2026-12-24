@@ -10,7 +10,8 @@
 //! - A torn tail that was never synced is dropped and the incarnation is kept.
 //!   Damage to synced data is reported as [`Status::Lost`] and changes the
 //!   incarnation.
-//! - One process at a time holds a session's store.
+//! - One process at a time holds a session's store. [`Copied`] reads one that nobody holds,
+//!   without changing it.
 //!
 //! All I/O goes through [`Disk`], which a simulator can replace. See
 //! `docs/design/store.md` for the format and its limits.
@@ -22,5 +23,5 @@ mod store;
 
 pub use disk::Disk;
 pub use format::{Incarnation, MAX_RECORD};
-pub use fs::FsDisk;
+pub use fs::{Copied, FsDisk};
 pub use store::{Record, Recovery, Snapshot, Status, Store, StoreError, read};

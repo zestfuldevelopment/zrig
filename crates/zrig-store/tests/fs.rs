@@ -1,9 +1,14 @@
 //! The real file system.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use zrig_store::{FsDisk, Incarnation, Status, Store, StoreError};
+use zrig_store::{Copied, Disk, FsDisk, Incarnation, Status, Store, StoreError, read};
 
 const INC: Incarnation = Incarnation([7; 16]);
 
@@ -183,4 +188,139 @@ fn only_the_owner_can_read_a_session() {
         );
         assert!(text.contains("OWNER RIGHTS"), "{text}");
     }
+}
+
+/// Every file with its content and the time of its last change.
+fn all_in(dir: &Path) -> BTreeMap<OsString, (Vec<u8>, SystemTime)> {
+    let files = std::fs::read_dir(dir).unwrap().map(|file| {
+        let file = file.unwrap();
+        let changed = file.metadata().unwrap().modified().unwrap();
+        let content = std::fs::read(file.path()).unwrap();
+        (file.file_name(), (content, changed))
+    });
+    files.collect()
+}
+
+fn records(copied: &mut Copied) -> (Status, Vec<Vec<u8>>) {
+    let recovery = read(copied).unwrap();
+    let records = recovery.records.into_iter().map(|it| it.payload.to_vec());
+    (recovery.status, records.collect())
+}
+
+/// RIG-SES-001: whoever reads a session without a host changes nothing in it.
+#[test]
+fn reading_changes_nothing_also_with_a_torn_end() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("session");
+    assert!(Copied::of(&dir).unwrap().is_none());
+    assert!(!dir.exists());
+
+    let (mut store, _) = Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap();
+    store.append(&["one", "two"]).unwrap();
+    drop(store);
+    std::fs::write(dir.join("phone.json"), "a key").unwrap();
+    let before = all_in(&dir);
+    let mut copied = Copied::of(&dir).unwrap().unwrap();
+    let expected = vec![b"one".to_vec(), b"two".to_vec()];
+    assert_eq!(records(&mut copied), (Status::Clean, expected.clone()));
+    assert_eq!(all_in(&dir), before);
+    // The files of others are left out, and nothing can be written.
+    let names = copied.list().unwrap();
+    assert!(!names.iter().any(|it| it == "phone.json" || it == "lock"));
+    let log = names.iter().find(|it| it.starts_with("log-")).unwrap();
+    let writes = [
+        copied.write(log, 0, b"x"),
+        copied.truncate(log, 0),
+        copied.sync(log),
+        copied.rename(log, "other"),
+        copied.remove(log),
+        copied.sync_dir(),
+    ];
+    for written in writes {
+        let refused = written.unwrap_err().kind();
+        assert_eq!(refused, std::io::ErrorKind::ReadOnlyFilesystem);
+    }
+
+    // As after a power loss while a record was being written.
+    let mut file = File::options().append(true).open(dir.join(log)).unwrap();
+    file.write_all(b"half a record").unwrap();
+    drop(file);
+    let before = all_in(&dir);
+    let mut copied = Copied::of(&dir).unwrap().unwrap();
+    let torn = Status::Torn { bytes: 13 };
+    assert_eq!(records(&mut copied), (torn, expected));
+    assert_eq!(all_in(&dir), before);
+}
+
+/// RIG-SES-001.
+#[test]
+fn readers_share_a_session_and_give_way_to_a_host() {
+    within(Duration::from_secs(20), || {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        drop(Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap());
+
+        // As if another reader were copying right now.
+        let lock = File::open(dir.join("lock")).unwrap();
+        lock.lock_shared().unwrap();
+        assert!(Copied::of(&dir).unwrap().is_some());
+        // A host waits for it.
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(lock);
+        });
+        let host = FsDisk::open(&dir).unwrap();
+        done.join().unwrap();
+        assert!(matches!(Copied::of(&dir), Err(StoreError::InUse(_))));
+        drop(host);
+
+        // Whoever has read it holds nothing any more.
+        let copied = Copied::of(&dir).unwrap();
+        FsDisk::open(&dir).unwrap();
+        drop(copied);
+    });
+}
+
+/// RIG-SES-001, RIG-PLAT-001: on Windows, a file that somebody has open can keep others from
+/// renaming or deleting it.
+#[test]
+fn a_host_can_replace_and_delete_what_a_reader_has_open() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("session");
+    let mut open = Vec::new();
+    for turn in 0..4 {
+        let (mut store, _) = Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap();
+        store.append(&["a record"]).unwrap();
+        store.snapshot(b"the state").unwrap();
+        store.append(&["another"]).unwrap();
+        assert_eq!(store.last_index(), 2 * (turn + 1));
+        drop(store);
+        // As `Copied` opens them, but kept.
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let path = file.unwrap().path();
+            if !path.ends_with("lock") {
+                open.push(File::open(path).unwrap());
+            }
+        }
+    }
+    let mut copied = Copied::of(&dir).unwrap().unwrap();
+    assert_eq!(
+        records(&mut copied),
+        (Status::Clean, vec![b"another".to_vec()])
+    );
+    drop(open);
+}
+
+/// Another user's files are not shown as somebody's session.
+#[cfg(unix)]
+#[test]
+fn a_directory_that_others_can_open_is_not_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("session");
+    drop(Store::open(FsDisk::open(&dir).unwrap(), INC).unwrap());
+    let open_to_all = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&dir, open_to_all).unwrap();
+    let refused = Copied::of(&dir);
+    assert!(matches!(refused, Err(StoreError::Insecure { .. })));
 }

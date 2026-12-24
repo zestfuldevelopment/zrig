@@ -6,6 +6,8 @@
 
 One directory per session, and one host at a time (RIG-SES-001). A second one is refused after 250 milliseconds. It waits that long because on Unix a process that is just being started has a copy of its parent's lock until it runs its own program, so a session that was just closed can look open for a moment.
 
+Without a host, a session can be read as it is (`Copied` and `read`). That makes and changes nothing, and every write is an error. Readers share the lock, and hold it only to list the files with their lengths and times, before and after they copy them into memory. If the lists differ, a host was there meanwhile, and they copy again. Copying under the lock would keep a host from starting: 300 MB that were not in the cache took 0.3 seconds on a fast disk. A reader is refused while a host runs.
+
 Records are opaque bytes and one record is one atomic step.
 
 | File | Content |
