@@ -209,7 +209,7 @@ Codex reports a sandbox even where it cannot start. Observed with codex-cli 0.17
 
 Sessions: 1 run per row, both when asking first and with `on-request`. `command/exec`: 1 run per row, with a writable and a read-only sandbox. Codex reported a writable workspace in every session.
 
-So Codex's warning does not say whether commands will run. On Linux the adapter asks instead. When a session opens, it sends one `command/exec` that runs `true` in exactly the sandbox that Codex reported for the session. That call starts no turn and uses no model. In these probes it took about 0.03 s.
+So Codex's warning does not say whether commands will run. On Linux and macOS the adapter asks instead. When a session opens, it sends one `command/exec` that runs `true` in exactly the sandbox that Codex reported for the session. That call starts no turn and uses no model. In these probes it took about 0.03 s.
 
 If the command fails, the adapter reports the sandbox as unknown, treats no request as staying inside it, and says what to do. The session stays open, because talking to Codex still works. An error, or no result within 3 seconds, also counts as unknown.
 
@@ -225,7 +225,8 @@ If the command fails, the adapter reports the sandbox as unknown, treats no requ
 - On Ubuntu 24.04 before the set-up, the failing check and a failing command in a session were seen in different runs, on the same kind of runner. The commands failed in [run 51213175300](https://github.com/zestfuldevelopment/zrig/actions/runs/51213175300).
 - A sandbox that stops working later in the session is not noticed.
 - If Codex never answers the check, the session does not open. The same holds for its other replies at the start.
-- macOS and Windows are not checked.
+- On a Mac the adapter runs the same check and passes on a failure. The sandbox still counts as unknown there, because what it stops has not been observed on a Mac through the adapter.
+- Windows is not checked.
 
 ### What a user can still allow
 

@@ -1762,6 +1762,34 @@ fn rig_auth_003_a_sandbox_that_cannot_start_is_not_reported_as_active() {
     }
 }
 
+/// The check runs there and the user is told what it showed. What the sandbox stops was
+/// not observed on a Mac, so a command that starts doesn't make it count as active.
+#[test]
+fn rig_auth_003_on_a_mac_the_check_runs_and_the_sandbox_stays_unknown() {
+    for (exit, expected) in [(0, None), (71, Some("because its sandbox does not start"))] {
+        let (mut connection, events, written) = checking("macos-aarch64", "workspaceWrite");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Body::SessionReady { .. }))
+        );
+        assert!(written.len() == 1 && is_sandbox_check(&written[0]));
+        let reply = sandbox_check(json!({"exitCode": exit}));
+        let (events, _) = feed_exactly(&mut *connection, &reply);
+        let Some(Body::SessionReady { sandbox, .. }) = events.first() else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*sandbox, Sandbox::Unknown);
+        let told = events.iter().find_map(|event| match event {
+            Body::Notice { message, .. } => Some(message.as_str()),
+            _ => None,
+        });
+        assert_eq!(told.is_some(), expected.is_some(), "{told:?}");
+        assert!(told.is_none_or(|told| told.contains(expected.unwrap_or_default())));
+        assert!(told.is_none_or(|told| !told.contains("OpenAI's steps")));
+    }
+}
+
 #[test]
 fn rig_auth_003_a_file_change_is_not_called_safe_when_the_sandbox_cannot_start() {
     let change = [
@@ -1834,7 +1862,7 @@ fn a_run_that_ends_while_it_opens_is_not_opening() {
 fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
     for (host, sandbox) in [
         ("windows-x86_64", "readOnly"),
-        ("macos-aarch64", "workspaceWrite"),
+        ("macos-aarch64", "dangerFullAccess"),
         (TESTED_HOST, "dangerFullAccess"),
     ] {
         let (_, events, written) = checking(host, sandbox);
