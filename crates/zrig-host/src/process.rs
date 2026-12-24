@@ -526,6 +526,15 @@ fn launch(
     own: &[PathBuf],
     found: &mut Option<PathBuf>,
 ) -> Result<(Provided, Program), String> {
+    // An adapter that does not know a posture may treat it like the user's own configuration,
+    // and that can let anything run unasked.
+    if !provider.can_run(open.approvals) {
+        return Err(
+            "Nothing was started: zrig can't keep to this session's mode with this provider on \
+             this computer."
+                .into(),
+        );
+    }
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }

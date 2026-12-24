@@ -141,6 +141,8 @@ Observed with Codex 0.179.0 and a stand-in for the model, on Linux and on an ARM
 
 The process gets only the environment variables that its adapter names.
 
+**Only a mode that the adapter keeps to is started (RIG-AUTH-003).** The host asks the adapter whether it can run the session's mode on this computer. If not, the run ends without a start and says so. An adapter that doesn't know a mode could otherwise treat it like the user's own configuration, which may let anything run. Test: `nothing_starts_with_a_posture_that_the_adapter_does_not_name` in `tests/process.rs`.
+
 **Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
 
 - It searches the folders of its own `PATH` in their order and starts the first match by its whole path. Two kinds of folder are left out:
