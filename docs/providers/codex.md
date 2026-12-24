@@ -45,7 +45,7 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
 10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
 
 11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
-12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
+12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run. **The model is told "rejected by user", also when zrig refused by itself.** The answer has no field for a reason. Two other ways exist, and the adapter uses neither: `developerInstructions` replaces the person's own `developer_instructions` for the session, and `additionalContext` for a turn is experimental. Observed with 0.179.0 and the stand-in, one session each.
 13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both, also for [links](#which-file-an-edit-reaches). It refuses a change with a missing or unknown field, because it could not show the whole change.
 14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
 15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
@@ -355,6 +355,10 @@ The table shows what happened when the adapter still reported plain commands as 
 | Write outside the workspace | Fails, then refused | Refused | Refused |
 
 The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
+
+**Codex can't read the project's files when it asks first.** It has no tool of its own for text files and uses commands such as `cat` and `rg`. It asks before each of them, and zrig refuses commands. So the model sees only what the person writes, unless their own rules allow such a command. Whether that should change is John's decision (ZRIG-44). Until then zrig says so before a session starts.
+
+**The project's `AGENTS.md` is missing too.** zrig opens every project as untrusted, and Codex then leaves that file out. The one in the person's Codex folder still arrives. Observed with 0.179.0 on Linux ARM64, without a model: 5 sessions with an untrusted project, and 1 with a trusted one, which had it.
 
 So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking.
 
