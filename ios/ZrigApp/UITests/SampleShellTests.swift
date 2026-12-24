@@ -65,8 +65,9 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
         focus(composer, in: app)
         composer.typeText("next")
-        XCTAssertFalse(send.isEnabled)
+        // Once the words are there: with an empty box Send is off anyway.
         assertHolds(composer, "next")
+        XCTAssertFalse(send.isEnabled)
         // The record a failure would print holds what was really sent.
         let record = history(app)
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
