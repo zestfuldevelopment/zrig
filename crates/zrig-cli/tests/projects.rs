@@ -2872,6 +2872,13 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
         said.says("you can now: nothing");
     }
     zrig(&folder, &["stop"]).says("stopped");
+    // Another one can't be made beside it.
+    let program = program();
+    zrig(
+        &folder,
+        &["new", "--yes", "--provider", "codex", "--program", &program],
+    )
+    .refused(&["zrig keeps its own files in", "pass for you"]);
     // And it can leave, although the folder is still there.
     let out = home.folder("out");
     let old = folder.to_str().unwrap();
@@ -2880,7 +2887,6 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     said.says("The provider exited");
     assert!(said.err.contains("  Commands: "), "{}", said.err);
     zrig(&out, &["stop"]).says("stopped");
-    let program = program();
     zrig(
         &folder,
         &["--yes", "--provider", "codex", "--program", &program],
