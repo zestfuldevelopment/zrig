@@ -319,7 +319,7 @@ impl History {
                 label: "fake".into(),
                 directory: None,
                 mode: None,
-                continues: false,
+                continues: run.is_multiple_of(2),
             });
         };
         if !ready {
@@ -407,7 +407,8 @@ impl History {
             sandbox: self.now.sandbox.clone(),
             approver: approvers[rng.range(0, 3) as usize].clone(),
             provider: None,
-            continues: false,
+            // Only a run that was asked to go on can confirm it.
+            continues: run.is_multiple_of(2),
         });
     }
 

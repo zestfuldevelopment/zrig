@@ -54,6 +54,25 @@ impl Logic for Scripted {
 }
 
 impl Scripted {
+    /// Whether the log says of the latest run that its provider was asked to go on with its
+    /// session, and that it does. `more` comes after the log.
+    fn goes_on(&self, more: &[EventBody]) -> (bool, bool) {
+        let log = self
+            .log
+            .iter()
+            .rev()
+            .filter_map(|event| event.decode().ok());
+        let mut confirmed = None;
+        for body in more.iter().rev().cloned().chain(log) {
+            match body {
+                EventBody::RunReady(e) => confirmed = confirmed.or(Some(e.continues)),
+                EventBody::RunStarting(e) => return (e.continues, confirmed == Some(true)),
+                _ => {}
+            }
+        }
+        (false, false)
+    }
+
     fn answer(&self, cause: Cause<Provider>, ids: &mut Ids) -> Decision<Effect> {
         let cause = match cause {
             Cause::Created => Cause::Created,
@@ -70,13 +89,7 @@ impl Scripted {
                 digest,
             },
             Cause::Tick => Cause::Tick,
-            Cause::Provider(Provider::StartRun) => {
-                let label = "fake".into();
-                Cause::Provider(Run::Start(Start {
-                    label,
-                    ..Start::default()
-                }))
-            }
+            Cause::Provider(Provider::StartRun(start)) => Cause::Provider(Run::Start(start)),
             Cause::Provider(Provider::Says(run, signal)) => {
                 Cause::Provider(Run::Signal { run, signal })
             }
@@ -91,6 +104,21 @@ impl Scripted {
             }
             _ => None,
         };
+        let start = match &cause {
+            Cause::Provider(Run::Start(start)) if live.is_none() => Some(start.clone()),
+            _ => None,
+        };
+        // RIG-SES-003: it confirms only what it was asked for.
+        let goes_on = match &cause {
+            Cause::Provider(Run::Signal {
+                signal: Signal::Ready { continues, .. },
+                ..
+            }) if dead.is_none() => {
+                let (asked, _) = self.goes_on(&[]);
+                Some((asked, asked && *continues))
+            }
+            _ => None,
+        };
         let Decision {
             events,
             effects,
@@ -98,7 +126,25 @@ impl Scripted {
         } = Logic::decide(&self.session, cause, ids);
         if let (Some(run), false) = (dead, events.is_empty() && effects.is_empty()) {
             let what = format!("run {run} has ended, and what it says has an effect: {events:?}");
-            NOTES.with_borrow_mut(|notes| notes.dead.push(what));
+            NOTES.with_borrow_mut(|notes| notes.wrong.push(what));
+        }
+        let logged = events.iter().find_map(|event| match event {
+            EventBody::RunStarting(e) => Some(Start {
+                label: e.label.clone(),
+                directory: e.directory.clone(),
+                mode: e.mode.clone(),
+                continues: e.continues,
+            }),
+            _ => None,
+        });
+        if logged != start {
+            let what = format!("started as {start:?}, logged as {logged:?}");
+            NOTES.with_borrow_mut(|notes| notes.wrong.push(what));
+        }
+        let logged = self.goes_on(&events);
+        if let Some(expected) = goes_on.filter(|expected| *expected != logged) {
+            let what = format!("asked to go on, and confirmed: {expected:?}, logged as {logged:?}");
+            NOTES.with_borrow_mut(|notes| notes.wrong.push(what));
         }
         NOTES.with_borrow_mut(|notes| {
             for event in &events {
@@ -143,6 +189,11 @@ struct Running {
     interrupts: bool,
     approvals: bool,
     sandbox: Option<Sandbox>,
+    directory: Option<String>,
+    mode: Option<RunMode>,
+    /// Whether the provider has confirmed that it goes on with its session, if it was
+    /// asked to.
+    goes_on: Option<bool>,
 }
 
 struct Turned {
@@ -185,6 +236,10 @@ pub(super) struct Model {
     versions: BTreeSet<(u64, Name, u64)>,
     turn_names: Names<TurnId>,
     item_names: Names<ItemId>,
+    /// The provider's own session, as a number that goes up with each new one.
+    own: u64,
+    /// The conversation: each entry and request, with the session and the run it came in.
+    said: BTreeMap<String, (u64, u64)>,
     /// Situations that occurred.
     pub seen: Vec<&'static str>,
 }
@@ -311,7 +366,52 @@ impl Model {
             });
             check(same, || format!("{} is shown as {request:?}", request.id))?;
         }
-        Ok(())
+        self.known(state)
+    }
+
+    /// RIG-SES-003, RIG-REN-001: from the places that the state names, a view can tell for
+    /// each part of the conversation whether the provider knows it. RIG-AUTH-003: the mode
+    /// is the one that the run began with, and so is the folder.
+    fn known(&self, state: &State) -> Result<(), String> {
+        let shown = state.run.as_ref().map(|run| (&run.directory, &run.mode));
+        let began = self.run.as_ref().map(|run| (&run.directory, &run.mode));
+        check(shown == began, || {
+            format!("the run began with {began:?}, shown as {shown:?}")
+        })?;
+        let shown = state.run.as_ref().and_then(|run| run.continues);
+        let (now, goes_on) = self
+            .run
+            .as_ref()
+            .map_or((0, None), |run| (run.id, run.goes_on));
+        check(shown.map(|c| c.confirmed) == goes_on, || {
+            format!("run {now} goes on: {goes_on:?}, shown as {shown:?}")
+        })?;
+        let items = state.items.iter().filter(|i| i.kind != ItemKind::Notice);
+        let items = items.map(|i| (i.id.to_string(), i.sequence));
+        let requests = state.requests.iter();
+        let requests = requests.map(|r| (r.id.to_string(), r.sequence));
+        for (id, sequence) in items.chain(requests) {
+            let (own, run) = self.said.get(&id).ok_or("an entry from nowhere")?;
+            let is_known = state.fresh_start.is_none_or(|at| at < sequence);
+            check(is_known == (*own == self.own), || {
+                let at = state.fresh_start;
+                format!(
+                    "{id} at {sequence} is from session {own} of {}: {at:?}",
+                    self.own
+                )
+            })?;
+            let is_new = shown.is_none_or(|c| c.since < sequence);
+            check(shown.is_none() || is_new == (*run == now), || {
+                format!("{id} at {sequence} is from run {run} of {now}: {shown:?}")
+            })?;
+        }
+        let anew = self.said.values().any(|(own, _)| *own != self.own);
+        check(state.fresh_start.is_some() == anew, || {
+            format!(
+                "a new start at {:?}, with nothing above it",
+                state.fresh_start
+            )
+        })
     }
 
     fn commit(&mut self, commit: &[Event], by: &Outside) -> Result<(), String> {
@@ -573,7 +673,16 @@ impl Model {
                     interrupts: false,
                     approvals: true,
                     sandbox: None,
+                    directory: e.directory.clone(),
+                    mode: e.mode.clone(),
+                    goes_on: e.continues.then_some(false),
                 });
+                if !e.continues {
+                    self.own += 1;
+                    if !self.said.is_empty() {
+                        self.seen.push("run started anew below a conversation");
+                    }
+                }
             }
             EventBody::RunReady(e) => {
                 let run = self.run.as_mut().filter(|run| run.live && run.id == e.run);
@@ -583,6 +692,13 @@ impl Model {
                 run.interrupts = support("interrupt") == Some(&Support::Supported);
                 run.approvals = support("command_approval") != Some(&Support::Unsupported);
                 run.sandbox = e.sandbox.clone();
+                check(run.goes_on.is_some() || !e.continues, || {
+                    format!("run {} confirms what nobody asked it for", e.run)
+                })?;
+                run.goes_on = run.goes_on.map(|_| e.continues);
+                if e.continues {
+                    self.seen.push("run goes on with its session");
+                }
             }
             EventBody::RunEnded(e) => {
                 let run = self.run.as_mut().filter(|run| run.live && run.id == e.run);
@@ -646,6 +762,9 @@ impl Model {
                 });
             }
             EventBody::ItemAdded(e) => {
+                if e.kind != ItemKind::Notice {
+                    self.say(e.item.to_string());
+                }
                 if let Some(name) = by.items.get(&e.item) {
                     self.item_names.bind(&e.item, *name)?;
                 }
@@ -688,6 +807,7 @@ impl Model {
                     status: RequestStatus::Pending,
                 };
                 self.requests.insert(e.request.clone(), request);
+                self.say(e.request.to_string());
             }
             EventBody::RequestDecided(e) => {
                 let request = self.requests.get_mut(&e.request);
@@ -747,6 +867,12 @@ impl Model {
             _ => {}
         }
         Ok(())
+    }
+
+    /// It becomes part of the conversation, unless it is that already.
+    fn say(&mut self, id: String) {
+        let run = self.run.as_ref().map_or(0, |run| run.id);
+        self.said.entry(id).or_insert((self.own, run));
     }
 
     fn withdraw(&mut self, which: impl Fn(&Asking) -> bool) {
@@ -943,6 +1069,94 @@ mod tests {
         assert_eq!(reached, all, "{cases:?}");
     }
 
+    /// RIG-SES-003, RIG-REN-001: each place in the state has a meaning, so any other place
+    /// is wrong, and the model says which one it is.
+    #[test]
+    fn a_wrong_place_for_a_new_start_is_noticed() {
+        let mut cases: BTreeMap<&str, u64> = BTreeMap::new();
+        for seed in (0..60).step_by(3) {
+            let world = played(seed);
+            let log = &world.truth.events;
+            let mut state = State::default();
+            log.iter().for_each(|event| apply(&mut state, event));
+            let items = state.items.iter().filter(|i| i.kind != ItemKind::Notice);
+            let mut said: Vec<_> = items.map(|i| i.sequence).collect();
+            said.extend(state.requests.iter().map(|r| r.sequence));
+            let mut change = |what, says: &str, change: &dyn Fn(&mut State)| {
+                let mut state = state.clone();
+                change(&mut state);
+                let found = Model::default().judge(log, &state, &world.outside());
+                let found = found.expect_err(what);
+                assert!(found.contains(says), "seed {seed}, {what}: {found}");
+                *cases.entry(what).or_default() += 1;
+            };
+            let below = |at| said.iter().copied().filter(|s| *s > at).min();
+            let above = |at| said.iter().copied().filter(|s| *s < at).max();
+            match state.fresh_start {
+                Some(at) => {
+                    change("no place", "is from session", &|state| {
+                        state.fresh_start = None
+                    });
+                    if let Some(last) = above(at) {
+                        change("too high", "is from session", &|state| {
+                            state.fresh_start = Some(last - 1)
+                        });
+                    }
+                    if let Some(first) = below(at) {
+                        change("too low", "is from session", &|state| {
+                            state.fresh_start = Some(first)
+                        });
+                    }
+                }
+                None => change("for nothing", "a new start at", &|state| {
+                    state.fresh_start = Some(1)
+                }),
+            }
+            let Some(shown) = &state.run else { continue };
+            // Most of all when it is not known.
+            let sandbox = Some(RunMode::Sandbox);
+            if shown.mode != sandbox {
+                change("another mode", "the run began with", &|state| {
+                    state.run.as_mut().expect("it is there").mode = sandbox.clone();
+                });
+            }
+            let Some(continues) = shown.continues else {
+                continue;
+            };
+            let run = |state: &mut State, continues| {
+                state.run.as_mut().expect("it is there").continues = continues;
+            };
+            change("not asked", "goes on: ", &|state| run(state, None));
+            let confirmed = !continues.confirmed;
+            change("the opposite", "goes on: ", &|state| {
+                run(
+                    state,
+                    Some(Continues {
+                        confirmed,
+                        ..continues
+                    }),
+                );
+            });
+            if let Some(since) = below(continues.since) {
+                change("since later", "is from run", &|state| {
+                    run(state, Some(Continues { since, ..continues }));
+                });
+            }
+        }
+        let reached: Vec<_> = cases.keys().copied().collect();
+        let all = [
+            "another mode",
+            "for nothing",
+            "no place",
+            "not asked",
+            "since later",
+            "the opposite",
+            "too high",
+            "too low",
+        ];
+        assert_eq!(reached, all, "{cases:?}");
+    }
+
     /// RIG-CMD-004: only the provider can say that it closed the request, and only of
     /// the answer that it was given.
     #[test]
@@ -1038,7 +1252,11 @@ mod tests {
     #[test]
     fn a_turn_that_goes_on_is_said_once_and_only_then() {
         let mut said = 0;
-        for seed in (0..60).step_by(3) {
+        for seed in (0..150).step_by(3) {
+            // Few seeds have one, and two are enough.
+            if said > 1 {
+                break;
+            }
             let world = played(seed);
             let log = &world.truth.events;
             let never = BTreeSet::new();
