@@ -34,7 +34,7 @@ const HOUR: u64 = 3_600 * SECOND;
 
 const FAKE: Fake = Fake {
     confirms: true,
-    can_interrupt: true,
+    can_interrupt: Support::Supported,
     can_resume: true,
 };
 

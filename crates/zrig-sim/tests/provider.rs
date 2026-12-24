@@ -76,9 +76,14 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
     let mut rng = Rng::new(seed);
     let mut names = 0;
     let confirms = rng.chance(60);
+    let can_interrupt = match rng.range(0, 10) {
+        0 | 1 => Support::Unsupported,
+        2 | 3 => Support::Unknown,
+        _ => Support::Supported,
+    };
     let fake = Fake {
         confirms,
-        can_interrupt: rng.chance(80),
+        can_interrupt,
         can_resume: rng.chance(80),
     };
     let ack = OnInterrupt::Ack {
@@ -133,6 +138,7 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
     let mut items = BTreeSet::new();
     // The turn that each answer and interrupt was for.
     let mut meant = BTreeMap::new();
+    let mut interrupts = BTreeSet::new();
     // No request is open, or the process was told how it ends.
     let mut settled = true;
     let mut unread: Vec<u8> = vec![];
@@ -256,6 +262,7 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
             },
             (8, _, Some(turn)) => {
                 meant.insert(format!("op{step}"), Some(turn.clone()));
+                interrupts.insert(format!("op{step}"));
                 Operation::Interrupt { turn: turn.clone() }
             }
             (9, ..) if rng.chance(10) => Operation::Shutdown,
@@ -300,6 +307,15 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
         received.iter().all(|op| !refused_ops.contains(*op)),
         "seed {seed}: a rejected operation arrived"
     );
+    if received.iter().any(|op| interrupts.contains(*op)) {
+        // Only a clear no keeps it from the process (RIG-CMD-003).
+        assert_ne!(can_interrupt, Support::Unsupported, "seed {seed}");
+        if can_interrupt == Support::Unknown {
+            *seen
+                .entry("an unchecked interrupt arrived".into())
+                .or_default() += 1;
+        }
+    }
     seen
 }
 
@@ -330,6 +346,7 @@ fn every_run_keeps_the_rules_and_every_event_occurs() {
         "RunEnded",
         "an allowed command ran",
         "an answer came too late",
+        "an unchecked interrupt arrived",
     ] {
         assert!(all.contains_key(kind), "no {kind}");
     }

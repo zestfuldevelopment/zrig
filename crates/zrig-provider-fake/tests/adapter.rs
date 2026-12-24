@@ -8,7 +8,7 @@ use zrig_provider_fake::{Micros, OnInterrupt};
 
 const FAKE: Fake = Fake {
     confirms: true,
-    can_interrupt: true,
+    can_interrupt: Support::Supported,
     can_resume: true,
 };
 
@@ -269,6 +269,29 @@ fn a_command_outlives_the_interrupted_turn() {
     assert_eq!(run.process.effects().len(), 1, "after the turn had ended");
     // The command, and one late message.
     assert_eq!(run.count(|b| matches!(b, Body::ItemEnded { .. })), 2);
+}
+
+/// RIG-CMD-003: a person may try it on a version that nobody has checked. Only a clear
+/// no keeps it from the process.
+#[test]
+fn an_unchecked_interrupt_reaches_the_process() {
+    for (can_interrupt, refused) in [
+        (Support::Supported, None),
+        (Support::Unknown, None),
+        (Support::Unsupported, Some(Rejection::Unsupported)),
+    ] {
+        let fake = Fake {
+            can_interrupt,
+            ..FAKE
+        };
+        let mut run = Run::play(&fake, plan(vec![Act::Ask(ask("make"))]), 1_000);
+        let op = run.interrupt();
+        run.wait(1_000);
+        assert_eq!(run.rejected(&op), refused, "{can_interrupt:?}");
+        assert_eq!(run.process.received().contains(&op.0), refused.is_none());
+        let ended = run.count(|b| matches!(b, Body::TurnEnded { .. }));
+        assert_eq!(ended == 1, refused.is_none(), "{can_interrupt:?}");
+    }
 }
 
 #[test]

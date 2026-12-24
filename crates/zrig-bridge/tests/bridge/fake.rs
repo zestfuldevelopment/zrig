@@ -13,7 +13,7 @@ use crate::link::{Does, Host, choose, say, wants};
 
 const FAKE: Fake = Fake {
     confirms: true,
-    can_interrupt: true,
+    can_interrupt: zrig_provider::Support::Supported,
     can_resume: true,
 };
 

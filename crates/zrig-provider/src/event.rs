@@ -62,6 +62,10 @@ pub enum Operation {
         request: RequestId,
     },
     /// Names the turn, so a late interrupt cannot stop the next one.
+    ///
+    /// The host also asks for this when the record does not say whether the provider can
+    /// do it. Refuse it as unsupported only if the provider is known not to. An adapter
+    /// that hands it over says what came back, and not that anything has stopped.
     Interrupt {
         turn: TurnId,
     },
