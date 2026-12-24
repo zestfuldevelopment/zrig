@@ -485,6 +485,38 @@ fn an_end_that_comes_just_in_time_counts() {
     assert_eq!(scene.turn().outcome, Some(TurnOutcome::Interrupted));
 }
 
+/// RIG-CMD-003: the turn ends while the attempt is on its way to the provider, which says
+/// nothing about it. The time runs out, and nobody is told.
+#[test]
+fn an_attempt_that_crosses_the_end_of_its_turn_is_not_reported() {
+    let mut scene = Scene::new();
+    let stop = scene.makes("terminal", "s1");
+    // The provider has ended the turn, and the session has not heard of it.
+    let turn = "t1".into();
+    let end = TurnEnd::Completed;
+    scene
+        .says
+        .borrow_mut()
+        .push(event(Body::TurnEnded { turn, end }));
+    let some_output = zrig_provider::Input::Stdout(b"x".to_vec());
+    scene.run.seen(0, Seen::Input(some_output));
+    scene
+        .world
+        .send("terminal", &ClientFrame::Command(stop))
+        .unwrap();
+    scene.world.pump().unwrap();
+    scene.settle();
+    assert_eq!(scene.told.len(), 1);
+    assert_eq!(scene.turn().outcome, Some(TurnOutcome::Completed));
+    assert_eq!(scene.run.wake(), Some(LIMIT));
+
+    scene.starts("t2");
+    scene.wait_until(HOUR);
+    assert_eq!((scene.told_late(), scene.run.wake()), (0, None));
+    let next = &scene.state().turns[1];
+    assert_eq!((attempts(next), next.outcome), (vec![], None));
+}
+
 /// RIG-CMD-003: the end of the run is the last word about its turns.
 #[test]
 fn nothing_is_said_about_a_turn_whose_provider_has_exited() {
