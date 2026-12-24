@@ -82,6 +82,9 @@ jobs:
       - name: Build the tests
         run: cargo test --locked -p zrig-provider-codex --test schema --test sandbox --no-run
 
+      - name: Build the tests of the whole program
+        run: cargo test --locked -p zrig-cli --test codex --no-run
+
       # Ubuntu 24.04 blocks Codex's sandbox until the next step, and Windows has none
       # until one is chosen. zrig must say so.
       - name: Check what the user is told before the set-up
@@ -145,6 +148,12 @@ jobs:
             grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sandbox.log" || failed=1
           done
           exit "$failed"
+
+      # The zrig command, its host and Codex together.
+      - name: Work with Codex through zrig
+        run: |
+          cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
+          grep -Eq '^test result: ok\. 2 passed' "$RUNNER_TEMP/zrig.log"
 
       # Does not depend on the sandbox, so it runs whatever happened above.
       - name: Check the message format
