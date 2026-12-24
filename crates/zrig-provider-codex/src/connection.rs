@@ -1004,6 +1004,9 @@ impl CodexConnection {
                     input_tokens: count("inputTokens"),
                     cached_input_tokens: count("cachedInputTokens"),
                     output_tokens: count("outputTokens"),
+                    estimated_cost_usd_micros: None,
+                    // Whether subagents and a cut-off call are counted is not known.
+                    partial: true,
                 });
             }
             ("error", ..) => {

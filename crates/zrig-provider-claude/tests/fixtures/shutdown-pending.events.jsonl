@@ -30,6 +30,6 @@
 {"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" session"}
 {"run":1,"type":"item_output","item":"msg_synthetic_04:1","text":" that is still open."}
 {"run":1,"type":"item_ended","item":"msg_synthetic_04:1","end":"completed","exit_code":null,"text":"I couldn't create `closed.txt`. The Bash call returned \"The host is closing the session,\" so the command most likely did not run. I did not reply with `DONE`, since the file was not confirmed created. Running `touch closed.txt` again would need a session that is still open."}
-{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40,"partial":true}
 {"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}

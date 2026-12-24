@@ -178,8 +178,8 @@ pub enum Body {
         close: RequestClose,
     },
 
-    /// Tokens used since the last `Usage` of this turn, so the sum over a turn is
-    /// what the turn used. The adapter drops repeats and converts running totals.
+    /// What was used since the last `Usage` of this turn, so the sum over a turn
+    /// is what the turn used. The adapter drops repeats and converts running totals.
     /// Absent fields were not reported. They are not zero.
     Usage {
         turn: TurnId,
@@ -189,6 +189,15 @@ pub enum Body {
         cached_input_tokens: Option<u64>,
         /// All output, including reasoning.
         output_tokens: Option<u64>,
+        /// The provider's own estimate of the cost, in millionths of a US dollar.
+        /// Zrig never estimates one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimated_cost_usd_micros: Option<u64>,
+        /// Something is or may be missing from this turn's numbers. A report may
+        /// carry no number, only to say this, as when a turn is cut short after
+        /// its numbers were given. Those stand.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
     },
     /// Provider text for a person. Never a source of controls.
     Notice {

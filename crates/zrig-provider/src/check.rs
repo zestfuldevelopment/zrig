@@ -576,6 +576,8 @@ mod tests {
             input_tokens: None,
             cached_input_tokens: None,
             output_tokens: None,
+            estimated_cost_usd_micros: None,
+            partial: false,
         };
         assert!(check(vec![usage]).is_err());
     }

@@ -561,6 +561,8 @@ fn every_event() -> Vec<Body> {
             input_tokens: Some(1),
             cached_input_tokens: None,
             output_tokens: Some(2),
+            estimated_cost_usd_micros: None,
+            partial: false,
         },
         Body::Notice {
             level: Level::Info,
@@ -1277,6 +1279,8 @@ fn a_person_can_read_what_the_provider_said() {
         input_tokens: Some(1),
         cached_input_tokens: Some(1),
         output_tokens: Some(1),
+        estimated_cost_usd_micros: None,
+        partial: false,
     };
     assert_eq!(test.event(usage), []);
 }

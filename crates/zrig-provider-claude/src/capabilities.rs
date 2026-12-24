@@ -92,7 +92,8 @@ pub(crate) fn record() -> CapabilityRecord {
             Supported,
             Documented,
             Observed,
-            "the first turn of a resumed run leaves out its subagents' tokens",
+            "marked partial where something may be missing, as on the first turn of a resumed run, \
+             which leaves out its subagents' tokens",
         ),
     ];
     CapabilityRecord {

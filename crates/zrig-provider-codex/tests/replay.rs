@@ -1110,6 +1110,8 @@ fn each_token_is_counted_once_and_in_its_own_run() {
         input_tokens: Some(90),
         cached_input_tokens: Some(80),
         output_tokens: Some(10),
+        estimated_cost_usd_micros: None,
+        partial: true,
     };
     assert_eq!(events, [one.clone(), one]);
 }

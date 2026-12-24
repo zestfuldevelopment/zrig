@@ -62,13 +62,25 @@ Behaviour an adapter has to expect:
 | Resume by session ID | Supported | Documented | Same ID, context kept |
 | Pending request asked again after resume | Unsupported | Observed | |
 | Input added during a turn | Supported | **Observed** | Joins the turn at the next tool result |
-| Usage | Supported | [Documented](https://code.claude.com/docs/en/agent-sdk/cost-tracking) for the Agent SDK | Per turn, cached input counted inside input. `usage` leaves out subagents, so the adapter takes differences of `modelUsage`, a session total. The first turn of a resumed run has nothing to subtract and leaves subagents out |
+| Usage | Supported | [Documented](https://code.claude.com/docs/en/agent-sdk/cost-tracking) for the Agent SDK | Per turn, cached input counted inside input. `usage` leaves out subagents, so the adapter takes differences of `modelUsage`, a session total. A number that may lack something is [marked partial](#usage) |
 | Permission request from a subagent | Supported | **Observed** | Its tool call appears in the stream |
 | Several requests pending at once | Unknown | | Two calls in one response were asked one at a time. Do not assume that holds |
 | Windows, macOS, Linux x86-64 | Unknown | | Not probed |
 | Signed in with an API key or cloud provider | Unknown | | Not probed: no key was used |
 
 **What stays on the computer.** The adapter lets Claude Code save a session as it normally does, under the user's Claude directory; resume needs it. The probes pass `--no-session-persistence`, and with it 2.1.356 still left a subagent's metadata file behind, `projects/<project>/<session>/subagents/agent-<id>.meta.json`, whose fields include the agent's type and a description of its task (observed once, probe `subagent`, 2026-12-23, Linux aarch64). So that flag does not mean no trace, and zrig cannot promise that a session leaves none.
+
+## Usage
+
+Each turn's tokens and Claude Code's own cost estimate are reported (RIG-COST-001). A turn's share is what the session's totals, `modelUsage` and `total_cost_usd`, grew by. A turn is marked **partial**, so that no view takes its numbers for the whole, when:
+
+- there is no earlier total to subtract: the first turn of a resumed run, or the turn after a result without totals or with smaller ones. The numbers are then the turn's own `usage`, which leaves out subagents, and there is no cost
+- the turn did not succeed, so a call that was cut off may be missing
+- an agent is still running in the background
+
+The cost is [computed by Claude Code on the machine](https://code.claude.com/docs/en/agent-sdk/cost-tracking) and is an estimate. On a subscription it isn't the bill. It can be priced from list prices, from an organisation's rates or by a guess (`costBasis`), so it is not "the API price".
+
+`usage-shape` records names and types, never values. Observed with 2.1.356, Linux aarch64, a claude.ai sign-in, 2026-12-24, over two turns: the second result's totals had grown by at least the second turn's own output. A `rate_limit_event` arrived with `status`, `resetsAt` and `rateLimitType`, as the SDK's types have them, fields about extra usage, and two groups those types lack, `unifiedWindows` and `usageScopes`. **Keys under `usageScopes` are identifiers.** The adapter reads none of this message and passes nothing of it on. Only the ordinary case was seen: what a near or reached limit looks like is unknown.
 
 ## Probes
 

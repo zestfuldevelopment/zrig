@@ -1723,3 +1723,146 @@ fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
         assert_eq!(approvers(&run), [by], "{mode}");
     }
 }
+
+/// Input and output tokens, the cost, and whether something is or may be missing.
+type Used = (Option<u64>, Option<u64>, Option<u64>, bool);
+
+fn used(run: &Run) -> Vec<Used> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Usage {
+                input_tokens,
+                output_tokens,
+                estimated_cost_usd_micros,
+                partial,
+                ..
+            } => Some((
+                *input_tokens,
+                *output_tokens,
+                *estimated_cost_usd_micros,
+                *partial,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A result whose turn used 7 tokens each way itself, in a session that has used
+/// `total` of each kind of token and this many dollars.
+fn spent(subtype: &str, total: u64, dollars: f64) -> Value {
+    json!({"type": "result", "subtype": subtype, "terminal_reason": "completed",
+        "usage": {"input_tokens": 7, "output_tokens": 7},
+        "total_cost_usd": dollars,
+        "modelUsage": {"m": {"inputTokens": total, "cacheReadInputTokens": 0,
+                             "cacheCreationInputTokens": 0, "outputTokens": total}}})
+}
+
+/// The next turn of a run ends with this result.
+fn turn_ends(run: &mut Run, result: &Value) {
+    run.submit("more");
+    run.says(result);
+}
+
+#[test]
+fn rig_cost_001_a_resumed_runs_first_turn_is_partial() {
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("s"));
+    run.submit("go");
+    run.init("s", TESTED_VERSION);
+    // The totals hold earlier runs' turns, so only the turn's own numbers are
+    // known, and they leave out its subagents and the cost.
+    run.says(&spent("success", 500, 0.5));
+    turn_ends(&mut run, &spent("success", 520, 0.75));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(7), Some(7), None, true),
+            (Some(20), Some(20), Some(250_000), false),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_zero_is_not_the_same_as_not_reported() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("success", 10, 0.01));
+    turn_ends(&mut run, &spent("success", 10, 0.01));
+    // Nothing at all, then only the output.
+    turn_ends(&mut run, &finished());
+    let mut output = finished();
+    output["usage"] = json!({"output_tokens": 0});
+    turn_ends(&mut run, &output);
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), false),
+            (Some(0), Some(0), Some(0), false),
+            (None, Some(0), None, true),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_a_turn_that_did_not_succeed_is_partial() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("error_during_execution", 10, 0.01));
+    turn_ends(&mut run, &spent("success", 25, 0.02));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), true),
+            (Some(15), Some(15), Some(10_000), false),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_no_turn_is_counted_twice() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("success", 10, 0.01));
+    // No totals, so the next ones hold this turn too.
+    let mut bare = spent("success", 0, 0.0);
+    bare.as_object_mut()
+        .expect("an object")
+        .remove("modelUsage");
+    turn_ends(&mut run, &bare);
+    turn_ends(&mut run, &spent("success", 40, 0.04));
+    turn_ends(&mut run, &spent("success", 45, 0.05));
+    // Totals that went backwards, as zeroed ones would.
+    turn_ends(&mut run, &spent("success", 0, 0.0));
+    turn_ends(&mut run, &spent("success", 50, 0.06));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), false),
+            (Some(7), Some(7), None, true),
+            (Some(7), Some(7), None, true),
+            (Some(5), Some(5), Some(10_000), false),
+            (Some(7), Some(7), None, true),
+            (Some(7), Some(7), None, true),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_an_agent_still_running_makes_a_turn_partial() {
+    for (tool, input, partial) in [
+        ("Agent", json!({"prompt": "go"}), true),
+        ("Bash", background(), false),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("a", tool, &input);
+        run.says(&task(
+            "task_started",
+            "a",
+            &json!({"is_backgrounded": true}),
+        ));
+        run.says(&result_of("a", false));
+        run.says(&spent("success", 10, 0.01));
+        assert_eq!(
+            used(&run),
+            [(Some(10), Some(10), Some(10_000), partial)],
+            "{tool}"
+        );
+    }
+}

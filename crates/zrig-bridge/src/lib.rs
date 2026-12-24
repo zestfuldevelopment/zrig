@@ -288,6 +288,8 @@ impl Bridge {
                 input_tokens: _,
                 cached_input_tokens: _,
                 output_tokens: _,
+                estimated_cost_usd_micros: _,
+                partial: _,
             } => return Vec::new(),
             Body::Notice { level: _, message } => notice(message),
             Body::Unrecognized { label } => notice(format!(
