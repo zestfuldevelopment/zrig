@@ -338,6 +338,70 @@ fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<
     (events, written)
 }
 
+/// Before Codex has said its version, nobody knows which evidence counts. Everything that
+/// a recording has, and the same without a thread's ID, comes here before that answer.
+#[test]
+fn rig_auth_003_nothing_counts_as_tested_before_codex_has_said_its_version() {
+    for host in [TESTED_HOST, "windows-x86_64"] {
+        for (name, trace) in traces() {
+            let mut codex = codex();
+            codex.host = host.into();
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume: None,
+                approvals: ApprovalPosture::AskFirst,
+                trusted_workspace: false,
+            };
+            let mut connection = work::connect(&codex, RunId(1), &open);
+            assert_eq!(codex.capabilities().host, host);
+            connection.start(&mut Vec::new());
+            for line in trace.lines() {
+                let line: Value = serde_json::from_str(line).expect("JSON");
+                let message = &line["provider"];
+                if message.is_null() || message["result"]["userAgent"].is_string() {
+                    continue;
+                }
+                let mut unnamed = message.clone();
+                if let Some(params) = unnamed["params"].as_object_mut() {
+                    params.remove("threadId");
+                }
+                for message in [message, &unnamed] {
+                    // Taken as the answer to `initialize` otherwise, which it is not.
+                    if message["id"] == 1 && message.get("method").is_none() {
+                        continue;
+                    }
+                    for event in feed_exactly(&mut *connection, message).0 {
+                        let says = matches!(
+                            event,
+                            Body::SessionReady { .. }
+                                | Body::LimitsChanged { .. }
+                                | Body::CapabilitiesChanged { .. }
+                                | Body::RequestOpened(_)
+                                | Body::ItemEnded {
+                                    end: ItemEnd::NotRun,
+                                    ..
+                                }
+                        );
+                        assert!(!says, "{name} on {host}: {event:?}");
+                    }
+                    let record = connection.capabilities();
+                    assert_eq!(record.host, host, "{name}");
+                    assert!(!record.is_fully_observed(), "{name}");
+                    let support = record.support_by_capability();
+                    assert!(support.values().all(|s| *s != Support::Supported), "{name}");
+                    for limit in [
+                        zrig_provider::Limit::Sandbox,
+                        zrig_provider::Limit::Approver,
+                        zrig_provider::Limit::FileChange,
+                    ] {
+                        assert!(!record.holds(limit), "{name}: {limit:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
     let mut out = Vec::new();
     connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);

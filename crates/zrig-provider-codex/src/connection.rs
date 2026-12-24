@@ -256,7 +256,8 @@ impl CodexConnection {
             run,
             stored: open.resume.is_some(),
             open,
-            capabilities,
+            // Nothing counts as observed before Codex has said its version.
+            capabilities: capabilities.narrowed("unknown", &host),
             host,
             framer: LineFramer::new(LINE_LIMIT),
             next_rpc_id: 1,
@@ -1034,7 +1035,12 @@ impl CodexConnection {
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
-                sink.emit(item_ended(item, &params["item"], self.asks_first()));
+                sink.emit(item_ended(
+                    item,
+                    &params["item"],
+                    self.version.is_some(),
+                    self.asks_first(),
+                ));
                 let said = matches!(ended, Some((_, ItemKind::UserMessage)));
                 if said && !std::mem::replace(&mut self.stored, true) {
                     self.tell_resumable(sink);
@@ -1379,7 +1385,8 @@ fn file_change(changes: &Value) -> ItemKind {
     }
 }
 
-fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
+/// `has_version`: Codex has said its version, which it does before it does anything.
+fn item_ended(id: ItemId, item: &Value, has_version: bool, asks_first: bool) -> Body {
     let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
     Body::ItemEnded {
         item: id,
@@ -1392,7 +1399,7 @@ fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
             Some("declined") if !asks_first && item["type"] == "fileChange" => ItemEnd::Ended,
             // The answer or an interrupt came before it ran. A command that failed in the
             // sandbox and was not allowed a second try is `failed`.
-            Some("declined") => ItemEnd::NotRun,
+            Some("declined") if has_version => ItemEnd::NotRun,
             Some(_) => ItemEnd::Ended,
         },
         exit_code: item["exitCode"].as_i64(),
