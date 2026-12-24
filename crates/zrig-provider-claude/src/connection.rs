@@ -1338,8 +1338,11 @@ impl ClaudeConnection {
             // wait for as long as it gives a permission call.
             let message = match frame {
                 Frame::Bad(detail) => Err(detail),
-                Frame::Line(line) => serde_json::from_str::<Value>(&line)
-                    .map_err(|error| format!("not JSON on the side channel: {error}")),
+                Frame::Line(line) => match serde_json::from_str::<Value>(&line) {
+                    // The messages of a batch could not be answered one by one.
+                    Ok(Value::Array(_)) => Err("a batch on the side channel".into()),
+                    read => read.map_err(|error| format!("not JSON on the side channel: {error}")),
+                },
             };
             match message {
                 Ok(message) => self.side_message(sink, &message),
@@ -1419,7 +1422,7 @@ impl ClaudeConnection {
             support: self.capabilities.support_by_capability(),
         });
         let go_on = if self.said_resumable {
-            " Resume the session to go on."
+            " A new start can go on with this conversation."
         } else {
             ""
         };

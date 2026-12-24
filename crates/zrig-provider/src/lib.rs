@@ -239,6 +239,11 @@ pub trait Connection {
 }
 
 /// What the host does or publishes, in order.
+///
+/// An adapter that has no receipt says [`Body::OpSent`], and for an answer
+/// [`RequestClose::AfterAnswer`], along with the bytes it wants written. Both are
+/// true only once everything written before them has left the host. The host
+/// reports them then, and neither of them if a write fails.
 #[allow(
     clippy::large_enum_variant,
     reason = "outputs are few and short-lived, and a box would burden every adapter"
@@ -252,16 +257,18 @@ pub enum Output {
     /// Write these bytes to the [`SideChannel`], after all earlier ones, and
     /// flush.
     WriteSide(Vec<u8>),
-    /// Close the side channel for good. [`Input::SideClosed`] follows.
+    /// Close the side channel for good. [`Input::SideClosed`] follows, unless the
+    /// process exits first: then only [`Input::Exited`] comes.
     CloseSide,
     /// Whether the provider waits on the side channel for something that no event
     /// shows, so that nobody can answer it. Sent when this changes, and the end of
     /// the run ends it without another. An adapter has no clock. The host does, and
     /// may say so if this lasts.
     UnshownWait(bool),
-    /// End the provider's process and what it started, at once, without waiting
-    /// for anything to finish. The host writes nothing more to it, and
-    /// [`Input::Exited`] follows.
+    /// End the provider's process at once, with what it started as far as the host
+    /// reaches that, without waiting for anything to finish. The host writes nothing
+    /// more to it, and [`Input::Exited`] follows. A command that the provider was
+    /// running may go on.
     Kill,
     Event(Event),
 }

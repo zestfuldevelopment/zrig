@@ -79,7 +79,7 @@ impl Default for Limits {
 /// What the driver has seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// Bytes from the provider, or a request to the callback.
+    /// Bytes from the provider, or what became of it.
     /// [`Input::Exited`] is the last one, after the output was read to its end.
     Input(Input),
     /// The oldest [`Act::Write`] that has no answer yet is done.

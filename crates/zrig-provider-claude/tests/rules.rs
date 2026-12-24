@@ -2947,7 +2947,9 @@ fn rig_prv_004_closing_the_side_channel_at_a_shutdown_is_expected() {
 
 #[test]
 fn rig_auth_003_a_line_that_nothing_can_answer_closes_the_side_channel() {
-    for bytes in [b"not JSON\n".to_vec(), vec![b'x'; 33 * 1024 * 1024]] {
+    let batch = br#"[{"jsonrpc":"2.0","id":8,"method":"ping"}]"#;
+    let batch = [batch.as_slice(), b"\n"].concat();
+    for bytes in [b"not JSON\n".to_vec(), batch, vec![b'x'; 33 * 1024 * 1024]] {
         let mut run = Run::start(TESTED_VERSION);
         let (_, request) = run.request("t1", &touch());
         // What comes with the bad line, or after it, is not read.
