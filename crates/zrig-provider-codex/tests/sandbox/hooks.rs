@@ -42,13 +42,18 @@ fn trust_a_hook(case: &Case, behavior: &str) {
 }
 
 /// Adds the file through the adapter, with such a hook, and returns the events of the turn.
-fn add(case: &Case, path: &str, behavior: &str) -> Vec<Body> {
+fn add(case: &Case, approvals: ApprovalPosture, path: &str, behavior: &str) -> Vec<Body> {
     trust_a_hook(case, behavior);
     let patch = format!("*** Begin Patch\n*** Add File: {path}\n+new\n*** End Patch\n");
     case.main([vec![json!({"type": "custom_tool_call", "call_id": "c1",
         "name": "apply_patch", "input": patch})]]);
-    let codex = zrig_provider_codex::Codex::default();
-    let mut adapted = Adapted::start(case, &codex, &case.work);
+    let open = OpenSession {
+        cwd: case.work.clone(),
+        resume: None,
+        approvals,
+        trusted_workspace: false,
+    };
+    let mut adapted = Adapted::open(case, &examining(), &open);
     adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let submit = Operation::Submit { text: "go".into() };
     (adapted.connection).operate(OpId("submit".into()), submit, &mut adapted.out);
@@ -84,10 +89,14 @@ fn said(events: &[Body]) -> (Option<ItemEnd>, Vec<&str>) {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_an_edit_that_a_hook_let_through_is_named() {
-    for (place, extra) in [
-        ("in", ""),
-        ("outside", " Outside the project: "),
-        (".git/new", " In .git: "),
+    use ApprovalPosture::{AskFirst, AskToEdit};
+    for (approvals, place, extra) in [
+        (AskFirst, "in", ""),
+        (AskFirst, "outside", " Outside the project: "),
+        (AskFirst, ".git/new", " In .git: "),
+        (AskToEdit, "in", ""),
+        (AskToEdit, "outside", " Outside the project: "),
+        (AskToEdit, ".git/new", " In .git: "),
     ] {
         let case = Case::new(Settings::AskFirst);
         fs::create_dir(case.work.join(".git")).expect("folder");
@@ -96,7 +105,7 @@ fn rig_auth_003_an_edit_that_a_hook_let_through_is_named() {
             inside => case.work.join(inside),
         };
         let shown = path.to_str().expect("UTF-8 path").to_owned();
-        let events = add(&case, &shown, "allow");
+        let events = add(&case, approvals, &shown, "allow");
         let extra = if extra.is_empty() {
             String::new()
         } else {
@@ -121,7 +130,12 @@ fn rig_auth_003_an_edit_that_a_hook_let_through_is_named() {
 fn rig_auth_003_an_edit_that_a_hook_refused_is_not_named() {
     let case = Case::new(Settings::AskFirst);
     let path = case.work.join("new");
-    let events = add(&case, path.to_str().expect("UTF-8 path"), "deny");
+    let events = add(
+        &case,
+        ApprovalPosture::AskFirst,
+        path.to_str().expect("UTF-8 path"),
+        "deny",
+    );
     assert_eq!(said(&events), (Some(ItemEnd::NotRun), vec![]), "{events:?}");
     assert!(!path.exists());
 }
