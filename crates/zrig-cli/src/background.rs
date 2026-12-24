@@ -63,6 +63,20 @@ fn state() -> io::Result<PathBuf> {
     Ok(state.join("zrig"))
 }
 
+/// The same as a real path, for the host of the session in `directory`. Fails if that is
+/// not where this process keeps its sessions: then it doesn't know what is private.
+pub fn state_of(directory: &Path) -> io::Result<PathBuf> {
+    let own = state()?.canonicalize()?;
+    let sessions = directory.canonicalize()?.parent().map(Path::to_owned);
+    if sessions == own.join("sessions").canonicalize().ok() {
+        return Ok(own);
+    }
+    Err(io::Error::other(format!(
+        "{} is not where this zrig keeps its sessions",
+        directory.display()
+    )))
+}
+
 pub fn demo_directory() -> io::Result<PathBuf> {
     Ok(state()?.join("scripted"))
 }

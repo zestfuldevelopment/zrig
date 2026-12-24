@@ -132,8 +132,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         Next::Open(session) => session.about.clone(),
         Next::Take(session) => session.about.moved_to(&folder)?,
         Next::Make(provider) => {
-            let mode = go.mode().unwrap_or(providers::new_mode(provider));
-            is_checked(mode, provider)?;
+            let mode = go.mode().unwrap_or(providers::new_mode(provider, &folder));
             About::new(&folder, provider, None, mode)?
         }
     };
@@ -163,11 +162,14 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let change = match &next {
         // A host that goes on keeps its mode.
         Next::Open(session) | Next::Take(session) if !runs && !only_read => {
-            other_mode(session, &go)?
+            other_mode(session, &go, &folder)?
         }
         _ => None,
     };
     about.mode = change.unwrap_or(about.mode);
+    if is_start && !only_read {
+        can_be_kept(about.mode, &about.provider, &folder)?;
+    }
     let rules = Rules::of(&about, &folder);
     if is_anothers && !only_read {
         eprintln!("zrig: the folder is {}.", rules.place);
@@ -523,16 +525,23 @@ fn has_read(mut offer: Offer, stops: impl FnOnce() -> io::Result<u64>) -> io::Re
     Ok(Yes(offer))
 }
 
-/// Fails for a mode that was not checked with this provider on this system.
-fn is_checked(mode: Mode, provider: &str) -> io::Result<()> {
-    if mode == Mode::Edits || mode == providers::new_mode(provider) {
+/// Fails for a mode whose promises can't be kept with this provider on this system, or in
+/// this folder.
+fn can_be_kept(mode: Mode, provider: &str, folder: &Path) -> io::Result<()> {
+    if mode == Mode::Edits || mode == providers::new_mode(provider, folder) {
         return Ok(());
     }
-    Err(refused(format!(
-        "what {} does in this mode has not been checked on this system. `--mode edits` can be \
-         used",
-        providers::name(provider)
-    )))
+    let provider = providers::name(provider);
+    let why = if providers::holds_keys(folder) {
+        format!(
+            "{} is one of the places for keys that zrig keeps {provider} out of when it reads \
+             by itself",
+            name(folder)
+        )
+    } else {
+        format!("how {provider} reads by itself has not been checked on this system")
+    };
+    Err(refused(format!("{why}. `--mode edits` can be used")))
 }
 
 /// The mode that somebody has decided on for a session that there is already, or `None` if
@@ -541,13 +550,13 @@ fn is_checked(mode: Mode, provider: &str) -> io::Result<()> {
 /// The provider reads by itself only after a yes to exactly that at a terminal, and `--yes`
 /// is none (RIG-AUTH-003). Whoever has said no is not asked again, but can name the mode.
 /// The way back only makes the provider ask more, so it needs no question.
-fn other_mode(session: &Session, go: &Go) -> io::Result<Option<Mode>> {
+fn other_mode(session: &Session, go: &Go, folder: &Path) -> io::Result<Option<Mode>> {
     let About { mode, provider, .. } = &session.about;
     let new = match go.mode() {
         Some(named) if named == *mode => return Ok(None),
         Some(Mode::Edits) => return Ok(Some(Mode::Edits)),
         Some(named) => {
-            is_checked(named, provider)?;
+            can_be_kept(named, provider, folder)?;
             if !somebody_is_there() {
                 return Err(refused(
                     "this session has another mode, and only somebody at a terminal can let \
@@ -557,7 +566,7 @@ fn other_mode(session: &Session, go: &Go) -> io::Result<Option<Mode>> {
             named
         }
         None => {
-            let new = providers::new_mode(provider);
+            let new = providers::new_mode(provider, folder);
             let decided = *mode != Mode::Edits || new == *mode || session.keeps_its_mode();
             if decided || go.yes || !somebody_is_there() {
                 return Ok(None);
