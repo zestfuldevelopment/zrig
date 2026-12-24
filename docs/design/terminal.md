@@ -82,14 +82,14 @@ In the full screen the notes never take what the request and the composer need: 
 
 A note also leaves the foot by itself, so that it does not stay below the steps that came after it in the view of someone who only watches (RIG-REN-001). It goes once it has been on every screen for 5 seconds and a tool, a request or a message has appeared that is newer than the command it is about, even where the news came after it. It goes only where the conversation holds what it said, and stays there for this view: a lost answer under its question, a rejection or a refusal where it happened. The conversation shows it except while it is at the foot with nothing after it, where a second copy would read as a second event; so no redraw has it in neither place, also not one that a newer note pushed it off the foot. An unknown outcome stays at the foot until the person moves on, because it asks them to check. "The request you were answering is no longer waiting" goes the same way where the request shows how it ended; the other one-line notices stay. Leaving also writes out the notes that left by themselves. Plain mode only appends, so its lines already stand where they happened.
 
-Whenever the host does not confirm where the view was, the session is loaded again, and its history may be another one: an older copy, or a new incarnation (RIG-EVT-005, RIG-AUTH-003). Nothing said or chosen against what was shown holds for it, also where a name, a revision and the content are the same.
+Whenever the host does not confirm where the view was, after it has shown the session as current, the session is loaded again. Its history may be another one, so one rule holds, however the history came to be read again (RIG-EVT-005, RIG-AUTH-003): nothing from before counts, also where a name, a revision and the content are the same.
 
-- A note made before names no request of the new state, and takes its place after what that holds. A lost answer says that it was from before, and quotes no answer.
-- The full screen closes an open request, with what was read, chosen and typed, and holds typing back until `Esc`.
-- Until the state is current, no request can be opened, `Esc` does not end that hold, and no line leaves the foot.
-- Plain mode prints a waiting request again, once, when the state is current, under a new number; the old number names nothing.
+- At the start of the reload the full screen closes an open request. If one was open or a message begun, typing is held back until `Esc`.
+- Until the state is current, or the host closes the session, lines about commands are not drawn and only the keys that leave are taken.
+- A line about a command from before names no request or step. A lost answer says that it was from before and quotes no answer. Its place is after everything that the loaded state holds: at the foot, and from there, like any such line, in the conversation.
+- Plain mode voids every number. A request that waits, or did before, is printed again once, under a new one; another is printed again when there is news of it.
 
-A reconnect that the host confirms keeps all of it, unless a request's revision or digest changed meanwhile: then it is read and chosen again.
+A reconnect that the host confirms keeps all of it, unless a request's revision or digest changed meanwhile: then it is read and chosen again. The first load takes nothing back, and keys typed during it count.
 
 A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 

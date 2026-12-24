@@ -215,6 +215,9 @@ pub struct App {
     held: bool,
     /// The session is being loaded again, and the state is not current yet.
     reloading: bool,
+    /// The state has been current at least once. Before that, nothing has been
+    /// shown that a reload could take back.
+    been_live: bool,
     /// Why typing is held back is that the session was loaded again.
     reloaded: bool,
 }
@@ -258,6 +261,7 @@ impl App {
             on_screen: Vec::new(),
             held: false,
             reloading: false,
+            been_live: false,
             reloaded: false,
         }
     }
@@ -291,30 +295,49 @@ impl App {
             .cloned()
             .collect();
         let reaction = self.client.receive(frame);
-        if reaction.reloaded.is_some() {
-            self.reloading = true;
-            self.forget_card();
+        let began = reaction.reloaded.is_some() && !self.reloading;
+        if began && (self.been_live || self.focus.is_some()) {
+            self.begin_reload();
         }
         let waiting = self.answerable();
-        if others.iter().any(|id| !waiting.contains(id)) {
+        // A reload has decided about typing at its beginning.
+        if !self.reloading && others.iter().any(|id| !waiting.contains(id)) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
         let effect = self.react(reaction);
         self.check_focus(shown);
-        self.reloading &= *self.client.sync() != Sync::Live;
+        let sync = self.client.sync();
+        let live = *sync == Sync::Live;
+        // Once the host has closed the session no state is to come, so what is
+        // still to be said is said now.
+        let closed =
+            matches!(sync, Sync::Closed { reason } if *reason != CloseReason::Disconnected);
+        self.been_live |= live;
+        self.reloading &= !(live || closed);
         effect
     }
 
-    /// Closes the open request, with all that was read and chosen for it. One
-    /// of the same name need not be the same request (RIG-AUTH-003).
-    fn forget_card(&mut self) {
-        if self.focus.is_some() {
+    /// The host did not confirm where this view was, so nothing from before
+    /// counts (RIG-AUTH-003, RIG-EVT-005). The open request is closed, no note
+    /// names a request or a step any more, and typing is held back if a request
+    /// was open or a message begun. Until the state is current, nothing more is
+    /// decided, and nothing typed is taken.
+    fn begin_reload(&mut self) {
+        self.reloading = true;
+        if self.focus.is_some() || !self.draft.is_empty() {
             self.held = true;
             self.reloaded = true;
+        }
+        // A notice about what was shown goes with it.
+        if self.focus.is_some() || matches!(self.notice, Some(Notice::Ended(_))) {
             self.notice = None;
         }
         self.leave_request();
+        // As a line from before, none has been read yet.
+        for told in &mut self.told {
+            (told.painted, told.stay.since) = (None, None);
+        }
     }
 
     /// Asks again for what was lost, and says so: the new attach ends the gap
@@ -358,13 +381,12 @@ impl App {
             self.give_back(text);
         }
         let changed = reaction.reloaded;
+        // What was said before takes its place after all that the loaded state
+        // holds.
         if let Some(head) = changed {
             for told in &mut self.told {
                 told.earlier = true;
                 told.stay.after = head;
-            }
-            if let Some(Notice::Ended(stay)) = &mut self.notice {
-                stay.after = head;
             }
         }
         if !reaction.notes.is_empty() {
@@ -376,7 +398,7 @@ impl App {
                     .or(changed)
                     .unwrap_or_else(|| newest(self.client.state()));
                 self.told.push(Told {
-                    earlier: changed.is_some(),
+                    earlier: self.reloading,
                     note,
                     painted: None,
                     stay: Stay::after(after),
@@ -462,6 +484,9 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.reloading {
+            return;
+        }
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
             None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
@@ -514,14 +539,12 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, now: Instant) -> Effect {
-        self.typed_at = Some(now);
-        // While the session is loaded again, `Tab` would open a request of a
-        // state that is about to be replaced, and `Esc` would end the hold on
-        // typing before the new one is there. Every other key is held by it.
-        let held = self.reloaded && matches!(key, Key::Esc);
-        if self.reloading && (held || matches!(key, Key::Tab)) {
+        // While the session is loaded again, what is typed was meant for what
+        // stood there before. Only the keys that leave are taken.
+        if self.reloading && !matches!(key, Key::Detach | Key::Interrupt) {
             return Effect::default();
         }
+        self.typed_at = Some(now);
         match key {
             Key::Detach => {
                 return Effect {
@@ -775,7 +798,7 @@ impl App {
         let mut rows = Vec::new();
         let told = self.told.iter().filter(|t| t.foot != Foot::Dismissed);
         let told = told.map(|t| (&t.note, t.earlier));
-        for (note, earlier) in told.chain(still.iter().map(|note| (note, false))) {
+        for (note, earlier) in told.chain(still.iter().map(|note| (note, self.reloading))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
         rows.into_iter()
@@ -787,7 +810,7 @@ impl App {
     /// are. Unknown outcomes come first, and the newest of each kind first.
     /// The rest are counted, and shown once these have gone.
     fn told_rows(&self, page: Page, most: usize) -> (Vec<Row>, Vec<usize>) {
-        let shown = |&i: &usize| self.told[i].foot == Foot::Shown;
+        let shown = |&i: &usize| !self.reloading && self.told[i].foot == Foot::Shown;
         let mut order: Vec<usize> = (0..self.told.len()).rev().filter(shown).collect();
         order.sort_by_key(|&i| !matches!(self.told[i].note, Note::Unknown(_)));
         let (mut rows, mut laid) = (Vec::new(), Vec::new());
@@ -899,7 +922,8 @@ impl App {
         let newest = newest(state);
         let mut kept = Vec::new();
         for (i, told) in self.told.iter().enumerate() {
-            if self.laid_told.contains(&i) && (self.reloading || newest <= told.stay.after) {
+            let at_foot = self.laid_told.contains(&i) && newest <= told.stay.after;
+            if self.reloading || at_foot {
                 continue;
             }
             let mut rows = Vec::new();
@@ -1219,19 +1243,12 @@ impl App {
         let state = self.client.state();
         let newest = newest(state);
         let laid = std::mem::take(&mut self.laid_told);
-        // What stands there while the session is loaded says nothing about what
-        // is newer, so no line goes by it.
-        let reloading = self.reloading;
         for (i, told) in self.told.iter_mut().enumerate() {
             if !laid.contains(&i) {
                 told.stay.since = None;
                 continue;
             }
             told.painted.get_or_insert(at);
-            if reloading {
-                told.stay.since = None;
-                continue;
-            }
             // Gone from the next screen, not from the one just written.
             let held = held_by_conversation(state, &told.note, told.earlier);
             let over = told.stay.over(at, newest) && held;
@@ -1241,7 +1258,7 @@ impl App {
         }
         let laid = std::mem::take(&mut self.laid_notice);
         if let Some(Notice::Ended(stay)) = &mut self.notice {
-            if !laid || reloading {
+            if !laid {
                 stay.since = None;
             } else if stay.over(at, newest) {
                 self.notice = None;

@@ -446,27 +446,6 @@ fn rig_evt_005_a_history_read_again_from_the_start_may_be_another_one() {
     }
 }
 
-/// Until the new state is there, the old one still stands on the screen. What
-/// is newer in it says nothing about the note.
-#[test]
-fn rig_evt_005_no_line_goes_while_the_session_is_loaded_again() {
-    let (mut app, person) = lost((100, 40));
-    app.receive(snapshot(22, went_on(won())));
-    app.disconnected();
-    app.receive(welcome());
-    app.receive(on(2, attached(3, Next::Diverged)));
-    for seconds in [1, 7, 8] {
-        let screen = shown(&mut app, later(person.now, seconds));
-        assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
-    }
-    app.receive(on(2, snapshot(3, ready())));
-    for seconds in [9, 30] {
-        let screen = shown(&mut app, later(person.now, seconds));
-        // At the foot, where nothing newer has pushed it up.
-        assert!(row_of(&screen, EARLIER) > 30, "{screen}");
-    }
-}
-
 /// Every answer that is turned down stands where it was sent, whatever the
 /// reason and however late the news.
 #[test]

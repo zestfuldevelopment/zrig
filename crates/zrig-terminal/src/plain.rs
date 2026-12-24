@@ -49,8 +49,7 @@ struct Listed {
     since: Option<Instant>,
     status: RequestStatus,
     receipt: &'static str,
-    /// Printed before the session was loaded again, and waiting now: to be
-    /// printed again.
+    /// To be printed again, with a word on why: the session was loaded again.
     stale: bool,
 }
 
@@ -165,7 +164,7 @@ impl Plain {
             self.page.say(&mut rows, Style::Chrome, words);
         }
         for note in &notes {
-            note_rows(self.page, &self.client, note, false, &mut rows);
+            note_rows(self.page, &self.client, note, self.reloading, &mut rows);
         }
         texts(rows)
     }
@@ -189,25 +188,35 @@ impl Plain {
         texts(rows)
     }
 
+    /// Voids every number. A request that waits, or did when it was last
+    /// printed, is printed again now; another when there is news of it. One
+    /// that is gone is forgotten.
+    fn renumber(&mut self) {
+        let requests = &self.client.state().requests;
+        self.requests
+            .retain(|id, _| requests.iter().any(|r| r.id == *id));
+        for request in requests {
+            if let Some(listed) = self.requests.get_mut(&request.id) {
+                let waited = listed.status == RequestStatus::Pending;
+                listed.stale = waited || request.status == RequestStatus::Pending;
+                listed.number = 0;
+            }
+        }
+    }
+
     fn react(&mut self, reaction: Reaction) -> (Vec<String>, Vec<ClientFrame>) {
         if self.client.connecting() {
             return (Vec::new(), reaction.send);
         }
         let page = self.page;
         let mut head = Vec::new();
+        // What is heard with the frame that ends a reload is from before it.
+        let earlier = self.reloading;
         // A request of the same name need not be the same request
-        // (RIG-AUTH-003), so one that waits is printed and read again, and one
-        // that is gone is forgotten.
+        // (RIG-AUTH-003), so no number given out before a reload stays.
         if self.reloading && *self.client.sync() == Sync::Live {
             self.reloading = false;
-            let state = self.client.state();
-            self.requests
-                .retain(|id, _| state.requests.iter().any(|r| r.id == *id));
-            for request in pending(state) {
-                if let Some(listed) = self.requests.get_mut(&request.id) {
-                    listed.stale = true;
-                }
-            }
+            self.renumber();
         }
         // While the history first loads, what it passes through is not news.
         self.been_live |= *self.client.sync() == Sync::Live;
@@ -267,7 +276,7 @@ impl Plain {
 
         let mut notes = Vec::new();
         for (note, _) in &reaction.notes {
-            note_rows(page, &self.client, note, false, &mut notes);
+            note_rows(page, &self.client, note, earlier, &mut notes);
         }
         if !notes.is_empty() {
             self.last_item = None;
@@ -400,6 +409,11 @@ impl Plain {
                 || k.digest != request.digest
                 || (waiting && k.sandbox != sandbox)
         };
+        // With its number voided, news of it is printed as of a new request.
+        let known = known.filter(|k| {
+            let news = changed(k) || k.status != request.status || k.receipt != receipt;
+            k.stale || k.number > 0 || !news
+        });
         if known.is_none_or(|k| changed(k) || k.stale) {
             if let Some(known) = known {
                 let words = if changed(known) {

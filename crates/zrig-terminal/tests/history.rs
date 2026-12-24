@@ -211,61 +211,315 @@ fn rig_auth_003_nor_do_typed_words() {
     assert!(screen.contains("answer> _"), "{screen}");
 }
 
-/// Keys pressed while the new history is on its way neither open a request nor
-/// end the hold on typing.
+/// What comes between the state that was read and the next current one.
+enum Step {
+    Unreadable,
+    Drop,
+    Frame(Box<HostFrame>),
+}
+
+fn reattach(n: u64, incarnation: &str, head: u64, next: Next) -> [Step; 3] {
+    let mut frame = on(n, attached(head, next));
+    if let HostFrame::Attached(attached) = &mut frame {
+        attached.incarnation = id(incarnation);
+    }
+    [
+        Step::Drop,
+        Step::Frame(welcome().into()),
+        Step::Frame(frame.into()),
+    ]
+}
+
+fn current(n: u64, incarnation: &str, head: u64, state: &State) -> Step {
+    let mut frame = on(n, snapshot(head, state.clone()));
+    if let HostFrame::Snapshot(snapshot) = &mut frame {
+        snapshot.cursor.incarnation = id(incarnation);
+    }
+    Step::Frame(frame.into())
+}
+
+/// Every way to an attach that the host does not confirm, when 22 is the newest
+/// that was seen. Each ends with `state`.
+fn reloads(state: &State) -> Vec<(&'static str, Vec<Step>)> {
+    let once = |unreadable: bool, incarnation, head, next| {
+        let mut steps = Vec::from_iter(unreadable.then_some(Step::Unreadable));
+        steps.extend(reattach(2, incarnation, head, next));
+        steps.push(current(2, incarnation, head, state));
+        steps
+    };
+    let mut twice = Vec::from(reattach(2, "inc-1", 12, Next::Diverged));
+    twice.extend(reattach(3, "inc-1", 30, Next::Snapshot));
+    twice.push(current(3, "inc-1", 30, state));
+    vec![
+        ("diverged", once(false, "inc-1", 12, Next::Diverged)),
+        (
+            "another incarnation",
+            once(false, "inc-2", 30, Next::Diverged),
+        ),
+        (
+            "from the start, ending before",
+            once(true, "inc-1", 12, Next::Snapshot),
+        ),
+        (
+            "from the start, ending there",
+            once(true, "inc-1", 22, Next::Snapshot),
+        ),
+        (
+            "from the start, ending after",
+            once(true, "inc-1", 30, Next::Snapshot),
+        ),
+        ("a second one in the middle", twice),
+    ]
+}
+
+/// What the person had on screen when the connection went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Begun {
+    Card,
+    Message,
+    Nothing,
+}
+
 #[test]
-fn rig_auth_003_keys_pressed_while_loading_do_not_end_the_hold() {
-    for (next, waits) in [(waiting(), true), (ready(), false)] {
-        let mut app = app(waiting(), (80, 40));
-        let mut person = Person::new(&mut app);
-        person.press(&mut app, &[Key::Tab]);
-        lose(&mut app, Way::Diverged);
-        app.receive(answer(Way::Diverged));
-        let keys = [
-            Key::Tab,
-            Key::Tab,
-            Key::Esc,
-            Key::Char('1'),
-            Key::Backspace,
-            Key::Char('y'),
-            Key::Enter,
-        ];
-        assert!(person.press(&mut app, &keys).is_empty());
-        app.paste("yes");
-        app.receive(on(2, snapshot(20, next)));
-        draw(&mut app, person.now);
-        let screen = screen_text(&app.frame());
-        assert!(
-            screen.contains("The session was loaded again. Press Esc before you type."),
-            "{waits}: {screen}"
-        );
-        assert_eq!(app.draft(), "");
-        let sent = person.press(&mut app, &[Key::Char('1'), Key::Enter]);
-        assert!(sent.is_empty(), "{waits}");
-        assert_eq!(app.draft(), "");
-        // Once current, `Esc` ends it as ever.
-        person.press(&mut app, &[Key::Esc]);
-        let screen = screen_text(&app.frame());
-        assert!(!screen.contains("loaded again"), "{screen}");
+fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
+    const EARLIER: &str = "Before the session was loaded again, your answer was not applied";
+    const HELD: &str = "The session was loaded again. Press Esc before you type.";
+    for begun in [Begun::Card, Begun::Message, Begun::Nothing] {
+        // With nothing begun, the new state is without the request that waited
+        // on screen. Otherwise it holds one of the same name and digest.
+        let after = match begun {
+            Begun::Nothing => ready(),
+            _ => waiting(),
+        };
+        for (way, steps) in reloads(&after) {
+            let case = format!("{way}, {begun:?}");
+            // An answer of ours lost to the phone, and the note is on screen.
+            let mut app = app(waiting(), (100, 40));
+            let mut person = Person::new(&mut app);
+            app.key(Key::Tab, person.now);
+            draw(&mut app, person.now);
+            let out = person.press(&mut app, &[Key::Char('1'), Key::Enter]);
+            let mut won = decided(waiting(), "no", "phone", DispatchStatus::Acknowledged);
+            app.receive(snapshot(21, won.clone()));
+            let reason = Reason::AlreadyDecided;
+            app.receive(result(&out[0], Outcome::Rejected { reason }));
+            let now = person.now;
+            if begun != Begun::Message {
+                won.requests
+                    .push(request("req-2", 8, approval_of(command("ls"))));
+            }
+            app.receive(snapshot(22, won));
+            draw(&mut app, now);
+            match begun {
+                Begun::Card => {
+                    app.key(Key::Tab, now);
+                    assert!(app.focus().is_some(), "{case}");
+                }
+                Begun::Message => {
+                    app.key(Key::Char('g'), now);
+                    app.key(Key::Char('o'), now);
+                }
+                Begun::Nothing => {}
+            }
+            draw(&mut app, now);
+            let draft = app.draft().to_owned();
+
+            let (mut loading, last) = (false, steps.len() - 1);
+            for (i, step) in steps.into_iter().enumerate() {
+                match step {
+                    Step::Unreadable => app.unreadable(),
+                    Step::Drop => app.disconnected(),
+                    Step::Frame(frame) => {
+                        loading |= matches!(*frame, HostFrame::Attached(_));
+                        app.receive(*frame);
+                    }
+                }
+                draw(&mut app, person.now);
+                if !loading || i == last {
+                    continue;
+                }
+                // No line, no card, and no key but the ones that leave.
+                let screen = screen_text(&app.frame());
+                assert!(!screen.contains("not applied"), "{case}: {screen}");
+                let keys = [
+                    Key::Tab,
+                    Key::Esc,
+                    Key::Char('1'),
+                    Key::Backspace,
+                    Key::Enter,
+                    Key::Details,
+                    Key::PageUp,
+                ];
+                assert!(person.press(&mut app, &keys).is_empty(), "{case}");
+                app.paste("yes");
+                assert_eq!((app.focus(), app.draft()), (None, &draft[..]), "{case}");
+                assert!(app.key(Key::Detach, person.now).detach, "{case}");
+            }
+
+            // One line, tied to nothing that is there now.
+            let then = person.now + Duration::from_secs(1);
+            draw(&mut app, then);
+            let screen = screen_text(&app.frame());
+            assert_eq!(screen.matches("not applied").count(), 1, "{case}: {screen}");
+            assert!(screen.contains(EARLIER), "{case}: {screen}");
+            assert!(!screen.contains("answered:"), "{case}: {screen}");
+            assert_eq!(app.focus(), None, "{case}");
+            assert_eq!(app.draft(), draft, "{case}");
+            let held = begun != Begun::Nothing;
+            assert_eq!(screen.contains(HELD), held, "{case}: {screen}");
+            let asked = screen.contains("Press Esc before you type.");
+            assert_eq!(asked, held, "{case}: {screen}");
+            // It does not go by itself while nothing newer comes.
+            let then = then + Duration::from_secs(20);
+            draw(&mut app, then);
+            let screen = screen_text(&draw(&mut app, then));
+            assert!(screen.contains(EARLIER), "{case}: {screen}");
+            let left = app.leaving().join("\n");
+            assert!(
+                left.contains("Before the session was loaded again"),
+                "{case}"
+            );
+            assert!(!left.contains("answered:"), "{case}: {left}");
+
+            if held {
+                person.now = then;
+                let keys = [Key::Enter, Key::Char('1'), Key::Enter];
+                assert!(person.press(&mut app, &keys).is_empty(), "{case}");
+                assert_eq!(app.draft(), draft, "{case}");
+                person.press(&mut app, &[Key::Esc]);
+                let screen = screen_text(&app.frame());
+                assert!(!screen.contains(HELD), "{case}: {screen}");
+                assert_eq!(app.draft(), draft, "{case}");
+            }
+        }
     }
 }
 
-/// With nothing open, a request cannot be opened from the state that is about
-/// to be replaced, and a message can still be written.
 #[test]
-fn rig_auth_003_no_request_opens_while_loading() {
+fn rig_auth_003_plain_mode_treats_every_unconfirmed_attach_alike() {
+    let mut both = waiting();
+    both.requests
+        .push(request("req-2", 8, approval_of(command("ls"))));
+    let now = Instant::now();
+    let read = now + REQUEST_DWELL;
+    for (way, steps) in reloads(&both) {
+        let mut printer = Plain::new(client(), 80);
+        for frame in join(both.clone()) {
+            print(&mut printer, frame, now);
+        }
+        let (mut rows, mut loading) = (Vec::new(), false);
+        let last = steps.len() - 1;
+        for (i, step) in steps.into_iter().enumerate() {
+            match step {
+                Step::Unreadable => rows.extend(printer.unreadable()),
+                Step::Drop => rows.extend(printer.disconnected()),
+                Step::Frame(frame) => {
+                    loading |= matches!(*frame, HostFrame::Attached(_));
+                    rows.extend(print(&mut printer, *frame, now).0);
+                }
+            }
+            if loading && i != last {
+                let line = printer.line("answer 1 1", read);
+                assert!(matches!(line, Line::Reply(_)), "{way}");
+            }
+        }
+        let rows = rows.join("\n");
+        for number in [3, 4] {
+            let heading = format!("== request {number} ==");
+            assert!(rows.contains(&heading), "{way}: {rows}");
+        }
+        assert_eq!(rows.matches("== request").count(), 2, "{way}: {rows}");
+        let again = rows.matches("The session was loaded again").count();
+        assert_eq!(again, 2, "{way}: {rows}");
+        assert!(!rows.contains("A request changed"), "{way}: {rows}");
+        // Numbers given out before name nothing.
+        for old in ["answer 1 1", "answer 2 1"] {
+            assert!(matches!(printer.line(old, read), Line::Reply(_)), "{way}");
+        }
+        assert!(
+            matches!(printer.line("answer 3 1", read), Line::Send(_)),
+            "{way}"
+        );
+    }
+}
+
+/// The answer to a command can still come while the session is loaded again,
+/// on the same connection. Its line is from before too.
+#[test]
+fn rig_evt_005_a_result_that_comes_during_a_reload_is_from_before_too() {
     let mut app = app(waiting(), (80, 40));
     let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
+    app.unreadable();
+    app.recover();
+    app.receive(on(2, attached(20, Next::Snapshot)));
+    let reason = Reason::AlreadyDecided;
+    app.receive(result(&out[0], Outcome::Rejected { reason }));
+    app.receive(on(2, snapshot(20, waiting())));
+    draw(&mut app, person.now);
+    let screen = screen_text(&app.frame());
+    assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+    assert!(screen.contains("Before the session was loaded"), "{screen}");
+}
+
+/// The line in its new words has not been read, however long the old one was.
+#[test]
+fn rig_evt_005_a_key_right_after_the_reload_does_not_take_the_line() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
+    let reason = Reason::AlreadyDecided;
+    app.receive(snapshot(21, ready()));
+    app.receive(result(&out[0], Outcome::Rejected { reason }));
+    draw(&mut app, person.now);
     lose(&mut app, Way::Diverged);
     app.receive(answer(Way::Diverged));
-    person.press(&mut app, &[Key::Tab]);
-    assert_eq!(app.focus(), None);
     app.receive(on(2, snapshot(20, ready())));
-    // The one that stood there is gone, which holds typing back as ever.
-    let screen = screen_text(&app.frame());
-    assert!(screen.contains("A request stopped waiting."), "{screen}");
-    person.press(&mut app, &[Key::Esc, Key::Char('h'), Key::Char('i')]);
-    assert_eq!(app.draft(), "hi");
+    let later = person.now + Duration::from_secs(30);
+    draw(&mut app, later);
+    app.key(Key::Esc, later);
+    let screen = screen_text(&draw(&mut app, later));
+    // Still at the foot, not yet moved on from.
+    let row = screen.lines().position(|row| row.contains("not applied"));
+    assert!(row.is_some_and(|row| row > 30), "{screen}");
+}
+
+/// Also the number of a request that has ended: news of it must not go by it.
+#[test]
+fn rig_auth_003_an_ended_request_loses_its_number_too() {
+    let now = Instant::now();
+    let ended = |status| decided(waiting(), "once", "phone", status);
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(waiting()) {
+        print(&mut printer, frame, now);
+    }
+    print(&mut printer, snapshot(21, ended(DispatchStatus::Sent)), now);
+    printer.disconnected();
+    print(&mut printer, welcome(), now);
+    print(&mut printer, answer(Way::Diverged), now);
+    let same = on(2, snapshot(20, ended(DispatchStatus::Sent)));
+    let rows = print(&mut printer, same, now).0.join("\n");
+    assert!(!rows.contains("request"), "{rows}");
+    let moved = on(2, snapshot(21, ended(DispatchStatus::Acknowledged)));
+    let rows = print(&mut printer, moved, now).0.join("\n");
+    assert!(rows.contains("== request 2 =="), "{rows}");
+    assert!(!rows.contains("request 1"), "{rows}");
+    assert!(!rows.contains("loaded again"), "{rows}");
+}
+
+/// The first attach is unconfirmed too, and takes nothing back: nothing was
+/// shown yet.
+#[test]
+fn rig_ren_001_what_is_typed_while_the_session_first_loads_is_kept() {
+    let mut app = App::new(client(), (80, 40));
+    let mut person = Person::new(&mut app);
+    app.receive(welcome());
+    person.press(&mut app, &[Key::Char('h')]);
+    app.receive(attached(20, Next::Snapshot));
+    person.press(&mut app, &[Key::Char('i')]);
+    app.receive(snapshot(20, ready()));
+    let sent = person.press(&mut app, &[Key::Enter]);
+    assert_eq!(sent.len(), 1);
 }
 
 fn happened(sequence: u64, body: EventBody) -> HostFrame {
