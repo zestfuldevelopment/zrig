@@ -135,8 +135,11 @@ pub(crate) struct ClaudeConnection {
     /// Interrupt control requests not yet answered.
     interrupts: BTreeMap<String, OpId>,
     interrupting: bool,
-    /// The session's token total at the last result of this run.
-    total: Option<Tokens>,
+    /// The session's totals at the last result of this run that gave them.
+    total: Option<Total>,
+    /// The last result's totals cannot be subtracted from, so the next turn's
+    /// share is not known.
+    uncounted: bool,
     /// The session has had a turn, so Claude Code should be able to resume it.
     stored: bool,
     /// The host has been told that the session can be resumed.
@@ -347,6 +350,7 @@ impl ClaudeConnection {
         Self {
             run,
             total: None,
+            uncounted: false,
             stored: open.resume.is_some(),
             said_resumable: false,
             open,
@@ -1116,27 +1120,7 @@ impl ClaudeConnection {
         self.streaming.clear();
         self.message = None;
 
-        // `usage` covers this turn but not its subagents. `modelUsage` covers
-        // them, as a total for the whole session, so it gives the turn's share
-        // once an earlier total is known. A resumed session has none at first.
-        let total = Tokens::session(&message["modelUsage"]);
-        let before = self
-            .total
-            .or(self.open.resume.is_none().then_some(Tokens::default()));
-        let turn_tokens = total
-            .zip(before)
-            .and_then(|(total, before)| total.since(before))
-            .map(Tokens::reported)
-            .or_else(|| Tokens::turn(&message["usage"]));
-        self.total = total.or(self.total);
-        if let Some((input_tokens, cached_input_tokens, output_tokens)) = turn_tokens {
-            sink.emit(Body::Usage {
-                turn: turn.clone(),
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-            });
-        }
+        self.usage(sink, message, subtype, turn.clone());
 
         let terminal = message["terminal_reason"].as_str().unwrap_or_default();
         let end = if terminal.starts_with("aborted") {
@@ -1173,6 +1157,50 @@ impl ClaudeConnection {
             at = item.parent.as_ref().and_then(|id| self.items.get(id));
         }
         false
+    }
+
+    /// Reports what the turn that this result ends has used.
+    fn usage(&mut self, sink: &mut Sink, message: &Value, subtype: &str, turn: TurnId) {
+        // `usage` covers this turn but not its subagents. `modelUsage` covers
+        // them, as a total for the whole session, so it gives the turn's share
+        // once an earlier total is known. A resumed session has none at first.
+        let total = Tokens::session(&message["modelUsage"]).map(|tokens| Total {
+            tokens,
+            cost: micros(&message["total_cost_usd"]),
+        });
+        let before = match self.total {
+            _ if self.uncounted => None,
+            Some(total) => Some(total),
+            None => self.open.resume.is_none().then_some(Total::NOTHING),
+        };
+        let share = total
+            .zip(before)
+            .and_then(|(total, before)| total.since(before));
+        // Subtracting from an older total would count a turn twice.
+        self.uncounted = total.is_none() || (before.is_some() && share.is_none());
+        self.total = total.or(self.total);
+        let counted = share
+            .map(|(tokens, cost)| (tokens.reported(), cost))
+            .or_else(|| Some((Tokens::turn(&message["usage"])?, None)));
+        let Some(((input_tokens, cached_input_tokens, output_tokens), cost)) = counted else {
+            return;
+        };
+        // A turn cut short may have lost a call, and an agent still running has
+        // not been counted yet. Only shell commands left running use no model.
+        let agent_running = self.items.values().any(|item| {
+            let call = item.call.as_ref();
+            call.is_some_and(|(tool, _)| {
+                !matches!(tool.as_str(), "Bash" | "PowerShell" | "Monitor")
+            })
+        });
+        sink.emit(Body::Usage {
+            turn,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            estimated_cost_usd_micros: cost,
+            partial: share.is_none() || subtype != "success" || agent_running,
+        });
     }
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
@@ -1840,6 +1868,43 @@ impl Tokens {
         });
         Some((input, read, count("output_tokens")))
     }
+}
+
+/// The session's totals so far.
+#[derive(Clone, Copy)]
+struct Total {
+    tokens: Tokens,
+    /// Claude Code's own estimate, in millionths of a US dollar.
+    cost: Option<u64>,
+}
+
+impl Total {
+    const NOTHING: Self = Self {
+        tokens: Tokens {
+            fresh: 0,
+            read: 0,
+            written: 0,
+            output: 0,
+        },
+        cost: Some(0),
+    };
+
+    /// What was used since `before`, and its cost if both say one. `None` if a
+    /// count went backwards.
+    fn since(self, before: Self) -> Option<(Tokens, Option<u64>)> {
+        let cost = self.cost.zip(before.cost);
+        let cost = cost.and_then(|(now, before)| now.checked_sub(before));
+        Some((self.tokens.since(before.tokens)?, cost))
+    }
+}
+
+/// Dollars as a whole number of millionths.
+fn micros(dollars: &Value) -> Option<u64> {
+    let dollars = dollars.as_f64().filter(|d| d.is_finite() && *d >= 0.0)?;
+    // Out of range saturates, and no session costs that much.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let micros = (dollars * 1e6).round() as u64;
+    Some(micros)
 }
 
 fn result_text(content: &Value) -> Option<String> {

@@ -13,7 +13,7 @@
 {"run":1,"type":"item_output","item":"msg_synthetic_02:0","text":"\n26\n27\n28\n29"}
 {"run":1,"type":"item_output","item":"msg_synthetic_02:0","text":"\n30"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_02:0","end":"completed","exit_code":null,"text":"ALPHA\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30"}
-{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40,"partial":true}
 {"run":1,"type":"resumable","session":"00000000-0000-4000-8000-000000000001"}
 {"run":1,"type":"turn_ended","turn":"1-t1","end":"completed"}
 {"run":1,"type":"turn_started","turn":"1-t2"}
@@ -21,7 +21,7 @@
 {"run":1,"type":"item_started","turn":"1-t2","item":"msg_synthetic_03:0","kind":"message"}
 {"run":1,"type":"item_output","item":"msg_synthetic_03:0","text":"ALPHA"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_03:0","end":"completed","exit_code":null,"text":"ALPHA"}
-{"run":1,"type":"usage","turn":"1-t2","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"usage","turn":"1-t2","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40,"partial":true}
 {"run":1,"type":"turn_ended","turn":"1-t2","end":"completed"}
 {"run":1,"type":"op_sent","op":"op-3"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}

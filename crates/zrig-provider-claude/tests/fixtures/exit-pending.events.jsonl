@@ -32,7 +32,7 @@
 {"run":2,"type":"item_output","item":"msg_synthetic_04:1","text":" can run a"}
 {"run":2,"type":"item_output","item":"msg_synthetic_04:1","text":" check."}
 {"run":2,"type":"item_ended","item":"msg_synthetic_04:1","end":"completed","exit_code":null,"text":"UNKNOWN\n\nThe Bash call returned a connection-closed error, which means it may or may not have run. I haven't checked since you asked me not to use a tool. If you want to know, I can run a check."}
-{"run":2,"type":"usage","turn":"2-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":2,"type":"usage","turn":"2-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40,"partial":true}
 {"run":2,"type":"turn_ended","turn":"2-t1","end":"completed"}
 {"run":2,"type":"op_sent","op":"op-2"}
 {"run":2,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}
