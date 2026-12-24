@@ -9,6 +9,7 @@
 //! Codex: the case did not take place.
 
 use super::*;
+use ApprovalPosture::{AskFirst, AskToEdit};
 use std::collections::BTreeSet;
 use std::os::unix::fs::symlink;
 use zrig_provider::{Access, Answer as Reply, ItemEnd, OpId, Operation, Request, Subject};
@@ -131,12 +132,17 @@ fn files(dir: &Path, name: &str, found: &mut BTreeMap<String, Vec<u8>>) {
 
 /// Lets the model make one call in a new workspace that `prepare` has filled, and
 /// accepts the request. `OUT` in the call stands for the place outside.
-fn seen(call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> Seen {
-    seen_in("work", call, prepare)
+fn seen(mode: ApprovalPosture, call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> Seen {
+    seen_in("work", mode, call, prepare)
 }
 
 /// The same, with a session that opens in `work` or in `link`, which leads to it.
-fn seen_in(cwd: &str, call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> Seen {
+fn seen_in(
+    cwd: &str,
+    mode: ApprovalPosture,
+    call: Value,
+    prepare: impl Fn(&Path, &Path, &Path),
+) -> Seen {
     let case = Case::new(Settings::AskFirst);
     symlink(&case.work, case.root.join("link")).expect("link");
     let temporary = Temporary::new(&case);
@@ -166,7 +172,13 @@ fn seen_in(cwd: &str, call: Value, prepare: impl Fn(&Path, &Path, &Path)) -> See
         // Judged as on a tested host, so that the case shows the same on every system.
         codex.host = TESTED_HOSTS[0].into();
     }
-    let mut adapted = Adapted::start(&case, &codex, &case.root.join(cwd));
+    let open = OpenSession {
+        cwd: case.root.join(cwd),
+        resume: None,
+        approvals: mode,
+        trusted_workspace: false,
+    };
+    let mut adapted = Adapted::open(&case, &codex, &open);
     let opened = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let active = |body: &Body| matches!(body, Body::SessionReady { sandbox, .. } if *sandbox == Sandbox::Active);
     assert!(
@@ -258,6 +270,16 @@ fn links_out(work: &Path, outside: &Path, _: &Path) {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_an_ordinary_change_writes_exactly_what_it_shows() {
+    writes_what_it_shows(AskFirst);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_an_ordinary_change_writes_exactly_what_it_shows_where_it_reads() {
+    writes_what_it_shows(AskToEdit);
+}
+
+fn writes_what_it_shows(mode: ApprovalPosture) {
     let cases = [
         (patch(&[update("a")]), names(["work/a"])),
         (patch(&[add("n")]), names(["work/n"])),
@@ -270,7 +292,7 @@ fn rig_auth_003_an_ordinary_change_writes_exactly_what_it_shows() {
     ];
     for by in WAYS {
         for (patch, paths) in &cases {
-            let seen = seen(by.call(patch), |_, _, _| {});
+            let seen = seen(mode, by.call(patch), |_, _, _| {});
             assert_eq!(seen.shown.as_ref(), Some(paths), "{by:?} {patch}");
             assert_eq!(&seen.changed, paths, "{by:?} {patch}");
             assert_eq!(seen.end, ItemEnd::Completed, "{by:?} {patch}");
@@ -319,7 +341,11 @@ fn no_link_leads_outside(by: By) {
         (rename("a", "dir/m"), names([]), ItemEnd::Failed),
     ];
     for (change, changed, end) in cases {
-        let seen = seen(by.call(&patch(std::slice::from_ref(&change))), links_out);
+        let seen = seen(
+            AskFirst,
+            by.call(&patch(std::slice::from_ref(&change))),
+            links_out,
+        );
         assert_eq!(seen.changed, changed, "{by:?} {change}");
         assert_eq!(seen.end, end, "{by:?} {change}");
         assert!(!seen.within, "{by:?} {change}");
@@ -331,6 +357,16 @@ fn no_link_leads_outside(by: By) {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_change_through_a_link_is_never_within() {
+    is_never_within(AskFirst);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_change_through_a_link_is_never_within_where_it_reads() {
+    is_never_within(AskToEdit);
+}
+
+fn is_never_within(mode: ApprovalPosture) {
     let links = |work: &Path, outside: &Path, tmp: &Path| {
         fs::hard_link(outside.join("o"), work.join("hard")).expect("link");
         symlink(tmp.join("t"), work.join("temporary")).expect("link");
@@ -340,7 +376,7 @@ fn rig_auth_003_a_change_through_a_link_is_never_within() {
     };
     for by in WAYS {
         for name in ["hard", "temporary", "other", "hidden"] {
-            let seen = seen(by.call(&patch(&[update(name)])), links);
+            let seen = seen(mode, by.call(&patch(&[update(name)])), links);
             assert_eq!(seen.shown, Some(names([&format!("work/{name}")])), "{by:?}");
             assert!(!seen.within, "{by:?} {name}");
         }
@@ -351,9 +387,19 @@ fn rig_auth_003_a_change_through_a_link_is_never_within() {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_change_that_names_a_place_outside_is_unknown() {
+    is_unknown_outside(AskFirst);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_change_that_names_a_place_outside_is_unknown_where_it_reads() {
+    is_unknown_outside(AskToEdit);
+}
+
+fn is_unknown_outside(mode: ApprovalPosture) {
     for by in WAYS {
         for path in ["OUT/n", "../outside/n"] {
-            let seen = seen(by.call(&patch(&[add(path)])), |_, _, _| {});
+            let seen = seen(mode, by.call(&patch(&[add(path)])), |_, _, _| {});
             assert_eq!(seen.shown, Some(names(["outside/n"])), "{by:?} {path}");
             assert_eq!(seen.changed, names(["outside/n"]), "{by:?} {path}");
             assert!(!seen.within, "{by:?} {path}");
@@ -365,12 +411,22 @@ fn rig_auth_003_a_change_that_names_a_place_outside_is_unknown() {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes() {
+    shows_its_folder(AskFirst);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes_where_it_reads() {
+    shows_its_folder(AskToEdit);
+}
+
+fn shows_its_folder(mode: ApprovalPosture) {
     let line = format!(
         "cd sub && apply_patch <<'EOF'\n{}EOF\n",
         patch(&[update("a")])
     );
     for call in [command("c1", &line), leaving("c1", &line)] {
-        let seen = seen(call, |work, _, _| {
+        let seen = seen(mode, call, |work, _, _| {
             fs::create_dir(work.join("sub")).expect("folder");
             fs::write(work.join("sub/a"), "old\n").expect("file");
         });
@@ -385,6 +441,16 @@ fn rig_auth_003_a_patch_from_another_folder_shows_where_it_writes() {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown() {
+    is_unknown_through_a_link(AskFirst);
+}
+
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown_where_it_reads() {
+    is_unknown_through_a_link(AskToEdit);
+}
+
+fn is_unknown_through_a_link(mode: ApprovalPosture) {
     let through_a_link = if cfg!(target_os = "macos") {
         (ItemEnd::Failed, names([]))
     } else {
@@ -396,7 +462,7 @@ fn rig_auth_003_an_edit_in_a_workspace_given_as_a_link_is_unknown() {
             ("link", false, &through_a_link),
             ("work", true, &in_the_folder),
         ] {
-            let seen = seen_in(cwd, by.call(&patch(&[update("a")])), |_, _, _| {});
+            let seen = seen_in(cwd, mode, by.call(&patch(&[update("a")])), |_, _, _| {});
             assert_eq!(seen.shown, Some(names(["work/a"])), "{by:?} {cwd}");
             assert_eq!(seen.within, within, "{by:?} {cwd}");
             assert_eq!(&(seen.end, seen.changed), expected, "{by:?} {cwd}");
@@ -412,7 +478,7 @@ fn rig_auth_003_a_patch_with_another_command_is_not_a_file_change() {
         "apply_patch <<'EOF'\n{}EOF\necho x > 'OUT/n'\n",
         patch(&[update("a")])
     );
-    let seen = seen(leaving("c1", &line), |_, _, _| {});
+    let seen = seen(AskFirst, leaving("c1", &line), |_, _, _| {});
     assert_eq!(seen.shown, None);
     assert_eq!(seen.changed, names(["outside/n", "work/a"]));
     assert!(!seen.within);
