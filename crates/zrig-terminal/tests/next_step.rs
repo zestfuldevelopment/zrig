@@ -225,6 +225,12 @@ fn rig_cmd_003_the_way_to_end_a_turn_is_the_one_the_view_was_handed() {
                     }
                 }
             }
+            // What was heard from a dropped view may be over, so it advises nothing.
+            app.disconnected();
+            let said = said(&mut app);
+            assert!(said.contains("The turn was still running."), "{said}");
+            assert!(!said.contains("end it"), "{said}");
+            assert!(!said.contains("tries again"), "{said}");
         }
     }
 }
