@@ -655,6 +655,7 @@ fn an_older_session_reads_by_itself_only_after_a_yes() {
         for words in [
             "Codex reads without asking, also outside the project",
             "What it reads goes to OpenAI",
+            "but not MCP servers",
             "asks you before each edit",
         ] {
             assert!(shown.contains(words), "{shown}");

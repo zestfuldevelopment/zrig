@@ -181,8 +181,8 @@ pub fn what_changes(provider: &str) -> Vec<String> {
     vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
         format!("  New: {provider} reads without asking, also outside the project."),
-        "  What it reads goes to OpenAI. zrig keeps it out of zrig's own files and of".into(),
-        "  common places for keys.".into(),
+        "  What it reads goes to OpenAI. zrig keeps it, but not MCP servers, out of".into(),
+        "  zrig's own files and common places for keys.".into(),
         format!("  As before: {provider} asks you before each edit."),
     ]
 }
