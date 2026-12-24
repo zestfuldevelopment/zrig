@@ -47,6 +47,7 @@ pub enum Key {
     Down,
     PageUp,
     PageDown,
+    End,
     Interrupt,
     Detach,
     Details,
@@ -628,6 +629,8 @@ impl App {
                     Some(top.min(self.scroll.last))
                 };
             }
+            // To the newest, also past a request in focus.
+            Key::End => self.scroll.top = self.focus.is_some().then_some(usize::MAX),
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
@@ -1224,13 +1227,18 @@ impl App {
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
         let (mut top, mut last) = view(room);
-        // A card that goes on below says so, before `Enter` has to.
+        // Whatever goes on below says so, a card before `Enter` has to.
         // The line takes a row of the transcript, so that no row counts as read
         // under it.
-        let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
-        if cut && request.is_some() {
+        let cut = request.is_some() && focused.as_ref().is_some_and(|b| b.end > top + room);
+        if cut || top < last {
+            let words = if cut || !self.draft.is_empty() {
+                "* More below: PageDown."
+            } else {
+                "* More below: PageDown, or End for the newest."
+            };
             let mut more = Vec::new();
-            page.line(&mut more, Style::Alert, "* More below: PageDown.");
+            page.line(&mut more, Style::Alert, words);
             room = room.saturating_sub(more.len());
             (top, last) = view(room);
             controls.splice(0..0, more);

@@ -101,6 +101,7 @@ fn key_of(event: KeyEvent) -> Option<Key> {
         KeyCode::Down => Key::Down,
         KeyCode::PageUp => Key::PageUp,
         KeyCode::PageDown => Key::PageDown,
+        KeyCode::End => Key::End,
         _ => return None,
     })
 }
