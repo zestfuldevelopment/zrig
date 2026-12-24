@@ -1231,7 +1231,10 @@ fn a_host_that_nobody_can_tell_about_hides_no_other() {
 
 /// In the place of a host: it holds the directory and says this about itself.
 fn in_the_place_of_a_host(home: &Home, ready: bool, stop: bool) -> fs::File {
-    let directory = &home.kept()[0];
+    in_the_place_of_a_host_of(&home.kept()[0], ready, stop)
+}
+
+fn in_the_place_of_a_host_of(directory: &Path, ready: bool, stop: bool) -> fs::File {
     let alive = directory.with_added_extension("alive");
     let alive = fs::File::options().write(true).open(alive).unwrap();
     // Not `try_lock`: a program that another test starts has a copy for a moment.
@@ -2544,6 +2547,51 @@ fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
     fs::write(&file, content).unwrap();
 }
 
+/// RIG-SES-001, RIG-SES-003: with --yes and nobody at a terminal, an ended provider gets no
+/// new start either while another session of the folder has a host.
+#[test]
+fn with_yes_an_ended_run_gets_no_new_start_next_to_an_older_host() {
+    let home = Home::new("older4");
+    let folder = home.folder("app");
+    let [first, second] =
+        two_sessions(&home, &folder).map(|file| file.parent().unwrap().to_owned());
+    home.until_ended(&second, 1);
+    let host = in_the_place_of_a_host_of(&first, true, false);
+    home.run(&folder, &["--yes", "--plain"])
+        .refused(&["still runs for this folder", "session 1"]);
+    assert_eq!(home.runs(&second, "run.starting"), 1);
+    drop(host);
+    home.zrig(&folder, &["stop"]).says("stopped");
+}
+
+/// RIG-SES-001: nor after a host that ends only while zrig waits for it.
+#[test]
+fn a_host_that_has_ended_meanwhile_gets_no_successor_next_to_such_a_host() {
+    let home = Home::new("after4");
+    let (folder, other) = (home.folder("app"), home.folder("other"));
+    home.start(&folder, &[]);
+    let first = home.kept()[0].clone();
+    home.zrig(&folder, &["stop"]).says("stopped");
+    home.start(&other, &[]);
+    let second = home.kept().into_iter().find(|it| *it != first).unwrap();
+    let file = second.join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "").unwrap();
+
+    let host = in_the_place_of_a_host_of(&first, false, false);
+    std::thread::scope(|scope| {
+        let opens = scope.spawn(|| home.zrig(&folder, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!opens.is_finished());
+        drop(host);
+        let words = ["has ended in the meantime", "It could be ~/app"];
+        opens.join().unwrap().refused(&words);
+    });
+    assert_eq!(home.runs(&first, "run.starting"), 1);
+    fs::write(&file, content).unwrap();
+    home.zrig(&other, &["stop"]).says("stopped");
+}
+
 /// RIG-SES-001, RIG-CFG-002: a file that names its folder blocks only that one, also if a
 /// newer zrig has written it.
 #[test]
@@ -2582,6 +2630,9 @@ fn an_ended_run_gets_no_new_start_next_to_a_host_that_may_be_of_the_folder() {
     let content = fs::read_to_string(&file).unwrap();
     fs::write(&file, "").unwrap();
 
+    // With --yes, nobody needs to be at a terminal.
+    home.run(&folder, &["--yes", "--plain"])
+        .refused(&["It could be ~/app", "zrig stop \""]);
     let terminal = home.terminal(&folder, &[]);
     let shown = terminal.until("zrig stop");
     assert!(shown.contains("It could be ~/app"), "{shown}");

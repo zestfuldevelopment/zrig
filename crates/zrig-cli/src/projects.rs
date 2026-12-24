@@ -297,8 +297,8 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         (Next::Open(session), None) if runs => background::is_of_another_zrig(&session.directory)?,
         _ => false,
     };
-    // Without a terminal, a session whose provider has ended is only shown.
-    let is_start = !runs || ended.is_some() && !is_anothers && somebody_is_there();
+    // Without a terminal and without --yes, a session whose provider has ended is only shown.
+    let is_start = !runs || ended.is_some() && !is_anothers && (go.yes || somebody_is_there());
     if is_start && !only_read {
         let own = match &next {
             Next::Open(session) | Next::Take(session) => Some(session),
@@ -437,8 +437,17 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     }
     let started = loop {
         let started = match &yes {
-            Some(yes) => background::start_session(&session.directory, yes)?,
-            None => background::join_session(&session.directory, &offer)?,
+            // Only here is a host started or a run asked for.
+            Some(yes) if !runs => {
+                // Again: a host can have ended since, or somebody was asked in between. One
+                // of a session that can be read serves only the current one, so one that is
+                // about to give up does not count here.
+                if !only_read {
+                    no_unreadable_host(folder, &sessions)?;
+                }
+                background::start_session(&session.directory, yes)?
+            }
+            _ => background::join_session(&session.directory, &offer)?,
         };
         if started != Started::NeedsYes {
             break started;
