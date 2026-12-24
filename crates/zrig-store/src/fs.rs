@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::disk::Disk;
-use crate::store::StoreError;
+use crate::store::{StoreError, is_stored};
 
 const LOCK: &str = "lock";
 
@@ -47,17 +47,7 @@ impl FsDisk {
         )
         .open(dir.join(LOCK))
         .map_err(failed("open the lock in"))?;
-        let began = Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(TryLockError::WouldBlock) => return Err(StoreError::InUse(dir)),
-                Err(TryLockError::Error(source)) => return Err(failed("lock")(source)),
-            }
-        }
+        wait_for(&dir, || lock.try_lock())?;
         Ok(Self {
             dir,
             open: BTreeMap::new(),
@@ -123,6 +113,143 @@ impl Disk for FsDisk {
 
     fn sync_dir(&mut self) -> io::Result<()> {
         access::sync_dir(&self.dir)
+    }
+}
+
+fn wait_for(dir: &Path, lock: impl Fn() -> Result<(), TryLockError>) -> Result<(), StoreError> {
+    let began = Instant::now();
+    loop {
+        match lock() {
+            Ok(()) => return Ok(()),
+            Err(TryLockError::WouldBlock) if began.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::WouldBlock) => return Err(StoreError::InUse(dir.to_owned())),
+            Err(TryLockError::Error(source)) => {
+                let file = dir.display().to_string();
+                let op = "lock";
+                return Err(StoreError::Io { op, file, source });
+            }
+        }
+    }
+}
+
+/// What a session's files had at one moment, for [`read`](crate::read). Nothing in the
+/// directory is made or changed, and every write is an error.
+///
+/// The lock is held only while the files are listed, before and after they are copied. So a
+/// reader keeps nobody from opening the session, however large it is, and any number of
+/// readers can be there at once.
+#[derive(Debug)]
+pub struct Copied {
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Copied {
+    /// `None` if nobody has opened a session there yet. `InUse` while somebody has it open
+    /// to write.
+    pub fn of(dir: &Path) -> Result<Option<Self>, StoreError> {
+        Self::after_each(dir, || {})
+    }
+
+    /// Calls `copied` after each file.
+    fn after_each(dir: &Path, mut copied: impl FnMut()) -> Result<Option<Self>, StoreError> {
+        let failed = |op, file: &Path| {
+            let file = file.display().to_string();
+            move |source| StoreError::Io { op, file, source }
+        };
+        let path = dir.join(LOCK);
+        let lock = match File::open(&path) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed("open", &path)(error)),
+        };
+        access::check_dir(dir)?;
+        let list = || {
+            wait_for(dir, || lock.try_lock_shared())?;
+            let listed = list_stored(dir).map_err(failed("list", dir));
+            lock.unlock().map_err(failed("unlock", dir))?;
+            listed
+        };
+        let mut before = list()?;
+        for _ in 0..COPIES {
+            let files = before.iter().map(|(name, _)| {
+                let content = fs::read(dir.join(name))?;
+                copied();
+                Ok((name.clone(), content))
+            });
+            let files: io::Result<_> = files.collect();
+            // Every host that opens the session appends to it, so one that has come and
+            // gone since has left another length or another file.
+            let after = list()?;
+            if after == before {
+                let files = files.map_err(failed("copy", dir))?;
+                return Ok(Some(Self { files }));
+            }
+            before = after;
+        }
+        Err(StoreError::InUse(dir.to_owned()))
+    }
+}
+
+/// How often to copy a session that somebody opens and closes meanwhile.
+const COPIES: usize = 3;
+
+/// The store's files with their lengths and times. A host keeps others there, such as keys
+/// and a socket.
+fn list_stored(dir: &Path) -> io::Result<Vec<(String, (u64, SystemTime))>> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string()
+            && is_stored(&name)
+        {
+            let data = fs::metadata(entry.path())?;
+            files.push((name, (data.len(), data.modified()?)));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn read_only<T>() -> io::Result<T> {
+    Err(io::ErrorKind::ReadOnlyFilesystem.into())
+}
+
+impl Disk for Copied {
+    fn list(&mut self) -> io::Result<Vec<String>> {
+        Ok(self.files.keys().cloned().collect())
+    }
+
+    fn read(&mut self, name: &str) -> io::Result<Vec<u8>> {
+        self.files
+            .get(name)
+            .cloned()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn write(&mut self, _: &str, _: u64, _: &[u8]) -> io::Result<()> {
+        read_only()
+    }
+
+    fn truncate(&mut self, _: &str, _: u64) -> io::Result<()> {
+        read_only()
+    }
+
+    fn sync(&mut self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+
+    fn rename(&mut self, _: &str, _: &str) -> io::Result<()> {
+        read_only()
+    }
+
+    fn remove(&mut self, _: &str) -> io::Result<()> {
+        read_only()
+    }
+
+    fn sync_dir(&mut self) -> io::Result<()> {
+        read_only()
     }
 }
 
@@ -225,5 +352,53 @@ mod access {
     /// promise about when a rename becomes durable.
     pub fn sync_dir(_dir: &Path) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Incarnation, Status, Store, read};
+
+    /// RIG-SES-001: a reader keeps no host from starting. What it gets is what one host has
+    /// left, never a mixture.
+    #[test]
+    fn a_host_can_come_and_go_while_somebody_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("session");
+        let host = |record: &str| {
+            let disk = FsDisk::open(&dir)?;
+            let (mut store, _) = Store::open(disk, Incarnation([7; 16]))?;
+            store.append(&[record])
+        };
+        host("one").unwrap();
+        for hosts in [0, 1, 2] {
+            let mut copies = 0;
+            let mut left = hosts;
+            let copied = Copied::after_each(&dir, || {
+                copies += 1;
+                // Between the first file and the next, each time.
+                if left > 0 && copies % 2 == 1 {
+                    left -= 1;
+                    host("another").unwrap();
+                }
+            });
+            let recovery = read(&mut copied.unwrap().unwrap()).unwrap();
+            assert_eq!(recovery.status, Status::Clean);
+            assert_eq!(copies, 2 * (hosts + 1));
+            let stored = read(&mut FsDisk::open(&dir).unwrap()).unwrap();
+            assert_eq!(recovery.records, stored.records);
+        }
+        // Nobody waits for ever for a session that never comes to rest.
+        let restless = Copied::after_each(&dir, || {
+            host("another").unwrap();
+        });
+        assert!(matches!(restless, Err(StoreError::InUse(_))));
+        // A host that stays is noticed too.
+        let mut stays = None;
+        let running = Copied::after_each(&dir, || {
+            stays.get_or_insert_with(|| FsDisk::open(&dir).unwrap());
+        });
+        assert!(matches!(running, Err(StoreError::InUse(_))));
     }
 }

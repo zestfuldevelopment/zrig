@@ -134,6 +134,16 @@ fn snap_name(index: u64) -> String {
     format!("snap-{index:020}")
 }
 
+/// Whether a file with this name belongs to the store, and not to somebody else who keeps
+/// files in the same directory.
+pub(crate) fn is_stored(name: &str) -> bool {
+    let name = [name.to_owned()];
+    name[0] == MARK
+        || ["log-", "snap-"]
+            .iter()
+            .any(|it| !indexes(&name, it).is_empty())
+}
+
 fn indexes(names: &[String], prefix: &str) -> Vec<u64> {
     let mut found: Vec<u64> = names
         .iter()
