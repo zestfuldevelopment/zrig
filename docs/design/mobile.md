@@ -142,6 +142,8 @@ release build has no way to reach a host.
   fewer lines with the keyboard up, and the transcript keeps some height. With the
   phone on its side the buttons stay beside the box, and the words around the
   transcript keep to their shares at every text size.
+  No word on Send or Stop is cut short: the box gives up width for them, and only
+  where the whole width is too narrow are their words drawn smaller.
 - A question with a secret answer is shown but cannot be answered here.
 - A newer host can ask with something that this version does not know. The card
   then says that not all of the request is known here, shows the rest, and offers
