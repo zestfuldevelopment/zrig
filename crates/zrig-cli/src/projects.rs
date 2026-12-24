@@ -128,11 +128,24 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let stops = || next.stops(&sessions, &folder);
     let since = stops()?;
     let runs = next.fits(&go)?;
+    // In a script nobody reads that the provider will read by itself, so `--yes` alone does
+    // not allow it (RIG-AUTH-003).
+    let reads_unsaid = match &next {
+        Next::Make(provider) => {
+            let new = providers::new_mode(provider, &folder);
+            go.yes && go.mode().is_none() && new == Mode::ReadsAndEdits
+        }
+        _ => false,
+    };
     let mut about = match &next {
         Next::Open(session) => session.about.clone(),
         Next::Take(session) => session.about.moved_to(&folder)?,
         Next::Make(provider) => {
-            let mode = go.mode().unwrap_or(providers::new_mode(provider, &folder));
+            let mode = match go.mode() {
+                Some(named) => named,
+                None if reads_unsaid => Mode::Edits,
+                None => providers::new_mode(provider, &folder),
+            };
             About::new(&folder, provider, None, mode)?
         }
     };
@@ -181,6 +194,13 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         eprintln!("zrig: {words}.");
     } else if !only_read {
         rules.say(is_start && !go.yes);
+    }
+    if reads_unsaid {
+        eprintln!(
+            "zrig: --yes alone doesn't let {} read by itself. A new session needs --mode \
+             reads_and_edits too, this one a yes at a terminal.",
+            rules.provider
+        );
     }
     // The host knows best where it finds the program, but that one can be gone by now.
     let found = |about: &About| {
