@@ -115,8 +115,9 @@ pub struct Run<B> {
     /// Writes handed out so far, and those that are done.
     writes: u64,
     written: u64,
-    /// Reports that a dispatch was sent, each with the number of writes that
-    /// have to be done before it is true.
+    /// Reports that hold only once an answer or message is written: that it was
+    /// sent, and that the answer closed its request. Each has the number of writes
+    /// that must have been done for it.
     unsent: VecDeque<(u64, Signal)>,
     broken: bool,
     /// Whether the adapter hands messages over at once. A run can be ready before that, if
@@ -478,17 +479,21 @@ impl<B: Bridge> Run<B> {
             if matches!(signal, Signal::Ready { .. }) {
                 self.delayed_at = None;
             }
-            let sent = matches!(
+            // An adapter without receipts says both as it asks for the write.
+            let written_first = matches!(
                 signal,
                 Signal::Dispatch {
                     status: DispatchStatus::Sent,
                     ..
+                } | Signal::RequestClosed {
+                    after_answer: true,
+                    ..
                 }
             );
-            if sent && self.broken {
+            if written_first && self.broken {
                 continue;
             }
-            if sent && self.written < self.writes {
+            if written_first && self.written < self.writes {
                 self.unsent.push_back((self.writes, signal));
             } else {
                 self.publish(signal);

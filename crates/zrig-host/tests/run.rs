@@ -593,7 +593,10 @@ const ROOM: Limits = Limits {
 
 /// A run with the real bridge and one open approval, in an active sandbox.
 fn asking(limits: Limits) -> (Run<zrig_bridge::Bridge>, Script) {
-    let connection = Silent::default();
+    asking_of(Silent::default(), limits)
+}
+
+fn asking_of(connection: Silent, limits: Limits) -> (Run<zrig_bridge::Bridge>, Script) {
     let script = connection.next.clone();
     let bridge = zrig_bridge::Bridge::new(RunId(1), &connection.record);
     let mut run = Run::start(Box::new(connection), bridge, limits, 0);
@@ -660,6 +663,47 @@ fn a_request_that_was_answered_or_withdrawn_is_not_asked_again() {
             panic!("{ask:?}");
         };
         assert_eq!(*access, None);
+    }
+}
+
+/// RIG-CMD-004. An adapter without receipts says with the answer that it closed the
+/// request. That holds no earlier than the answer's `Sent`.
+#[test]
+fn an_answer_closes_its_request_only_once_it_is_written() {
+    let request = Asked {
+        name: Name(0),
+        version: 1,
+    };
+    let call = Call::Answer {
+        request,
+        answer: zrig_proto::Answer::Option {
+            option: zrig_proto::OptionId::new("opt_1_1").unwrap(),
+        },
+    };
+    let dispatch = id("answer");
+    let closed = Signal::RequestClosed {
+        request: request.name,
+        after_answer: true,
+    };
+    let sent = news(&dispatch, DispatchStatus::Sent);
+    for (seen, expected) in [
+        (Seen::Written, vec![closed, sent]),
+        (Seen::WriteFailed, vec![]),
+    ] {
+        let connection = Silent {
+            closes_answers: true,
+            ..Silent::default()
+        };
+        let (mut run, _) = asking_of(connection, ROOM);
+        let task = Task::Dispatch {
+            run: 1,
+            dispatch: dispatch.clone(),
+            call: call.clone(),
+        };
+        run.task(2, task);
+        assert_eq!(reports(&mut run), []);
+        run.seen(2, seen);
+        assert_eq!(reports(&mut run), expected);
     }
 }
 
