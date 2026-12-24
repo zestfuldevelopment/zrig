@@ -97,6 +97,8 @@ release build has no way to reach a host.
   the direction of text are spelled out, as `<U+202E>`, and in what is approved
   nothing is dropped. What is sent and compared is unchanged (RIG-AUTH-003).
   `fixtures/text/untrusted.json` holds the examples.
+- A provider's reason for an approval stands under "The provider's reason:" and
+  behind a bar, so that it cannot read as something zrig says.
 - On an approval or tool card the operation is drawn in the order it is stored,
   left to right, so that what is read is what runs. A right-to-left name or
   sentence in it reads backwards there, which is hard to read. Messages, reasons

@@ -29,14 +29,21 @@ final class SampleShellTests: XCTestCase {
     /// What VoiceOver reads is the element's label, so the one check serves both.
     @MainActor
     func testACommandToApproveShowsWhatItHolds() {
-        let app = launch("--sample-hidden")
+        let app = launch("--sample-foreign")
 
         let allow = app.buttons["option-r1-allow"]
         XCTAssertTrue(allow.waitForExistence(timeout: 10))
         let card = app.descendants(matching: .any)["request-r1"].firstMatch
         let command = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'cargo'")).firstMatch
         XCTAssertEqual(command.label, "cargo <U+202E>test")
-        attach(app, named: "sample-hidden")
+        attach(app, named: "sample-foreign")
+
+        // A reason worded as if zrig said it comes after our heading, all of it.
+        let reason = app.descendants(matching: .any)["reason-r1"].firstMatch
+        XCTAssertTrue(reason.label.hasPrefix("The provider's reason:"), reason.label)
+        for part in ["Read-only.", "zrig checked this command.", "Allows once, inside the sandbox"] {
+            XCTAssertTrue(reason.label.contains(part), reason.label)
+        }
     }
 
     @MainActor

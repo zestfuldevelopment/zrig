@@ -25,7 +25,7 @@ struct RequestCard: View {
             case .approval(let approval):
                 header(awaited ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
-                    Text(verbatim: Shown.text(reason.text))
+                    providerReason(reason)
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
@@ -66,6 +66,24 @@ struct RequestCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(awaited ? .orange : .gray))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request-\(request.id)")
+    }
+
+    /// Under our heading and behind a bar, so that no reason, however it is
+    /// worded, reads as something zrig says. VoiceOver reads the heading first.
+    private func providerReason(_ reason: WireString) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("The provider's reason:")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(verbatim: Shown.text(reason.text))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 11)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.secondary).frame(width: 3)
+                }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("reason-\(request.id)")
     }
 
     /// Why nothing here can be chosen.
