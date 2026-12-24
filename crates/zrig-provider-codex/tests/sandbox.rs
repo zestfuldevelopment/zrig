@@ -793,6 +793,14 @@ fn open_with_the_adapter(case: &Case) -> Vec<Body> {
     Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))
 }
 
+/// The adapter as the probe uses it: also where nothing shows that the sandbox holds.
+fn examining() -> zrig_provider_codex::Codex {
+    zrig_provider_codex::Codex {
+        examines: true,
+        ..zrig_provider_codex::Codex::default()
+    }
+}
+
 /// Codex behind the adapter, asking first, as a host runs it.
 struct Adapted {
     connection: Box<dyn Connection>,
