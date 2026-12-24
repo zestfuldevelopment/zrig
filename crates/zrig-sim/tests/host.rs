@@ -46,7 +46,7 @@ const FAULTS: [&str; 31] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 58] = [
+const SITUATIONS: [&str; 59] = [
     "answer left out, because the request changed",
     "client told: accepted",
     "client told: refused",
@@ -59,6 +59,7 @@ const SITUATIONS: [&str; 58] = [
     "dispatch left in doubt",
     "interrupt accepted",
     "interrupt accepted while the turn goes on",
+    "interrupt accepted, though unchecked",
     "interrupt refused before its time was over",
     "item cancelled",
     "item cancelled before it started",
