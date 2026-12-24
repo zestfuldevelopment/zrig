@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -53,6 +54,9 @@ struct Pending {
     decisions: BTreeMap<ChoiceId, Value>,
     item: Option<ItemId>,
     turn: Option<TurnId>,
+    /// The files of a change that was called within the sandbox. Checked again before
+    /// it is allowed.
+    within: Vec<String>,
     state: Reply,
 }
 
@@ -71,6 +75,8 @@ enum Reply {
 pub(crate) struct CodexConnection {
     run: RunId,
     open: OpenSession,
+    /// Where the workspace really is. Its own path may go through a link.
+    workspace: Option<PathBuf>,
     capabilities: CapabilityRecord,
     host: String,
     framer: LineFramer,
@@ -244,6 +250,7 @@ impl CodexConnection {
         Self {
             run,
             stored: open.resume.is_some(),
+            workspace: open.cwd.canonicalize().ok(),
             open,
             capabilities,
             host,
@@ -281,7 +288,7 @@ impl CodexConnection {
     /// Replies to one request. No answer means that the host withdrew it.
     fn settle(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: Option<&Answer>) {
         // Codex silently ignores a second reply, so refuse it here.
-        let Some(pending) = self.pending.iter_mut().find(|p| match p.state {
+        let Some(at) = self.pending.iter().position(|p| match p.state {
             Reply::Awaited => p.id == *request,
             Reply::TooLate => p.id == *request && answer.is_none(),
             Reply::Sent { .. } => false,
@@ -292,6 +299,9 @@ impl CodexConnection {
                 "the request is not pending",
             );
         };
+        let mut files = self.pending[at].within.iter();
+        let elsewhere = files.find_map(|path| self.leads_elsewhere(path));
+        let pending = &mut self.pending[at];
         let decline = json!("decline");
         let (decision, close) = match answer {
             Some(Answer::Choice(choice)) => {
@@ -309,6 +319,11 @@ impl CodexConnection {
                 "the request did not offer that",
             );
         };
+        // The host withdraws a request whose answer was rejected.
+        if let Some(why) = elsewhere.filter(|_| decision == "accept") {
+            let message = format!("The approval was not sent. Since you were asked: {why}");
+            return sink.reject(op, Rejection::InvalidAnswer, message);
+        }
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
         pending.state = Reply::Sent {
             op: Some(op),
@@ -665,20 +680,32 @@ impl CodexConnection {
         }
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         self.next_request += 1;
+        let access = self.access(&subject, params);
+        let files = match &subject {
+            Subject::FileChange { changes } => files(changes).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let elsewhere = files.iter().find_map(|path| self.leads_elsewhere(path));
+        let reason = text(params, "/reason").map(str::to_owned);
+        let reasons: Vec<_> = elsewhere.into_iter().chain(reason).collect();
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
             turn: turn.clone(),
+            within: if matches!(access, Access::Within(_)) {
+                files
+            } else {
+                Vec::new()
+            },
             state: Reply::Awaited,
             rpc_id: rpc_id.clone(),
             decisions,
         });
-        let access = self.access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
             id,
             turn,
             item,
-            reason: text(params, "/reason").map(str::to_owned),
+            reason: (!reasons.is_empty()).then(|| reasons.join(" ")),
             ask: Ask::Approval(Approval {
                 subject,
                 access,
@@ -735,11 +762,7 @@ impl CodexConnection {
             Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
                 self.sandbox.as_deref() == Some("workspaceWrite")
-                    && changes
-                        .iter()
-                        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
-                        .flatten()
-                        .all(|path| self.is_plain_workspace_path(path))
+                    && files(changes).all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } => false,
         };
@@ -780,17 +803,59 @@ impl CodexConnection {
         }
     }
 
-    /// Under the workspace, with no `..` and no dot folder. Codex protects some
-    /// dot folders, such as `.git`, even in a writable workspace.
+    /// Under the workspace, with no `..`, no dot folder and no link. Codex protects
+    /// some dot folders, such as `.git`, even in a writable workspace.
     fn is_plain_workspace_path(&self, path: &str) -> bool {
-        Path::new(path)
-            .strip_prefix(&self.open.cwd)
-            .is_ok_and(|inside| {
-                inside.components().all(|part| match part {
-                    Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
-                    _ => false,
-                })
+        self.in_workspace(path).is_some_and(|inside| {
+            inside.components().all(|part| match part {
+                Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                _ => false,
             })
+        }) && self.leads_elsewhere(path).is_none()
+    }
+
+    fn in_workspace<'a>(&self, path: &'a str) -> Option<&'a Path> {
+        let path = Path::new(path);
+        let real = || path.strip_prefix(self.workspace.as_ref()?).ok();
+        path.strip_prefix(&self.open.cwd).ok().or_else(real)
+    }
+
+    /// Why a change to this path in the workspace could reach another file than the one
+    /// that is shown. The name alone does not say. Something can still change between
+    /// this check and the write.
+    fn leads_elsewhere(&self, path: &str) -> Option<String> {
+        let inside = self.in_workspace(path)?;
+        let shown = inside.display();
+        let unclear = || Some(format!("zrig cannot check where {shown} leads."));
+        if self.open.cwd.canonicalize().ok() != self.workspace {
+            return Some("The workspace folder is not the one the session started in.".into());
+        }
+        let mut path = self.open.cwd.clone();
+        for part in inside.components() {
+            path.push(part);
+            match path.symlink_metadata() {
+                Ok(found) if found.is_symlink() => {
+                    return Some(format!(
+                        "The path {shown} goes through a link, so another file could be changed."
+                    ));
+                }
+                Ok(found) if found.is_dir() => {}
+                Ok(found) if found.is_file() => match has_other_names(&found) {
+                    Some(false) => {}
+                    Some(true) => {
+                        return Some(format!(
+                            "The file {shown} also has another name, so a file somewhere else \
+                             could be changed."
+                        ));
+                    }
+                    None => return unclear(),
+                },
+                // A new file. Nothing exists below a folder that does not.
+                Err(error) if error.kind() == ErrorKind::NotFound => return None,
+                _ => return unclear(),
+            }
+        }
+        None
     }
 
     fn is_ours(&self, params: &Value) -> bool {
@@ -1062,6 +1127,25 @@ impl Sent {
             Self::Interrupt(_) => result.is_object(),
         }
     }
+}
+
+/// Every path that a change names.
+fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
+    changes
+        .iter()
+        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
+        .flatten()
+}
+
+/// Whether hard links give a file more than one name, where the system says so.
+#[cfg(unix)]
+fn has_other_names(file: &std::fs::Metadata) -> Option<bool> {
+    Some(std::os::unix::fs::MetadataExt::nlink(file) > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &std::fs::Metadata) -> Option<bool> {
+    None
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
