@@ -41,11 +41,13 @@ pub fn rules(provider: &str, mode: Mode) -> String {
             TESTED_HOSTS
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
-            // It has no other tool for that, and a refusal reaches the model without a reason.
+            // It has no other tool for text, and a refusal reaches the model without a reason.
+            // For pictures it has one, and Codex runs that by itself.
             // It leaves AGENTS.md out because zrig opens every project as untrusted. Whether
             // there is one depends on the person's settings, so this is always said.
-            " Codex can't read your files here, because it needs commands for that, and it \
-             doesn't get the project's AGENTS.md. Put what it needs to see into your message.",
+            " Codex can't read text files here, because it needs commands for that, and it \
+             doesn't get the project's AGENTS.md. Put what it needs to see into your message. \
+             It can open pictures without asking, also outside this folder.",
             // What zrig does, not what comes of it: that was checked with one version.
             ". zrig tells Codex to give commands in its sandbox no network access, for now",
         ),
