@@ -291,6 +291,10 @@ impl Bridge {
                 estimated_cost_usd_micros: _,
                 partial: _,
             } => return Vec::new(),
+            // Without the time until the history has a place for it.
+            Body::LimitReached { resets_at: _ } => {
+                notice("The provider reports that a limit is reached.")
+            }
             Body::Notice { level: _, message } => notice(message),
             Body::Unrecognized { label } => notice(format!(
                 "The provider sent something that zrig does not know: {label}"

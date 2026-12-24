@@ -199,6 +199,13 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         partial: bool,
     },
+    /// The provider says that a limit of the account is reached. Work may
+    /// still go on.
+    LimitReached {
+        /// In Unix seconds, if the provider gave a time that reads as such.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<u64>,
+    },
     /// Provider text for a person. Never a source of controls.
     Notice {
         level: Level,

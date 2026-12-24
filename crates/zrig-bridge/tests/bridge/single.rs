@@ -564,6 +564,9 @@ fn every_event() -> Vec<Body> {
             estimated_cost_usd_micros: None,
             partial: false,
         },
+        Body::LimitReached {
+            resets_at: Some(1_800_000_000),
+        },
         Body::Notice {
             level: Level::Info,
             message: "Hello".into(),
@@ -610,9 +613,10 @@ fn every_event() -> Vec<Body> {
             Body::Malformed { .. } => 18,
             Body::RunEnded { .. } => 19,
             Body::Resumable { .. } => 20,
+            Body::LimitReached { .. } => 21,
         });
     }
-    assert_eq!(kinds.len(), 21);
+    assert_eq!(kinds.len(), 22);
     events
 }
 
@@ -1269,6 +1273,9 @@ fn a_person_can_read_what_the_provider_said() {
     let state = SignIn::SignedOut;
     let signal = test.signal(Body::SignIn { state });
     assert!(text(&[signal])[0].contains("signed out"));
+
+    let signal = test.signal(Body::LimitReached { resets_at: Some(1) });
+    assert!(text(&[signal])[0].contains("a limit is reached"));
 
     // The protocol has no place for these, and nobody has to do anything.
     for state in [SignIn::SignedIn, SignIn::NotRequired, SignIn::Unknown] {

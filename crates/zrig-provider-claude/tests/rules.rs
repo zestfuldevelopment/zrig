@@ -2392,6 +2392,49 @@ fn rig_cost_001_no_turn_is_counted_twice() {
 }
 
 #[test]
+fn rig_cost_001_only_a_rejection_reports_a_limit() {
+    // Stands for an identifier in every field that is not read.
+    const OTHER: &str = "zz-made-up-identifier";
+    let limit = |status: Value, resets_at: Value| {
+        json!({"type": "rate_limit_event", "uuid": OTHER, "session_id": "s",
+            "rate_limit_info": {"status": status, "resetsAt": resets_at,
+                "rateLimitType": OTHER, "overageStatus": OTHER,
+                "usageScopes": {"others": {OTHER: {"resetsAt": 1}}}}})
+    };
+    let reported = |run: &Run| -> Vec<Option<u64>> {
+        let of = |body: &Body| match body {
+            Body::LimitReached { resets_at } => Some(*resets_at),
+            _ => None,
+        };
+        run.events.iter().filter_map(of).collect()
+    };
+    let mut run = Run::start(TESTED_VERSION);
+    let time = json!(1_800_000_000);
+    for status in [
+        json!("allowed"),
+        json!("allowed_warning"),
+        json!(OTHER),
+        Value::Null,
+    ] {
+        run.says(&limit(status, time.clone()));
+    }
+    run.says(&json!({"type": "rate_limit_event"}));
+    assert_eq!(reported(&run), []);
+
+    run.says(&limit(json!("rejected"), time.clone()));
+    run.says(&limit(json!("rejected"), time.clone()));
+    assert_eq!(reported(&run), [Some(1_800_000_000)], "once");
+    // A time that cannot be read as seconds is left out.
+    for unreadable in [json!(1_800_000_000_000_u64), json!(OTHER), Value::Null] {
+        run.says(&limit(json!("rejected"), unreadable));
+    }
+    assert_eq!(reported(&run), [Some(1_800_000_000), None]);
+
+    let shown = serde_json::to_string(&run.events).expect("events");
+    assert!(!shown.contains(OTHER), "{shown}");
+}
+
+#[test]
 fn rig_cost_001_an_agent_still_running_makes_a_turn_partial() {
     for (tool, input, partial) in [
         ("Agent", json!({"prompt": "go"}), true),

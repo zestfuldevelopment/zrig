@@ -28,7 +28,6 @@ const DENY: &str = "deny";
 /// reported.
 const IGNORED: &[&str] = &[
     "command_lifecycle",
-    "rate_limit_event",
     "system/background_tasks_changed",
     "system/task_progress",
     "system/thinking_tokens",
@@ -135,6 +134,8 @@ pub(crate) struct ClaudeConnection {
     /// Interrupt control requests not yet answered.
     interrupts: BTreeMap<String, OpId>,
     interrupting: bool,
+    /// The reset time of the limit last reported in this turn.
+    limit: Option<Option<u64>>,
     /// The session's totals at the last result of this run that gave them.
     total: Option<Total>,
     /// The last result's totals cannot be subtracted from, so the next turn's
@@ -380,6 +381,7 @@ impl ClaudeConnection {
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
             interrupting: false,
+            limit: None,
             closing: false,
             ended: false,
         }
@@ -449,6 +451,7 @@ impl ClaudeConnection {
             ("user", _) => self.user(sink, message),
             ("result", Some(subtype)) => self.result(sink, message, subtype),
             ("control_response", _) => self.control_response(sink, &message["response"]),
+            ("rate_limit_event", _) => self.rate_limit(sink, &message["rate_limit_info"]),
             (kind, subtype) => {
                 let label = match subtype {
                     Some(subtype) => format!("{kind}/{subtype}"),
@@ -1141,6 +1144,7 @@ impl ClaudeConnection {
         if end == TurnEnd::Completed {
             self.say_resumable(sink);
         }
+        self.limit = None;
         sink.emit(Body::TurnEnded { turn, end });
     }
 
@@ -1201,6 +1205,25 @@ impl ClaudeConnection {
             estimated_cost_usd_micros: cost,
             partial: share.is_none() || subtype != "success" || agent_running,
         });
+    }
+
+    /// Only an outright rejection is passed on, and of it only the reset time,
+    /// which is in Unix seconds. The message also holds identifiers.
+    fn rate_limit(&mut self, sink: &mut Sink, info: &Value) {
+        match info["status"].as_str() {
+            Some("rejected") => {
+                // Another unit, such as milliseconds, would give a wild date.
+                let resets_at = info["resetsAt"]
+                    .as_u64()
+                    .filter(|at| (1_000_000_000..100_000_000_000).contains(at));
+                if self.limit != Some(resets_at) {
+                    self.limit = Some(resets_at);
+                    sink.emit(Body::LimitReached { resets_at });
+                }
+            }
+            Some("allowed" | "allowed_warning") => self.limit = None,
+            _ => {}
+        }
     }
 
     fn control_response(&mut self, sink: &mut Sink, response: &Value) {
