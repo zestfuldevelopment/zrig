@@ -51,6 +51,7 @@ const WAIT: &str = "think for long";
 const AGAIN: &str = "what did I ask before";
 const LIST: &str = "list the files";
 const AWAY: &str = "think while I am away";
+const QUIET: &str = "run something that prints nothing";
 
 /// In the place of the model. It holds back its answer to a prompt that starts with
 /// "think" until the test lets it go.
@@ -62,7 +63,7 @@ struct Model {
 }
 
 fn prompts(request: &Value) -> Vec<String> {
-    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST];
+    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, QUIET];
     let items = request["input"].as_array().map_or(&[][..], Vec::as_slice);
     let texts = items
         .iter()
@@ -131,6 +132,8 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
         Some(EDIT) => say("the file is there"),
         Some(LIST) if !told => stand_in::command("list", "ls"),
         Some(LIST) => say("I was not allowed to"),
+        Some(QUIET) if !told => stand_in::command("quiet", "./quiet"),
+        Some(QUIET) => say("it has ended"),
         Some(HELLO) => say("hello from the model"),
         Some(AGAIN) => say("I know it"),
         Some(WAIT | AWAY) => {
@@ -537,4 +540,117 @@ async fn a_person_works_with_codex_through_the_host() {
         shows(view, "I have thought") && ended(view, turns) == Some(&TurnOutcome::Completed)
     })
     .await;
+}
+
+/// Every process: its ID, its parent's, and its command with the environment behind it.
+#[cfg(unix)]
+fn processes() -> Vec<(i32, i32, String)> {
+    // Each system has its own way to ask for all of that.
+    let all = if cfg!(target_os = "macos") {
+        "-AEww"
+    } else {
+        "axeww"
+    };
+    let listed = Process::new("ps")
+        .args([all, "-o", "pid=,ppid=,command="])
+        .output();
+    let listed = listed.unwrap();
+    assert!(listed.status.success());
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let mut all = Vec::new();
+    for line in listed.lines() {
+        let mut words = line.split_ascii_whitespace();
+        let mut id = || words.next().unwrap().parse().unwrap();
+        let ids = (id(), id());
+        all.push((ids.0, ids.1, line.to_owned()));
+    }
+    all
+}
+
+/// Kills Codex while it runs a command that prints nothing. Returns whether the command got to
+/// its end, and whether the session says that something may go on.
+#[cfg(unix)]
+async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let model = Model::start();
+    let place = Place::new(&format!("quiet-{name}"), &model);
+    let home = place.root.join("codex");
+    let mut all = fs::read_to_string(home.join("config.toml")).unwrap();
+    all += config;
+    fs::write(home.join("config.toml"), all).unwrap();
+    fs::create_dir_all(home.join("rules")).unwrap();
+    let rule = "prefix_rule(pattern=[\"./quiet\"], decision=\"allow\")\n";
+    fs::write(home.join("rules/default.rules"), rule).unwrap();
+    let project = place.folder("app");
+    let quiet = project.join("quiet");
+    fs::write(
+        &quiet,
+        "#!/bin/sh\n/usr/bin/touch early\n/bin/sleep 6\n/usr/bin/touch late\n",
+    )
+    .unwrap();
+    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("quiet", QUIET);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !project.join("early").exists() {
+        assert!(Instant::now() < until, "the command never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = Instant::now();
+    // The program itself, not the script that npm puts before it.
+    let all = processes();
+    let place_of = place.state.path().display().to_string();
+    let host = all
+        .iter()
+        .find(|it| it.2.contains("--serve") && it.2.contains(&place_of));
+    let host = host.expect("the host runs").0;
+    let mut codex = host;
+    while let Some(next) = all
+        .iter()
+        .find(|it| it.1 == codex && it.2.contains("app-server"))
+    {
+        codex = next.0;
+    }
+    assert_ne!(codex, host, "Codex runs");
+    let id = rustix::process::Pid::from_raw(codex).unwrap();
+    rustix::process::kill_process(id, rustix::process::Signal::KILL).unwrap();
+    view.until("the end of the run", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.status == RunStatus::Ended)
+    })
+    .await;
+    let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+    let left = Duration::from_secs(8).saturating_sub(started.elapsed());
+    tokio::time::sleep(left).await;
+    let says_so = state.contains("may still be running");
+    (project.join("late").exists(), says_so)
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: if Codex itself is killed, the command that it was running
+/// ends too, whatever the person's settings give to commands. On a Mac it goes on unless the
+/// host ends it. With `include_only` the host can't, and says so.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn no_command_goes_on_after_codex_was_killed() {
+    check_version();
+    let policy = |rule| format!("\n[shell_environment_policy]\n{rule}\n");
+    let [core, none, only] = [
+        "inherit = \"core\"",
+        "inherit = \"none\"",
+        "include_only = [\"PATH\"]",
+    ]
+    .map(policy);
+    let (plain, core, none, only) = tokio::join!(
+        codex_is_killed("plain", ""),
+        codex_is_killed("core", &core),
+        codex_is_killed("none", &none),
+        codex_is_killed("only", &only),
+    );
+    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
+    assert_eq!([plain, core, none], [(false, false); 3]);
+    assert!(only.1);
 }
