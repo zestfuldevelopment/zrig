@@ -1424,7 +1424,8 @@ impl ClaudeConnection {
             level: Level::Warning,
             message: format!(
                 "The channel that Claude Code asks you on is not open, so nothing more can be \
-                 approved. Another program could take its place, so zrig ends this run.{go_on}"
+                 approved. Another program could take its place, so zrig ends this run. A command \
+                 that was running may go on.{go_on}"
             ),
         });
         sink.out.push(Output::Kill);
