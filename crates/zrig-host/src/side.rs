@@ -14,6 +14,11 @@
 //! a directory it can write to, so the socket goes into the user's runtime
 //! directory on Linux, and into the session's directory only if the project
 //! does not contain it.
+//!
+//! Another program of the user can be quicker and take the one connection. The
+//! program then finds nobody and refuses, so nothing is allowed by mistake, but
+//! the other can have requests appear that the provider never made. The host's
+//! own socket has the same limit.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -81,12 +86,19 @@ impl Listener {
     }
 }
 
-/// A new name. Short, since the whole path of a socket has little room.
+/// `prefix` and `digits` random hexadecimal digits.
 #[cfg(unix)]
-fn name(prefix: &str) -> io::Result<String> {
+fn name(prefix: &str, digits: usize) -> io::Result<String> {
     let random = crate::listen::random()?;
-    let hex: String = random.0[..4].iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("{prefix}{hex}"))
+    let hex: String = random.0.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{prefix}{}", &hex[..digits]))
+}
+
+/// A name for a socket in the session's directory: no longer than `sock`, which
+/// `zrig` makes sure there is room for. Not a secret.
+#[cfg(unix)]
+fn socket_name() -> io::Result<String> {
+    name("s", 3)
 }
 
 /// The whole work of the program that the provider starts, given the last two
@@ -236,6 +248,9 @@ mod platform {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     use tokio::net::{UnixListener, UnixStream};
 
+    /// Tries for a free name.
+    const NAMES: usize = 100;
+
     fn user() -> u32 {
         rustix::process::geteuid().as_raw()
     }
@@ -270,7 +285,25 @@ mod platform {
                      listen where the provider's commands can't write",
                 ));
             }
-            Self::bind(session.join(name("s")?), None)
+            let names = std::iter::repeat_with(super::socket_name).take(NAMES);
+            Self::bind_new(&session, names)
+        }
+
+        /// Under the first of `names` that is free.
+        pub(super) fn bind_new(
+            directory: &Path,
+            names: impl Iterator<Item = io::Result<String>>,
+        ) -> io::Result<(Self, PathBuf)> {
+            for name in names {
+                match Self::bind(directory.join(name?), None) {
+                    Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                    bound => return bound,
+                }
+            }
+            Err(io::Error::other(format!(
+                "no free name for a socket in {}",
+                directory.display()
+            )))
         }
 
         /// In a new directory of its own in the user's runtime directory.
@@ -284,7 +317,7 @@ mod platform {
             if !usable {
                 return Err(io::Error::other("not a runtime directory to use"));
             }
-            let folder = resolved.join(name("zrig-")?);
+            let folder = resolved.join(name("zrig-", 8)?);
             fs::DirBuilder::new().mode(0o700).create(&folder)?;
             Self::bind(folder.join("s"), Some(folder.clone())).inspect_err(|_| {
                 let _ = fs::remove_dir(&folder);
@@ -702,10 +735,19 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn rig_prv_004_each_name_is_new_and_short() {
-        let [first, second] = [0, 1].map(|_| name("s").expect("a name"));
-        assert_ne!(first, second);
-        assert_eq!(first.len(), 9);
+    #[tokio::test]
+    async fn rig_prv_004_a_socket_fits_wherever_sock_fits_and_takes_no_taken_name() {
+        assert_eq!(socket_name().expect("a name").len(), "sock".len());
+        let directory = tempfile::tempdir().expect("directory");
+        std::fs::write(directory.path().join("s000"), "kept").expect("written");
+        let names = |all: &[&str]| all.iter().map(|n| Ok((*n).to_owned())).collect::<Vec<_>>();
+        let (_listener, path) =
+            platform::Listener::bind_new(directory.path(), names(&["s000", "s001"]).into_iter())
+                .expect("listening");
+        assert_eq!(path, directory.path().join("s001"));
+        let taken = platform::Listener::bind_new(directory.path(), names(&["s000"]).into_iter());
+        assert!(taken.is_err());
+        let kept = std::fs::read(directory.path().join("s000")).expect("there");
+        assert_eq!(kept, b"kept");
     }
 }
