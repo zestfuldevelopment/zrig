@@ -16,8 +16,23 @@ use zrig_provider::{
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
+#[path = "replay/links.rs"]
+mod links;
+#[path = "replay/work.rs"]
+mod work;
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+/// Where tests may write, with no link in the path. On Windows a drive is written as
+/// people write it.
+fn resolved_tmp() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).canonicalize();
+    let path = path.expect("folder");
+    let usual = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
+    let usual = usual.filter(|text| text[1..].starts_with(':'));
+    usual.map(PathBuf::from).unwrap_or(path)
 }
 
 /// On the tested host, so results do not depend on where the tests run.
@@ -35,7 +50,7 @@ fn connect(run: u64, resume: Option<&str>, approvals: ApprovalPosture) -> Box<dy
         approvals,
         trusted_workspace: false,
     };
-    codex().connect(RunId(run), &open)
+    work::connect(&codex(), RunId(run), &open)
 }
 
 /// Adds the sandbox check to a recording from before the adapter sent it. The question
@@ -78,7 +93,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     for line in trace.lines() {
         let line: Value = serde_json::from_str(line).expect("trace line");
         if let Some(message) = line.get("provider") {
-            unread.extend(format!("{message}\n").bytes());
+            unread.extend(work::located(&message.to_string()).bytes());
             continue;
         }
         let mut out = Vec::new();
@@ -1002,7 +1017,7 @@ fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
         };
         let mut codex = codex();
         codex.host = host.into();
-        let mut connection = codex.connect(RunId(1), &open);
+        let mut connection = work::connect(&codex, RunId(1), &open);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
         feed(&mut *connection, &[agent]);
@@ -1688,7 +1703,7 @@ fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<V
     };
     let mut codex = codex();
     codex.host = host.into();
-    let mut connection = codex.connect(RunId(1), &open);
+    let mut connection = work::connect(&codex, RunId(1), &open);
     connection.start(&mut Vec::new());
     let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
     feed_exactly(&mut *connection, &agent);

@@ -1,0 +1,415 @@
+//! Requests to change files that exist, some of them behind links or other names.
+
+use super::*;
+use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::sync::atomic::{AtomicU32, Ordering};
+use zrig_provider::Request;
+
+/// A workspace with a file `a`, a folder `sub` and a place outside it.
+struct Place(PathBuf);
+
+impl Place {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("links-{}-{next}", std::process::id());
+        let place = Self(resolved_tmp().join(name));
+        fs::create_dir_all(place.at("work/sub")).expect("folder");
+        fs::create_dir(place.at("outside")).expect("folder");
+        fs::write(place.at("work/a"), "a").expect("file");
+        fs::write(place.at("outside/o"), "o").expect("file");
+        place
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.0.join(path)
+    }
+
+    /// Links `work/<name>` to `target`.
+    #[cfg(unix)]
+    fn link(&self, target: &str, name: &str) {
+        symlink(self.at(target), self.at("work").join(name)).expect("link");
+    }
+
+    /// A session in the folder `cwd` that asks to change these files.
+    fn asks(&self, cwd: &str, paths: &[&str]) -> (Box<dyn Connection>, Request) {
+        let changes = (paths.iter())
+            .map(|path| json!({"path": self.at(path), "kind": {"type": "update"}, "diff": "x"}));
+        self.asks_for(cwd, changes.collect(), None)
+    }
+
+    /// A session in the workspace that asks to change `from` and move it.
+    #[cfg(unix)]
+    fn asks_to_move(&self, from: &str, to: &str) -> (Box<dyn Connection>, Request) {
+        let kind = json!({"type": "update", "move_path": self.at(to)});
+        let change = json!([{"path": self.at(from), "kind": kind, "diff": "x"}]);
+        self.asks_for("work", change, None)
+    }
+
+    fn asks_for(
+        &self,
+        cwd: &str,
+        changes: Value,
+        reason: Option<&str>,
+    ) -> (Box<dyn Connection>, Request) {
+        self.asks_in(cwd, None, changes, reason)
+    }
+
+    fn asks_in(
+        &self,
+        cwd: &str,
+        resume: Option<&str>,
+        changes: Value,
+        reason: Option<&str>,
+    ) -> (Box<dyn Connection>, Request) {
+        let open = OpenSession {
+            cwd: self.at(cwd),
+            resume: resume.map(Into::into),
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let mut connection = codex().connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let messages = [
+            json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}}),
+            opened("untrusted", "workspaceWrite"),
+            json!({"method": "turn/started",
+                "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+            json!({"method": "item/started", "params": {"threadId": "thread-1",
+                "turnId": "turn-1",
+                "item": {"id": "file-1", "type": "fileChange", "changes": changes}}}),
+            json!({"id": 0, "method": "item/fileChange/requestApproval",
+                "params": {"threadId": "thread-1", "turnId": "turn-1", "itemId": "file-1",
+                    "reason": reason}}),
+        ];
+        let (events, _) = feed(&mut *connection, &messages);
+        let Some(Body::RequestOpened(request)) = events.last() else {
+            panic!("{events:?}")
+        };
+        (connection, request.clone())
+    }
+
+    #[track_caller]
+    fn says(&self, paths: &[&str], access: &Access) {
+        let (_, request) = self.asks("work", paths);
+        assert_eq!(
+            &request.approval().expect("approval").access,
+            access,
+            "{paths:?}"
+        );
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn rig_auth_003_ordinary_files_and_new_ones_are_within() {
+    let place = Place::new();
+    for path in ["work/n", "work/sub/n", "work/new/folder/n"] {
+        place.says(&[path], &within());
+    }
+    // Only Unix says whether a file has other names.
+    if cfg!(unix) {
+        place.says(&["work/a"], &within());
+        place.says(&["work/a", "work/sub/n"], &within());
+    } else {
+        place.says(&["work/a"], &Access::Unknown);
+        place.says(&["work/sub/n", "work/a"], &Access::Unknown);
+    }
+}
+
+/// Deleting or replacing it would change the folder around it.
+#[test]
+fn rig_auth_003_the_workspace_folder_itself_is_unknown() {
+    let place = Place::new();
+    for path in ["work", "work/", "work/."] {
+        let (_, request) = place.asks("work", &[path]);
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, Access::Unknown, "{path}");
+    }
+}
+
+/// Where names in another case find the same file, as on most Macs, the file that
+/// changes is not the one shown.
+#[test]
+fn rig_auth_003_a_file_found_under_another_spelling_is_unknown() {
+    let place = Place::new();
+    let ignores_case = place.at("work/A").exists();
+    // Past the capture of the tests' output, because a pass alone does not say which case
+    // it was.
+    let _ = writeln!(
+        std::io::stderr(),
+        "this file system ignores case: {ignores_case}"
+    );
+    let access = if ignores_case {
+        Access::Unknown
+    } else {
+        within()
+    };
+    for name in ["A", "SUB/n"] {
+        place.says(&[&format!("work/{name}")], &access);
+    }
+}
+
+/// On Windows a resolved path has another form than the one that people use.
+#[test]
+fn rig_auth_003_a_workspace_may_be_given_in_the_resolved_form() {
+    let place = Place::new();
+    let work = place.at("work");
+    for cwd in [work.canonicalize().expect("folder"), work] {
+        let path = cwd.join("new");
+        let (_, request) = place.asks(
+            cwd.to_str().expect("UTF-8 path"),
+            &[path.to_str().expect("UTF-8 path")],
+        );
+        assert_eq!(request.approval().expect("approval").access, within());
+    }
+}
+
+/// Nothing says where a new file would end up.
+#[test]
+fn rig_auth_003_a_workspace_that_does_not_exist_is_unknown() {
+    let place = Place::new();
+    let (_, request) = place.asks("missing", &["missing/a"]);
+    let access = &request.approval().expect("approval").access;
+    assert_eq!(*access, Access::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_workspace_behind_a_link_to_nothing_is_unknown() {
+    let place = Place::new();
+    symlink(place.at("outside/later"), place.at("link")).expect("link");
+    let (_, request) = place.asks("link", &["link/a"]);
+    let access = &request.approval().expect("approval").access;
+    assert_eq!(*access, Access::Unknown);
+    // The link itself, when it does lead to the workspace.
+    symlink(place.at("work"), place.at("good")).expect("link");
+    for path in ["good", "work"] {
+        let (_, request) = place.asks("good", &[path]);
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, Access::Unknown, "{path}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_both_paths_of_a_move_are_checked() {
+    let place = Place::new();
+    place.link("outside", "folder");
+    fs::write(place.at("work/b"), "b").expect("file");
+    fs::hard_link(place.at("outside/o"), place.at("work/hard")).expect("link");
+    for (from, to, expected) in [
+        ("work/a", "work/n", within()),
+        ("work/a", "work/b", within()),
+        ("work/a", "work/folder/n", Access::Unknown),
+        ("work/a", "work/hard", Access::Unknown),
+        ("work/folder/o", "work/n", Access::Unknown),
+        ("work/hard", "work/n", Access::Unknown),
+    ] {
+        let (_, request) = place.asks_to_move(from, to);
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, expected, "{from} to {to}");
+    }
+}
+
+/// The views show it as the provider's words, so nothing of zrig's is in it.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_the_reason_is_only_what_codex_said() {
+    let place = Place::new();
+    place.link("outside", "folder");
+    let path = place.at("work/folder/x");
+    let changes = json!([{"path": path, "kind": {"type": "update"}, "diff": "x"}]);
+    for said in [None, Some("synthetic reason")] {
+        let (_, request) = place.asks_for("work", changes.clone(), said);
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, Access::Unknown);
+        assert_eq!(request.reason.as_deref(), said);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_path_through_a_link_is_unknown() {
+    let place = Place::new();
+    place.link("outside/o", "file");
+    place.link("outside", "folder");
+    place.link("outside/missing", "nowhere");
+    place.link("work/a", "other");
+    fs::hard_link(place.at("outside/o"), place.at("work/hard")).expect("link");
+    for name in [
+        "file",
+        "folder/o",
+        "folder/n",
+        "folder/new/n",
+        "nowhere",
+        "other",
+    ] {
+        let path = format!("work/{name}");
+        place.says(&[&path], &Access::Unknown);
+        // One such file is enough.
+        place.says(&["work/a", &path], &Access::Unknown);
+    }
+    place.says(&["work/hard"], &Access::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_path_that_cannot_be_checked_is_unknown() {
+    let place = Place::new();
+    // A file is no folder.
+    place.says(&["work/a/n"], &Access::Unknown);
+    let closed = |mode| fs::set_permissions(place.at("work/sub"), fs::Permissions::from_mode(mode));
+    closed(0o000).expect("permissions");
+    // Permissions do not stop root.
+    if fs::read_dir(place.at("work/sub")).is_err() {
+        place.says(&["work/sub/n"], &Access::Unknown);
+    }
+    closed(0o755).expect("permissions");
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_workspace_given_as_a_link_is_unknown() {
+    let place = Place::new();
+    symlink(place.at("work"), place.at("link")).expect("link");
+    symlink(&place.0, place.at("above")).expect("link");
+    for cwd in ["link", "above/work", "work/../work"] {
+        // Codex shows the path that the session was opened with.
+        for path in [&format!("{cwd}/a"), "work/a", "work/new"] {
+            let (_, request) = place.asks(cwd, &[path]);
+            let access = &request.approval().expect("approval").access;
+            assert_eq!(*access, Access::Unknown, "{path} in {cwd}");
+        }
+    }
+    let (_, request) = place.asks("work", &["work/a"]);
+    assert_eq!(request.approval().expect("approval").access, within());
+}
+
+/// The run before could have put it there, and this one cannot know.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_a_workspace_replaced_by_a_link_before_a_resume_is_unknown() {
+    let place = Place::new();
+    fs::write(place.at("outside/a"), "a").expect("file");
+    let resumes = || {
+        let change = json!([{"path": place.at("work/a"), "kind": {"type": "update"},
+            "diff": "x"}]);
+        let (_, request) = place.asks_in("work", Some("thread-1"), change, None);
+        request.approval().expect("approval").access.clone()
+    };
+    assert_eq!(resumes(), within());
+    fs::rename(place.at("work"), place.at("before")).expect("folder");
+    symlink(place.at("outside"), place.at("work")).expect("link");
+    assert_eq!(resumes(), Access::Unknown);
+    // The same files, and still not the folder that the session was given.
+    fs::remove_file(place.at("work")).expect("link");
+    symlink(place.at("before"), place.at("work")).expect("link");
+    assert_eq!(resumes(), Access::Unknown);
+}
+
+/// The check is made again before the approval goes out.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
+    type Change = fn(&Place);
+    let cases: [(Change, bool); 5] = [
+        (|_| {}, true),
+        // The same file with other content.
+        (
+            |place| fs::write(place.at("work/a"), "b").expect("file"),
+            true,
+        ),
+        (
+            |place| {
+                fs::remove_file(place.at("work/a")).expect("file");
+                place.link("outside/o", "a");
+            },
+            false,
+        ),
+        (
+            |place| fs::hard_link(place.at("work/a"), place.at("outside/a")).expect("link"),
+            false,
+        ),
+        // The workspace is now a link to another folder.
+        (
+            |place| {
+                fs::rename(place.at("work"), place.at("before")).expect("folder");
+                symlink(place.at("outside"), place.at("work")).expect("link");
+            },
+            false,
+        ),
+    ];
+    let expected = [
+        "",
+        "",
+        "A path goes through a link, so another file could be changed.",
+        "A file also has another name, so a file somewhere else could be changed.",
+        "The path of the workspace folder is not its real path.",
+    ];
+    for (index, (change, sent)) in cases.into_iter().enumerate() {
+        let place = Place::new();
+        let (mut connection, request) = place.asks("work", &["work/a"]);
+        assert_eq!(request.approval().expect("approval").access, within());
+        change(&place);
+        let allow = &request.approval().expect("approval").choices[0];
+        assert!(allow.allows);
+        let choose = |choice: &ChoiceId| Operation::Answer {
+            request: request.id.clone(),
+            answer: Answer::Choice(choice.clone()),
+        };
+        let (events, written) = operate(&mut *connection, "allow", choose(&allow.id));
+        if sent {
+            assert_eq!(
+                written,
+                [json!({"id": 0, "result": {"decision": "accept"}})]
+            );
+            continue;
+        }
+        assert_eq!(written, [] as [Value; 0], "{index}");
+        let [Body::OpRejected { message, .. }] = &events[..] else {
+            panic!("{index}: {events:?}")
+        };
+        // Fixed words. The path is Codex's text.
+        let why = message.strip_prefix("The approval was not sent. Since you were asked: ");
+        assert_eq!(why, Some(expected[index]), "{index}");
+        // The host then withdraws the request, which must still work.
+        let withdraw = Operation::Withdraw {
+            request: request.id.clone(),
+        };
+        let (_, written) = operate(&mut *connection, "withdraw", withdraw);
+        assert_eq!(
+            written,
+            [json!({"id": 0, "result": {"decision": "decline"}})]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_approval_is_not_sent_once_the_target_of_a_move_leads_elsewhere() {
+    let place = Place::new();
+    let (mut connection, request) = place.asks_to_move("work/a", "work/sub/n");
+    assert_eq!(request.approval().expect("approval").access, within());
+    fs::remove_dir(place.at("work/sub")).expect("folder");
+    place.link("outside", "sub");
+    let allow = &request.approval().expect("approval").choices[0];
+    assert!(allow.allows);
+    let answer = Operation::Answer {
+        request: request.id.clone(),
+        answer: Answer::Choice(allow.id.clone()),
+    };
+    let (events, written) = operate(&mut *connection, "allow", answer);
+    assert_eq!(written, [] as [Value; 0]);
+    assert!(
+        matches!(&events[..], [Body::OpRejected { .. }]),
+        "{events:?}"
+    );
+}

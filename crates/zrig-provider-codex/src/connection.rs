@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Component, Path};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
@@ -53,6 +55,9 @@ struct Pending {
     decisions: BTreeMap<ChoiceId, Value>,
     item: Option<ItemId>,
     turn: Option<TurnId>,
+    /// The files of a change that was called within the sandbox. Checked again before
+    /// it is allowed.
+    within: Vec<String>,
     state: Reply,
 }
 
@@ -281,7 +286,7 @@ impl CodexConnection {
     /// Replies to one request. No answer means that the host withdrew it.
     fn settle(&mut self, sink: &mut Sink, op: OpId, request: &RequestId, answer: Option<&Answer>) {
         // Codex silently ignores a second reply, so refuse it here.
-        let Some(pending) = self.pending.iter_mut().find(|p| match p.state {
+        let Some(at) = self.pending.iter().position(|p| match p.state {
             Reply::Awaited => p.id == *request,
             Reply::TooLate => p.id == *request && answer.is_none(),
             Reply::Sent { .. } => false,
@@ -292,6 +297,9 @@ impl CodexConnection {
                 "the request is not pending",
             );
         };
+        let mut files = self.pending[at].within.iter();
+        let elsewhere = files.find_map(|path| self.leads_elsewhere(path));
+        let pending = &mut self.pending[at];
         let decline = json!("decline");
         let (decision, close) = match answer {
             Some(Answer::Choice(choice)) => {
@@ -309,6 +317,11 @@ impl CodexConnection {
                 "the request did not offer that",
             );
         };
+        // The host withdraws a request whose answer was rejected.
+        if let Some(why) = elsewhere.filter(|_| decision == "accept") {
+            let message = format!("The approval was not sent. Since you were asked: {why}");
+            return sink.reject(op, Rejection::InvalidAnswer, message);
+        }
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
         pending.state = Reply::Sent {
             op: Some(op),
@@ -665,19 +678,29 @@ impl CodexConnection {
         }
         let id = RequestId(format!("{}-{}", self.run.0, self.next_request));
         self.next_request += 1;
+        let access = self.access(&subject, params);
+        let files = match &subject {
+            Subject::FileChange { changes } => files(changes).cloned().collect(),
+            _ => Vec::new(),
+        };
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
             turn: turn.clone(),
+            within: if matches!(access, Access::Within(_)) {
+                files
+            } else {
+                Vec::new()
+            },
             state: Reply::Awaited,
             rpc_id: rpc_id.clone(),
             decisions,
         });
-        let access = self.access(&subject, params);
         sink.emit(Body::RequestOpened(Request {
             id,
             turn,
             item,
+            // Only what Codex says. The views show it as the provider's words.
             reason: text(params, "/reason").map(str::to_owned),
             ask: Ask::Approval(Approval {
                 subject,
@@ -735,11 +758,7 @@ impl CodexConnection {
             Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
                 self.sandbox.as_deref() == Some("workspaceWrite")
-                    && changes
-                        .iter()
-                        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
-                        .flatten()
-                        .all(|path| self.is_plain_workspace_path(path))
+                    && files(changes).all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } => false,
         };
@@ -780,17 +799,75 @@ impl CodexConnection {
         }
     }
 
-    /// Under the workspace, with no `..` and no dot folder. Codex protects some
-    /// dot folders, such as `.git`, even in a writable workspace.
+    /// Below the workspace, with no `..`, no dot folder and nothing that could lead
+    /// elsewhere. Codex protects some dot folders, such as `.git`, even in a writable
+    /// workspace.
     fn is_plain_workspace_path(&self, path: &str) -> bool {
-        Path::new(path)
-            .strip_prefix(&self.open.cwd)
-            .is_ok_and(|inside| {
-                inside.components().all(|part| match part {
-                    Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
-                    _ => false,
-                })
+        self.in_workspace(path).is_some_and(|inside| {
+            inside.components().all(|part| match part {
+                Component::Normal(name) => !name.to_string_lossy().starts_with('.'),
+                _ => false,
             })
+        }) && self.leads_elsewhere(path).is_none()
+    }
+
+    fn in_workspace<'a>(&self, path: &'a str) -> Option<&'a Path> {
+        Path::new(path).strip_prefix(&self.open.cwd).ok()
+    }
+
+    /// Why a change to this path in the workspace could reach another file than the one
+    /// that is shown. The name alone does not say. Something can still change between
+    /// this check and the write.
+    fn leads_elsewhere(&self, path: &str) -> Option<&'static str> {
+        const UNCLEAR: Option<&str> = Some("It cannot be checked where a path leads.");
+        let inside = self.in_workspace(path)?;
+        // Deleting or replacing it would change the folder around it.
+        if inside.components().next().is_none() {
+            return Some("A path is the workspace folder itself.");
+        }
+        // Whoever opened the session gave the real folder. Where a link led at some
+        // earlier time is not compared, because a run that resumes cannot know it.
+        match self.open.cwd.canonicalize() {
+            Ok(real) if is_itself(&self.open.cwd, &real) => {}
+            Ok(_) => return Some("The path of the workspace folder is not its real path."),
+            Err(_) => return UNCLEAR,
+        }
+        let mut path = self.open.cwd.clone();
+        for part in inside.components() {
+            let folder = path.clone();
+            path.push(part);
+            let found = match path.symlink_metadata() {
+                Ok(found) => found,
+                // A new file. Nothing exists below a folder that does not.
+                Err(error) if error.kind() == ErrorKind::NotFound => return None,
+                Err(_) => return UNCLEAR,
+            };
+            match is_listed(&folder, part.as_os_str()) {
+                Some(true) => {}
+                Some(false) => {
+                    return Some("A path finds a file or folder that is spelled differently.");
+                }
+                None => return UNCLEAR,
+            }
+            if found.is_symlink() {
+                return Some("A path goes through a link, so another file could be changed.");
+            }
+            if found.is_file() {
+                match has_other_names(&found) {
+                    Some(false) => {}
+                    Some(true) => {
+                        return Some(
+                            "A file also has another name, so a file somewhere else could be \
+                             changed.",
+                        );
+                    }
+                    None => return UNCLEAR,
+                }
+            } else if !found.is_dir() {
+                return UNCLEAR;
+            }
+        }
+        None
     }
 
     fn is_ours(&self, params: &Value) -> bool {
@@ -1064,6 +1141,52 @@ impl Sent {
     }
 }
 
+/// Every path that a change names.
+fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
+    changes
+        .iter()
+        .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
+        .flatten()
+}
+
+/// Whether `real`, which a folder resolved to, is the path it was given with, to the
+/// letter. Windows writes `C:\app` as `\\?\C:\app` there. The two are the same only
+/// if Windows reads nothing else into the short one, as it does with a dot at the end.
+/// A network folder has to be given in the long form.
+fn is_itself(given: &Path, real: &Path) -> bool {
+    let short = real
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| matches!(rest.as_bytes(), [b'A'..=b'Z', b':', b'\\', ..]));
+    let given = given.as_os_str();
+    given == real.as_os_str()
+        || short.is_some_and(|short| given == short)
+            && std::path::absolute(given).is_ok_and(|read| read.as_os_str() == given)
+}
+
+/// Whether the folder has an entry with exactly this name. A file system that ignores
+/// case, or that knows short names, also finds a file under a name that is not its own.
+/// `None` when the folder cannot be read.
+fn is_listed(folder: &Path, name: &OsStr) -> Option<bool> {
+    for entry in folder.read_dir().ok()? {
+        if entry.ok()?.file_name() == name {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Whether hard links give a file more than one name, where the system says so.
+#[cfg(unix)]
+fn has_other_names(file: &std::fs::Metadata) -> Option<bool> {
+    Some(std::os::unix::fs::MetadataExt::nlink(file) > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &std::fs::Metadata) -> Option<bool> {
+    None
+}
+
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer)?.as_str()
 }
@@ -1168,5 +1291,50 @@ fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
         },
         exit_code: item["exitCode"].as_i64(),
         text: final_text.map(str::to_owned),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a file system that ignores case the file is found under both names.
+    #[test]
+    fn rig_auth_003_a_file_is_listed_only_under_its_own_spelling() {
+        let folder = std::env::temp_dir().join(format!("zrig-listed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("a"), "").expect("file");
+        let listed = ["a", "A", "b"].map(|name| is_listed(&folder, OsStr::new(name)));
+        let missing = is_listed(&folder.join("b"), OsStr::new("a"));
+        std::fs::remove_dir_all(&folder).expect("removed");
+        assert_eq!(listed, [Some(true), Some(false), Some(false)]);
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn rig_auth_003_a_folder_is_only_itself_when_every_letter_is_the_same() {
+        for (given, real, expected) in [
+            ("/app", "/app", true),
+            ("/link", "/app", false),
+            ("/x/../app", "/app", false),
+            ("app", "/app", false),
+            (r"\\?\/app", "/app", false),
+            (r"\\?\C:\app.", r"\\?\C:\app.", true),
+            (r"\\?\UNC\host\app", r"\\?\UNC\host\app", true),
+            (r"UNC\host\app", r"\\?\UNC\host\app", false),
+            (r"\\host\app", r"\\?\UNC\host\app", false),
+            (r"Volume{1}\app", r"\\?\Volume{1}\app", false),
+            // Only Windows reads these as paths.
+            (r"C:\app", r"\\?\C:\app", cfg!(windows)),
+            (r"C:\app.", r"\\?\C:\app.", false),
+            (r"C:\app ", r"\\?\C:\app ", false),
+            (r"C:\app.\x", r"\\?\C:\app.\x", false),
+            (r"C:\x\..\app", r"\\?\C:\x\..\app", false),
+            ("C:/app", r"\\?\C:\app", false),
+            (r"C:app", r"\\?\C:\app", false),
+        ] {
+            let same = is_itself(Path::new(given), Path::new(real));
+            assert_eq!(same, expected, "{given} and {real}");
+        }
     }
 }
