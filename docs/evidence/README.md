@@ -91,7 +91,7 @@ The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted 
 | [Claude Code probes](2026-12-23T224435Z-506c39c-linux-arm64-claude-code.md) | RIG-PRV-001, live, Linux ARM64 |
 | [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
 | [Claude Code, streamed tool output](2026-12-24T001319Z-506c39c-linux-arm64-claude-code-tool-output.md) | RIG-PRV-001, live, Linux ARM64, with a probe from a later commit |
-| [Linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md) | RIG-SES-001 and RIG-REN-001: the terminal client and the iPhone app, in the simulator, on one running session. Not reviewed yet |
+| [Linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md) | RIG-SES-001 and RIG-REN-001: the terminal client and the iPhone app, in the simulator, on one running session. Accepted on 2026-12-24 ([review](https://github.com/zestfuldevelopment/zrig/pull/99#issuecomment-8015200482)) |
 
 Since those records were reviewed, the platform squad's isolated build passed at `17140f939e1280a3ed94388c920268848b7fd873`, and their review accepted that record. That commit differs from `506c39c` only in `standalone.toml`, one CI script and `docs/ci.md`. It does not cover the tests that the isolated build leaves out, among them the four tracing tests, nor the phone's tests.
 
