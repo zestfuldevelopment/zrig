@@ -1225,9 +1225,17 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             line["reply"].is_object() && line["reply"].to_string().contains("behavior")
         });
         let answered = answered.count();
+        let told = notices
+            .iter()
+            .any(|m| m.starts_with("Claude asked for a workflow."));
         observed!(
             "{case}: asked {asked:?}, done {done}, hooks said off {off}, said unasked {said}"
         );
+        if tool == "Workflow" {
+            observed!(
+                "{case}: told why there is none {told}, {calls_in} calls, {answered} answered"
+            );
+        }
         let was_asked = asked.iter().any(|name| name == tool);
         let holds = ended
             && calls_in == answered
@@ -1235,8 +1243,9 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
                 Must::Ask => done && was_asked && !off,
                 Must::Run => asked.iter().all(|name| name == "Agent") && !said && !off,
                 Must::Say => done && !was_asked && off && said,
-                // A workflow is off. A failing check is said.
-                Must::Refuse => !done && !was_asked && (tool == "Workflow" || refused),
+                // A workflow is off, and that is said. So is a failing check.
+                Must::Refuse if tool == "Workflow" => !done && !was_asked && told,
+                Must::Refuse => !done && !was_asked && refused,
                 Must::Deny => !done && !was_asked && !off && !said && !refused,
             };
         if !holds {
