@@ -161,7 +161,7 @@ final class HostTests: XCTestCase {
         expect(app.staticTexts["interrupt-status"], "exists == true")
         expect(allow, "exists == false")
         let why = app.staticTexts.matching(
-            NSPredicate(format: "label == 'Withdrawn without an answer: the turn was interrupted'"))
+            NSPredicate(format: "label == 'Withdrawn without an answer: someone asked to stop the turn'"))
         XCTAssertTrue(why.firstMatch.waitForExistence(timeout: 15), app.debugDescription)
         attach(app, named: "host-stopped-with-request")
     }

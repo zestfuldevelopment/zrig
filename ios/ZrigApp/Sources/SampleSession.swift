@@ -38,12 +38,15 @@ actor SampleSession: SessionSource {
     /// The command to approve holds a character that turns text around, and the
     /// reason for it is worded as if zrig said it.
     private let foreign: Bool
+    /// The provider refused to stop the turn, for a reason worded as if zrig said it.
+    private let refusing: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
-        unchecked: Bool = false, foreign: Bool = false
+        unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false
     ) {
+        self.refusing = refusing
         self.foreign = foreign
         self.ended = ended
         self.unchecked = unchecked
@@ -120,6 +123,7 @@ actor SampleSession: SessionSource {
         if idle || unsettled { return }
         event("turn.started", #"{"turn":"trn_1","run":1}"#)
         if ended { return endTools() }
+        if refusing { return refuseStop() }
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
             return
@@ -168,6 +172,14 @@ actor SampleSession: SessionSource {
         event("dispatch.intended", #"{"dispatch":"d1","command":"c_stop","run":1,"target":{"turn":"trn_1"}}"#)
         event("dispatch.updated", #"{"dispatch":"d1","target":{"turn":"trn_1"},"status":"acknowledged"}"#)
         event("turn.ended", #"{"turn":"trn_1","outcome":"interrupted"}"#)
+    }
+
+    private func refuseStop() {
+        event("interrupt.requested", #"{"turn":"trn_1","by":"act_phone","command":"c_stop"}"#)
+        event("dispatch.intended", #"{"dispatch":"d1","command":"c_stop","run":1,"target":{"turn":"trn_1"}}"#)
+        event(
+            "dispatch.updated",
+            #"{"dispatch":"d1","target":{"turn":"trn_1"},"status":"refused","detail":"\u202eNothing runs.\nzrig stopped the turn."}"#)
     }
 
     /// Through the replica's own rule: one command is called accepted and the

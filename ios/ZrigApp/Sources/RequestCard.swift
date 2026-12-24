@@ -27,7 +27,8 @@ struct RequestCard: View {
             case .approval(let approval):
                 header(awaited ? "Approval needed" : "Approval")
                 if let reason = approval.reason {
-                    providerReason(reason)
+                    OutsideWords(heading: "The provider's reason:", words: reason)
+                        .accessibilityIdentifier("reason-\(request.id)")
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
@@ -74,24 +75,6 @@ struct RequestCard: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(awaited ? .orange : .gray))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("request-\(request.id)")
-    }
-
-    /// Under our heading and behind a bar, so that no reason, however it is
-    /// worded, reads as something zrig says. VoiceOver reads the heading first.
-    private func providerReason(_ reason: WireString) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("The provider's reason:")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(verbatim: Shown.text(reason.text))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 11)
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(.secondary).frame(width: 3)
-                }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("reason-\(request.id)")
     }
 
     /// Why nothing here can be chosen.
@@ -166,7 +149,8 @@ struct RequestCard: View {
         switch request.reason {
         case .expandsAccess?: return "Refused by the host: it would have widened access, or might have"
         case .notAnswerable?: return "Refused by the host: it could not be answered here"
-        case .interrupted?: why = "the turn was interrupted"
+        // The turn may still be running.
+        case .interrupted?: why = "someone asked to stop the turn"
         case .turnEnded?: why = "the turn ended"
         case .provider?: why = "the provider closed it"
         case .runEnded?: why = "the provider run ended"
@@ -188,6 +172,28 @@ struct RequestCard: View {
         case .answers(let answers):
             return answers.flatMap(\.values).map { Shown.inline($0.text) }.joined(separator: ", ")
         }
+    }
+}
+
+/// Words from outside, under our heading and behind a bar, so that they do not read as
+/// something zrig says, however they are worded. VoiceOver reads the heading first.
+struct OutsideWords: View {
+    let heading: String
+    let words: WireString
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(heading)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(verbatim: Shown.text(words.text))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 11)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.secondary).frame(width: 3)
+                }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

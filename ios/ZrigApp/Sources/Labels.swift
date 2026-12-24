@@ -72,25 +72,6 @@ extension Checkpoint {
         default: nil  // The connection banner already says it.
         }
     }
-
-    var interruptLabel: String? {
-        guard let turn = state.turns.last, let interrupt = turn.interrupts.last else { return nil }
-        if turn.outcome == .completed { return "The turn completed before the interrupt" }
-        return switch interrupt.dispatch?.status {
-        case nil, .pending: "Interrupt requested"
-        case .sent: "Interrupt sent, not confirmed"
-        case .closed: "Interrupt closed by the provider, not confirmed"
-        case .acknowledged:
-            // Before the turn has ended a tool may yet start.
-            turn.outcome != nil && !state.toolsMayRun(in: turn.id)
-                ? "Interrupt acknowledged"
-                : isCurrent
-                    ? "Interrupt acknowledged. Tools may still be running."
-                    : "Interrupt acknowledged. Tools might still have been running."
-        case .refused: "Interrupt refused"
-        case .unresolved: "Interrupt unresolved"
-        }
-    }
 }
 
 extension Item {

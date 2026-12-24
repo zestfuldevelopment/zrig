@@ -139,9 +139,18 @@ release build has no way to reach a host.
   unknown". What stopped it is named only if the provider said so. An outcome that
   this version does not know is shown with its word. A status that does not fit
   beside the title stands under it.
-- An acknowledged interrupt warns that tools may still be running, until the turn
-  has ended and none of its tools may be. One may if it has no outcome, if nobody
-  knows whether it has ended, or if this version does not know the word.
+- After "Stop", the phone says that the turn has not ended for as long as it has
+  not, because an answer of the provider does not say that it has stopped
+  anything (RIG-CMD-003). Once the host says that the turn goes on, that comes
+  first and then what the provider answered. If the attempt failed or takes long,
+  the phone also says what a person can do: try again if that is offered, or end
+  a host that `zrig` started, on the computer. The reason for a refusal stands
+  behind a bar, like the reason for an approval. Only the last attempt is shown.
+- Once such a turn has ended, the phone warns for as long as one of its tools may
+  still be running. One may if it has no outcome, if nobody knows whether it has
+  ended, or if this version does not know the word.
+- A request that "Stop" withdrew says that someone asked to stop the turn. The
+  turn may still be running.
 
 ## Build and test
 
