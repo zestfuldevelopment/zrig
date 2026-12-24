@@ -462,7 +462,12 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
                 }
                 background::start_session(&session.directory, yes)?
             }
-            _ => background::join_session(&session.directory, &offer)?,
+            // The yes has the count of stops from when it was given. Those before it do not
+            // concern this start.
+            _ => {
+                let agreed = yes.as_ref().map_or(&offer, |Yes(offer)| offer);
+                background::join_session(&session.directory, agreed)?
+            }
         };
         if started != Started::NeedsYes {
             break started;
