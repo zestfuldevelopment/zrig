@@ -80,6 +80,7 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 | `request.decided` | no | The one decision on a request |
 | `request.withdrawn` | no | The request ended without a decision |
 | `interrupt.requested` | no | An actor asked to stop a turn |
+| `interrupt.delayed` | no | The turn has not ended in the time that the host allows for that after an interrupt. It still may. |
 | `dispatch.intended` | no | The host will hand something to the provider once this event is durable |
 | `dispatch.updated` | no | What became of it |
 | `command.recorded` | no | The receipt of a command |
@@ -292,9 +293,13 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 
 **What still waits in the host stays `pending`.** An adapter may have to hold a message until the provider has opened its session. The provider cannot have it then, so the host does not call it `unresolved`, however long that takes. While it is `pending`, nobody can send another message. Otherwise the person would send it again, and the provider would get both (RIG-CMD-001).
 
-**An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
+**An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the provider has confirmed it, and no more. Its tools may still run, and a provider could confirm an interrupt and go on. The turn can still complete normally. Only `turn.ended` says that it is over. Until then, a view says that it has not ended.
 
-Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused or is unresolved.
+**An interrupt has an effect even if the provider ignores it.** It withdraws the turn's pending requests, and the host withdraws each later one, until the turn ends or the provider has refused every attempt. A view says that too. Otherwise the questions would seem to vanish by themselves.
+
+**When a turn goes on after an interrupt, the host says so once,** with `interrupt.delayed`. The time counts from that interrupt. Nobody can delay it by trying again, because another attempt is possible only after it. It does not depend on what the provider has answered. The attempt in the state then has `delayed`. A view says that the turn has not ended, what the provider has answered, and what the person can do now. The event names the dispatch of the attempt. The same event again changes nothing. For a turn that has ended or an interrupt that the provider refused, it contradicts the log.
+
+Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused, is unresolved or has `delayed`. So nobody has to wait for an end that may never come.
 
 ## How an item ends
 
@@ -349,6 +354,7 @@ Whatever commits first counts.
 | A decision | An interrupt of its turn | Both stand. The provider may still act on the decision. |
 | An interrupt | The turn completes | The turn is `completed`, and the interrupt keeps its own state |
 | The end of a turn | An interrupt of it | `turn_ended` |
+| The end of a turn | The host's time for an interrupt of it runs out | Nothing |
 | The loss of a capability | A decision or an interrupt that needs it | `unsupported` |
 | A revocation | A command from that device, even if the host had already received it | No effect and no answer |
 | A command | A revocation of its device | The command keeps its result and its dispatch. The device is not told. |
@@ -526,7 +532,7 @@ The host limits its queues, frame sizes and connections. A client that reads too
 
 The types and the projection cannot ensure everything on this page. This table says where each promise is kept and where its tests belong. The fixtures and the tests of the session logic exist. The other tests come with the host and the adapters.
 
-The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, a revocation, a request that changes or asks for more access, a lost capability, the end of the tool, the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
+The session logic is `Session` in `crates/zrig-core`, and its tests are in `tests/session.rs`. One of them plays every order of up to four moves: decisions, retries, an interrupt, one that takes long, a revocation, a request that changes or asks for more access, a lost capability, the end of the tool, the turn or the run, a restart, and news from the provider that is late. It checks the promises after each move.
 
 | Promise | Kept by | Tests |
 | --- | --- | --- |
@@ -540,6 +546,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
 | A tool ends as its provider says and never because of an interrupt, and a view warns as long as one may still be running (RIG-CMD-003, RIG-REN-001) | Adapter, session logic and projection | `how-tools-end`, every short order in `tests/session.rs`, and two recorded interrupts up to the screen in `crates/zrig-cli/tests/interrupted.rs` |
+| A turn that goes on after an interrupt shows, and a person can try again (RIG-CMD-003) | Session logic and projection. The host keeps the time. | `slow-stop`, every short order in `tests/session.rs`, and host tests with a provider that obeys, ignores, refuses or only confirms an interrupt, in `crates/zrig-host/tests/stopping.rs` |
 | A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
@@ -589,7 +596,7 @@ The design began with 18 positions to challenge. This is what became of each.
 | P10 | A decision names the request, the revision and an offered option. The first valid one commits, and losers get the current state. | **Adopted with additions:** the digest of what was shown, and answers to several typed questions. Losers learn the state from the events that come before their result. |
 | P11 | A pending request always ends. Define the race between interrupt and approval. | **Adopted.** The first commit counts. Three events close requests by definition. An adapter never reports a choice that nobody made. |
 | P12 | A decision and its receipt by the provider are separate facts. | **Adopted.** What the operation then did is a third. A closed request is a weaker fact than a receipt and has its own status. |
-| P13 | An interrupt is requested, acknowledged or unresolved. The turn may still complete. | **Adopted, plus `refused`.** Each attempt has its own state. |
+| P13 | An interrupt is requested, acknowledged or unresolved. The turn may still complete. | **Adopted, plus `refused`.** Each attempt has its own state. If the turn goes on, the host says so. |
 | P14 | A revocation is ordered with the commands. After it commits, the device gets no event and none of its commands commit. | **Adopted and made exact.** Access is kept for the whole host and then recorded in each session. The limit is the write to the transport, because bytes handed over cannot be recalled. |
 | P15 | No listener beyond this computer and no push at M0. Loopback still needs a credential. | **Adopted.** Host work. The credential belongs to the transport, so no frame has one. |
 | P16 | Only the owner can read the logs. | **Adopted.** Host work. |

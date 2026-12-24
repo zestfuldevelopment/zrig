@@ -70,6 +70,12 @@ pub enum Signal {
         approver: Option<Approver>,
         provider: Option<RunProvider>,
     },
+    /// The host's time for the end of a turn is over. It counts from the interrupt with
+    /// this dispatch. If the turn has ended by then, or the provider refused that
+    /// interrupt, nothing follows from this.
+    InterruptDelayed {
+        dispatch: DispatchId,
+    },
     /// News about a dispatch, or that the host gave up waiting for some. `turn` is the
     /// one that a message started or joined.
     Dispatch {
@@ -536,6 +542,16 @@ impl<'a> Work<'a> {
                     self.write(RunDelayed { run: run.id });
                 }
             }
+            Signal::InterruptDelayed { dispatch } => {
+                let mut active = self.state.turns.iter().filter(|t| t.outcome.is_none());
+                let turn = active.find(|turn| {
+                    let mut attempts = turn.interrupts.iter();
+                    attempts.any(|i| !i.delayed && project::may_end_it(i, &dispatch))
+                });
+                if let Some(turn) = turn.map(|turn| turn.id.clone()) {
+                    self.write(InterruptDelayed { turn, dispatch });
+                }
+            }
             Signal::Ready {
                 capabilities,
                 sandbox,
@@ -891,7 +907,7 @@ fn find_dispatch(state: &State, id: &DispatchId) -> Option<(Target, DispatchStat
 /// What the run supports from now on.
 ///
 /// A certain answer stays until the adapter gives another. Support that is no longer
-/// certain counts as lost, because `unknown` would not block a decision.
+/// certain counts as lost, because `unknown` would not block anything.
 fn still_known(
     before: &BTreeMap<String, Support>,
     mut now: BTreeMap<String, Support>,

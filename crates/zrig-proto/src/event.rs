@@ -241,6 +241,7 @@ event_bodies! {
     RequestDecided = "request.decided", skippable: false;
     RequestWithdrawn = "request.withdrawn", skippable: false;
     InterruptRequested = "interrupt.requested", skippable: false;
+    InterruptDelayed = "interrupt.delayed", skippable: false;
     DispatchIntended = "dispatch.intended", skippable: false;
     DispatchUpdated = "dispatch.updated", skippable: false;
     CommandRecorded = "command.recorded", skippable: false;
@@ -437,6 +438,15 @@ pub struct InterruptRequested {
     pub turn: TurnId,
     pub by: ActorId,
     pub command: CommandId,
+}
+
+/// The turn has not ended in the time that the host allows for that after an interrupt,
+/// whatever the provider has answered. It still may. Another attempt is possible now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterruptDelayed {
+    pub turn: TurnId,
+    /// The one of the attempt.
+    pub dispatch: DispatchId,
 }
 
 /// What a dispatch acts on.

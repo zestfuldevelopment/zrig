@@ -19,7 +19,7 @@ An adapter in `crates/zrig-provider-…` reports what its provider does, in the 
 
 `session` and `resumable` give the provider's own session IDs. They aren't in the log, because they mean nothing to a view.
 
-The host itself reports what no adapter can say: that the provider didn't start, that it takes long to, or that the host gave it up.
+The host itself reports what no adapter can say: that the provider didn't start, that it takes long to, that a turn goes on after an interrupt, or that the host gave the provider up.
 
 ### When a run is ready
 

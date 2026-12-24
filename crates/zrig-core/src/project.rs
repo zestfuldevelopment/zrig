@@ -150,8 +150,15 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 by: e.by,
                 command: e.command,
                 dispatch: None,
+                delayed: false,
             });
             withdraw_requests(state, &e.turn, &WithdrawReason::Interrupted);
+        }
+        EventBody::InterruptDelayed(e) => {
+            let turn = turn_mut(state, &e.turn).filter(|turn| turn.outcome.is_none());
+            let mut attempts = turn.ok_or(Inapplicable)?.interrupts.iter_mut();
+            let attempt = attempts.find(|attempt| may_end_it(attempt, &e.dispatch));
+            attempt.ok_or(Inapplicable)?.delayed = true;
         }
 
         EventBody::ItemAdded(e) => {
@@ -545,17 +552,25 @@ pub fn check_interrupt(state: &State, actor: &ActorId, turn: &TurnId) -> Result<
     if run.capabilities.get("interrupt") != Some(&Support::Supported) {
         return Err(Reason::Unsupported);
     }
-    // Only after every earlier attempt failed is there a reason for another.
+    // Only if every earlier attempt failed or takes long is there a reason for another.
     let failed = [DispatchStatus::Refused, DispatchStatus::Unresolved];
     let mut attempts = turn.interrupts.iter();
     if attempts.any(|i| {
-        !i.dispatch
-            .as_ref()
-            .is_some_and(|d| failed.contains(&d.status))
+        !i.delayed
+            && !i
+                .dispatch
+                .as_ref()
+                .is_some_and(|d| failed.contains(&d.status))
     }) {
         return Err(Reason::AlreadyRequested);
     }
     Ok(())
+}
+
+/// Whether this is the attempt with that dispatch, and the provider has not refused it.
+pub(crate) fn may_end_it(attempt: &InterruptState, dispatch: &DispatchId) -> bool {
+    let known = attempt.dispatch.as_ref();
+    known.is_some_and(|d| d.id == *dispatch && d.status != DispatchStatus::Refused)
 }
 
 pub fn check_decide(
