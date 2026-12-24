@@ -480,8 +480,12 @@ impl CodexConnection {
             return "Codex did not agree that you decide about its requests, so the session was \
                     closed.";
         }
-        if self.settings[0] != "untrusted" || self.sandbox.as_deref() != Some("readOnly") {
+        if self.settings[0] != "untrusted" {
             return "Codex did not agree to ask before running commands, so the session was closed.";
+        }
+        if self.sandbox.as_deref() != Some("readOnly") {
+            return "Codex did not agree to the sandbox that zrig asked for, so the session was \
+                    closed.";
         }
         // Codex does this on Windows until a sandbox is chosen in its settings.
         if self.host.starts_with("windows") {
@@ -1102,11 +1106,14 @@ impl CodexConnection {
                 // requests on that basis.
                 let now = settings(&params["threadSettings"], "sandboxPolicy");
                 if now != self.settings && !self.closing {
+                    let message = if now[..3] == self.settings[..3] {
+                        "Codex changed the folder it works in, so the session was closed."
+                    } else {
+                        "Codex changed its approval or sandbox settings, so the session was closed."
+                    };
                     sink.emit(Body::Notice {
                         level: Level::Warning,
-                        message: "Codex changed its approval or sandbox settings, so the session \
-                                  was closed."
-                            .into(),
+                        message: message.into(),
                     });
                     self.close(sink);
                 }

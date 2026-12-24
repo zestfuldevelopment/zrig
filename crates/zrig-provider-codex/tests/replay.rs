@@ -1163,6 +1163,7 @@ fn a_session_that_will_not_ask_first_does_not_open() {
 #[test]
 fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
     let asks = "did not agree to ask";
+    let limits = "did not agree to the sandbox";
     for (host, policy, sandbox, expected) in [
         (
             "windows-x86_64",
@@ -1177,7 +1178,9 @@ fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
             "offered only a read-only sandbox",
         ),
         ("windows-x86_64", "never", "readOnly", asks),
-        ("windows-x86_64", "untrusted", "dangerFullAccess", asks),
+        ("windows-x86_64", "untrusted", "dangerFullAccess", limits),
+        (TESTED_HOST, "untrusted", "dangerFullAccess", limits),
+        (TESTED_HOST, "never", "dangerFullAccess", asks),
         ("windows-x86_64", "never", "workspaceWrite", asks),
     ] {
         let open = OpenSession {
@@ -1962,7 +1965,13 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
             let out = receive(change);
             assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
             let (events, written) = split(out);
-            assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+            let [Body::Notice { message, .. }] = &events[..] else {
+                panic!("{events:?}")
+            };
+            // The last but one changes only the folder.
+            let folder = *change == changes[changes.len() - 2];
+            assert_eq!(message.contains("changed the folder"), folder, "{change}");
+            assert_eq!(message.contains("approval or sandbox"), !folder, "{change}");
             assert_eq!(
                 written,
                 [json!({"id": 0, "result": {"decision": "cancel"}})]
