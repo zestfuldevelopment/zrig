@@ -72,6 +72,9 @@ rules! {
     NamesFence,
     /// Exactly the possible actions are offered.
     TrueActions,
+    /// An interrupt that nobody has checked is offered like one that was seen to work,
+    /// so a view has to be able to tell them apart (RIG-PRV-004).
+    ShowsUnchecked,
     /// The state equals ordered replay up to its cursor, after every frame
     /// (RIG-EVT-002).
     Converges,
@@ -138,7 +141,9 @@ struct Truth {
     sandbox: Option<Sandbox>,
     /// The event that the viewer's commands have to name.
     fence: Option<EventId>,
-    can_interrupt: bool,
+    /// What the run says about interrupts. Only a clear no rules one out, and only a
+    /// clear yes promises anything.
+    interrupt: Option<Support>,
     turn: Option<TurnId>,
     interrupted: bool,
     /// The latest interrupt, until the host says that the turn goes on.
@@ -163,7 +168,7 @@ impl Truth {
             Action::Submit => no("submit is not possible now"),
             Action::Interrupt { turn }
                 if ready
-                    && self.can_interrupt
+                    && self.interrupt != Some(Support::Unsupported)
                     && self.waits.is_none()
                     && self.turn.as_ref() == Some(turn) =>
             {
@@ -359,6 +364,7 @@ impl History {
         let Some((run, ready)) = self.now.run else {
             let run = n;
             self.now.run = Some((run, false));
+            self.now.interrupt = None;
             return self.push(RunStarting {
                 run,
                 label: "fake".into(),
@@ -438,12 +444,12 @@ impl History {
     }
 
     fn ready(&mut self, run: u64, rng: &mut Rng) {
-        self.now.can_interrupt = rng.chance(80);
-        let support = if self.now.can_interrupt {
-            Support::Supported
-        } else {
-            Support::Unknown
+        let support = match rng.range(0, 10) {
+            0 | 1 => Support::Unsupported,
+            2 | 3 => Support::Unknown,
+            _ => Support::Supported,
         };
+        self.now.interrupt = Some(support.clone());
         let newer = Sandbox::Other("from_the_future".to_owned());
         let states = [
             None,
@@ -1423,6 +1429,13 @@ impl Client {
             self.breach(Rule::KeepsUp, detail);
         }
         let truth = &history.truth[at as usize];
+        let run = self.replica.state().run.as_ref();
+        let interrupts = run.and_then(|run| run.capabilities.get("interrupt"));
+        if truth.run.is_some() && interrupts != truth.interrupt.as_ref() {
+            let said = &truth.interrupt;
+            let detail = format!("interrupts are {said:?} at event {at}, shown {interrupts:?}");
+            self.breach(Rule::ShowsUnchecked, detail);
+        }
         let shown = |id: &RequestId| {
             let mut all = offered
                 .iter()
