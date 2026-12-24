@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use zrig_provider_codex::TESTED_VERSION;
+use zrig_provider_codex::{REVIEW_EVENTS, TESTED_VERSION};
 
 /// Schema file, method, and the parameters the adapter sends or reads.
 const USED: &[(&str, &str, &[&str])] = &[
@@ -203,6 +203,22 @@ fn rig_prv_001_installed_schema_has_everything_the_adapter_uses() {
             );
         }
     }
+
+    // Every event about somebody who reviews or decides. The adapter ends a session on
+    // each, so a renamed or a new one must be looked at.
+    let events = read(&dir, "ServerNotification");
+    let events = events["oneOf"].as_array().expect("events");
+    let about_a_review: BTreeSet<_> = events
+        .iter()
+        .filter(|event| {
+            let event = event["properties"].to_string().to_lowercase();
+            ["review", "guardian", "approv"]
+                .iter()
+                .any(|word| event.contains(word))
+        })
+        .filter_map(|event| event["properties"]["method"]["enum"][0].as_str())
+        .collect();
+    assert_eq!(about_a_review, BTreeSet::from(REVIEW_EVENTS));
 
     for (file, needed) in REPLIES {
         let reply = read(&dir, file);
