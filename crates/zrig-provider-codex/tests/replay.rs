@@ -157,11 +157,21 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     events
 }
 
-/// The recordings are from before the adapter turned agents off. This setting, with
-/// exactly this value, is all that may be new in what it sends.
+/// The recordings are from before the adapter turned agents and the network off. These
+/// settings, with exactly these values, are all that may be new in what it sends.
 fn as_recorded(message: &mut Value) {
-    let config = message.pointer_mut("/params/config");
-    if let Some(config) = config.and_then(Value::as_object_mut) {
+    let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(config) = params.get_mut("config").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let network = config.remove("sandbox_workspace_write");
+    assert_eq!(network, Some(json!({"network_access": false})));
+    if config.is_empty() {
+        // Codex's own policy, for which the adapter had no other setting.
+        params.remove("config");
+    } else {
         assert_eq!(config.remove("agents"), Some(json!({"enabled": false})));
     }
 }
@@ -928,6 +938,22 @@ fn rig_auth_003_a_session_that_asks_first_turns_agents_off() {
             let (_, written) = feed(&mut *connection, &[agent]);
             let open = written.last().expect("a thread is opened");
             assert_eq!(open["params"]["config"]["agents"], agents, "{open}");
+        }
+    }
+}
+
+/// Whatever the person's own configuration allows, and also when a session goes on.
+#[test]
+fn rig_auth_003_every_session_has_the_network_switched_off() {
+    for approvals in every_mode() {
+        for resume in [None, Some("thread-1")] {
+            let mut connection = connect(1, resume, approvals);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (_, written) = feed(&mut *connection, &[agent]);
+            let open = written.last().expect("a thread is opened");
+            let network = &open["params"]["config"]["sandbox_workspace_write"];
+            assert_eq!(*network, json!({"network_access": false}), "{open}");
         }
     }
 }

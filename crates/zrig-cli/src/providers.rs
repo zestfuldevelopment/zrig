@@ -34,14 +34,16 @@ pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<
 pub fn rules(provider: &str, mode: Mode) -> String {
     let here = current_host();
     // Only the provider itself can say which version it is, and it has not started yet.
-    let (provider, tested) = match provider {
+    // What is true only of this provider comes with its name.
+    let (provider, tested, network) = match provider {
         CODEX => (
             "Codex",
             TESTED_HOSTS
                 .contains(&here.as_str())
                 .then_some(TESTED_VERSION),
+            ". Commands in Codex's sandbox have no network access for now",
         ),
-        other => (other, None),
+        other => (other, None, ""),
     };
     let edits = match tested {
         Some(version) => format!(
@@ -56,7 +58,7 @@ pub fn rules(provider: &str, mode: Mode) -> String {
     match mode {
         Mode::Edits => format!(
             "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses. \
-             Your own rules and hooks in {provider} can still let commands run"
+             Your own rules and hooks in {provider} can still let commands run{network}"
         ),
     }
 }

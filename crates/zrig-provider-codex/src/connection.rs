@@ -674,9 +674,15 @@ impl CodexConnection {
         // Otherwise Codex can have a subagent decide, by a setting of the user's own or by
         // itself: since 0.180.0 that is its default for some sessions. So every session
         // names the user, whatever else it leaves to Codex.
+        //
+        // With the network a command in the sandbox can reach more than the workspace. The
+        // user's own configuration can allow it, so zrig switches it off, for its own
+        // sessions only. A named permission profile is not affected, but a session that
+        // asks first uses none. `sandbox_state` looks at what Codex then reports.
         let mut params = json!({
             "cwd": self.open.cwd.to_string_lossy(),
             "approvalsReviewer": "user",
+            "config": {"sandbox_workspace_write": {"network_access": false}},
         });
         // Without the trust setting, a writable sandbox in a Git repository makes
         // Codex save the project as trusted in the user's configuration.
@@ -688,10 +694,8 @@ impl CodexConnection {
             let cwd = self.open.cwd.to_string_lossy();
             // An agent asks in a conversation of its own, which the adapter does not
             // follow. All its requests would be refused, so Codex works without agents.
-            params["config"] = json!({
-                "projects": {cwd: {"trust_level": "untrusted"}},
-                "agents": {"enabled": false},
-            });
+            params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
+            params["config"]["agents"] = json!({"enabled": false});
             params["sandbox"] = json!("workspace-write");
         }
         match self.open.resume.clone() {
