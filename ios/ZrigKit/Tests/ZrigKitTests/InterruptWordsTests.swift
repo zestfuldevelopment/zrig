@@ -93,6 +93,13 @@ func stopWhileTheTurnRuns() throws {
             "The turn is still running. The provider acknowledged the interrupt, but has not ended the turn.",
             "The turn was still running. The provider acknowledged the interrupt, but had not ended the turn.", true
         ),
+        // It took long, and then the provider refused it.
+        (
+            stop(late: true)
+                + [("dispatch.updated", #"{"dispatch":"d1","target":{"turn":"t"},"status":"refused"}"#)],
+            "Interrupt refused. The turn has not ended.",
+            "Interrupt refused. The turn had not ended.", true
+        ),
         (
             stop(1, "unresolved", late: true), "The turn is still running. \(unknown)",
             "The turn was still running. \(unknown)", true
