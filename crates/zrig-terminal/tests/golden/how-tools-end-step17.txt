@@ -1,11 +1,11 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider exited with code 0.
+! If `zrig` started this host, you can start over: leave, run `zrig
+  stop`, then `zrig`.
 ! Interrupt acknowledged; the turn was interrupted; tools may still be
    running.
 ! unsupported event ×3 ‹item.ended›
 ! unsupported event ×1 ‹item.delta›
-tool [stopped by a person · exit 0] command
-  │ make docs
 tool [stopped at its time limit] command
   │ make bench
 tool [stopped, cause unknown] command
