@@ -15,7 +15,19 @@ struct ZrigApp: App {
             SessionScreen(model: model)
                 .task { await model.follow() }
                 #if DEBUG
-                    // Throwaway for ZRIG-48: says so if the main thread stopped.
+                    // Throwaway for ZRIG-48: says so if the main thread stopped, and,
+                    // by a clock off that thread, whether the whole app did.
+                    .task {
+                        await Task.detached {
+                            var last = ContinuousClock.now
+                            while !Task.isCancelled {
+                                try? await Task.sleep(for: .milliseconds(500))
+                                let gap = ContinuousClock.now - last
+                                if gap > .milliseconds(1500) { await model.record("process stalled \(gap)") }
+                                last = .now
+                            }
+                        }.value
+                    }
                     .task {
                         var last = ContinuousClock.now
                         while !Task.isCancelled {
