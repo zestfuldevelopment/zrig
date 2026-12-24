@@ -127,7 +127,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 Output::CloseInput => (input_closed, opening) = (true, false),
                 Output::WriteSide(_)
                 | Output::CloseSide
-                | Output::UnshownWait(_)
+                | Output::WakeAfter { .. }
                 | Output::Kill => panic!("no side channel was offered"),
                 Output::Event(event) => {
                     checker.observe(&event).expect("event rules");
@@ -318,7 +318,7 @@ fn split(out: Vec<Output>) -> (Vec<Body>, Vec<Value>) {
             Output::Event(event) => events.push(event.body),
             Output::Write(bytes) => written.push(serde_json::from_slice(&bytes).expect("JSON")),
             Output::CloseInput => {}
-            Output::WriteSide(_) | Output::CloseSide | Output::UnshownWait(_) | Output::Kill => {}
+            Output::WriteSide(_) | Output::CloseSide | Output::WakeAfter { .. } | Output::Kill => {}
         }
     }
     (events, written)
@@ -1666,7 +1666,7 @@ fn a_shutdown_at_any_point_starts_nothing_and_settles_everything() {
                         }
                         Output::WriteSide(_)
                         | Output::CloseSide
-                        | Output::UnshownWait(_)
+                        | Output::WakeAfter { .. }
                         | Output::Kill => panic!("no side channel was offered"),
                     }
                 }

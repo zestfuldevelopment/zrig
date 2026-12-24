@@ -854,7 +854,7 @@ impl Adapted {
                     Output::CloseInput => done = true,
                     Output::WriteSide(_)
                     | Output::CloseSide
-                    | Output::UnshownWait(_)
+                    | Output::WakeAfter { .. }
                     | Output::Kill => panic!("no side channel was offered"),
                 }
             }

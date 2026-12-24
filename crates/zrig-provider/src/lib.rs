@@ -89,6 +89,7 @@ pub use framing::{Frame, LineFramer};
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// What the host asks for when it opens a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,11 +261,13 @@ pub enum Output {
     /// Close the side channel for good. [`Input::SideClosed`] follows, unless the
     /// process exits first: then only [`Input::Exited`] comes.
     CloseSide,
-    /// Whether the provider waits on the side channel for something that no event
-    /// shows, so that nobody can answer it. Sent when this changes, and the end of
-    /// the run ends it without another. An adapter has no clock. The host does, and
-    /// may say so if this lasts.
-    UnshownWait(bool),
+    /// Send [`Input::Wake`] with this number, once, after this long. An adapter has
+    /// no clock. Nothing takes this back: an adapter that has nothing left to do
+    /// for a number does nothing with it.
+    WakeAfter {
+        number: u64,
+        after: Duration,
+    },
     /// End the provider's process at once, with what it started as far as the host
     /// reaches that, without waiting for anything to finish. The host writes nothing
     /// more to it, and [`Input::Exited`] follows. A command that the provider was
@@ -288,6 +291,11 @@ pub enum Input {
     /// be seen. So a host first waits briefly for the exit, and if there is one
     /// sends [`Input::Exited`] alone.
     SideClosed,
+    /// The time asked for with [`Output::WakeAfter`] is over. The host first hands
+    /// over everything it had read from the provider by then, so that what is
+    /// already there is not taken for missing. It does not come after
+    /// [`Input::Exited`].
+    Wake(u64),
     /// The process has exited, or the stream has closed, and its output has been
     /// read to the end. Nothing from the side channel follows.
     Exited(Exit),

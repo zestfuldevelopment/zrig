@@ -70,7 +70,7 @@ impl Replay {
                 Output::CloseSide => self.asked.push(json!({"close_side": true})),
                 Output::Kill => self.asked.push(json!({"kill": true})),
                 // What a host does with this takes its clock, and no trace has one.
-                Output::UnshownWait(_) => {}
+                Output::WakeAfter { .. } => {}
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     if let Body::SessionReady { session, .. } = &event.body {

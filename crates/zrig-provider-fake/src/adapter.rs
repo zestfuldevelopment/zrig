@@ -769,7 +769,7 @@ impl Connection for Adapter {
                 }
             }
             // This provider has no side channel.
-            Input::Side(_) | Input::SideClosed => {}
+            Input::Side(_) | Input::SideClosed | Input::Wake(_) => {}
             Input::Exited(exit) => self.exited(out, exit),
         }
     }

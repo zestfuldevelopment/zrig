@@ -24,6 +24,7 @@ enum From {
     Stdout(Vec<u8>),
     Side(Vec<u8>),
     SideClosed,
+    Wake(u64),
     Closed,
 }
 
@@ -128,6 +129,8 @@ pub struct Host {
     pub child: Child,
     pub stdin: Option<ChildStdin>,
     input: Receiver<From>,
+    /// For the thread that waits out what the adapter asked to be woken after.
+    wake: Sender<From>,
     pub connection: Box<dyn Connection>,
     checker: Checker,
     side: SideStream,
@@ -180,6 +183,7 @@ impl Host {
             provider.user_dir = Some(dir);
         }
         let (send, input) = channel();
+        let wake = send.clone();
         let (side, stream) = serve_side(send.clone());
         let mut spec = provider.launch(&open, Some(&side)).expect("a command");
         if options.isolated {
@@ -216,6 +220,7 @@ impl Host {
             stdin: child.stdin.take(),
             child,
             input,
+            wake,
             connection: provider.connect(RunId(run), &open),
             checker: Checker::default(),
             side: stream,
@@ -264,8 +269,14 @@ impl Host {
                     trace.0.push(json!({"kill": true}));
                     let _ = self.child.kill();
                 }
-                // No probe waits long enough to say anything about it.
-                Output::UnshownWait(_) => {}
+                Output::WakeAfter { number, after } => {
+                    let send = self.wake.clone();
+                    thread::spawn(move || {
+                        thread::sleep(after);
+                        // The probe may be over by then.
+                        let _ = send.send(From::Wake(number));
+                    });
+                }
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     self.events.push(event.body);
@@ -327,6 +338,10 @@ impl Host {
                 }
                 trace.0.push(json!({"side_closed": true}));
                 Input::SideClosed
+            }
+            From::Wake(number) => {
+                trace.0.push(json!({"wake": number}));
+                Input::Wake(number)
             }
             From::Closed => {
                 let code = self.child.wait().expect("child is waitable").code();

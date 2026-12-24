@@ -389,8 +389,8 @@ impl<B: Bridge> Run<B> {
                     self.acts.push_back(Act::CloseInput);
                 }
                 Output::Kill => self.acts.push_back(Act::Kill),
-                // Only for a side channel, and no provider with one is started.
-                Output::WriteSide(_) | Output::CloseSide | Output::UnshownWait(_) => {}
+                // Only a provider with a side channel asks for these, and none is started.
+                Output::WriteSide(_) | Output::CloseSide | Output::WakeAfter { .. } => {}
                 Output::Event(event) => self.event(event),
             }
         }

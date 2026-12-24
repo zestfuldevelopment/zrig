@@ -1,6 +1,7 @@
 //! Cases a live run cannot produce on demand, built by hand.
 
 use serde_json::{Value, json};
+use std::time::Duration;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Capability, Checker,
     ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession, Operation, Output,
@@ -189,7 +190,7 @@ impl Run {
                     let id = reply["id"].as_u64().expect("the ID that was asked with");
                     self.replies.push((id, decision));
                 }
-                other @ (Output::CloseSide | Output::UnshownWait(_) | Output::Kill) => {
+                other @ (Output::CloseSide | Output::WakeAfter { .. } | Output::Kill) => {
                     self.ordered.push(other);
                 }
                 Output::Event(event) => {
@@ -2984,17 +2985,75 @@ fn rig_prv_001_side_channel_reads_may_be_split_anywhere() {
 }
 
 #[test]
-fn rig_auth_003_a_call_that_waits_unshown_is_told_to_the_host() {
+fn rig_auth_003_a_request_the_stream_never_shows_is_refused_after_a_wait() {
     let mut run = Run::start(TESTED_VERSION);
-    // Asked before the stream shows the call: nothing for anyone to answer.
-    run.asks("t", &touch());
-    assert_eq!(run.ordered, [Output::UnshownWait(true)]);
-    run.calls("t", &touch());
-    assert_eq!(
-        run.ordered,
-        [Output::UnshownWait(true), Output::UnshownWait(false)]
+    // As for an agent that another agent started and waits for: the request
+    // comes, and its call does not.
+    let asked = run.asks("t", &touch());
+    let [Output::WakeAfter { number, after }] = run.ordered[..] else {
+        panic!("{:?}", run.ordered);
+    };
+    assert_eq!(after, Duration::from_secs(5));
+    assert!(run.replies.is_empty() && run.requests().is_empty());
+    run.gets(Input::Wake(number + 1));
+    assert!(run.replies.is_empty(), "another number");
+    let before = notices(&run).len();
+    run.gets(Input::Wake(number));
+    assert!(run.denied(asked) && run.requests().is_empty());
+    let message = run.denial(asked);
+    assert!(
+        message.contains("zrig couldn't show this to the user"),
+        "{message}"
     );
+    let said = notices(&run);
+    assert!(
+        matches!(&said[before..], [one] if one.starts_with("zrig refused a Bash call")
+            && !one.contains('\n')),
+        "{said:?}"
+    );
+    // Once. The call may still turn up, and is then not asked about.
+    run.gets(Input::Wake(number));
+    run.calls("t", &touch());
+    assert_eq!(run.replies.len(), 1);
+    assert_eq!(notices(&run).len(), before + 1);
+    assert!(run.requests().is_empty());
+}
+
+#[test]
+fn rig_auth_003_a_call_that_is_only_late_is_shown() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.asks("t", &touch());
+    let [Output::WakeAfter { number, .. }] = run.ordered[..] else {
+        panic!("{:?}", run.ordered);
+    };
+    run.calls("t", &touch());
     assert_eq!(run.requests().len(), 1);
+    let said = notices(&run).len();
+    run.gets(Input::Wake(number));
+    assert!(run.replies.is_empty(), "it waits for the person");
+    assert_eq!(notices(&run).len(), said);
+    // Nothing is asked for where the call is already there.
+    run.calls("u", &touch());
+    run.asks("u", &touch());
+    assert_eq!(run.ordered.len(), 1);
+    assert_eq!(run.requests().len(), 2);
+}
+
+#[test]
+fn rig_auth_003_each_waiting_request_has_its_own_wait() {
+    let mut run = Run::start(TESTED_VERSION);
+    let a = run.asks("a", &touch());
+    let b = run.asks("b", &touch());
+    let numbers: Vec<u64> = (run.ordered.iter())
+        .filter_map(|o| match o {
+            Output::WakeAfter { number, .. } => Some(*number),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers.len(), 2);
+    run.gets(Input::Wake(numbers[1]));
+    assert!(run.denied(b));
+    assert_eq!(run.replies.len(), 1, "the first still waits, not {a}");
 }
 
 #[test]

@@ -3,6 +3,7 @@ use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::time::Duration;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
     Capability, CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, Field, Frame, Input,
@@ -18,6 +19,13 @@ const STOPPED: &str = "Claude Code stopped the command. Something it had started
 
 /// Calls that wait at once, shown or not. Any more are refused.
 const OPEN_CALLS: usize = 64;
+
+/// How long a permission request may wait for the stream to show its call. In 26
+/// requests with 2.1.356 the call was there first, by 5 to 9 ms.
+const UNSHOWN_WAIT: Duration = Duration::from_secs(5);
+
+/// What a call is told that the stream never showed.
+const UNSHOWN: &str = "zrig couldn't show this to the user.";
 
 /// Bounds one message. A tool result can hold a whole file.
 const LINE_LIMIT: usize = 32 * 1024 * 1024;
@@ -44,6 +52,8 @@ const IGNORED: &[&str] = &[
 /// A permission call not yet shown. It waits for the tool call it names to
 /// appear in the stream.
 struct Waiting {
+    /// What the host wakes the adapter with when the wait has lasted too long.
+    number: u64,
     rpc_id: Value,
     ask: Ask,
 }
@@ -109,8 +119,7 @@ pub(crate) struct ClaudeConnection {
     side_framer: LineFramer,
     /// Nothing more on the side channel is read or answered.
     side_lost: bool,
-    /// Whether the host was last told that a call waits which no event shows.
-    said_unshown: bool,
+    next_wake: u64,
     session: Option<String>,
     turn: Option<TurnId>,
     next_turn: u64,
@@ -308,7 +317,6 @@ impl Connection for ClaudeConnection {
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
         let mut sink = Sink { run: self.run, out };
         self.operation(&mut sink, op, operation);
-        self.say_if_unshown(&mut sink);
     }
 
     fn receive(&mut self, input: Input, out: &mut Vec<Output>) {
@@ -330,9 +338,9 @@ impl Connection for ClaudeConnection {
             }
             Input::Side(bytes) => self.side(&mut sink, &bytes),
             Input::SideClosed => self.lose_side(&mut sink),
-            Input::Exited(exit) => return self.finish(&mut sink, exit),
+            Input::Wake(number) => self.refuse_unshown(&mut sink, number),
+            Input::Exited(exit) => self.finish(&mut sink, exit),
         }
-        self.say_if_unshown(&mut sink);
     }
 }
 
@@ -397,7 +405,7 @@ impl ClaudeConnection {
             framer: LineFramer::new(LINE_LIMIT),
             side_framer: LineFramer::new(LINE_LIMIT),
             side_lost: false,
-            said_unshown: false,
+            next_wake: 0,
             session: None,
             turn: None,
             next_turn: 0,
@@ -1437,11 +1445,25 @@ impl ClaudeConnection {
         sink.out.push(Output::Kill);
     }
 
-    fn say_if_unshown(&mut self, sink: &mut Sink) {
-        let unshown = !self.waiting.is_empty();
-        if std::mem::replace(&mut self.said_unshown, unshown) != unshown {
-            sink.out.push(Output::UnshownWait(unshown));
-        }
+    /// A call that the stream still has not shown can be answered by nobody, and
+    /// its turn would wait for ever. Nothing but the request says what it is, so
+    /// it is refused and not asked about.
+    fn refuse_unshown(&mut self, sink: &mut Sink, number: u64) {
+        let Some(at) = self.waiting.iter().position(|w| w.number == number) else {
+            return;
+        };
+        let waiting = self.waiting.remove(at);
+        let call = &waiting.ask.tool_use_id;
+        self.refuse(sink, call, &waiting.rpc_id, UNSHOWN);
+        let tool = waiting.ask.tool.chars().filter(|c| !c.is_control());
+        let tool: String = tool.take(60).collect();
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: format!(
+                "zrig refused a {tool} call that it couldn't show you: Claude Code asked \
+                 about it but did not send the call itself."
+            ),
+        });
     }
 
     fn permission_call(&mut self, sink: &mut Sink, rpc_id: Value, ask: Ask) {
@@ -1478,8 +1500,21 @@ impl ClaudeConnection {
             return self.refuse(sink, call, &rpc_id, why);
         }
         mark.request = Asked::Held;
-        self.waiting.push(Waiting { rpc_id, ask });
+        self.next_wake += 1;
+        let number = self.next_wake;
+        let waiting = Waiting {
+            number,
+            rpc_id,
+            ask,
+        };
+        self.waiting.push(waiting);
         self.show_waiting(sink);
+        if self.waiting.iter().any(|w| w.number == number) {
+            sink.out.push(Output::WakeAfter {
+                number,
+                after: UNSHOWN_WAIT,
+            });
+        }
     }
 
     /// The launch turns workflows off. Whoever wanted one should know why
@@ -1545,7 +1580,7 @@ impl ClaudeConnection {
     }
 
     fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
-        let Waiting { rpc_id, ask } = waiting;
+        let Waiting { rpc_id, ask, .. } = waiting;
         let mark = self.marks.entry(ask.tool_use_id.clone()).or_default();
         mark.request = Asked::Shown;
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);

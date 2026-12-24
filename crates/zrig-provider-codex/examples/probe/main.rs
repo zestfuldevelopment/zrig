@@ -320,7 +320,7 @@ impl Probe {
                 Output::CloseInput => live.stdin = None,
                 Output::WriteSide(_)
                 | Output::CloseSide
-                | Output::UnshownWait(_)
+                | Output::WakeAfter { .. }
                 | Output::Kill => unreachable!("Codex has no side channel"),
                 Output::Event(event) => {
                     if let Err(violation) = live.checker.observe(&event) {

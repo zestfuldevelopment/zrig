@@ -157,7 +157,7 @@ fn play(seed: u64) -> BTreeMap<String, u64> {
                 }
                 Output::WriteSide(_)
                 | Output::CloseSide
-                | Output::UnshownWait(_)
+                | Output::WakeAfter { .. }
                 | Output::Kill => panic!("seed {seed}: no side channel was offered"),
                 Output::Event(event) => {
                     let checked = checker.observe(&event);

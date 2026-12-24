@@ -5,6 +5,7 @@
 //! asks over a side channel and cannot safely run without it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 use zrig_provider::*;
 
 type Server = fn(&str) -> Vec<&'static str>;
@@ -17,8 +18,8 @@ struct Host {
     launched: bool,
     /// Whether the process stays for a while after its input is closed.
     lingers: bool,
-    /// What the adapter last said about a wait that no event shows.
-    waits: Vec<bool>,
+    /// What the adapter asked to be woken for.
+    waits: Vec<u64>,
     sent: Vec<String>,
     events: Vec<Body>,
 }
@@ -89,8 +90,8 @@ impl Host {
                     self.sent.push(format!("side: {}", line.trim_end()));
                 }
                 Output::CloseSide => self.connection.receive(Input::SideClosed, &mut out),
-                // No clock here, so nothing lasts.
-                Output::UnshownWait(waits) => self.waits.push(waits),
+                // No clock here: a test says when the time is over.
+                Output::WakeAfter { number, .. } => self.waits.push(number),
                 Output::Kill => {
                     self.sent.push("killed".into());
                     self.connection
@@ -342,6 +343,7 @@ impl Connection for FakeConnection {
         let bytes = match input {
             Input::Stdout(bytes) => bytes,
             Input::Side(_) | Input::SideClosed => panic!("no side channel was offered"),
+            Input::Wake(_) => panic!("never asked for"),
             Input::Exited(exit) => {
                 if let Some(op) = self.submitted.take() {
                     self.emit(out, Body::OpUnresolved { op });
@@ -578,6 +580,7 @@ impl Provider for Calling {
             framer: LineFramer::new(16),
             request: None,
             lost: false,
+            held: false,
             closing: false,
         })
     }
@@ -590,6 +593,8 @@ struct CallingConnection {
     request: Option<RequestId>,
     /// The side channel is lost.
     lost: bool,
+    /// Something is asked that nothing shows.
+    held: bool,
     closing: bool,
 }
 
@@ -687,7 +692,11 @@ impl Connection for CallingConnection {
                         break;
                     }
                     if frame == Frame::Line("hold".into()) {
-                        out.push(Output::UnshownWait(true));
+                        self.held = true;
+                        out.push(Output::WakeAfter {
+                            number: 1,
+                            after: Duration::from_secs(1),
+                        });
                         continue;
                     }
                     if frame != Frame::Line("ask".into()) {
@@ -719,6 +728,11 @@ impl Connection for CallingConnection {
                 }
             }
             Input::SideClosed => self.lose_side(out),
+            Input::Wake(number) => {
+                if number == 1 && std::mem::take(&mut self.held) && !self.lost {
+                    out.push(Output::WriteSide(b"deny\n".to_vec()));
+                }
+            }
             Input::Exited(exit) => {
                 self.close_request(out, RequestClose::RunEnded);
                 let resumable = None;
@@ -810,9 +824,12 @@ fn rig_prv_004_a_side_channel_that_closes_during_a_shutdown_ends_nothing() {
 }
 
 #[test]
-fn rig_auth_003_a_wait_that_no_event_shows_reaches_the_host() {
+fn rig_auth_003_an_adapter_is_woken_to_end_a_wait_that_nothing_shows() {
     let mut host = Host::open(&Calling, |_| vec![], None);
     host.receive(Input::Side(b"hold\n".to_vec()));
-    assert_eq!(host.waits, [true]);
-    assert_eq!(host.events.len(), 1);
+    assert_eq!(host.waits, [1]);
+    assert!(host.sent.is_empty());
+    host.receive(Input::Wake(1));
+    host.receive(Input::Wake(1));
+    assert_eq!(host.sent, ["side: deny"], "refused once");
 }

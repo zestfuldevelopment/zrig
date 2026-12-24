@@ -231,6 +231,8 @@ impl Connection for CodexConnection {
             Input::Side(_) | Input::SideClosed => {
                 sink.malformed("side channel, which this provider does not use");
             }
+            // Never asked for.
+            Input::Wake(_) => {}
             Input::Exited(exit) => self.finish(&mut sink, exit),
         }
     }
