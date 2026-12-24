@@ -284,7 +284,7 @@ impl App {
     }
 
     pub fn receive(&mut self, frame: HostFrame) -> Effect {
-        let shown = self.focused().map(|r| r.revision);
+        let shown = self.focused().map(|r| (r.revision, r.digest.clone()));
         let others: Vec<RequestId> = self
             .on_screen
             .iter()
@@ -409,13 +409,14 @@ impl App {
         self.client.state().requests.iter().find(|r| r.id == *id)
     }
 
-    fn check_focus(&mut self, shown: Option<u64>) {
+    fn check_focus(&mut self, shown: Option<(u64, String)>) {
         if self.focus.is_none() {
             return;
         }
         match self.focused() {
             Some(r) if r.status == RequestStatus::Pending => {
-                if Some(r.revision) != shown {
+                let shown = shown.as_ref().map(|(revision, digest)| (*revision, digest));
+                if Some((r.revision, &r.digest)) != shown {
                     self.picking = Picking::default();
                     self.presented = None;
                     self.notice = Some(Notice::Say("The request changed. Read it again."));

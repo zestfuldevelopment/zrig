@@ -166,3 +166,47 @@ fn rig_auth_003_a_printed_number_does_not_answer_the_successor() {
         }
     }
 }
+
+/// Whatever brought it: other content under the same ID and revision is another
+/// request, and nothing chosen for the one before is marked on it.
+#[test]
+fn rig_auth_003_a_mark_does_not_stay_when_the_content_under_it_changes() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab]);
+    let fresh = screen_text(&app.frame());
+    person.press(&mut app, &[Key::Char('1')]);
+    let chosen = screen_text(&app.frame());
+    assert_ne!(chosen, fresh);
+
+    app.receive(snapshot(21, other()));
+    draw(&mut app, person.now);
+    let screen = screen_text(&app.frame());
+    assert!(
+        screen.contains("The request changed. Read it again."),
+        "{screen}"
+    );
+    assert!(screen.contains("Press a number to choose."), "{screen}");
+    let sent = person.press(&mut app, &[Key::Enter]);
+    assert_eq!(sent.len(), 0);
+    let screen = screen_text(&app.frame());
+    assert!(screen.contains("Choose a number first."), "{screen}");
+}
+
+#[test]
+fn rig_auth_003_nor_do_typed_words() {
+    let mut state = ready();
+    state.turns = vec![turn()];
+    state.requests = vec![questions()];
+    let mut app = app(state.clone(), (80, 40));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab, Key::Char('3'), Key::Char('x')]);
+    assert!(screen_text(&app.frame()).contains("answer> x_"));
+
+    state.requests[0].digest = "digest-other".into();
+    app.receive(snapshot(21, state));
+    draw(&mut app, person.now);
+    person.press(&mut app, &[Key::Char('3')]);
+    let screen = screen_text(&app.frame());
+    assert!(screen.contains("answer> _"), "{screen}");
+}
