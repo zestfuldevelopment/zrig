@@ -139,6 +139,8 @@ pub(crate) struct ClaudeConnection {
     total: Option<Tokens>,
     /// The session has had a turn, so Claude Code should be able to resume it.
     stored: bool,
+    /// The host has been told that the session can be resumed.
+    said_resumable: bool,
     closing: bool,
     ended: bool,
 }
@@ -346,6 +348,7 @@ impl ClaudeConnection {
             run,
             total: None,
             stored: open.resume.is_some(),
+            said_resumable: false,
             open,
             capabilities,
             host,
@@ -547,6 +550,10 @@ impl ClaudeConnection {
             sandbox: Sandbox::Unknown,
             approver: by,
         });
+        // A session that was just resumed is there to be resumed again.
+        if self.open.resume.is_some() {
+            self.say_resumable(sink);
+        }
         // The session protocol asks this of an adapter that knows it.
         sink.emit(Body::Notice {
             level: Level::Info,
@@ -561,6 +568,19 @@ impl ClaudeConnection {
                     self.capabilities.host,
                     self.capabilities.probed_on()
                 ),
+            });
+        }
+    }
+
+    /// Claude Code writes a session down a moment after the stream shows what
+    /// is in it, and says nothing when it has. It had by the time a turn ended,
+    /// so a new session is only said to be there then.
+    fn say_resumable(&mut self, sink: &mut Sink) {
+        if let Some(session) = &self.session
+            && !std::mem::replace(&mut self.said_resumable, true)
+        {
+            sink.emit(Body::Resumable {
+                session: ProviderSessionId(session.clone()),
             });
         }
     }
@@ -1134,6 +1154,9 @@ impl ClaudeConnection {
         };
         self.turn = None;
         self.interrupting = false;
+        if end == TurnEnd::Completed {
+            self.say_resumable(sink);
+        }
         sink.emit(Body::TurnEnded { turn, end });
     }
 

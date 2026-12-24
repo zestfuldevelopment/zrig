@@ -54,6 +54,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("stdin-eof-pending", stdin_eof_pending),
     ("exit-pending", exit_pending),
     ("resume", resume),
+    ("resumable", stand_in::resumable),
     ("token-visibility", token_visibility),
     ("signal-interrupt", signal_interrupt),
     ("long-approval", long_approval),

@@ -2224,3 +2224,49 @@ fn rig_auth_003_a_request_that_was_only_closed_does_not_say_the_call_did_not_run
     run.says(&result_of("t", true));
     assert_eq!(ended(&run), [ItemEnd::Failed]);
 }
+
+fn resumable(run: &Run) -> Vec<&str> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Resumable { session } => Some(session.0.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_result(subtype: &str) -> Value {
+    json!({"type": "result", "subtype": subtype, "is_error": subtype != "success",
+        "session_id": "s", "result": "", "usage": {}, "modelUsage": {}})
+}
+
+#[test]
+fn rig_ses_003_a_new_session_can_be_resumed_once_a_turn_has_succeeded() {
+    let mut run = Run::start(TESTED_VERSION);
+    // Claude Code may not have written anything down yet.
+    run.calls("t", &touch());
+    run.says(&result_of("t", false));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
+    run.says(&turn_result("error_during_execution"));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
+    for id in ["u", "v"] {
+        run.calls(id, &touch());
+        run.says(&result_of(id, false));
+        run.says(&turn_result("success"));
+    }
+    assert_eq!(resumable(&run), ["s"]);
+}
+
+#[test]
+fn rig_ses_003_a_resumed_session_can_be_resumed_again_as_soon_as_it_is_ready() {
+    let mut run = Run::resumed_in("/work");
+    assert_eq!(resumable(&run), ["s"]);
+    run.says(&turn_result("success"));
+    assert_eq!(resumable(&run), ["s"]);
+    // Not another session's, which Claude Code was not asked for.
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("s"));
+    run.submit("go");
+    run.init("other", TESTED_VERSION);
+    run.says(&turn_result("success"));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
+}
