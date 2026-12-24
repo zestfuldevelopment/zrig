@@ -387,6 +387,7 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
             ItemEnd::Completed => proto::ItemOutcome::Completed,
             ItemEnd::Failed => proto::ItemOutcome::Failed,
             ItemEnd::NotRun => proto::ItemOutcome::NotRun,
+            ItemEnd::Ended => proto::ItemOutcome::Ended,
             ItemEnd::Unresolved => proto::ItemOutcome::Unresolved,
             other => unreachable!("{other:?}"),
         });

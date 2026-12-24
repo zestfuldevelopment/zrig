@@ -1244,6 +1244,32 @@ fn a_message_that_the_provider_repeats_is_not_shown_twice() {
     );
 }
 
+/// What a person sent from elsewhere ends as the provider says, like any other item.
+#[test]
+fn a_message_from_elsewhere_keeps_what_stopped_it() {
+    let mut test = Test::new();
+    let item: ItemId = "u".into();
+    test.event(Body::ItemStarted {
+        turn: "t".into(),
+        item: item.clone(),
+        kind: ItemKind::UserMessage,
+    });
+    let signals = test.event(Body::ItemEnded {
+        item,
+        end: ItemEnd::Cancelled(StoppedBy::Person),
+        exit_code: None,
+        text: Some("Go on".into()),
+    });
+    let ended = Signal::ItemEnded {
+        item: Name(0),
+        outcome: ItemOutcome::Cancelled,
+        stopped_by: Some(proto::StoppedBy::Person),
+        text: None,
+        exit_code: None,
+    };
+    assert_eq!(signals.last(), Some(&ended));
+}
+
 #[test]
 fn a_person_can_stop_only_a_turn_that_the_provider_has_named() {
     let mut test = Test::new();
