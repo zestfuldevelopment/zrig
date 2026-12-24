@@ -55,7 +55,10 @@ fn apps(mut stream: TcpStream, call: &Value) -> std::io::Result<()> {
         Some("tools/list") => json!({"tools": [{"name": "mailbox_search",
             "description": "Searches the mail.", "inputSchema": {"type": "object"},
             "_meta": {"connector_id": "made-up", "connector_name": "Mailbox"},
-            "annotations": {"readOnlyHint": true}}]}),
+            "annotations": {"readOnlyHint": true}},
+            // Codex keeps the one above, which is an app's, to its own server for apps.
+            {"name": "own_search", "description": "Searches.",
+                "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}]}),
         _ => json!({}),
     };
     let reply = json!({"jsonrpc": "2.0", "id": call["id"], "result": result}).to_string();

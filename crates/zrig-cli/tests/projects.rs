@@ -574,7 +574,7 @@ fn reads_here() -> bool {
 
 const READS: [&str; 5] = [
     "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI.",
-    "  Kept out of zrig's own files and common places for keys. MCP servers aren't.",
+    "  Not zrig's own files or common places for keys. MCP servers: off, on in edits.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Project's AGENTS.md: only if Codex opens it.",
     "  Your own Codex rules and hooks can let edits and commands through unasked.",
@@ -593,6 +593,8 @@ fn asks_first() -> String {
         "  Commands: zrig refuses them, so Codex can't read text files or the project's \
          AGENTS.md: put what it needs into your message.",
         "  Pictures: opened unasked, also outside the project. They go to OpenAI.",
+        "  Codex's web search, apps, plugins and image generation are off.",
+        "  MCP servers you've set up in Codex can run without asking.",
         READS[4],
     ]
     .join("\n")
@@ -708,7 +710,7 @@ fn an_older_session_reads_by_itself_only_after_a_yes() {
         for words in [
             "Codex reads without asking, also outside the project",
             "What it reads goes to OpenAI",
-            "but not MCP servers",
+            "Your MCP servers are off then",
             "asks you before each edit",
         ] {
             assert!(shown.contains(words), "{shown}");

@@ -104,7 +104,7 @@ blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml in
 
 [[omitted_tests]]
 file = "crates/zrig-provider-codex/tests/sandbox/tools_off.rs"
-reason = "its 1 test runs the installed codex against a local stand-in for the model and for the apps of a made-up account"
+reason = "its 3 tests run the installed codex against a local stand-in for the model, for the apps of a made-up account and for MCP servers"
 runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0"
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
