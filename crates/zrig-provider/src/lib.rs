@@ -152,6 +152,10 @@ fn names(variables: &[(String, String)]) -> Vec<&str> {
 /// The provider starts this program, which connects it to the host. The host
 /// decides what the program is, carries the bytes both ways as
 /// [`Input::Side`] and [`Output::WriteSide`], and lets nobody else connect.
+///
+/// The provider speaks JSON-RPC 2.0 on it, one message to a line, as MCP does.
+/// So the program can refuse what is open and what comes later once it has lost
+/// the host, and stays alive to do it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SideChannel {
     /// By its whole path, so that neither `PATH` nor a project's folder chooses
