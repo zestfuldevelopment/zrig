@@ -72,7 +72,7 @@ Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation
 
 ## Provider text
 
-Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them.
+Every string in the state may come from a provider or the network. It reaches a row only through the functions in `text.rs`; `paint` and plain mode replace anything invisible that got past them. The examples in `fixtures/text/untrusted.json` are read by this view's tests and by the phone's.
 
 - **Controls are spelled out.** C0, C1, DEL, line and paragraph separators, bidirectional overrides and isolates, and other invisible characters appear as `<U+XXXX>`. A lone carriage return counts as a control.
 - **Colour is dropped, except where a person approves it.** Well-formed colour (SGR) sequences are removed from messages and tool output. In the operation a request asks about nothing is removed: every invisible or look-blank character is spelled out, including joiners, tabs and unusual spaces. Nothing of it is clipped either: a tool name or kind of file change is wrapped in full and counts towards what has to be read.
