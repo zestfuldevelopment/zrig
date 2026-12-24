@@ -459,3 +459,23 @@ fn is_hard_linked(found: &std::fs::Metadata) -> bool {
 fn is_hard_linked(_: &std::fs::Metadata) -> bool {
     false
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The file is asked for under a name its folder does not list, as happens
+    /// where the file system ignores letter case.
+    #[test]
+    fn rig_auth_003_a_file_is_named_as_its_folder_lists_it() {
+        let dir = std::env::temp_dir().join(format!("zrig-{}-listed", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        std::fs::write(dir.join("a.txt"), "").expect("file");
+        let found = dir.join("a.txt").symlink_metadata().expect("metadata");
+        for asked in ["a.txt", "A.txt"] {
+            let name = listed(&dir, OsStr::new(asked), &found);
+            assert_eq!(name, Some("a.txt".into()), "{asked}");
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+}
