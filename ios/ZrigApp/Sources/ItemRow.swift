@@ -34,7 +34,7 @@ struct ItemRow: View {
         case .userMessage: "You"
         case .agentMessage: "Assistant"
         case .reasoning: "Reasoning"
-        case .notice: "Notice"
+        case .notice, .limit: "Notice"
         default: item.kind.rawValue
         }
     }

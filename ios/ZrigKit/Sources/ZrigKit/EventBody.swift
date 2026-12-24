@@ -13,6 +13,7 @@ enum EventBody {
     case runEnded(RunEnded)
     case turnStarted(TurnStarted)
     case turnEnded(TurnEnded)
+    case usageReported(UsageReported)
     case itemAdded(ItemAdded)
     case itemDelta(ItemDelta)
     case itemEnded(ItemEnded)
@@ -43,6 +44,7 @@ enum EventBody {
             case "run.ended": body(RunEnded.self).map { .runEnded($0) }
             case "turn.started": body(TurnStarted.self).map { .turnStarted($0) }
             case "turn.ended": body(TurnEnded.self).map { .turnEnded($0) }
+            case "usage.reported": body(UsageReported.self).map { .usageReported($0) }
             case "item.added": body(ItemAdded.self).map { .itemAdded($0) }
             case "item.delta": body(ItemDelta.self).map { .itemDelta($0) }
             case "item.ended": body(ItemEnded.self).map { .itemEnded($0) }
@@ -128,6 +130,12 @@ struct TurnEnded: Decodable {
     var detail: WireString?
 }
 
+/// The turn's total so far, and not what came on top.
+struct UsageReported: Decodable {
+    var turn: TurnID
+    var usage: Usage
+}
+
 struct ItemAdded: Decodable {
     var item: ItemID
     var turn: TurnID?
@@ -135,6 +143,7 @@ struct ItemAdded: Decodable {
     var text: WireString
     var operation: ToolOperation?
     var outcome: ItemOutcome?
+    var resets_at: UInt64?
     var by: ActorID?
     var command: CommandID?
 }

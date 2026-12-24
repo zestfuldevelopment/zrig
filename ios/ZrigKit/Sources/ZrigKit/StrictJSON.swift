@@ -11,7 +11,7 @@ public struct StrictJSON {
         public let offset: Int
     }
 
-    private static let largest: Int64 = (1 << 53) - 1
+    static let largest: Int64 = (1 << 53) - 1
     private static let depthLimit = 64
 
     private let bytes: [UInt8]
