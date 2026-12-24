@@ -160,6 +160,16 @@ struct Given {
     status: DispatchStatus,
     target: Target,
     turn: Option<TurnId>,
+    /// The host has said that the turn goes on.
+    late: bool,
+}
+
+impl Given {
+    /// Nothing more can come of it, as far as the provider has said.
+    fn failed(&self) -> bool {
+        use DispatchStatus::{Refused, Unresolved};
+        matches!(self.status, Refused | Unresolved)
+    }
 }
 
 #[derive(Default)]
@@ -244,6 +254,8 @@ impl<K: Ord + Clone + std::fmt::Display> Names<K> {
 pub(super) struct Outside<'a> {
     pub made: &'a BTreeMap<CommandId, (ActorId, Command)>,
     pub heard: &'a BTreeMap<DispatchId, Vec<DispatchStatus>>,
+    /// Interrupts that took longer than the host allows.
+    pub late: &'a BTreeSet<DispatchId>,
     pub shown: &'a BTreeMap<(RequestId, u64), Offer>,
     pub turns: &'a BTreeMap<TurnId, (u64, Name)>,
     pub items: &'a BTreeMap<ItemId, (u64, Name)>,
@@ -274,6 +286,13 @@ impl Model {
             let shown = shown.get(id);
             check(shown == Some(&status), || {
                 format!("{id} is {status:?} and is shown as {shown:?}")
+            })?;
+        }
+        for attempt in state.turns.iter().flat_map(|t| &t.interrupts) {
+            let id = attempt.dispatch.as_ref().map(|d| &d.id);
+            let given = id.and_then(|id| self.dispatches.get(id));
+            check(given.map(|d| d.late) == Some(attempt.delayed), || {
+                format!("{attempt:?} is not shown as the host said")
             })?;
         }
         for request in &state.requests {
@@ -475,13 +494,8 @@ impl Model {
                     Some(Reason::Unsupported)
                 }
                 Some(turn) => {
-                    let failed = |id: &DispatchId| {
-                        matches!(
-                            self.dispatches[id].status,
-                            DispatchStatus::Refused | DispatchStatus::Unresolved
-                        )
-                    };
-                    let again = turn.interrupts.iter().all(failed);
+                    let mut earlier = turn.interrupts.iter().map(|id| &self.dispatches[id]);
+                    let again = earlier.all(|given| given.late || given.failed());
                     (!again).then_some(Reason::AlreadyRequested)
                 }
             },
@@ -601,7 +615,32 @@ impl Model {
                 self.withdraw(|request| request.turn.as_ref() == Some(&e.turn));
             }
             EventBody::InterruptRequested(e) => {
+                let turn = self.turns.get(&e.turn).ok_or("an unknown turn")?;
+                let mut earlier = turn.interrupts.iter().map(|id| &self.dispatches[id]);
+                if earlier.any(|given| given.late && !given.failed()) {
+                    self.seen.push("interrupt accepted while the turn goes on");
+                }
                 self.withdraw(|request| request.turn.as_ref() == Some(&e.turn));
+            }
+            EventBody::InterruptDelayed(e) => {
+                let id = &e.dispatch;
+                check(by.late.contains(id), || format!("{id} did not take long"))?;
+                check(self.turns.get(&e.turn).is_some_and(|t| t.active), || {
+                    format!("{id} takes long, and {} has ended", e.turn)
+                })?;
+                let given = self.dispatches.get_mut(id).ok_or("news about nothing")?;
+                check(given.target == Target::Turn(e.turn.clone()), || {
+                    format!("{id} is for {:?}, not {}", given.target, e.turn)
+                })?;
+                check(given.status != DispatchStatus::Refused, || {
+                    format!("{id} was refused, and people wait for it")
+                })?;
+                let once = !std::mem::replace(&mut given.late, true);
+                check(once, || format!("{id} takes long twice"))?;
+                self.seen.push(match given.status {
+                    DispatchStatus::Acknowledged => "turn goes on after a confirmed interrupt",
+                    _ => "turn goes on after an interrupt",
+                });
             }
             EventBody::ItemAdded(e) => {
                 if let Some(name) = by.items.get(&e.item) {
@@ -670,6 +709,7 @@ impl Model {
                     status: DispatchStatus::Pending,
                     target: e.target.clone(),
                     turn,
+                    late: false,
                 };
                 self.dispatches.insert(e.dispatch.clone(), given);
             }
@@ -988,6 +1028,70 @@ mod tests {
         }
         // The provider closed it, so there is nothing to tell.
         assert!(!refuses(&with, &WithdrawReason::Provider, None));
+    }
+
+    /// RIG-CMD-003: that a turn goes on after an interrupt is said once, only when the
+    /// driver says so, and every view shows it.
+    #[test]
+    fn a_turn_that_goes_on_is_said_once_and_only_then() {
+        let mut said = 0;
+        for seed in (0..60).step_by(3) {
+            let world = played(seed);
+            let log = &world.truth.events;
+            let never = BTreeSet::new();
+            let silent = || Outside {
+                late: &never,
+                ..world.outside()
+            };
+            for (at, event) in log.iter().enumerate() {
+                let Ok(EventBody::InterruptDelayed(delayed)) = event.decode() else {
+                    continue;
+                };
+                said += 1;
+                let end = log[at..].iter().position(|event| event.ends_commit);
+                let end = at + end.expect("every commit ends");
+                // The model with everything before it, and one that has it too.
+                let model = |to: usize| {
+                    let mut model = Model::default();
+                    for commit in log[..to].split_inclusive(|event| event.ends_commit) {
+                        model
+                            .commit(commit, &world.outside())
+                            .expect("it is as it was");
+                    }
+                    model
+                };
+                let body = EventBody::from(delayed.clone());
+                let found = |mut model: Model, by: Outside| {
+                    let found = model.apply(&body, &by);
+                    found.expect_err("it is not as the contract says")
+                };
+                let twice = found(model(end + 1), world.outside());
+                assert!(twice.ends_with("takes long twice"), "seed {seed}: {twice}");
+                let early = found(model(at), silent());
+                assert!(early.ends_with("did not take long"), "seed {seed}: {early}");
+                let mut refused = model(at);
+                let given = refused.dispatches.get_mut(&delayed.dispatch);
+                given.expect("it was sent").status = DispatchStatus::Refused;
+                let refused = found(refused, world.outside());
+                assert!(refused.contains("was refused"), "seed {seed}: {refused}");
+                let mut over = model(at);
+                let turn = over.turns.get_mut(&delayed.turn);
+                turn.expect("it started").active = false;
+                let over = found(over, world.outside());
+                assert!(over.contains("has ended"), "seed {seed}: {over}");
+            }
+            let mut state = State::default();
+            log.iter().for_each(|event| apply(&mut state, event));
+            let attempts = state.turns.iter_mut().flat_map(|turn| &mut turn.interrupts);
+            let Some(attempt) = attempts.into_iter().next() else {
+                continue;
+            };
+            attempt.delayed = !attempt.delayed;
+            let found = Model::default().judge(log, &state, &world.outside());
+            let found = found.expect_err("a view shows something else");
+            assert!(found.contains("not shown as the host said"), "{found}");
+        }
+        assert!(said > 1, "{said}");
     }
 
     /// RIG-CMD-004: an interrupt goes to the turn that the person saw.

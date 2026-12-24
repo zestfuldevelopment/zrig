@@ -124,6 +124,8 @@ struct Truth {
     can_interrupt: bool,
     turn: Option<TurnId>,
     interrupted: bool,
+    /// The latest interrupt, until the host says that the turn goes on.
+    waits: Option<DispatchId>,
     undelivered: bool,
     requests: BTreeMap<RequestId, Pending>,
 }
@@ -145,7 +147,7 @@ impl Truth {
             Action::Interrupt { turn }
                 if ready
                     && self.can_interrupt
-                    && !self.interrupted
+                    && self.waits.is_none()
                     && self.turn.as_ref() == Some(turn) =>
             {
                 Ok(())
@@ -348,7 +350,10 @@ impl History {
             (60..70, None) if !self.now.requests.is_empty() => self.settle_request(n, rng),
             (_, None) => self.start_turn(n, run),
             (9..20, turn) => self.end_turn(turn, TurnOutcome::Completed, careless),
-            (20..30, Some(turn)) if !self.now.interrupted => self.interrupt(n, turn, careless),
+            (20..30, Some(turn)) => match self.now.waits.take() {
+                None => self.interrupt(n, run, turn, careless),
+                Some(dispatch) => self.push(InterruptDelayed { turn, dispatch }),
+            },
             (30..60, Some(turn)) if !self.now.interrupted || careless => {
                 self.ask(n, Some(turn), rng);
             }
@@ -371,7 +376,7 @@ impl History {
         self.now.run = None;
         self.now.undelivered = false;
         self.now.turn = None;
-        self.now.interrupted = false;
+        (self.now.interrupted, self.now.waits) = (false, None);
         self.now.requests.clear();
         self.now.sandbox = None;
         self.old_turn = None;
@@ -450,7 +455,7 @@ impl History {
         self.commit();
         let turn = make!(TurnId, "t{n}");
         self.now.turn = Some(turn.clone());
-        self.now.interrupted = false;
+        (self.now.interrupted, self.now.waits) = (false, None);
         self.push(TurnStarted {
             turn: turn.clone(),
             run,
@@ -495,7 +500,7 @@ impl History {
         let Some(turn) = turn else { return };
         let closed = self.close_requests();
         self.now.turn = None;
-        self.now.interrupted = false;
+        (self.now.interrupted, self.now.waits) = (false, None);
         self.old_turn = Some(turn.clone());
         self.push(TurnEnded {
             turn,
@@ -507,13 +512,20 @@ impl History {
         }
     }
 
-    fn interrupt(&mut self, n: u64, turn: TurnId, careless: bool) {
+    fn interrupt(&mut self, n: u64, run: u64, turn: TurnId, careless: bool) {
         let closed = self.close_requests();
-        self.now.interrupted = true;
+        let (command, dispatch) = (make!(CommandId, "c{n}"), make!(DispatchId, "d{n}"));
+        (self.now.interrupted, self.now.waits) = (true, Some(dispatch.clone()));
         self.push(InterruptRequested {
-            turn,
+            turn: turn.clone(),
             by: make!(ActorId, "{OWNER}"),
-            command: make!(CommandId, "c{n}"),
+            command: command.clone(),
+        });
+        self.push(DispatchIntended {
+            dispatch,
+            command,
+            run,
+            target: Target::Turn(turn),
         });
         if !careless {
             self.withdraw(closed, &WithdrawReason::Interrupted);

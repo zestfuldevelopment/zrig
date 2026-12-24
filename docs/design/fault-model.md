@@ -148,6 +148,7 @@ The protocol does not say how the host ends a request that is `not_answerable`. 
 | A request that changes, also when only its turn or item differs or when it looks the same, and while an answer is on its way | RIG-AUTH-003, RIG-CMD-006 |
 | A request that would expand access or might | RIG-AUTH-003 |
 | An answer or a denial that the provider does not take | RIG-CMD-006, RIG-AUTH-003 |
+| A turn that goes on after an interrupt, confirmed or not, and another attempt | RIG-CMD-003 |
 
 The test fails if its seeds miss one of the situations that it lists.
 
