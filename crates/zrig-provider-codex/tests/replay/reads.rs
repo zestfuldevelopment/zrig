@@ -1,0 +1,292 @@
+//! A session that reads by itself and asks before every edit.
+
+use super::*;
+use ApprovalPosture::{AskFirst, AskToEdit, ProviderDefault};
+use zrig_provider_codex::READING_HOSTS;
+
+/// Opens such a session with what Codex reports, and with a message that is waiting.
+fn opens(codex: &Codex, version: &str, reply: &Value, check: i64) -> (Vec<Body>, Vec<Value>) {
+    let open = OpenSession {
+        cwd: "/work".into(),
+        resume: None,
+        approvals: AskToEdit,
+        trusted_workspace: false,
+    };
+    let mut connection = codex.connect(RunId(1), &open);
+    connection.start(&mut Vec::new());
+    let text = "hello".into();
+    operate(&mut *connection, "early", Operation::Submit { text });
+    let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+    let (mut events, mut written) = feed(&mut *connection, &[agent]);
+    for message in [reply.clone(), sandbox_check(json!({"exitCode": check}))] {
+        let (more, sent) = feed_exactly(&mut *connection, &message);
+        events.extend(more);
+        written.extend(sent);
+    }
+    (events, written)
+}
+
+fn asks_for_a_turn(written: &[Value]) -> bool {
+    written.iter().any(is_turn_start)
+}
+
+/// The person's own settings can say something else for each of these, and Codex does not
+/// carry them over when a session goes on.
+#[test]
+fn rig_auth_003_it_names_every_setting_new_and_resumed() {
+    for resume in [None, Some("thread-1")] {
+        let mut connection = connect(1, resume, AskToEdit);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        let (_, written) = feed(&mut *connection, &[agent]);
+        let params = &written.last().expect("a thread is opened")["params"];
+        assert_eq!(params["approvalPolicy"], "on-request", "{params}");
+        assert_eq!(params["sandbox"], "read-only", "{params}");
+        assert_eq!(params["approvalsReviewer"], "user", "{params}");
+        let config = json!({
+            "sandbox_workspace_write": {"network_access": false},
+            "projects": {"/work": {"trust_level": "untrusted"}},
+            "agents": {"enabled": false},
+        });
+        assert_eq!(params["config"], config, "{params}");
+    }
+}
+
+/// Neither mode opens with the settings of the other, so none turns into the other.
+#[test]
+fn rig_auth_003_each_mode_opens_only_with_its_own_settings() {
+    let policies = ["untrusted", "on-request", "never", "on-failure"];
+    let sandboxes = [
+        "readOnly",
+        "workspaceWrite",
+        "dangerFullAccess",
+        "externalSandbox",
+    ];
+    let agent = || json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    for mode in [AskFirst, AskToEdit] {
+        for resume in [None, Some("thread-1")] {
+            for policy in policies {
+                for sandbox in sandboxes {
+                    let mut connection = connect(1, resume, mode);
+                    connection.start(&mut Vec::new());
+                    let reply = opened(policy, sandbox);
+                    let (events, _) = feed(&mut *connection, &[agent(), reply]);
+                    let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                    let expected = (policy, sandbox) == agreed(mode);
+                    let label = format!("{mode:?} {resume:?} {policy} {sandbox}: {events:?}");
+                    assert_eq!(events.iter().any(ready), expected, "{label}");
+                    let closed = |body: &Body| {
+                        matches!(body, Body::Notice { level: Level::Warning, message }
+                            if message.contains("session was closed"))
+                    };
+                    assert_eq!(events.iter().any(closed), !expected, "{label}");
+                }
+            }
+        }
+    }
+}
+
+/// Commands run without asking here, so all that would hold them has to be known.
+#[test]
+fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
+    let reply = |network: Value| {
+        let mut reply = opened("on-request", "readOnly");
+        reply["result"]["sandbox"]["networkAccess"] = network;
+        reply
+    };
+    let elsewhere = |host: &str| Codex {
+        host: host.into(),
+        ..codex()
+    };
+    let known = opens(&codex(), TESTED_VERSION, &reply(json!(false)), 0);
+    assert!(asks_for_a_turn(&known.1), "{known:?}");
+    let ready = |body: &Body| match body {
+        Body::SessionReady { sandbox, .. } => Some(*sandbox),
+        _ => None,
+    };
+    assert_eq!(known.0.iter().find_map(ready), Some(Sandbox::Active));
+
+    for (codex, version, reply, check, why) in [
+        (codex(), "0.180.0", reply(json!(false)), 0, "Codex 0.180.0"),
+        (
+            elsewhere("linux-x86_64"),
+            TESTED_VERSION,
+            reply(json!(false)),
+            0,
+            "on linux-x86_64",
+        ),
+        (
+            codex(),
+            TESTED_VERSION,
+            reply(json!(true)),
+            0,
+            "use the network",
+        ),
+        (
+            codex(),
+            TESTED_VERSION,
+            reply(Value::Null),
+            0,
+            "did not say whether",
+        ),
+        (
+            codex(),
+            TESTED_VERSION,
+            reply(json!(false)),
+            1,
+            "could not see its sandbox start",
+        ),
+    ] {
+        let (events, written) = opens(&codex, version, &reply, check);
+        assert!(!asks_for_a_turn(&written), "{why}: {written:?}");
+        assert_eq!(events.iter().find_map(ready), None, "{why}: {events:?}");
+        let said = |body: &Body| {
+            matches!(body, Body::Notice { level: Level::Warning, message }
+                if message.contains(why) && message.contains("before the first turn"))
+        };
+        assert!(events.iter().any(said), "{why}: {events:?}");
+        let unsent = |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
+        assert!(events.iter().any(unsent), "{why}: {events:?}");
+    }
+}
+
+fn reading() -> Box<dyn Connection> {
+    running_as(1, TESTED_VERSION, AskToEdit, "on-request", "readOnly")
+}
+
+/// If Codex asks about a command here, it is to get out of the sandbox, whether it says so
+/// or not.
+#[test]
+fn rig_auth_003_only_an_edit_can_be_allowed() {
+    for extra in [
+        json!({}),
+        json!({"kind": "command", "commandActions": [{"type": "unknown", "command": "make"}]}),
+        json!({"reason": "to write a file"}),
+    ] {
+        let found = access(&mut *reading(), extra.clone());
+        assert_eq!(found, Access::Unknown, "{extra}");
+    }
+    for extra in [
+        json!({"additionalPermissions": {"network": {"enabled": true}}}),
+        json!({"networkApprovalContext": {"host": "example.com", "protocol": "https"}}),
+        json!({"approvalId": "sandbox-retry:1"}),
+    ] {
+        let found = access(&mut *reading(), extra.clone());
+        assert_eq!(found, Access::Expands, "{extra}");
+    }
+
+    let edit = |path: &str, extra: Value| {
+        let mut request = file_request();
+        for (key, value) in extra.as_object().expect("an object") {
+            request["params"][key] = value.clone();
+        }
+        let change = json!([{"path": path, "kind": {"type": "add"}, "diff": "x"}]);
+        let (events, _) = feed(&mut *reading(), &[file_item(change), request]);
+        match events.last() {
+            Some(Body::RequestOpened(request)) => {
+                request.approval().expect("approval").access.clone()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(edit("/work/a", json!({})), within());
+    for path in [
+        "/a",
+        "/work",
+        "/work/../a",
+        "/work/.git/hooks/a",
+        "/work/.env",
+        "a",
+    ] {
+        assert_eq!(edit(path, json!({})), Access::Unknown, "{path}");
+    }
+    let reason = json!({"reason": "Why not?"});
+    assert_eq!(edit("/work/a", reason), Access::Unknown);
+    let grant = json!({"grantRoot": "/work"});
+    assert_eq!(edit("/work/a", grant), Access::Expands);
+}
+
+/// The person agreed to these limits and no others.
+#[test]
+fn rig_auth_003_a_change_of_its_limits_ends_the_session() {
+    for (policy, sandbox, network) in [
+        ("never", "readOnly", false),
+        ("untrusted", "readOnly", false),
+        ("on-request", "workspaceWrite", false),
+        ("on-request", "dangerFullAccess", false),
+        ("on-request", "readOnly", true),
+    ] {
+        let changed = json!({"method": "thread/settings/updated", "params":
+            {"threadId": "thread-1", "threadSettings": {"approvalPolicy": policy,
+                "approvalsReviewer": "user", "cwd": "/work",
+                "sandboxPolicy": {"type": sandbox, "networkAccess": network}}}});
+        let mut connection = reading();
+        let mut out = Vec::new();
+        connection.receive(Input::Stdout(format!("{changed}\n").into_bytes()), &mut out);
+        let label = format!("{policy} {sandbox} {network}");
+        assert_eq!(out.last(), Some(&Output::CloseInput), "{label}");
+    }
+}
+
+/// A refused edit was never begun, because Codex asked first. One that it made without a
+/// request is named, and so is one whose path leads elsewhere afterwards.
+#[test]
+fn rig_auth_003_an_edit_without_a_request_is_named_here_too() {
+    let change = || json!([{"path": "/work/a", "kind": {"type": "add"}, "diff": "x"}]);
+    let done = |status: &str| {
+        let mut item = file_item(change());
+        item["method"] = json!("item/completed");
+        item["params"]["item"]["status"] = json!(status);
+        item
+    };
+    let ends = |events: &[Body]| {
+        let end = |body: &Body| match body {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        };
+        events.iter().find_map(end)
+    };
+    let mut connection = reading();
+    feed(&mut *connection, &[file_item(change()), file_request()]);
+    operate(
+        &mut *connection,
+        "no",
+        Operation::Withdraw {
+            request: "1-1".into(),
+        },
+    );
+    let (events, _) = feed(&mut *connection, &[done("declined")]);
+    assert_eq!(ends(&events), Some(ItemEnd::NotRun), "{events:?}");
+
+    let (events, _) = feed(&mut *reading(), &[file_item(change()), done("completed")]);
+    let named = |body: &Body| {
+        matches!(body, Body::Notice { message, .. }
+            if message.contains("without asking you: "))
+    };
+    assert!(events.iter().any(named), "{events:?}");
+}
+
+/// Other systems keep the old mode. Nobody offers one that the adapter doesn't name.
+#[test]
+fn rig_auth_003_it_runs_only_where_its_sandbox_was_checked() {
+    let on = |host: &str, mode| {
+        let codex = Codex {
+            host: host.into(),
+            ..codex()
+        };
+        codex.can_run(mode)
+    };
+    for host in [
+        "linux-aarch64",
+        "linux-x86_64",
+        "macos-aarch64",
+        "windows-x86_64",
+        "?",
+    ] {
+        assert_eq!(on(host, AskToEdit), READING_HOSTS.contains(&host), "{host}");
+        assert!(on(host, AskFirst), "{host}");
+        assert!(!on(host, ProviderDefault), "{host}");
+    }
+    // Elsewhere the session would close before its first turn.
+    assert!(READING_HOSTS.iter().all(|host| TESTED_HOSTS.contains(host)));
+}
