@@ -68,11 +68,7 @@ fn is_refused(patch: &str, from_a_script: bool, no: No) -> bool {
     };
     case.main([vec![call]]);
 
-    // Judged as on a tested host, so that this shows what Codex does on every system.
-    let codex = zrig_provider_codex::Codex {
-        host: TESTED_HOSTS[0].into(),
-        ..Default::default()
-    };
+    let codex = zrig_provider_codex::Codex::default();
     let mut adapted = Adapted::start(&case, &codex, &case.work);
     adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let submit = Operation::Submit { text: "go".into() };

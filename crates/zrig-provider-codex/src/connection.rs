@@ -1035,11 +1035,12 @@ impl CodexConnection {
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
+                let refused_is_nothing = self.asks_first() && self.holds(Limit::RefusedFileChange);
                 sink.emit(item_ended(
                     item,
                     &params["item"],
                     self.version.is_some(),
-                    self.asks_first(),
+                    refused_is_nothing,
                 ));
                 let said = matches!(ended, Some((_, ItemKind::UserMessage)));
                 if said && !std::mem::replace(&mut self.stored, true) {
@@ -1386,7 +1387,9 @@ fn file_change(changes: &Value) -> ItemKind {
 }
 
 /// `has_version`: Codex has said its version, which it does before it does anything.
-fn item_ended(id: ItemId, item: &Value, has_version: bool, asks_first: bool) -> Body {
+/// `refused_is_nothing`: it was seen with this version, on this system and with this policy
+/// that a refused edit had changed nothing.
+fn item_ended(id: ItemId, item: &Value, has_version: bool, refused_is_nothing: bool) -> Body {
     let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
     Body::ItemEnded {
         item: id,
@@ -1396,7 +1399,9 @@ fn item_ended(id: ItemId, item: &Value, has_version: bool, asks_first: bool) -> 
             Some("failed") => ItemEnd::Failed,
             // Otherwise Codex can start a change and ask only when the sandbox stops it.
             // Refused then, it is `declined` too, with a part of it done.
-            Some("declined") if !asks_first && item["type"] == "fileChange" => ItemEnd::Ended,
+            Some("declined") if !refused_is_nothing && item["type"] == "fileChange" => {
+                ItemEnd::Ended
+            }
             // The answer or an interrupt came before it ran. A command that failed in the
             // sandbox and was not allowed a second try is `failed`.
             Some("declined") if has_version => ItemEnd::NotRun,
@@ -1497,11 +1502,33 @@ mod tests {
             };
             let within = matches!(run.access(&subject, &json!({})), Access::Within(_));
             let sandbox = run.sandbox_state() == Sandbox::Active;
-            (warned, sandbox, run.approver() == Approver::User, within)
+            let user = run.approver() == Approver::User;
+            let mut out = Vec::new();
+            let mut sink = Sink {
+                run: RunId(1),
+                out: &mut out,
+            };
+            run.thread = Some("thread-1".into());
+            let refused = json!({"threadId": "thread-1", "turnId": "turn-1",
+                "item": {"id": "item-1", "type": "fileChange", "changes": [], "status": "declined"}});
+            run.items.insert(
+                "item-1".into(),
+                ("turn-1".into(), ItemKind::FileChange { changes: vec![] }),
+            );
+            run.notification(&mut sink, "item/completed", &refused);
+            let not_run = out.iter().any(|output| {
+                matches!(output, Output::Event(event)
+                    if matches!(event.body, Body::ItemEnded { end: ItemEnd::NotRun, .. }))
+            });
+            (warned, sandbox, user, within, not_run)
         };
-        assert_eq!(seen(None), (false, true, true, true));
-        assert_eq!(seen(Some(Limit::Sandbox)), (true, false, true, false));
-        assert_eq!(seen(Some(Limit::Approver)), (true, true, false, true));
-        assert_eq!(seen(Some(Limit::FileChange)), (true, true, true, false));
+        assert_eq!(seen(None), (false, true, true, true, true));
+        let without = |limit| seen(Some(limit));
+        assert_eq!(without(Limit::Sandbox), (true, false, true, false, true));
+        assert_eq!(without(Limit::Approver), (true, true, false, true, true));
+        assert_eq!(without(Limit::FileChange), (true, true, true, false, true));
+        // Nobody is warned about this one. The end of the edit says that it is unknown.
+        let refused = Limit::RefusedFileChange;
+        assert_eq!(without(refused), (false, true, true, true, false));
     }
 }

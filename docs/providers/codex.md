@@ -65,7 +65,20 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
     | `untrusted`, which zrig sets when it asks first | Before it wrote anything (40 runs, also for paths outside, `.git` and a read-only sandbox) | `declined`, nothing written (4 runs) |
     | `on-request` | After it had written the first file (24 runs). For paths outside, `.git` and a read-only sandbox it asked first (18 runs) | **`declined`, and the first file stayed** (6 runs) |
 
-    So the adapter reports a declined file change as not run only if Codex reports `untrusted`, and otherwise as ended with an unknown result. `stand-in-refuse-begun` is a recording of the second case.
+    So the adapter reports a declined file change as not run only if Codex reports `untrusted`, and only with a Codex version and on a system where this was seen. Otherwise it reports it as ended with an unknown result. `stand-in-refuse-begun` is a recording of the second case.
+
+    Seen through the adapter with 0.179.0, the stand-in and `untrusted`, for edits that add, change, delete and rename files in one patch, and for one that also adds a file outside, from the patch tool and from a script (`tests/sandbox/refused.rs`). Every file was compared before the answer, at the end of the turn and after Codex was gone:
+
+    | System | Refused edits | Something written |
+    | --- | --- | --- |
+    | Linux ARM64 | 24 | Never |
+    | Linux x86-64, Ubuntu 24.04 ([run 51592342137](https://github.com/zestfuldevelopment/zrig/actions/runs/51592342137)) | 120 | Never |
+    | Windows Server 2025, x86-64 (the same run) | 120 | Never |
+    | macOS 26, ARM64 (the same run) | 120 | Never |
+
+    A third of them were refused with "Deny and stop the turn". Codex then does not say how the edit ended. The others were `declined`. On Linux x86-64 and Windows the adapter relies on this one point only, and still allows no request there.
+
+    **For a command, "not run" is Codex's own word.** The adapter passes on `declined` for a command with every version and on every system, once Codex has said its version. It was compared with what happened only with the tested version. Nothing has been seen that speaks against it.
 
     Commands differ. When a retry was refused, cancelled or interrupted, the command was `failed` with exit code 1 (32 runs with `untrusted`). With `on-request` Codex did not offer that retry (24 runs). But `failed` does not say that a command ran, see item 4. After a refused retry its output is only "Command denied by sandbox", without what it had printed before.
 
@@ -365,7 +378,7 @@ The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 202
 
 **What this does not show:** the tests check where commands can write, not whether they can reach the network. The tests with links, with a rule of the user's own and with a write to `/tmp` are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions, other versions of macOS and other Codex versions were not tried.
 
-**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet.
+**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet. The one exception on both is that a refused edit did nothing, see item 17 under [What the host must handle](#what-the-host-must-handle).
 
 ### Windows without a chosen sandbox
 
