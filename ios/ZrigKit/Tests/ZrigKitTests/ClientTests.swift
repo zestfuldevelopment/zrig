@@ -252,6 +252,8 @@ func divergedIsUnknown() async throws {
     // Said once the client is live again, and not before.
     let catchingUp = try await harness.until { $0.attaches == 2 }
     #expect(catchingUp.notices.isEmpty)
+    // The old request is still shown while the state loads. A tap counts for nothing.
+    #expect(await harness.client.send(allow, on: live.view) == false)
     try second.write(
         #"{"kind":"snapshot","body":{"schema":0,"session":"ses_1","attach":\#(second.number),"cursor":{"incarnation":"inc_1","sequence":5},"event":"r5","state":{"actors":[{"id":"act_phone","label":"Phone","can":["submit"],"revoked":false,"fence":"r5"}],"turns":[],"items":[],"requests":[],"unsupported":[]}}}"#)
     let update = try await harness.until { $0.view.sync == .live }
