@@ -62,7 +62,7 @@ impl Home {
     }
 
     fn stop(&self) {
-        let out = self.zrig(&["stop"]).output().unwrap();
+        let out = self.zrig(&["demo", "stop"]).output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("stopped"));
     }
 
@@ -74,6 +74,7 @@ impl Home {
     /// The full screen, in a terminal of its own.
     fn screen(&self, view: &str) -> Terminal {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
+        command.arg("demo");
         command.env("ZRIG_TEST_PACE_MS", PACE_MS);
         command.env("XDG_STATE_HOME", &self.0);
         command.env("LOCALAPPDATA", &self.0);
@@ -83,7 +84,7 @@ impl Home {
 
     /// Redirected output.
     fn redirected(&self, view: &str) -> Redirected {
-        let mut command = self.zrig(&[]);
+        let mut command = self.zrig(&["demo"]);
         command.env("ZRIG_DUMP", self.dumps(view));
         let mut child = command.spawn().unwrap();
         let input = child.stdin.take().unwrap();
@@ -104,7 +105,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = self.zrig(&["stop"]).stdout(Stdio::null()).status();
+        let _ = self.zrig(&["demo", "stop"]).stdout(Stdio::null()).status();
         let _ = fs::remove_dir_all(&self.0);
     }
 }

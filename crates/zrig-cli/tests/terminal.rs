@@ -40,7 +40,7 @@ impl Home {
 
     fn stop(&self) {
         let _ = Command::new(env!("CARGO_BIN_EXE_zrig"))
-            .arg("stop")
+            .args(["demo", "stop"])
             .env("XDG_STATE_HOME", &self.0)
             .env("LOCALAPPDATA", &self.0)
             .output();
@@ -63,7 +63,8 @@ fn zrig_command(home: &Home, mut command: CommandBuilder) -> CommandBuilder {
 }
 
 fn zrig(home: &Home, columns: u16, rows: u16) -> Terminal {
-    let command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
+    command.arg("demo");
     Terminal::run(zrig_command(home, command), columns, rows)
 }
 
@@ -218,7 +219,7 @@ fn leaving_puts_the_line_settings_back() {
     let home = Home::new("tty");
     let mut shell = CommandBuilder::new("sh");
     // The shell stays, so that the terminal is still in use when it is read.
-    let stay = "\"$0\" && echo left && read line";
+    let stay = "\"$0\" demo && echo left && read line";
     shell.args(["-c", stay, env!("CARGO_BIN_EXE_zrig")]);
     let mut terminal = Terminal::run(zrig_command(&home, shell), 200, 50);
     terminal.until("> _");

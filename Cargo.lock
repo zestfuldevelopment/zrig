@@ -1157,7 +1157,10 @@ version = "0.0.0"
 dependencies = [
  "crossterm",
  "portable-pty",
+ "rustix",
+ "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "uuid",
  "vt100",
@@ -1166,7 +1169,9 @@ dependencies = [
  "zrig-client",
  "zrig-core",
  "zrig-host",
+ "zrig-proto",
  "zrig-provider",
+ "zrig-provider-codex",
  "zrig-store",
  "zrig-terminal",
 ]
