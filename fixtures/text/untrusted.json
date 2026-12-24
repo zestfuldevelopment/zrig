@@ -259,5 +259,16 @@
    "a<U+E0041><U+E007F>"
   ],
   "inline": "a<U+E0041><U+E007F>"
+ },
+ {
+  "name": "an unfinished colour sequence",
+  "in": "\u001b[31;1 and on",
+  "exact": [
+   "<U+001B>[31;1 and on"
+  ],
+  "lines": [
+   "<U+001B>[31;1 and on"
+  ],
+  "inline": "<U+001B>[31;1 and on"
  }
 ]
