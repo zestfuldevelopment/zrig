@@ -2,11 +2,11 @@
 
 [Verification matrix](../verification-matrix.md) · [Requirements](../requirements.md) · [Milestones](../milestones.md)
 
-Records of checks that were run. A row of the matrix points here once it has one. **No results are recorded yet.**
+Records of checks that were run. A row of the matrix points here once it has one. The first records are ZH-M0's, at revision `506c39c`; every outcome stays `Pending` until reviewed.
 
 ## Files
 
-One file for each run on one target, named `<date>T<time>Z-<short revision>-<target>.md` with the UTC time the run started, for example `2027-01-05T143207Z-0a1b2c3-linux-arm64.md`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
+One file for each run on one target, named `<date>T<time>Z-<short revision>-<target>.md` with the UTC time the run started, for example `2027-01-05T143207Z-0a1b2c3-linux-arm64.md`. Where one target has several kinds of run, the target takes a suffix, such as `linux-arm64-demo`. A file is not edited after review, apart from adding the reviewer and the outcome. A later run gets a new file, and the earlier one stays. Rerun after a relevant change.
 
 ## What a run records once
 
@@ -78,3 +78,20 @@ Home-directory paths, host names, account identifiers, device keys, provider tra
 | Reviewer | |
 | Limits | |
 ```
+
+## ZH-M0 at `506c39c`
+
+The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted all eight records on 2026-12-23 ([review](https://github.com/zestfuldevelopment/zrig/pull/95#issuecomment-8013068957)), and each row's outcome is in its record. A row stays `Pending` where its job did not exercise what the matrix row asks for. The [verification matrix](../verification-matrix.md#zh-m0) says which rows have passed.
+
+| Record | Covers |
+| --- | --- |
+| [Linux ARM64](2026-12-23T224335Z-506c39c-linux-arm64.md), [Linux x86-64](2026-12-23T224333Z-506c39c-linux-x86_64.md), [macOS ARM64](2026-12-23T224358Z-506c39c-macos-arm64.md), [Windows x86-64](2026-12-23T224333Z-506c39c-windows-x86_64.md) | The matrix rows, by this repository's CI |
+| [iOS simulator](2026-12-23T224334Z-506c39c-macos-arm64-ios.md) | The rows the phone's tests reach |
+| [`zrig-demo run`](2026-12-23T224447Z-506c39c-linux-arm64-demo.md) | What each step of the demonstration observed, Linux ARM64 |
+| [Claude Code probes](2026-12-23T224435Z-506c39c-linux-arm64-claude-code.md) | RIG-PRV-001, live, Linux ARM64 |
+| [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
+
+Not recorded yet, so `Pending`:
+
+- **The linked run** (RIG-SES-001 and RIG-REN-001 with a real terminal and the iPhone app). It waits for a Mac. A rehearsal of its drivers in CI (run 51451546234) is not evidence.
+- **Codex with a real model.** It can run from 2026-12-26 21:58 UTC, on the same revision. The [probes of 2026-12-22](../providers/codex.md) are earlier evidence, from before this revision, and fill no cell.
