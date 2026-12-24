@@ -644,6 +644,25 @@ fn rig_cmd_003_nothing_is_opened_while_interrupted() {
 }
 
 #[test]
+fn rig_cmd_003_a_refused_interrupt_says_nothing_of_one_still_open() {
+    let mut run = Run::start(TESTED_VERSION);
+    let interrupt = Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    };
+    run.operate(interrupt.clone());
+    let second = run.operate(interrupt);
+    let id = run.writes.last().expect("sent")["request_id"].clone();
+    run.says(&json!({"type": "control_response",
+        "response": {"subtype": "error", "request_id": id}}));
+    assert!(run.rejected(&second, Rejection::Provider));
+    // The first may yet stop the turn, so a call is still refused.
+    run.calls("t", &touch());
+    let asked = run.asks("t", &touch());
+    assert!(run.denied(asked));
+    assert!(run.requests().is_empty());
+}
+
+#[test]
 fn rig_cmd_003_an_unusable_interrupt_reply_proves_nothing() {
     for (reply, unresolved) in [(json!({}), true), (json!({"subtype": "error"}), false)] {
         let mut run = Run::start(TESTED_VERSION);

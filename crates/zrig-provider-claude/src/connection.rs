@@ -1316,8 +1316,11 @@ impl ClaudeConnection {
         match response["subtype"].as_str() {
             Some("success") => sink.emit(Body::OpAcknowledged { op, turn: None }),
             Some("error") => {
-                self.interrupting = false;
-                self.forget_unanswered();
+                // Another that is still open may yet stop the turn.
+                if self.interrupts.is_empty() {
+                    self.interrupting = false;
+                    self.forget_unanswered();
+                }
                 let message = response["error"].as_str().unwrap_or("no message");
                 sink.reject(op, Rejection::Provider, message);
             }
