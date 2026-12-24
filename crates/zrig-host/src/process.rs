@@ -27,7 +27,7 @@ use zrig_store::Disk;
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
 #[cfg(unix)]
-use crate::left::Mark;
+use crate::left::{Mark, Whole};
 use crate::listen::is_inside;
 use crate::logic;
 use crate::program::{Exactly, Program};
@@ -38,8 +38,12 @@ use crate::serve::{Inputs, Server};
 /// process that it started can still hold the pipe open.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
+/// What is closing down when its provider has exited may take this long.
+#[cfg(windows)]
+const GRACE: Duration = Duration::from_secs(1);
+
 /// How much longer than a provider may take to exit, a stop waits for its thread.
-const STOP_MARGIN: Duration = Duration::from_secs(5);
+const STOP_MARGIN: Duration = Duration::from_secs(6);
 
 const READ: usize = 16 * 1024;
 
@@ -85,6 +89,8 @@ pub struct Over {
     /// Why, as far as the host knows. If it does not, [`Run::warning`], which may still be
     /// about something else.
     pub said: Option<String>,
+    /// Something that the provider had started may still be running.
+    pub left: bool,
     /// What this host found as the provider's program when it started the run. Another
     /// process may look in other folders.
     pub program: Option<PathBuf>,
@@ -101,6 +107,8 @@ struct Latest {
     program: Option<PathBuf>,
     /// [`Run::warning`] of the run that ends now.
     warning: Option<String>,
+    /// [`Over::left`] of that run.
+    left: bool,
 }
 
 type Shared = Arc<Mutex<Latest>>;
@@ -305,6 +313,7 @@ impl Reports {
                 reason,
                 exit_code,
                 said: detail.or_else(|| latest.warning.take()),
+                left: latest.left,
                 program: latest.program.clone(),
             });
         }
@@ -374,6 +383,7 @@ where
         let mut latest = latest(&reports.latest);
         latest.over = None;
         latest.warning = None;
+        latest.left = false;
         latest.agreed.take()
     };
     let mut found = None;
@@ -389,6 +399,8 @@ where
             });
         }
     };
+    // Until somebody has looked.
+    latest(&reports.latest).left = true;
     let (stdin, mut stdout) = child.pipes();
     let (to_write, writes) = mpsc::unbounded_channel();
     let (tell, mut written) = mpsc::unbounded_channel();
@@ -435,6 +447,7 @@ where
                 let sign = run.session().and_then(|it| setup.provider.sign(it));
                 !sign.is_some_and(|sign| crate::left::is_left(&sign))
             };
+            latest(&reports.latest).left = !is_all;
             if !is_all {
                 run.leaves_something();
             }
@@ -620,9 +633,12 @@ struct Provided {
     /// Comes when any child of this process has ended.
     #[cfg(unix)]
     ended: tokio::signal::unix::Signal,
-    /// What everything that it starts has too. Gone once all of that was ended.
+    /// The provider with everything that it starts. Gone once all of that was ended.
     #[cfg(unix)]
-    mark: Option<Mark>,
+    whole: Option<Whole>,
+    /// It has exited, and nobody has killed it.
+    #[cfg(unix)]
+    by_itself: bool,
     /// The provider's job object, with the provider's own process in it.
     #[cfg(windows)]
     job: Box<dyn process_wrap::tokio::ChildWrapper>,
@@ -631,18 +647,25 @@ struct Provided {
 #[cfg(unix)]
 impl Provided {
     fn start(mut command: Command, mark: Mark) -> io::Result<Self> {
-        // Its own group, so that its children can be stopped with it, and so that
-        // Ctrl-C in the host's terminal does not reach it.
-        command.process_group(0);
+        use process_wrap::tokio::{CommandWrap, ProcessSession};
         // Before the start, so that no end is missed.
         let ended = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
         let (name, value) = mark.variable();
-        let process = command.env(name, value).spawn()?;
-        Ok(Self {
+        command.env(name, value);
+        // Its own session, and with it its own group, so that its children can be found and
+        // stopped with it, and so that Ctrl-C in the host's terminal does not reach it.
+        let mut command = CommandWrap::from(command);
+        let child = command.wrap(ProcessSession).spawn()?.into_inner();
+        let child: Box<dyn std::any::Any> = child;
+        let process = *child.downcast::<Child>().expect("only one thing wraps it");
+        let mut provided = Self {
             process,
             ended,
-            mark: Some(mark),
-        })
+            whole: None,
+            by_itself: false,
+        };
+        provided.whole = provided.id().map(|id| mark.started(id));
+        Ok(provided)
     }
 
     fn pipes(&mut self) -> (ChildStdin, ChildStdout) {
@@ -658,8 +681,13 @@ impl Provided {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         while let Some(id) = self.id() {
             // It is a child of this process, so an error can only mean that it is gone.
-            if !matches!(waitid(WaitId::Pid(id), options), Ok(None)) {
-                return;
+            match waitid(WaitId::Pid(id), options) {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    self.by_itself = status.exited();
+                    return;
+                }
+                Err(_) => return,
             }
             self.ended.recv().await;
         }
@@ -669,9 +697,16 @@ impl Provided {
     /// its exit status. Returns its code, if it has one, and whether all of the rest has
     /// ended too.
     async fn finish(&mut self) -> (Option<i32>, bool) {
-        self.kill();
+        if !self.by_itself {
+            self.kill();
+        }
         // It has exited, so nothing waits for this thread but the end of the run.
-        let is_all = self.mark.take().is_none_or(|mark| mark.end_all());
+        let is_all = self
+            .whole
+            .take()
+            .is_none_or(|it| it.end_all(self.by_itself));
+        // Its own group, also if nobody could look.
+        self.kill();
         let status = self.process.wait().await.ok();
         (status.and_then(|status| status.code()), is_all)
     }
@@ -719,6 +754,8 @@ impl Provided {
     /// Stops what the provider has left behind once it has exited. Returns its exit code,
     /// and whether the rest was ended too.
     async fn finish(&mut self) -> (Option<i32>, bool) {
+        // What is closing down gets a moment. This ends once nothing is left in the job.
+        let _ = timeout(GRACE, self.job.wait()).await;
         let is_all = self.job.start_kill().is_ok();
         let status = self.job.inner_mut().wait().await.ok();
         (status.and_then(|status| status.code()), is_all)
@@ -733,9 +770,9 @@ impl Drop for Provided {
     fn drop(&mut self) {
         self.kill();
         #[cfg(unix)]
-        if let Some(mark) = self.mark.take() {
+        if let Some(whole) = self.whole.take() {
             // Nobody is left to hear of it.
-            mark.end_all();
+            whole.end_all(false);
         }
     }
 }

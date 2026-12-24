@@ -107,6 +107,11 @@ impl Ended {
         self.over.said.as_deref()
     }
 
+    /// Something that the provider had started may still be running.
+    pub fn left(&self) -> bool {
+        self.over.left
+    }
+
     /// What the host has found as the provider's program. It may look in other folders
     /// than this process.
     pub fn program(&self) -> Option<&Path> {
@@ -472,7 +477,6 @@ const GUARD: &str = "--guard";
 fn guard() -> io::Result<Guard> {
     let mut command = Command::new(env::current_exe()?);
     command.arg(GUARD).current_dir("/").stdout(Stdio::null());
-    apart(&mut command);
     Guard::start(command)
 }
 
@@ -645,6 +649,7 @@ fn in_words(over: &Over) -> hold::Over {
         run: over.run,
         how,
         said: over.said.as_deref().and_then(one_line),
+        left: over.left,
         program: program.map(Into::into),
     }
 }
@@ -1128,6 +1133,7 @@ mod tests {
             run: 7,
             how: "exited".into(),
             said: None,
+            left: false,
             program: None,
         };
         host.has_run(Some(over)).unwrap();

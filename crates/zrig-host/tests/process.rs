@@ -145,12 +145,18 @@ fn a_provider() {
         // What it starts is in a session of its own, so no group ties it to the provider. In
         // the last case nobody is left either who has started it.
         #[cfg(unix)]
-        "distant quitter" | "distant parent" | "distant grandparent" | "unmarked quitter" => {
+        "distant quitter"
+        | "distant parent"
+        | "distant grandparent"
+        | "unmarked quitter"
+        | "server's quitter"
+        | "server's parent" => {
             start_beating(
                 true,
                 match does.as_str() {
                     "distant grandparent" => "go between",
                     "unmarked quitter" => "forget",
+                    "server's quitter" | "server's parent" => "serve",
                     _ => "beat far away",
                 },
             );
@@ -167,6 +173,42 @@ fn a_provider() {
         #[cfg(unix)]
         "go between" => {
             start_beating(true, "beat far away");
+            std::process::exit(0);
+        }
+        // What it starts closes down with it, and needs a moment for that.
+        "slow quitter" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "close slowly");
+            drop(child.stdout(Stdio::null()).spawn().unwrap());
+            while !std::fs::read_to_string(&heard).unwrap().contains("ready") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            note("gone");
+            std::process::exit(0);
+        }
+        "close slowly" => {
+            note("ready");
+            while !std::fs::read_to_string(&heard).unwrap().contains("gone") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            note("closed down");
+            std::process::exit(0);
+        }
+        // As Codex starts an MCP server: in a group of its own, and with a fixed list of
+        // variables. This one ignores that its input closes.
+        #[cfg(unix)]
+        "serve" => {
+            use std::os::unix::process::CommandExt;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(HELPER).env("ZRIG_TEST_DOES", "beat");
+            drop(
+                child
+                    .env_remove("ZRIG_RUN")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+            );
             std::process::exit(0);
         }
         // It has no sign of the run any more, only the provider's own.
@@ -424,6 +466,20 @@ impl Test {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// What the host says of the end to whoever asks for the next run.
+    async fn leaves_something(&self) -> bool {
+        let runs = self.hosted.runs();
+        let over = async {
+            loop {
+                if let Some(over) = runs.over() {
+                    return over.left;
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(SOON, over).await.expect("the run ends")
     }
 
     /// Stops it, and returns what is on record.
@@ -962,6 +1018,9 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
         ("distant parent", true),
         ("distant grandparent", true),
         ("distant parent", false),
+        ("server's quitter", false),
+        ("server's parent", true),
+        ("server's parent", false),
     ] {
         let test = Test::start(does).await;
         let mut view = test.view();
@@ -979,7 +1038,7 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
             let provider = provider.await.expect("its child has started");
             rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
         }
-        let is_over = killed || does == "distant quitter";
+        let is_over = killed || does.ends_with("quitter");
         if is_over {
             view.until("the end", |replica, _| has_ended(replica.state(), 1))
                 .await;
@@ -1035,6 +1094,18 @@ async fn nothing_goes_on_far_away_after_a_bug_in_the_adapter() {
     test.stop().await;
 }
 
+/// What is closing down after its provider has ended by itself gets a moment for that.
+#[tokio::test]
+async fn what_closes_down_with_its_provider_is_not_cut_off() {
+    let test = Test::start("slow quitter").await;
+    let mut view = test.view();
+    view.until("the end", |replica, _| has_ended(replica.state(), 1))
+        .await;
+    assert!(test.heard().iter().any(|line| line == "closed down"));
+    assert!(!test.leaves_something().await);
+    test.stop().await;
+}
+
 /// RIG-LIFE-001: what has lost the name of the run is not ended, but the session says that
 /// something may go on, if the provider's own sign is there.
 #[cfg(unix)]
@@ -1055,6 +1126,7 @@ async fn it_says_so_if_something_without_the_name_of_the_run_goes_on() {
         state.contains("may still be running. zrig did not end it."),
         "{state}"
     );
+    assert!(test.leaves_something().await);
     test.stop().await;
 }
 

@@ -211,10 +211,9 @@ impl<B: Bridge> Run<B> {
     /// Call this before the exit is seen if what the provider has started may not all have
     /// ended.
     pub fn leaves_something(&mut self) {
-        let text = String::from(
-            "Something that the provider has started may still be running. zrig did not end it.",
-        );
-        self.warning.get_or_insert_with(|| text.clone());
+        let text =
+            "Something that the provider has started may still be running. zrig did not end it."
+                .into();
         self.acts.push_back(Act::Report(Signal::Notice { text }));
     }
 

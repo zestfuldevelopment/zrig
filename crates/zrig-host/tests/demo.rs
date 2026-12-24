@@ -590,7 +590,7 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
             })
             .await;
         }
-        // The host gives up on a provider's thread after 11 seconds. This is not that.
+        // The host gives up on a provider's thread after 12 seconds. This is not that.
         let stopped = timeout(Duration::from_secs(10), hosted.stop()).await;
         stopped
             .unwrap_or_else(|_| panic!("it does not stop: {bug:?}"))

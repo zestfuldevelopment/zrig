@@ -77,8 +77,16 @@ pub struct Over {
     pub how: String,
     /// Its cause, or the last warning before it, on one line. It can come from the provider.
     pub said: Option<String>,
+    /// Something that the provider had started may still be running. An earlier zrig didn't
+    /// look.
+    #[serde(default = "nobody_knows")]
+    pub left: bool,
     /// What the host has found as the provider's program.
     pub program: Option<String>,
+}
+
+fn nobody_knows() -> bool {
+    true
 }
 
 /// Another run, after this one and with this program.
@@ -457,6 +465,7 @@ pub(crate) mod tests {
             run: 1,
             how: "exited".into(),
             said: None,
+            left: false,
             program: None,
         };
         host.has_run(Some(over.clone())).unwrap();

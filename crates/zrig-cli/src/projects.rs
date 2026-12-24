@@ -129,9 +129,14 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         _ => None,
     };
     if let Some(ended) = ended.as_ref().filter(|_| !only_read) {
+        let left = if ended.left() {
+            " Something that it had started may still be running."
+        } else {
+            ""
+        };
         eprintln!(
-            "zrig: {} {}. The host goes on without it. A command that it had started may \
-             still be running. A new start doesn't know this conversation.",
+            "zrig: {} {}. The host goes on without it.{left} A new start doesn't know this \
+             conversation.",
             providers::name(&about.provider),
             ended.how()
         );

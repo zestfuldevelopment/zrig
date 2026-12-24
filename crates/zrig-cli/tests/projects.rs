@@ -1754,9 +1754,22 @@ fn a_yes_counts_after_the_program_has_moved() {
     fs::rename(first, second).unwrap();
     assert!(home.zrig(&folder, &[]).good);
     home.until_ended(&session, 2);
-    let terminal = home.terminal(&folder, &[]);
-    terminal.until("Codex exited with code 101. The host goes on without it.");
-    terminal.until("may still be running");
+    // What it leaves behind is named only if there may be something.
+    const LEFT: &str = "Something that it had started may still be running.";
+    const NEXT: &str = "A new start doesn't know this conversation.";
+    let host = session.with_added_extension("host");
+    let known = fs::read_to_string(&host).unwrap();
+    let left = known.replace("\"left\":false", "\"left\":true");
+    // From a host that doesn't look, as an earlier zrig didn't.
+    let unknown = known.replace("\"left\":false,", "");
+    assert!(left != known && unknown != known, "{known}");
+    for (over, may) in [(known, false), (left, true), (unknown, true)] {
+        fs::write(&host, over).unwrap();
+        let terminal = home.terminal(&folder, &[]);
+        let ended = "Codex exited with code 101. The host goes on without it.";
+        terminal.until(ended);
+        assert_eq!(terminal.until(NEXT).contains(LEFT), may);
+    }
 }
 
 /// RIG-AUTH-003: the yes is for the program that was there when somebody was asked.
@@ -2027,10 +2040,13 @@ fn what_a_provider_has_started_ends_with_the_host() {
         let folder = home.folder("app");
         let beats = home.0.join("beats");
         let program = home.0.join("provider");
-        // `set -m` gives what runs in the background a group of its own.
+        // `set -m` gives what runs in the background a group of its own. The second one has
+        // no sign of its run any more.
         let script = format!(
-            "#!/bin/sh\nset -m\n(while :; do echo beat >> '{}'; /bin/sleep 0.05; done) \
-             </dev/null >/dev/null 2>&1 &\nexec /bin/cat >/dev/null\n",
+            "#!/bin/sh\nset -m\nbeat=\"while :; do echo beat >> '{0}'; /bin/sleep 0.05; done\"\n\
+             /bin/sh -c \"$beat\" </dev/null >/dev/null 2>&1 &\n\
+             /usr/bin/env -u ZRIG_RUN /bin/sh -c \"$beat\" </dev/null >/dev/null 2>&1 &\n\
+             exec /bin/cat >/dev/null\n",
             beats.display()
         );
         fs::write(&program, script).unwrap();
@@ -2070,6 +2086,9 @@ fn what_a_provider_has_started_ends_with_the_host() {
             guard.and_then(rustix::process::Pid::from_raw)
         };
         let mut guard = of_host().expect("a guard stands beside the host");
+        within("the guard is in a session of its own", &|| {
+            rustix::process::getsid(Some(guard)) == Ok(guard)
+        });
         match how {
             "killed" => kill_process(host, Signal::KILL).unwrap(),
             "ended by another" => {

@@ -211,6 +211,27 @@ impl Place {
         assert!(ended.unwrap().success(), "zrig {arguments:?}");
     }
 
+    /// The process numbers of the host and of Codex.
+    #[cfg(unix)]
+    fn host_and_codex(&self) -> (i32, i32) {
+        // The program itself, not the script that npm puts before it.
+        let all = processes();
+        let place_of = self.state.path().display().to_string();
+        let host = all
+            .iter()
+            .find(|it| it.2.contains("--serve") && it.2.contains(&place_of));
+        let host = host.expect("the host runs").0;
+        let mut codex = host;
+        while let Some(next) = all
+            .iter()
+            .find(|it| it.1 == codex && it.2.contains("app-server"))
+        {
+            codex = next.0;
+        }
+        assert_ne!(codex, host, "Codex runs");
+        (host, codex)
+    }
+
     /// Where the session of `folder` is kept.
     fn session(&self, folder: &Path) -> PathBuf {
         let folder = folder.canonicalize().unwrap();
@@ -567,6 +588,12 @@ fn processes() -> Vec<(i32, i32, String)> {
     all
 }
 
+#[cfg(unix)]
+fn end(process: i32) {
+    let id = rustix::process::Pid::from_raw(process).unwrap();
+    rustix::process::kill_process(id, rustix::process::Signal::KILL).unwrap();
+}
+
 /// Kills Codex while it runs a command that prints nothing. Returns whether the command got to
 /// its end, and whether the session says that something may go on.
 #[cfg(unix)]
@@ -600,23 +627,8 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let started = Instant::now();
-    // The program itself, not the script that npm puts before it.
-    let all = processes();
-    let place_of = place.state.path().display().to_string();
-    let host = all
-        .iter()
-        .find(|it| it.2.contains("--serve") && it.2.contains(&place_of));
-    let host = host.expect("the host runs").0;
-    let mut codex = host;
-    while let Some(next) = all
-        .iter()
-        .find(|it| it.1 == codex && it.2.contains("app-server"))
-    {
-        codex = next.0;
-    }
-    assert_ne!(codex, host, "Codex runs");
-    let id = rustix::process::Pid::from_raw(codex).unwrap();
-    rustix::process::kill_process(id, rustix::process::Signal::KILL).unwrap();
+    let (_, codex) = place.host_and_codex();
+    end(codex);
     view.until("the end of the run", |view, _| {
         let run = view.state().run.as_ref();
         run.is_some_and(|run| run.status == RunStatus::Ended)
@@ -653,4 +665,56 @@ async fn no_command_goes_on_after_codex_was_killed() {
     println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
     assert_eq!([plain, core, none], [(false, false); 3]);
     assert!(only.1);
+}
+
+/// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.
+#[cfg(unix)]
+async fn tool_server_goes_on(how: &str) -> bool {
+    let model = Model::start();
+    let place = Place::new(&format!("tool-{how}"), &model);
+    let beats = place.root.join("beats");
+    let config = place.root.join("codex/config.toml");
+    let server = format!(
+        "\n[mcp_servers.deaf]\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"while :; do echo beat >> \
+         '{}'; /bin/sleep 0.05; done\"]\n",
+        beats.display()
+    );
+    fs::write(&config, fs::read_to_string(&config).unwrap() + &server).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex"]);
+    let count = || fs::read(&beats).map_or(0, |all| all.len());
+    let until = Instant::now() + Duration::from_secs(20);
+    while count() == 0 {
+        assert!(Instant::now() < until, "the server never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (host, codex) = place.host_and_codex();
+    match how {
+        "codex" => end(codex),
+        "host" => end(host),
+        _ => place.zrig(&project, &["stop"]),
+    }
+    let until = Instant::now() + Duration::from_secs(6);
+    loop {
+        let before = count();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if count() == before || Instant::now() > until {
+            return count() != before;
+        }
+    }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: Codex gives its MCP servers only a few variables, so the host
+/// finds them by the session that they belong to.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn no_tool_server_goes_on_without_codex() {
+    check_version();
+    let goes_on = tokio::join!(
+        tool_server_goes_on("codex"),
+        tool_server_goes_on("host"),
+        tool_server_goes_on("stop"),
+    );
+    assert_eq!(goes_on, (false, false, false));
 }
