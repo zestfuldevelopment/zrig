@@ -186,6 +186,22 @@ func historyIsCounted() throws {
     #expect(replica.history == first + 1)
 }
 
+@Test(
+    "RIG-CMD-002, RIG-AUTH-003: however a position goes unconfirmed, it is counted and nothing is offered",
+    arguments: [("diverged", true), ("events", false), ("snapshot", false)])
+func unconfirmedCountsAndOffersNothing(next: String, named: Bool) throws {
+    var replica = try waitingForApproval()
+    let before = replica.history
+    // After a frame it cannot read, the replica names no position.
+    if !named { replica.unreadable() }
+    replica.disconnected()
+    // A longer history than the one it had.
+    _ = try attach(&replica, head: 9, next: next)
+    #expect(replica.history == before + 1)
+    // The state is not current yet, whether or not the old one still shows.
+    #expect(replica.controls(for: phone).actions.isEmpty)
+}
+
 @Test("RIG-AUTH-002: a revoked close is terminal for the view")
 func revoked() throws {
     var replica = try waitingForApproval()
