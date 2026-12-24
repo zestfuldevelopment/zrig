@@ -1440,6 +1440,74 @@ mod links {
     }
 
     #[test]
+    fn rig_auth_003_the_sessions_folder_is_not_a_file_in_it() {
+        let project = Project::new("folder");
+        std::fs::create_dir_all(project.0.join("real")).expect("directory");
+        symlink("real", project.0.join("linked")).expect("link");
+        let session = project.at("linked");
+        for path in [
+            session.clone(),
+            format!("{session}/"),
+            format!("{session}/."),
+        ] {
+            let mut run = Run::in_directory(&session);
+            let judged = judged(&mut run, "Write", &write_to(&path));
+            assert_eq!(judged, Access::Unknown, "{path}");
+        }
+    }
+
+    #[test]
+    fn rig_auth_003_a_session_folder_leading_elsewhere_than_at_the_start_is_not_followed() {
+        let project = Project::new("retargeted");
+        for dir in ["real", "other"] {
+            std::fs::create_dir_all(project.0.join(dir)).expect("directory");
+        }
+        symlink("real", project.0.join("linked")).expect("link");
+        // A folder link that leads nowhere at the start.
+        symlink("later", project.0.join("early")).expect("link");
+        let mut moved = Run::in_directory(&project.at("linked"));
+        let mut early = Run::in_directory(&project.at("early"));
+        let file = |session: &str| write_to(&format!("{}/a.txt", project.at(session)));
+        assert_eq!(judged(&mut moved, "Write", &file("linked")), outside());
+        assert_eq!(judged(&mut early, "Write", &file("early")), Access::Unknown);
+
+        std::fs::remove_file(project.0.join("linked")).expect("unlink");
+        symlink("other", project.0.join("linked")).expect("link");
+        std::fs::create_dir_all(project.0.join("later")).expect("directory");
+        assert_eq!(
+            judged(&mut moved, "Write", &file("linked")),
+            Access::Unknown
+        );
+        assert_eq!(judged(&mut early, "Write", &file("early")), Access::Unknown);
+    }
+
+    /// Where the system ignores letter case or accent forms, another spelling
+    /// opens the same file, which is then not the one shown.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn rig_auth_003_another_spelling_of_a_file_is_not_the_one_shown() {
+        let project = Project::new("spelling");
+        std::fs::create_dir_all(project.0.join("sub")).expect("directory");
+        std::fs::write(project.0.join("sub/a.txt"), "").expect("file");
+        std::fs::write(project.0.join("sub/\u{e9}.txt"), "").expect("file");
+        assert_eq!(
+            alone("Write", &write_to(&project.at("sub/a.txt"))),
+            outside()
+        );
+        for path in [
+            "sub/A.txt",
+            "SUB/a.txt",
+            "SUB/new.txt",
+            // The same letter, as two characters.
+            #[cfg(target_os = "macos")]
+            "sub/e\u{301}.txt",
+        ] {
+            let input = write_to(&project.at(path));
+            assert_eq!(alone("Write", &input), Access::Unknown, "{path}");
+        }
+    }
+
+    #[test]
     fn rig_prv_003_a_link_moved_before_the_answer_replaces_the_request() {
         let project = Project::new("moved");
         std::fs::write(project.0.join("a.txt"), "").expect("file");
