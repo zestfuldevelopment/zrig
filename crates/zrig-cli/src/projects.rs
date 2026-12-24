@@ -10,7 +10,8 @@ use zrig_terminal::Here;
 
 use crate::background::{NoPhone, Offer, Started, Yes};
 use crate::sessions::{
-    About, Found, Named, Place, Session, Sessions, harmless, has_changed, is_among, is_wide, shown,
+    About, Found, Mode, Named, Place, Session, Sessions, harmless, has_changed, is_among, is_wide,
+    shown,
 };
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -35,6 +36,15 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     {
         return Err(refused(format!(
             "there is no provider \"{provider}\". There is: {choices}"
+        )));
+    }
+    // Never another one in its place: somebody may have named it because of what it allows.
+    if let Some(mode) = &go.mode
+        && Mode::named(mode).is_none()
+    {
+        let choices = Mode::NAMES.map(|(name, _)| name).join(", ");
+        return Err(refused(format!(
+            "this zrig has no mode \"{mode}\". There is: {choices}"
         )));
     }
     if let Some(program) = &go.program
@@ -121,7 +131,11 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let mut about = match &next {
         Next::Open(session) => session.about.clone(),
         Next::Take(session) => session.about.moved_to(&folder)?,
-        Next::Make(provider) => About::new(&folder, provider, None)?,
+        Next::Make(provider) => {
+            let mode = go.mode().unwrap_or(providers::new_mode(provider));
+            is_checked(mode, provider)?;
+            About::new(&folder, provider, None, mode)?
+        }
     };
     about.program = go.program.clone().or(about.program);
     let ended = match &next {
@@ -154,14 +168,24 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     {
         eprintln!("zrig: Something that an earlier run had started may still be running.");
     }
-    let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
     let is_anothers = match (&next, &ended) {
         (_, Some(ended)) => ended.is_of_another_zrig,
         (Next::Open(session), None) if runs => background::is_of_another_zrig(&session.directory)?,
         _ => false,
     };
+    // Without a terminal, a session whose provider has ended is only shown.
+    let is_start = !runs || ended.is_some() && !is_anothers && somebody_is_there();
+    let change = match &next {
+        // A host that goes on keeps its mode.
+        Next::Open(session) | Next::Take(session) if !runs && !only_read => {
+            other_mode(session, &go)?
+        }
+        _ => None,
+    };
+    about.mode = change.unwrap_or(about.mode);
+    let rules = Rules::of(&about, &folder);
     if is_anothers && !only_read {
-        eprintln!("zrig: the folder is {place}.");
+        eprintln!("zrig: the folder is {}.", rules.place);
         let words = is_from_another_zrig(&about.provider);
         // Nobody can agree to rules that this zrig does not know.
         if ended.is_some() && go.yes {
@@ -169,10 +193,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
         eprintln!("zrig: {words}.");
     } else if !only_read {
-        eprintln!("zrig: the folder is {place}, and {rules}.");
-    }
-    if let Some(program) = about.program.as_ref().filter(|_| !only_read) {
-        eprintln!("zrig: The program is {}.", name(program));
+        rules.say(is_start && !go.yes);
     }
     // The host knows best where it finds the program, but that one can be gone by now.
     let found = |about: &About| {
@@ -202,10 +223,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
              the provider, could read its key and do the same."
         );
     }
-    // Nobody has to read this again when they come back to a provider that runs. Without a
-    // terminal, a session whose provider has ended is only shown.
+    // Nobody has to read this again when they come back to a provider that runs.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
-    let is_start = !runs || ended.is_some() && !is_anothers && somebody_is_there();
     if only_read {
         // No provider starts, so there is nothing to agree to.
         yes = (!runs).then(|| Yes(offer.clone()));
@@ -242,6 +261,14 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         background::let_it_end(&session.directory)?;
         session = sessions.use_program(&session, program)?;
     }
+    if let Some(mode) = change {
+        if session.about.mode != mode {
+            background::let_it_end(&session.directory)?;
+            session = sessions.use_mode(&session, mode)?;
+        }
+        // If this can't be noted, somebody is asked once more.
+        let _ = session.keep_its_mode();
+    }
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
     if ended.is_some() && yes.is_some() {
@@ -258,7 +285,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         eprintln!("zrig: the host that ran here has ended in the meantime.");
         // This zrig starts the next one, by its own rules.
         if is_anothers && !only_read {
-            eprintln!("zrig: the folder is {place}, and {rules}.");
+            rules.say(!go.yes);
         }
         // The last yes was for another start than the one that follows now.
         let last = yes.as_ref().map_or(&offer, |Yes(offer)| offer);
@@ -347,7 +374,8 @@ impl Next {
                  stop`, and then `zrig --phone`",
             ));
         }
-        if go.program.is_some() && now.about.program != go.program {
+        let another = go.mode().is_some_and(|mode| mode != now.about.mode);
+        if another || go.program.is_some() && now.about.program != go.program {
             return Err(must_stop(session));
         }
         Ok(true)
@@ -363,6 +391,40 @@ fn keeps_its_provider(session: &Session, asked: Option<&str>) -> io::Result<()> 
         "this folder has a session with {its}, and it stays with that provider. `zrig` returns \
          to it"
     )))
+}
+
+/// What a person reads before a provider starts, by the rules of this zrig.
+struct Rules {
+    place: String,
+    provider: String,
+    rows: Vec<String>,
+}
+
+impl Rules {
+    fn of(about: &About, folder: &Path) -> Self {
+        let mut rows = providers::rules(&about.provider, about.mode);
+        let program = about.program.as_ref();
+        rows.extend(program.map(|program| format!("  Program: {}", name(program))));
+        Self {
+            place: name(folder),
+            provider: providers::name(&about.provider).to_owned(),
+            rows,
+        }
+    }
+
+    fn say(&self, is_question: bool) {
+        let Self {
+            place, provider, ..
+        } = self;
+        if is_question {
+            eprintln!("zrig: start {provider} in {place}?");
+        } else {
+            eprintln!("zrig: the folder is {place}.");
+        }
+        for row in &self.rows {
+            eprintln!("{row}");
+        }
+    }
 }
 
 /// Such as one from before an update. It would start the provider by its own rules.
@@ -474,6 +536,60 @@ fn has_read(mut offer: Offer, stops: impl FnOnce() -> io::Result<u64>) -> io::Re
     }
     offer.since = stops()?;
     Ok(Yes(offer))
+}
+
+/// Fails for a mode that was not checked with this provider on this system.
+fn is_checked(mode: Mode, provider: &str) -> io::Result<()> {
+    if mode == Mode::Edits || mode == providers::new_mode(provider) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "what {} does in this mode has not been checked on this system. `--mode edits` can be \
+         used",
+        providers::name(provider)
+    )))
+}
+
+/// The mode that somebody has decided on for a session that there is already, or `None` if
+/// nobody has. Nothing is written here: it counts only together with the yes to the start.
+///
+/// The provider reads by itself only after a yes to exactly that at a terminal, and `--yes`
+/// is none (RIG-AUTH-003). Whoever has said no is not asked again, but can name the mode.
+/// The way back only makes the provider ask more, so it needs no question.
+fn other_mode(session: &Session, go: &Go) -> io::Result<Option<Mode>> {
+    let About { mode, provider, .. } = &session.about;
+    let new = match go.mode() {
+        Some(named) if named == *mode => return Ok(None),
+        Some(Mode::Edits) => return Ok(Some(Mode::Edits)),
+        Some(named) => {
+            is_checked(named, provider)?;
+            if !somebody_is_there() {
+                return Err(refused(
+                    "this session has another mode, and only somebody at a terminal can let \
+                     the provider read by itself in it",
+                ));
+            }
+            named
+        }
+        None => {
+            let new = providers::new_mode(provider);
+            let decided = *mode != Mode::Edits || new == *mode || session.keeps_its_mode();
+            if decided || go.yes || !somebody_is_there() {
+                return Ok(None);
+            }
+            new
+        }
+    };
+    for row in providers::what_changes(provider) {
+        eprintln!("{row}");
+    }
+    eprint!("zrig: Go on in the new way? Type yes to do so. Enter keeps the old way: ");
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    if io::stdin().lock().read_line(&mut answer)? == 0 {
+        return Err(refused("nothing was started or changed"));
+    }
+    Ok(Some(if answer.trim() == "yes" { new } else { *mode }))
 }
 
 /// Only a person at a terminal can agree.

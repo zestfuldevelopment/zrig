@@ -1250,7 +1250,8 @@ mod tests {
     fn a_host_is_asked_for_another_run_only_with_a_yes_for_it() {
         let (_root, directory) = directory();
         let folder = directory.parent().unwrap();
-        let about = About::new(folder, providers::CODEX, None).unwrap();
+        let about =
+            About::new(folder, providers::CODEX, None, crate::sessions::Mode::Edits).unwrap();
         let takes = || match Hold::take(&directory, 0, &about.digest()).unwrap() {
             Taken::Its(host) => host,
             other => panic!("{other:?}"),
