@@ -64,6 +64,8 @@ pub enum Evidence {
     Observed,
     /// Stated by the vendor and not probed.
     VendorDocs,
+    /// The provider took it back during this run. See [`CapabilityRecord::withdraw`].
+    Withdrawn,
     None,
 }
 
@@ -182,16 +184,18 @@ impl CapabilityRecord {
             .collect()
     }
 
-    /// Records that the provider stopped supporting something during the run. What
-    /// was observed earlier does not bring it back.
+    /// Records that the provider stopped supporting something during the run, also if
+    /// the adapter never mentioned it. No version, host or earlier observation brings
+    /// it back.
     pub fn withdraw(&mut self, capability: Capability, note: &str) {
-        let observed = self.observed.iter_mut();
-        let all = observed.map(|observed| &mut observed.entries);
-        let entries = all.chain([&mut self.entries]);
-        for entry in entries.filter_map(|entries| entries.get_mut(&capability)) {
-            entry.support = Support::Unsupported;
-            note.clone_into(&mut entry.note);
-        }
+        let stated = self.entries.get(&capability);
+        let entry = Entry {
+            support: Support::Unsupported,
+            stability: stated.map_or(Stability::Undocumented, |entry| entry.stability),
+            evidence: Evidence::Withdrawn,
+            note: note.into(),
+        };
+        self.entries.insert(capability, entry);
     }
 
     /// Capabilities the adapter has not mentioned. Should be empty.
@@ -204,7 +208,7 @@ impl CapabilityRecord {
 
     /// The record for the provider version and host in use. Evidence does not
     /// carry over: what was not observed right there is unknown, whatever was
-    /// observed elsewhere.
+    /// observed elsewhere. What was withdrawn stays so.
     pub fn narrowed(&self, provider_version: &str, host: &str) -> Self {
         let mut record = self.clone();
         provider_version.clone_into(&mut record.provider_version);
@@ -212,7 +216,11 @@ impl CapabilityRecord {
         let here = record.here().map(|here| here.entries.clone());
         let mut here = here.unwrap_or_default();
         for (capability, entry) in &mut record.entries {
-            if let Some(observed) = here.remove(capability) {
+            let observed = here.remove(capability);
+            if entry.evidence == Evidence::Withdrawn {
+                continue;
+            }
+            if let Some(observed) = observed {
                 *entry = observed;
             } else {
                 entry.support = Support::Unknown;

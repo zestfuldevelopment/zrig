@@ -10,6 +10,10 @@ The adapter reports the same record in code. If Codex reports another version, o
 
 **On macOS ARM64 the evidence is smaller.** The sandbox tests passed there, on macOS 26.7.3, and so did all 21 scenarios that need no account, with every operation as in the table. Both ran with a local server in place of the model and without an account. So being signed in, real token counts and what a real model asks for were not observed on a Mac. The adapter's entries for it say so.
 
+What zrig allows there because of this: approving an edit to a plain file in the workspace, and interrupting a turn.
+
+**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes a session that asks first if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
+
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
 | Stream text | Supported | Documented | Observed. A five-word reply arrived in five parts. |

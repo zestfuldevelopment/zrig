@@ -11,7 +11,10 @@ pub const TESTED_VERSION: &str = "0.179.0";
 /// Where the recordings come from.
 pub const TESTED_HOST: &str = "linux-aarch64";
 /// Where the sandbox tests and every scenario that needs no account passed. A real
-/// model and a signed-in account were seen only on the first.
+/// model and a signed-in account were seen only on the first. So on a Mac,
+/// [`Limit::Approver`] and [`C::SignInState`] rest on runs without an account, although
+/// an account can have `auto_review` as its default. The adapter asks for `user` and
+/// closes the session if Codex reports anything else.
 pub const TESTED_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
 
 pub(crate) fn record() -> CapabilityRecord {

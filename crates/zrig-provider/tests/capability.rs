@@ -99,16 +99,49 @@ fn rig_auth_003_another_version_or_host_has_no_evidence() {
     }
 }
 
+/// A host refuses what is unsupported, and asks about what is unknown.
 #[test]
-fn a_withdrawn_capability_stays_withdrawn() {
-    let mut record = record();
-    record.withdraw(Capability::Interrupt, "gone");
-    for (version, host) in [LINUX, MAC] {
-        let entry = &record.narrowed(version, host).entries[&Capability::Interrupt];
-        assert_eq!(
-            (entry.support, entry.note.as_str()),
-            (Support::Unsupported, "gone")
-        );
+fn rig_auth_003_a_withdrawn_capability_stays_withdrawn() {
+    const NOWHERE: (&str, &str) = ("2.0", "linux-x86_64");
+    // One was observed in both places. The other one is missing on a Mac.
+    for capability in [Capability::Interrupt, Capability::FileChangeApproval] {
+        let stays = |record: &CapabilityRecord, label: &str| {
+            let entry = &record.entries[&capability];
+            let found = (entry.support, entry.note.as_str());
+            assert_eq!(
+                found,
+                (Support::Unsupported, "gone"),
+                "{capability:?} {label}"
+            );
+            assert_eq!(
+                record.support_by_capability()[&capability],
+                Support::Unsupported
+            );
+        };
+        for first in [LINUX, MAC, NOWHERE] {
+            // Before the version is known, and after.
+            let mut early = record();
+            early.withdraw(capability, "gone");
+            let mut late = record().narrowed(first.0, first.1);
+            late.withdraw(capability, "gone");
+            stays(&late, first.1);
+            for next in [LINUX, MAC, NOWHERE] {
+                for record in [&early, &late] {
+                    let once = record.narrowed(first.0, first.1);
+                    stays(&once, first.1);
+                    stays(&once.narrowed(next.0, next.1), next.1);
+                }
+            }
+            // Nothing else changes.
+            let other = Capability::Resume;
+            let kept = &early.narrowed(first.0, first.1).entries[&other];
+            assert_eq!(*kept, record().narrowed(first.0, first.1).entries[&other]);
+        }
+        // Also if the adapter forgot to mention it.
+        let mut silent = record();
+        silent.entries.remove(&capability);
+        silent.withdraw(capability, "gone");
+        stays(&silent, "not mentioned");
+        stays(&silent.narrowed(NOWHERE.0, NOWHERE.1), "not mentioned");
     }
-    assert_eq!(record.support(Capability::Resume), Support::Supported);
 }
