@@ -6,12 +6,21 @@ public struct SessionState: Equatable, Sendable, Codable {
     public var title: WireString?
     public var actors: [SessionActor] = []
     public var run: Run?
+    /// Where the provider last began a session of its own that knows nothing of what is
+    /// above: the sequence of that `run.starting`. Nil as long as there was nothing above
+    /// that it could have known.
+    public var freshStart: UInt64?
     public var turns: [Turn] = []
     public var items: [Item] = []
     public var requests: [SessionRequest] = []
     public var unsupported: [Unsupported] = []
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case title, actors, run, turns, items, requests, unsupported
+        case freshStart = "fresh_start"
+    }
 }
 
 /// Whether a tool is running, as a view says it.
@@ -58,6 +67,13 @@ public struct Run: Equatable, Sendable, Codable {
     public var id: UInt64
     public var label: WireString
     public var status: RunStatus
+    /// Where the provider works, for a person to read. Never used as a path.
+    public var directory: WireString?
+    /// Nil when it is not known. No command changes it.
+    public var mode: RunMode?
+    /// Set if the host asked the provider to go on with its own session from an earlier
+    /// run.
+    public var continues: Continues?
     /// True while it is still starting after the time that the host allows for that,
     /// and nil otherwise. It changes nothing that anyone can do.
     public var delayed: Bool?
@@ -71,9 +87,20 @@ public struct Run: Equatable, Sendable, Codable {
     public var detail: WireString?
 
     private enum CodingKeys: String, CodingKey {
-        case id, label, status, delayed, capabilities, sandbox, approver, provider, reason, detail
+        case id, label, status, directory, mode, continues, delayed, capabilities, sandbox
+        case approver, provider, reason, detail
         case exitCode = "exit_code"
     }
+}
+
+/// The same session of the provider, over more than one run. That does not say that it
+/// knows every step: after a crash the last one can be missing there.
+public struct Continues: Equatable, Sendable, Codable {
+    /// Where this run began: the sequence of its `run.starting`.
+    public var since: UInt64
+    /// The provider has said that it goes on with that session. Until then nobody knows
+    /// whether it knows what is above.
+    public var confirmed: Bool
 }
 
 public struct Turn: Equatable, Sendable, Codable {

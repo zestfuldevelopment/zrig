@@ -38,6 +38,18 @@ public struct WithdrawReason: OpenValue {
     public static let runEnded = Self(rawValue: "run_ended")
 }
 
+/// What the host told the provider about asking, when the run started. It does not say what
+/// the provider then does: the user's own rules may let something run unasked. A view shows
+/// a value that it does not know as not known, and never as one of these.
+public struct RunMode: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    /// To ask before it changes files.
+    public static let edits = Self(rawValue: "edits")
+    /// To change files and run commands in its sandbox without asking.
+    public static let sandbox = Self(rawValue: "sandbox")
+}
+
 /// Whether the provider confines what its tools can reach.
 public struct Sandbox: OpenValue {
     public let rawValue: String
