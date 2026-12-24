@@ -80,6 +80,8 @@ pub(crate) struct Under {
     pub parent_start: u64,
     /// The parent was one of the provider's own, in its session.
     pub parents_own: bool,
+    /// It led a session of its own.
+    pub leads: bool,
 }
 
 /// What has been seen of one provider.
@@ -119,6 +121,7 @@ impl Record {
                 parent: parent.id,
                 parent_start: parent.start,
                 parents_own: parent.session == leader,
+                leads: one.session == one.id,
             })
         });
         self.last = how.collect();
@@ -143,6 +146,15 @@ impl Record {
                 })
             });
             run.extend(still.map(|then| then.id));
+            // What a command starts stays in its session. A command that ran at the last
+            // look can have ended with the provider, before anybody saw what it had started.
+            let commands = self.last.iter().filter(|then| {
+                let is_another = |one: &Process| one.start != then.start;
+                then.parents_own && then.leads && !look.get(then.id).is_some_and(is_another)
+            });
+            let commands: HashSet<i32> = commands.map(|then| then.id).collect();
+            let in_one = look.all().filter(|one| commands.contains(&one.session));
+            run.extend(in_one.map(|one| one.id));
         }
         // Whoever has started a session with a terminal, and is not the provider's own, has
         // given that terminal to somebody.
@@ -284,7 +296,8 @@ mod tests {
             process(90, 1, 90),
         ]);
         record.note(&after, PROVIDER);
-        assert_eq!(ids(&record.found(&after, PROVIDER).ended), [12, 20, 21]);
+        // 23 is in the command that was seen. 50 is a command that nobody has seen.
+        assert_eq!(ids(&record.found(&after, PROVIDER).ended), [12, 20, 21, 23]);
         assert!(record.ever.contains(&(20, 20)));
     }
 
@@ -295,8 +308,24 @@ mod tests {
         // 21 has left the command, which goes on.
         let left = look(&[process(20, 1, 20), process(21, 1, 21)]);
         assert_eq!(ids(&record.found(&left, PROVIDER).ended), [20]);
-        // Or the command has ended, and nobody can tell why 21 is alone now.
-        let alone = look(&[process(21, 1, 20)]);
+        // 21 has made a session of its own since.
+        let own = look(&[process(21, 1, 21)]);
+        assert_eq!(ids(&record.found(&own, PROVIDER).ended), [] as [i32; 0]);
+    }
+
+    /// RIG-LIFE-001: the command's shell has ended with the provider.
+    #[test]
+    fn what_is_left_of_a_command_that_ran_at_the_last_look_is_ended() {
+        let mut record = Record::default();
+        record.note(&look(&running()), PROVIDER);
+        // 22 has been started since that look.
+        let alone = look(&[process(21, 1, 20), process(22, 1, 20)]);
+        assert_eq!(ids(&record.found(&alone, PROVIDER).ended), [21, 22]);
+        // At the last look, the shell had ended already: then 21 may well be meant to go on.
+        let mut all = running();
+        all.retain(|one| one.id != 20 && one.id != 21);
+        all.push(process(21, 1, 20));
+        record.note(&look(&all), PROVIDER);
         assert_eq!(ids(&record.found(&alone, PROVIDER).ended), [] as [i32; 0]);
     }
 

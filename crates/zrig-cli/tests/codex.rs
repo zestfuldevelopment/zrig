@@ -612,7 +612,8 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
     let quiet = project.join("quiet");
     fs::write(
         &quiet,
-        "#!/bin/sh\n/usr/bin/touch early\n/bin/sleep 6\n/usr/bin/touch late\n",
+        // What ends it has to reach what the command's shell has started, too.
+        "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 6; /usr/bin/touch late'\n",
     )
     .unwrap();
     fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
@@ -643,7 +644,7 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
 
 /// RIG-LIFE-001, RIG-AUTH-003: if Codex itself is killed, the command that it was running
 /// ends too, whatever the person's settings give to commands. On a Mac it goes on unless the
-/// host ends it. With `include_only` the host can't, and says so.
+/// host ends it. The host finds it by where it hangs, and not by its environment.
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs codex installed"]
@@ -663,8 +664,7 @@ async fn no_command_goes_on_after_codex_was_killed() {
         codex_is_killed("only", &only),
     );
     println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
-    assert_eq!([plain, core, none], [(false, false); 3]);
-    assert!(only.1);
+    assert_eq!([plain, core, none, only], [(false, false); 4]);
 }
 
 /// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.

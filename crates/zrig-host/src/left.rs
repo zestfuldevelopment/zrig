@@ -274,9 +274,9 @@ fn started(session: i32, since: u64) -> String {
 fn under(session: i32, all: &[Under]) -> String {
     let mut line = format!("={session}");
     for it in all {
-        let own = u8::from(it.parents_own);
+        let (own, leads) = (u8::from(it.parents_own), u8::from(it.leads));
         let (id, start, parent, parent_start) = (it.id, it.start, it.parent, it.parent_start);
-        line += &format!(" {id}:{start}:{parent}:{parent_start}:{own}");
+        line += &format!(" {id}:{start}:{parent}:{parent_start}:{own}:{leads}");
     }
     line + "\n"
 }
@@ -396,6 +396,7 @@ fn heard(word: &str) -> Option<Under> {
         parent: next()?.parse().ok()?,
         parent_start: next()?.parse().ok()?,
         parents_own: next()? == "1",
+        leads: next()? == "1",
     })
 }
 
@@ -655,6 +656,7 @@ mod tests {
                 parent: 11,
                 parent_start: 110,
                 parents_own: true,
+                leads: true,
             },
             Under {
                 id: 21,
@@ -662,6 +664,7 @@ mod tests {
                 parent: 20,
                 parent_start: 200,
                 parents_own: false,
+                leads: false,
             },
         ];
         let said = format!(
@@ -781,6 +784,7 @@ mod tests {
             parent: 0,
             parent_start: 0,
             parents_own: true,
+            leads: false,
         });
         // No session has this number.
         end(i32::MAX, &mut record, false);
