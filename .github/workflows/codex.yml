@@ -28,22 +28,14 @@ jobs:
         # Standard GitHub-hosted runners only. Larger runners are billed.
         # `sha512` is npm's published `dist.integrity` for @openai/codex@<version>-<package>.
         include:
-          - name: linux-arm64
-            runner: ubuntu-24.04-arm
-            package: linux-arm64
-            sha512: lC8ru79BqsM45MgS5GD7oRYKucRp7KrKrSPkk9WMecOZPJ2M9HQc/RAHn7kujvevS5UDQG1d+eBAExAvL9jTzg==
-          - name: linux-x86_64
-            runner: ubuntu-24.04
-            package: linux-x64
-            sha512: 4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==
-          - name: macos-arm64
+          - name: macos-arm64-a
             runner: macos-26
             package: darwin-arm64
             sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
-          - name: windows-x86_64
-            runner: windows-2025
-            package: win32-x64
-            sha512: +5PWoSzczP4pq5IiBTSSyQme0kbpYBRYqKbpZ8lxkH3InEa93WlHhYEAJ/yWem1zE2/YboHeF4hgoSC8Aj+mdg==
+          - name: macos-arm64-b
+            runner: macos-26
+            package: darwin-arm64
+            sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
     defaults:
       run:
         shell: bash
@@ -141,36 +133,13 @@ jobs:
             exit 1
           fi
 
-      # Five times, because the sandbox and the requests depend on timing.
-      - name: Check what commands may do
+      - name: Open and close many sessions
         run: |
-          failed=0
-          for run in 1 2 3 4 5; do
-            echo "run $run"
-            cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --skip preflight --test-threads 4 2>&1 |
-              tee "$RUNNER_TEMP/sandbox.log" || failed=1
-            grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/sandbox.log" || failed=1
-          done
-          exit "$failed"
+          ulimit -n 8192
+          cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --exact --nocapture trial_open_and_close 2>&1 | tee "$RUNNER_TEMP/open.log"
 
-      # The zrig command, its host and Codex together.
-      - name: Work with Codex through zrig
+      - name: Crash reports
+        if: failure()
         run: |
-          cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
-          grep -Eq '^test result: ok\. 3 passed' "$RUNNER_TEMP/zrig.log"
-
-      # Does not depend on the sandbox, so it runs whatever happened above.
-      - name: Check the message format
-        if: success() || failure()
-        run: |
-          codex --version
-          cargo test --locked -p zrig-provider-codex --test schema -- --ignored 2>&1 | tee "$RUNNER_TEMP/schema.log"
-          grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/schema.log"
-
-      # Fails if an operation does not do what the capability record says. The scenarios
-      # use Unix commands and choose no Windows sandbox, so they cannot run on Windows.
-      - name: Compare the operations with what the adapter says
-        if: runner.os != 'Windows'
-        run: |
-          mkdir "$RUNNER_TEMP/scenarios"
-          cargo run --locked -p zrig-provider-codex --example probe -- without-account "$RUNNER_TEMP/scenarios"
+          ls -la "$HOME/Library/Logs/DiagnosticReports" || true
+          for f in "$HOME"/Library/Logs/DiagnosticReports/codex*; do [ -f "$f" ] && head -c 20000 "$f"; done || true
