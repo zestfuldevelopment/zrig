@@ -121,6 +121,7 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                     if let Some(text) = message.pointer_mut("/params/input/0/text") {
                         *text = json!("synthetic text");
                     }
+                    as_recorded(&mut message);
                     written.push(message);
                 }
                 Output::CloseInput => (input_closed, opening) = (true, false),
@@ -152,6 +153,15 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
         "host messages the trace does not have"
     );
     events
+}
+
+/// The recordings are from before the adapter turned agents off. This setting, with
+/// exactly this value, is all that may be new in what it sends.
+fn as_recorded(message: &mut Value) {
+    let config = message.pointer_mut("/params/config");
+    if let Some(config) = config.and_then(Value::as_object_mut) {
+        assert_eq!(config.remove("agents"), Some(json!({"enabled": false})));
+    }
 }
 
 fn traces() -> Vec<(String, String)> {
@@ -721,18 +731,95 @@ fn what_cannot_be_shown_in_full_is_refused() {
     let mut other = approval(json!(7), json!({}));
     other["params"]["threadId"] = json!("thread-2");
     let (events, written) = feed(&mut *connection, &[file, question, other]);
-    assert_eq!(events.len(), 3);
     assert!(
-        events
-            .iter()
-            .all(|event| matches!(event, Body::Unrecognized { .. })),
+        matches!(
+            events[..],
+            [
+                Body::Unrecognized { .. },
+                Body::Unrecognized { .. },
+                Body::Notice { .. }
+            ]
+        ),
         "{events:?}"
     );
+    assert_eq!(written.len(), 3);
     assert!(
         written
             .iter()
             .all(|message| message["error"]["code"] == json!(-32601))
     );
+}
+
+/// Whatever an agent does and asks, the person reads one sentence about it in a turn.
+#[test]
+fn rig_auth_003_another_conversation_is_refused_and_mentioned_once_a_turn() {
+    let mut connection = running(1, TESTED_VERSION);
+    let of_another = |method: &str, turn: &str| {
+        json!({"method": method, "params": {"threadId": "thread-2", "turnId": turn,
+            "turn": {"id": turn, "status": "completed"},
+            "item": {"id": "item-9", "type": "commandExecution"}}})
+    };
+    let mut asks = approval(json!(7), json!({}));
+    asks["params"]["threadId"] = json!("thread-2");
+    let mut asks_again = asks.clone();
+    asks_again["id"] = json!(8);
+    let all = [
+        of_another("turn/started", "turn-9"),
+        of_another("item/started", "turn-9"),
+        asks,
+        asks_again,
+        of_another("item/completed", "turn-9"),
+        of_another("turn/completed", "turn-9"),
+    ];
+    let mentioned = |events: &[Body]| {
+        let [Body::Notice { level, message }] = events else {
+            panic!("{events:?}");
+        };
+        assert_eq!(*level, Level::Warning);
+        assert!(message.contains("zrig refuses that"), "{message}");
+    };
+    let (events, written) = feed(&mut *connection, &all);
+    mentioned(&events);
+    let refused: Vec<_> = written.iter().map(|message| &message["id"]).collect();
+    assert_eq!(refused, [7, 8]);
+    assert!(written.iter().all(|m| m["error"]["code"] == -32601));
+
+    let ours = |method: &str, turn: &str| {
+        json!({"method": method, "params": {"threadId": "thread-1",
+            "turn": {"id": turn, "status": "completed"}}})
+    };
+    let next = [
+        ours("turn/completed", "turn-1"),
+        ours("turn/started", "turn-2"),
+    ];
+    let (events, _) = feed(&mut *connection, &next);
+    assert!(
+        matches!(
+            events[..],
+            [Body::TurnEnded { .. }, Body::TurnStarted { .. }]
+        ),
+        "{events:?}"
+    );
+    let (events, _) = feed(&mut *connection, &all[..2]);
+    mentioned(&events);
+}
+
+/// An agent's requests can't be shown, so a session that asks first has no agents.
+#[test]
+fn rig_auth_003_a_session_that_asks_first_turns_agents_off() {
+    for resume in [None, Some("thread-1")] {
+        for (approvals, agents) in [
+            (ApprovalPosture::AskFirst, json!({"enabled": false})),
+            (ApprovalPosture::ProviderDefault, Value::Null),
+        ] {
+            let mut connection = connect(1, resume, approvals);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (_, written) = feed(&mut *connection, &[agent]);
+            let open = written.last().expect("a thread is opened");
+            assert_eq!(open["params"]["config"]["agents"], agents, "{open}");
+        }
+    }
 }
 
 #[test]

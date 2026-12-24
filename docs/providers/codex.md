@@ -23,7 +23,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
 | Token usage | Supported | Documented | Observed. |
 
-Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, subagent threads, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
+Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, API key and cloud provider sign-in, MCP elicitation, permission-profile requests, reasoning text, images, and more than one approval pending at once in a live session. On [other systems](#other-systems) an installed Codex ran only in the message format test and, with a stand-in for the model, in the sandbox tests. The tests cover several pending requests with synthetic messages.
 
 ## What the host must handle
 
@@ -256,6 +256,14 @@ OpenAI has retired `approval_policy = "untrusted"` and says to mark the project 
 
 **Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. Any other session reports who decides: the user for `user` on a probed version, the provider for `auto_review` or `guardian_subagent`, and otherwise unknown. `auto_review` was not probed.
 
+**Codex works without helper agents in zrig for now.** Codex can start agents that work beside the main conversation. Each one asks in a conversation of its own, which the adapter does not follow, so it refuses those requests. An agent that may not edit or run anything is no help, so a session that asks first sends `agents.enabled = false`, which OpenAI describes as the switch for its multi-agent tools ([subagents][subagents]). Codex then does the work itself, and each edit can be approved. This also switches agents off for someone who has switched them on in their own configuration, but only in zrig and only while a session asks first. The configuration itself is not changed. Otherwise that person would get agents that can do nothing. Observed on 2026-12-24 with 0.179.0 on Linux ARM64, with a stand-in for the model:
+
+- The setting took the tools away from `gpt-6.3-astra`, `gpt-5.6-sol` and `gpt-5.5`. It won over `enabled = true` in the user's configuration, and held after a resume. `features.multi_agent = false` had no effect on the first two.
+- A session with the user's own settings may still have agents. What one asked for was refused, nothing was written, and the turn ended normally. The person reads one sentence about it in each turn.
+- An agent file with `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` did not get round this. Codex read the file and used neither setting.
+
+Not tried: an agent that starts another one, several at once, and how often a real model starts any.
+
 **Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
 ### Other systems
@@ -409,6 +417,9 @@ The traces in `tests/fixtures` come from these runs, reduced to the fields the a
 
 Recordings from before 2026-12-23 do not have the sandbox check. The replay adds it from `sandbox-starts`, so in those sessions the check and its reply come from another run. The files themselves are unchanged.
 
+All recordings are from before the adapter turned agents off. The replay accepts that one setting, with exactly that value, as the only addition to what was recorded.
+
 [app-server]: https://learn.chatgpt.com/docs/app-server
 [approvals]: https://learn.chatgpt.com/docs/agent-approvals-security
 [config]: https://learn.chatgpt.com/docs/config-file/config-reference
+[subagents]: https://learn.chatgpt.com/docs/agent-configuration/subagents

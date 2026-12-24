@@ -29,6 +29,8 @@ use zrig_provider::{
 };
 use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
 
+#[path = "sandbox/agents.rs"]
+mod agents;
 // Uses symbolic and hard links.
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
@@ -106,6 +108,8 @@ struct Script {
     child: VecDeque<Answer>,
     main_thread: Option<String>,
     child_thread: Option<String>,
+    /// Codex offered the model a tool that starts an agent.
+    agents_offered: bool,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
 }
@@ -114,6 +118,11 @@ impl Script {
     fn answer(&mut self, request: &Value) -> Answer {
         let thread = request["client_metadata"]["thread_id"].as_str();
         let thread = thread.expect("thread ID").to_owned();
+        // Codex lists the tools in one of two places, depending on the model.
+        let input = request["input"].as_array().into_iter().flatten();
+        let listed = input.filter(|item| item["type"] == "additional_tools");
+        let mut tools = listed.chain([&request["tools"]]);
+        self.agents_offered |= tools.any(|tools| tools.to_string().contains("spawn_agent"));
         if self.main_thread.is_none() {
             self.main_thread = Some(thread.clone());
         } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
@@ -791,6 +800,10 @@ impl Adapted {
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
         };
+        Self::open(case, codex, &open)
+    }
+
+    fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
         let mut child = Codex::spawn(&case.home);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
@@ -803,7 +816,7 @@ impl Adapted {
                 }
             }
         });
-        let mut connection = codex.connect(RunId(1), &open);
+        let mut connection = codex.connect(RunId(1), open);
         let mut out = Vec::new();
         connection.start(&mut out);
         Self {

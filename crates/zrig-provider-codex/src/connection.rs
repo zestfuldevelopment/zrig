@@ -110,6 +110,8 @@ pub(crate) struct CodexConnection {
     pending: Vec<Pending>,
     /// Input that arrived before the thread was open. Not sent yet.
     held: Vec<(OpId, String)>,
+    /// The person knows that another conversation runs beside this one. Said once a turn.
+    told_of_another: bool,
     closing: bool,
     ended: bool,
 }
@@ -271,6 +273,7 @@ impl CodexConnection {
             over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
+            told_of_another: false,
             closing: false,
             ended: false,
         }
@@ -596,7 +599,12 @@ impl CodexConnection {
         // carried over on resume, so send both settings each time.
         if self.open.approvals == ApprovalPosture::AskFirst {
             let cwd = self.open.cwd.to_string_lossy();
-            params["config"] = json!({"projects": {cwd: {"trust_level": "untrusted"}}});
+            // An agent asks in a conversation of its own, which the adapter does not
+            // follow. All its requests would be refused, so Codex works without agents.
+            params["config"] = json!({
+                "projects": {cwd: {"trust_level": "untrusted"}},
+                "agents": {"enabled": false},
+            });
             params["sandbox"] = json!("workspace-write");
             // Codex documents that some accounts have a subagent approve by default.
             params["approvalsReviewer"] = json!("user");
@@ -648,6 +656,9 @@ impl CodexConnection {
             sink.write(&json!({"id": rpc_id, "error": {
                 "code": -32601, "message": "not supported by this client",
             }}));
+            if self.is_from_another(params) {
+                return self.tell_of_another(sink);
+            }
             return sink.unrecognized(format!("request refused: {method}"));
         };
         let mut offered = match params.get("availableDecisions").and_then(Value::as_array) {
@@ -874,9 +885,28 @@ impl CodexConnection {
         self.thread.is_some() && text(params, "/threadId") == self.thread.as_deref()
     }
 
+    /// It belongs to another conversation in the same Codex, such as an agent's.
+    fn is_from_another(&self, params: &Value) -> bool {
+        self.thread.is_some() && text(params, "/threadId").is_some() && !self.is_ours(params)
+    }
+
+    fn tell_of_another(&mut self, sink: &mut Sink) {
+        if !std::mem::replace(&mut self.told_of_another, true) {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Codex is running another conversation beside this one, for example an \
+                          agent. zrig cannot show you what it asks for, so zrig refuses that."
+                    .into(),
+            });
+        }
+    }
+
     fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
         if IGNORED.contains(&method) {
             return;
+        }
+        if self.is_from_another(params) {
+            return self.tell_of_another(sink);
         }
         if params.get("threadId").is_some_and(|id| !id.is_null()) && !self.is_ours(params) {
             return sink.unrecognized(format!("{method} for another thread"));
@@ -905,6 +935,7 @@ impl CodexConnection {
                 self.stored = true;
                 self.turns.push(turn.clone());
                 self.started.insert(turn.clone());
+                self.told_of_another = false;
                 sink.emit(Body::TurnStarted { turn });
             }
             ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
