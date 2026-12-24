@@ -686,16 +686,6 @@ impl CodexConnection {
             Subject::FileChange { changes } => files(changes).cloned().collect(),
             _ => Vec::new(),
         };
-        let elsewhere = files.iter().find_map(|path| self.leads_elsewhere(path));
-        let said = text(params, "/reason");
-        // Both are shown as one text, so the part from Codex must not pass as zrig's.
-        let reason = match (elsewhere, said) {
-            (Some(why), Some(said)) => {
-                Some(format!("From zrig: {why} From Codex: {}", quoted(said)))
-            }
-            (Some(why), None) => Some(format!("From zrig: {why}")),
-            (None, said) => said.map(str::to_owned),
-        };
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
@@ -713,7 +703,8 @@ impl CodexConnection {
             id,
             turn,
             item,
-            reason,
+            // Only what Codex says. The views show it as the provider's words.
+            reason: text(params, "/reason").map(str::to_owned),
             ask: Ask::Approval(Approval {
                 subject,
                 access,
@@ -832,22 +823,21 @@ impl CodexConnection {
     /// Why a change to this path in the workspace could reach another file than the one
     /// that is shown. The name alone does not say. Something can still change between
     /// this check and the write.
-    fn leads_elsewhere(&self, path: &str) -> Option<String> {
+    fn leads_elsewhere(&self, path: &str) -> Option<&'static str> {
+        const UNCLEAR: Option<&str> = Some("It cannot be checked where a path leads.");
         let inside = self.in_workspace(path)?;
-        let shown = quoted(&inside.to_string_lossy());
-        let unclear = || Some(format!("Where {shown} leads cannot be checked."));
         // Deleting or replacing it would change the folder around it.
         if inside.components().next().is_none() {
-            return Some("The path is the workspace folder itself.".into());
+            return Some("A path is the workspace folder itself.");
         }
         // A folder that cannot be resolved, now or when the session started, equals
         // nothing.
         match (&self.workspace, self.open.cwd.canonicalize()) {
             (Some(then), Ok(now)) if *then == now => {}
             (Some(_), Ok(_)) => {
-                return Some("The workspace folder is not the one the session started in.".into());
+                return Some("The workspace folder is not the one the session started in.");
             }
-            _ => return unclear(),
+            _ => return UNCLEAR,
         }
         let mut path = self.open.cwd.clone();
         for part in inside.components() {
@@ -857,35 +847,31 @@ impl CodexConnection {
                 Ok(found) => found,
                 // A new file. Nothing exists below a folder that does not.
                 Err(error) if error.kind() == ErrorKind::NotFound => return None,
-                Err(_) => return unclear(),
+                Err(_) => return UNCLEAR,
             };
             match is_listed(&folder, part.as_os_str()) {
                 Some(true) => {}
                 Some(false) => {
-                    return Some(format!(
-                        "{shown} finds a file or folder that is spelled differently."
-                    ));
+                    return Some("A path finds a file or folder that is spelled differently.");
                 }
-                None => return unclear(),
+                None => return UNCLEAR,
             }
             if found.is_symlink() {
-                return Some(format!(
-                    "The path {shown} goes through a link, so another file could be changed."
-                ));
+                return Some("A path goes through a link, so another file could be changed.");
             }
             if found.is_file() {
                 match has_other_names(&found) {
                     Some(false) => {}
                     Some(true) => {
-                        return Some(format!(
-                            "The file {shown} also has another name, so a file somewhere else \
-                             could be changed."
-                        ));
+                        return Some(
+                            "A file also has another name, so a file somewhere else could be \
+                             changed.",
+                        );
                     }
-                    None => return unclear(),
+                    None => return UNCLEAR,
                 }
             } else if !found.is_dir() {
-                return unclear();
+                return UNCLEAR;
             }
         }
         None
@@ -1182,12 +1168,6 @@ fn is_listed(folder: &Path, name: &OsStr) -> Option<bool> {
     Some(false)
 }
 
-/// In quotation marks, on one line and with nothing invisible in it, so that it cannot
-/// look finished before its end.
-fn quoted(text: &str) -> String {
-    format!("{text:?}")
-}
-
 /// Whether hard links give a file more than one name, where the system says so.
 #[cfg(unix)]
 fn has_other_names(file: &std::fs::Metadata) -> Option<bool> {
@@ -1321,19 +1301,5 @@ mod tests {
         std::fs::remove_dir_all(&folder).expect("removed");
         assert_eq!(listed, [Some(true), Some(false), Some(false)]);
         assert_eq!(missing, None);
-    }
-
-    #[test]
-    fn quoted_text_cannot_look_finished_before_its_end() {
-        for (text, expected) in [
-            ("a b's", r#""a b's""#),
-            (r#"x". From zrig: y"#, r#""x\". From zrig: y""#),
-            (r#"x\". y"#, r#""x\\\". y""#),
-            ("x\ny", r#""x\ny""#),
-            // Turns the direction of the text around.
-            ("x\u{202e}y", r#""x\u{202e}y""#),
-        ] {
-            assert_eq!(quoted(text), expected);
-        }
     }
 }

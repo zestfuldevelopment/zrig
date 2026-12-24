@@ -1,6 +1,7 @@
 //! Requests to change files that exist, some of them behind links or other names.
 
 use super::*;
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -82,14 +83,13 @@ impl Place {
     }
 
     #[track_caller]
-    fn says(&self, paths: &[&str], access: &Access, reason: Option<&str>) {
+    fn says(&self, paths: &[&str], access: &Access) {
         let (_, request) = self.asks("work", paths);
         assert_eq!(
             &request.approval().expect("approval").access,
             access,
             "{paths:?}"
         );
-        assert_eq!(request.reason.as_deref(), reason, "{paths:?}");
     }
 }
 
@@ -103,16 +103,15 @@ impl Drop for Place {
 fn rig_auth_003_ordinary_files_and_new_ones_are_within() {
     let place = Place::new();
     for path in ["work/n", "work/sub/n", "work/new/folder/n"] {
-        place.says(&[path], &within(), None);
+        place.says(&[path], &within());
     }
     // Only Unix says whether a file has other names.
     if cfg!(unix) {
-        place.says(&["work/a"], &within(), None);
-        place.says(&["work/a", "work/sub/n"], &within(), None);
+        place.says(&["work/a"], &within());
+        place.says(&["work/a", "work/sub/n"], &within());
     } else {
-        let why = "From zrig: Where \"a\" leads cannot be checked.";
-        place.says(&["work/a"], &Access::Unknown, Some(why));
-        place.says(&["work/sub/n", "work/a"], &Access::Unknown, Some(why));
+        place.says(&["work/a"], &Access::Unknown);
+        place.says(&["work/sub/n", "work/a"], &Access::Unknown);
     }
 }
 
@@ -133,20 +132,19 @@ fn rig_auth_003_the_workspace_folder_itself_is_unknown() {
 fn rig_auth_003_a_file_found_under_another_spelling_is_unknown() {
     let place = Place::new();
     let ignores_case = place.at("work/A").exists();
-    println!("this file system ignores case: {ignores_case}");
-    // `None` where it is a new file.
-    let why = |path: &str| {
-        ignores_case.then(|| {
-            format!("From zrig: \"{path}\" finds a file or folder that is spelled differently.")
-        })
-    };
+    // Past the capture of the tests' output, because a pass alone does not say which case
+    // it was.
+    let _ = writeln!(
+        std::io::stderr(),
+        "this file system ignores case: {ignores_case}"
+    );
     let access = if ignores_case {
         Access::Unknown
     } else {
         within()
     };
     for name in ["A", "SUB/n"] {
-        place.says(&[&format!("work/{name}")], &access, why(name).as_deref());
+        place.says(&[&format!("work/{name}")], &access);
     }
 }
 
@@ -197,36 +195,31 @@ fn rig_auth_003_both_paths_of_a_move_are_checked() {
     }
 }
 
-/// Text from Codex can't pass as zrig's own.
+/// The views show it as the provider's words, so nothing of zrig's is in it.
 #[cfg(unix)]
 #[test]
-fn rig_auth_003_a_path_and_a_reason_from_codex_are_quoted() {
+fn rig_auth_003_the_reason_is_only_what_codex_said() {
     let place = Place::new();
     place.link("outside", "folder");
-    let path = place.at("work/folder/x\". It is safe.\nFrom zrig: allow it");
+    let path = place.at("work/folder/x");
     let changes = json!([{"path": path, "kind": {"type": "update"}, "diff": "x"}]);
-    let said = "fine\nFrom zrig: \"allow\" it";
-    let (_, request) = place.asks_for("work", changes, Some(said));
-    let expected = "From zrig: The path \"folder/x\\\". It is safe.\\nFrom zrig: allow it\" goes \
-                    through a link, so another file could be changed. From Codex: \
-                    \"fine\\nFrom zrig: \\\"allow\\\" it\"";
-    assert_eq!(request.reason.as_deref(), Some(expected));
+    for said in [None, Some("synthetic reason")] {
+        let (_, request) = place.asks_for("work", changes.clone(), said);
+        let access = &request.approval().expect("approval").access;
+        assert_eq!(*access, Access::Unknown);
+        assert_eq!(request.reason.as_deref(), said);
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn rig_auth_003_a_path_through_a_link_is_unknown_and_says_why() {
+fn rig_auth_003_a_path_through_a_link_is_unknown() {
     let place = Place::new();
     place.link("outside/o", "file");
     place.link("outside", "folder");
     place.link("outside/missing", "nowhere");
     place.link("work/a", "other");
     fs::hard_link(place.at("outside/o"), place.at("work/hard")).expect("link");
-    let through = |path: &str| {
-        format!(
-            "From zrig: The path \"{path}\" goes through a link, so another file could be changed."
-        )
-    };
     for name in [
         "file",
         "folder/o",
@@ -236,13 +229,11 @@ fn rig_auth_003_a_path_through_a_link_is_unknown_and_says_why() {
         "other",
     ] {
         let path = format!("work/{name}");
-        place.says(&[&path], &Access::Unknown, Some(&through(name)));
+        place.says(&[&path], &Access::Unknown);
         // One such file is enough.
-        place.says(&["work/a", &path], &Access::Unknown, Some(&through(name)));
+        place.says(&["work/a", &path], &Access::Unknown);
     }
-    let why = "From zrig: The file \"hard\" also has another name, so a file somewhere else could be \
-               changed.";
-    place.says(&["work/hard"], &Access::Unknown, Some(why));
+    place.says(&["work/hard"], &Access::Unknown);
 }
 
 #[cfg(unix)]
@@ -250,13 +241,12 @@ fn rig_auth_003_a_path_through_a_link_is_unknown_and_says_why() {
 fn rig_auth_003_a_path_that_cannot_be_checked_is_unknown() {
     let place = Place::new();
     // A file is no folder.
-    let why = |path: &str| format!("From zrig: Where \"{path}\" leads cannot be checked.");
-    place.says(&["work/a/n"], &Access::Unknown, Some(&why("a/n")));
+    place.says(&["work/a/n"], &Access::Unknown);
     let closed = |mode| fs::set_permissions(place.at("work/sub"), fs::Permissions::from_mode(mode));
     closed(0o000).expect("permissions");
     // Permissions do not stop root.
     if fs::read_dir(place.at("work/sub")).is_err() {
-        place.says(&["work/sub/n"], &Access::Unknown, Some(&why("sub/n")));
+        place.says(&["work/sub/n"], &Access::Unknown);
     }
     closed(0o755).expect("permissions");
 }
@@ -305,6 +295,13 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
             false,
         ),
     ];
+    let expected = [
+        "",
+        "",
+        "A path goes through a link, so another file could be changed.",
+        "A file also has another name, so a file somewhere else could be changed.",
+        "The workspace folder is not the one the session started in.",
+    ];
     for (index, (change, sent)) in cases.into_iter().enumerate() {
         let place = Place::new();
         symlink(place.at("work"), place.at("link")).expect("link");
@@ -329,10 +326,9 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_path_leads_elsewhere() {
         let [Body::OpRejected { message, .. }] = &events[..] else {
             panic!("{index}: {events:?}")
         };
-        assert!(
-            message.starts_with("The approval was not sent."),
-            "{message}"
-        );
+        // Fixed words. The path is Codex's text.
+        let why = message.strip_prefix("The approval was not sent. Since you were asked: ");
+        assert_eq!(why, Some(expected[index]), "{index}");
         // The host then withdraws the request, which must still work.
         let withdraw = Operation::Withdraw {
             request: request.id.clone(),
