@@ -473,6 +473,9 @@ fn the_words_before_the_start_are_true_on_this_computer() {
         )
     };
     assert!(said.err.contains(&words), "{}", said.err);
+    let reading = "zrig refuses. Codex can't read your files here: it needs commands for that. \
+                   Put what it needs to see into your message. Your own rules";
+    assert!(said.err.contains(reading), "{}", said.err);
     let network = "zrig tells Codex to give commands in its sandbox no network access, for now.";
     assert!(said.err.contains(network), "{}", said.err);
 }
