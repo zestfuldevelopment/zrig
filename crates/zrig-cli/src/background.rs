@@ -77,6 +77,16 @@ pub fn running(directory: &Path) -> io::Result<bool> {
     Ok(hold::current(directory)?.is_some())
 }
 
+/// Somebody has read what the provider may do, and has agreed to start it. Only whoever has
+/// asked them, or has got `--yes`, makes one.
+#[derive(Debug)]
+pub struct Yes;
+
+/// Whether a host has `directory` that nobody has asked to stop.
+pub fn goes_on(directory: &Path) -> io::Result<bool> {
+    Ok(hold::current(directory)?.is_some_and(|host| !host.stop))
+}
+
 /// What to say when a view of the session in `directory` has ended.
 pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
     match running(directory) {
@@ -119,21 +129,37 @@ fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
 }
 
 pub fn start_demo(directory: &Path) -> io::Result<()> {
-    start(directory, &[SERVE_DEMO.into(), directory.into()], false)
+    // It starts no real provider, so nobody has to agree.
+    start(
+        directory,
+        &[SERVE_DEMO.into(), directory.into()],
+        false,
+        Some(&Yes),
+    )?;
+    Ok(())
 }
 
-pub fn start_session(directory: &Path, phone: bool) -> io::Result<()> {
+/// False if a host has to be started for that and there is no `yes` to it.
+pub fn start_session(directory: &Path, phone: bool, yes: Option<&Yes>) -> io::Result<bool> {
     let mut arguments = vec![SERVE.into(), directory.into()];
     arguments.extend(phone.then(|| WITH_PHONE.into()));
-    start(directory, &arguments, phone)
+    start(directory, &arguments, phone, yes)
 }
 
 /// Starts a host in `directory` unless one runs there, and returns once clients
 /// can find it, and a phone if one may. It goes on after this process has ended.
-fn start(directory: &Path, arguments: &[OsString], phone: bool) -> io::Result<()> {
+///
+/// Without a `yes` it starts none and returns false: the one that ran when
+/// they were asked nothing can have ended since.
+fn start(
+    directory: &Path,
+    arguments: &[OsString],
+    phone: bool,
+    yes: Option<&Yes>,
+) -> io::Result<bool> {
     let parent = directory.parent().expect("it is below the state directory");
     private_directory(parent)?;
-    start_with(directory, phone, PATIENCE, || {
+    start_with(directory, phone, yes, PATIENCE, || {
         spawn(directory, parent, arguments)
     })
 }
@@ -141,20 +167,28 @@ fn start(directory: &Path, arguments: &[OsString], phone: bool) -> io::Result<()
 fn start_with(
     directory: &Path,
     phone: bool,
+    yes: Option<&Yes>,
     patience: Duration,
     mut spawn: impl FnMut() -> io::Result<Child>,
-) -> io::Result<()> {
-    let until = Instant::now() + patience;
+) -> io::Result<bool> {
+    let mut until = Instant::now() + patience;
+    let mut is_ending = false;
     let mut child: Option<Child> = None;
     loop {
         // This process's own one, or one that somebody else has started.
         let host = hold::current(directory)?;
-        if let Some(host) = host.as_ref().filter(|host| host.ready) {
+        // A view of one that is asked to stop would only show how it ends.
+        let was_ending = is_ending;
+        is_ending = host.as_ref().is_some_and(|host| host.stop);
+        if let Some(host) = host.as_ref().filter(|host| host.ready && !host.stop) {
             if phone && !host.phone {
                 let words = "a host runs here, and no phone can connect to it";
                 return Err(io::Error::other(words));
             }
-            return Ok(());
+            return Ok(true);
+        }
+        if yes.is_none() && (host.is_none() || is_ending) {
+            return Ok(false);
         }
         let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
         if let Some(status) = ended {
@@ -168,6 +202,17 @@ fn start_with(
                 return Err(io::Error::other(format!("the host did not start: {why}")));
             }
             child = None;
+        }
+        if was_ending && !is_ending {
+            // The new one has all the time for itself.
+            until = Instant::now() + patience;
+        }
+        if Instant::now() > until && is_ending {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the host that ran here was asked to stop and has not ended yet. `zrig list` \
+                 shows whether it still runs",
+            ));
         }
         if Instant::now() > until {
             return Err(io::Error::new(
@@ -406,7 +451,7 @@ mod tests {
     fn a_host_that_was_stopped_while_it_started_is_not_started_again() {
         let (_root, directory) = directory();
         let mut started = 0;
-        let ended = start_with(&directory, false, PATIENCE, || {
+        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
             started += 1;
             ends_with(0)
         });
@@ -427,7 +472,9 @@ mod tests {
         drop(killed);
         let host = Hold::take(&directory).unwrap().unwrap();
         let start = |phone, patience| {
-            start_with(&directory, phone, patience, || panic!("one runs already"))
+            start_with(&directory, phone, Some(&Yes), patience, || {
+                panic!("one runs already")
+            })
         };
         assert_eq!(phone(&directory).unwrap(), Err(NoPhone::Starting));
         let why = start(false, LOOK * 3).unwrap_err().to_string();
@@ -444,12 +491,64 @@ mod tests {
         assert!(why.contains("no phone can connect"), "{why}");
     }
 
+    /// RIG-AUTH-003: nobody was asked, because a host ran.
+    #[test]
+    fn a_host_that_has_ended_since_is_not_replaced_without_a_yes() {
+        let (_root, directory) = directory();
+        let start = || start_with(&directory, false, None, PATIENCE, || panic!("not agreed"));
+        assert!(!start().unwrap());
+        let host = Hold::take(&directory).unwrap().unwrap();
+        std::thread::scope(|scope| {
+            // It is still starting, so somebody else has agreed.
+            let waits = scope.spawn(start);
+            sleep(LOOK * 3);
+            assert!(!waits.is_finished());
+            host.is_ready(false).unwrap();
+            assert!(waits.join().unwrap().unwrap());
+        });
+        assert!(
+            hold::ask_to_stop(&directory, &hold::current(&directory).unwrap().unwrap().id).unwrap()
+        );
+        assert!(!goes_on(&directory).unwrap() && running(&directory).unwrap());
+        assert!(!start().unwrap());
+    }
+
+    /// The new one starts only after it, and has as long as any other.
+    #[test]
+    fn a_start_waits_for_a_host_that_is_ending() {
+        let (_root, directory) = directory();
+        let host = Hold::take(&directory).unwrap().unwrap();
+        host.is_ready(false).unwrap();
+        let id = hold::current(&directory).unwrap().unwrap().id;
+        assert!(hold::ask_to_stop(&directory, &id).unwrap());
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        let start = |patience| {
+            start_with(&directory, false, Some(&Yes), patience, || {
+                started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ends_with(1)
+            })
+        };
+        let why = start(LOOK * 3).unwrap_err().to_string();
+        assert!(why.contains("has not ended yet"), "{why}");
+        let count = || started.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(count(), 0);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| start(PATIENCE));
+            sleep(LOOK * 3);
+            assert_eq!(count(), 0);
+            drop(host);
+            let why = waits.join().unwrap().unwrap_err().to_string();
+            assert!(why.contains("did not start"), "{why}");
+        });
+        assert_eq!(count(), 1);
+    }
+
     /// The faster one ends before it is ready, so somebody has to start one again.
     #[test]
     fn a_start_goes_on_after_a_faster_one_has_failed() {
         let (_root, directory) = directory();
         let mut started = 0;
-        let ended = start_with(&directory, false, PATIENCE, || {
+        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
             started += 1;
             ends_with(if started < 3 { IN_USE } else { 1 })
         });

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use zrig_terminal::Here;
 
-use crate::background::NoPhone;
+use crate::background::{NoPhone, Yes};
 use crate::sessions::{Found, Mode, Named, Place, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -99,8 +99,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let (place, rules) = (name(&folder), providers::rules(provider, mode));
     eprintln!("zrig: the folder is {place}, and {rules}.");
     // Nobody has to read this again when they come back.
-    if !runs && !go.yes {
-        has_read()?;
+    let mut yes = go.yes.then_some(Yes);
+    if !runs && yes.is_none() {
+        yes = Some(has_read()?);
     }
     // Another window may have started the host while this one waited.
     next.fits(&go)?;
@@ -118,7 +119,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             session
         }
     };
-    let runs = background::running(&session.directory)?;
+    let mut runs = background::goes_on(&session.directory)?;
     if let Some(program) = go.program
         && session.about.program.as_ref() != Some(&program)
     {
@@ -126,7 +127,12 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     }
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
-    background::start_session(&session.directory, go.phone)?;
+    if !background::start_session(&session.directory, go.phone, yes.as_ref())? {
+        eprintln!("zrig: the host that ran here has ended in the meantime.");
+        let yes = has_read()?;
+        runs = false;
+        background::start_session(&session.directory, go.phone, Some(&yes))?;
+    }
     let here = Here {
         start_over: Some(("zrig stop".into(), "zrig".into())),
     };
@@ -164,7 +170,8 @@ impl Next {
         let Self::Open(session) = self else {
             return Ok(false);
         };
-        if !background::running(&session.directory)? {
+        // One that is asked to stop does not count: a new one has to follow it.
+        if !background::goes_on(&session.directory)? {
             return Ok(false);
         }
         if go.phone && background::phone(&session.directory)? == Err(NoPhone::NotAllowed) {
@@ -250,7 +257,7 @@ fn not_by_accident(folder: &Path) -> io::Result<()> {
 
 /// Waits until somebody at a terminal has read what the provider may do. Until then
 /// nothing of it runs, and nothing is written.
-fn has_read() -> io::Result<()> {
+fn has_read() -> io::Result<Yes> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(refused(
             "a provider starts only after somebody has read this at a terminal and pressed \
@@ -264,7 +271,7 @@ fn has_read() -> io::Result<()> {
     if read == 0 || !matches!(answer.trim(), "" | "yes") {
         return Err(refused("nothing was started or changed"));
     }
-    Ok(())
+    Ok(Yes)
 }
 
 /// Only a person at a terminal can agree.

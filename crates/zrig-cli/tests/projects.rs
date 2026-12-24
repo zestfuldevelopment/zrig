@@ -586,6 +586,76 @@ fn a_host_that_nobody_can_tell_about_hides_no_other() {
     assert!(home.list().iter().all(|it| it.starts_with("running")));
 }
 
+/// In the place of a host: it holds the directory and says this about itself.
+fn in_the_place_of_a_host(home: &Home, ready: bool, stop: bool) -> fs::File {
+    let directory = &home.kept()[0];
+    let alive = directory.with_added_extension("alive");
+    let alive = fs::File::options().write(true).open(alive).unwrap();
+    // Not `try_lock`: a program that another test starts has a copy for a moment.
+    alive.lock().unwrap();
+    let said = serde_json::json!({ "id": "test", "ready": ready, "phone": false, "stop": stop });
+    fs::write(directory.with_added_extension("host"), said.to_string()).unwrap();
+    alive
+}
+
+/// RIG-AUTH-003: the question is left out only while a host runs that somebody has agreed
+/// to, and that goes on.
+#[test]
+fn no_provider_starts_without_a_yes_because_a_host_was_just_there() {
+    let home = Home::new("just");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+
+    // It is asked to stop and has not ended yet.
+    let host = in_the_place_of_a_host(&home, true, true);
+    home.run(&folder, &[]).refused(&["pressed Enter"]);
+    // Nor does it matter any more what that one lacks.
+    home.run(&folder, &["--phone"]).refused(&["pressed Enter"]);
+    drop(host);
+
+    // It ends after `zrig` has seen it.
+    let host = in_the_place_of_a_host(&home, false, false);
+    std::thread::scope(|scope| {
+        let opens = scope.spawn(|| home.run(&folder, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!opens.is_finished());
+        drop(host);
+        let words = ["has ended in the meantime", "pressed Enter"];
+        opens.join().unwrap().refused(&words);
+    });
+    assert!(home.list()[0].starts_with("stopped"));
+}
+
+/// The same at a terminal, where somebody can say yes.
+#[cfg(unix)]
+#[test]
+fn a_host_that_has_just_ended_is_started_again_after_a_yes() {
+    let home = Home::new("again-yes");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    for (ready, stop) in [(true, true), (false, false)] {
+        let host = in_the_place_of_a_host(&home, ready, stop);
+        let terminal = home.terminal(&folder, &[]);
+        if stop {
+            terminal.until("Press Enter to go on");
+            terminal.keys("\r");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(host);
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(host);
+            terminal.until("Press Enter to go on");
+            terminal.keys("\r");
+        }
+        terminal.until("The provider exited");
+        terminal.keys(CTRL_Q);
+        terminal.until("the session goes on");
+        home.zrig(&folder, &["stop"]).says("stopped");
+    }
+}
+
 /// RIG-SES-003: nobody waits without a word for a host that cannot open the session.
 #[test]
 fn a_session_that_another_program_has_open_is_named_at_once() {
