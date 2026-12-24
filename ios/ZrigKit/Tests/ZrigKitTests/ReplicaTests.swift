@@ -12,7 +12,7 @@ private func event(
         """
         {"kind":"event","body":{"schema":0,"session":"ses_1","ends_commit":\(ends),
         "cursor":{"incarnation":"\(incarnation)","sequence":\(sequence)},"id":"\(id ?? "e\(sequence)")",
-        "at":\(at),"kind":"\(kind)","skippable":\(skippable),"body":\(body)}}
+        "at":\(at),"kind":"\(kind)","skippable":\(skippable),"body":\(try withDigest(body))}}
         """)
 }
 

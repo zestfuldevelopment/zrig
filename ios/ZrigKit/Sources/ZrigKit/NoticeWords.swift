@@ -58,6 +58,7 @@ extension Reason {
         case "stale_revision": "the request changed"
         case "operation_changed": "the operation changed"
         case "not_answerable": "it cannot be answered here"
+        case "unsupported_request": "this version of zrig does not know all of it"
         case "invalid_answer": "the answer is not valid"
         case "catching_up": "catching up"
         case "gap": "events are missing"
