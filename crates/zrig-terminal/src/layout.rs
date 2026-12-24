@@ -1292,6 +1292,20 @@ pub(crate) fn text_status(item: &Item) -> Option<Cow<'static, str>> {
     }
 }
 
+/// For a message that was never marked as ended although its turn has ended, so that no
+/// more of it will come: whether the turn stopped short. A tool can go on past its turn.
+pub(crate) fn left_open(state: &State, item: &Item) -> Option<bool> {
+    if item.kind == ItemKind::Tool || item.outcome.is_some() {
+        return None;
+    }
+    let turn = state
+        .turns
+        .iter()
+        .find(|t| Some(&t.id) == item.turn.as_ref())?;
+    let outcome = turn.outcome.as_ref()?;
+    Some(!matches!(outcome, TurnOutcome::Completed))
+}
+
 /// The name shown on a tool's line: its own, quoted, or what sort it is.
 pub(crate) fn tool_name(item: &Item) -> String {
     match &item.operation {
@@ -1401,8 +1415,12 @@ fn item_rows(
         return out;
     }
 
-    let more = if item.outcome.is_none() {
+    let left = left_open(state, item);
+    let streaming = item.outcome.is_none() && left.is_none();
+    let more = if streaming {
         tense(current, " (streaming)", " (was streaming)").to_string()
+    } else if left == Some(true) {
+        " (cut off)".to_string()
     } else {
         text_status(item).map_or_else(String::new, |words| format!(" ({words})"))
     };
@@ -1411,7 +1429,7 @@ fn item_rows(
         Style::Chrome,
         &format!("{}{more}:", item_heading(state, me, item)),
     );
-    let lines = if item.outcome.is_none() {
+    let lines = if streaming {
         text::streaming_lines(&item.text).0
     } else {
         text::lines(&item.text)

@@ -13,7 +13,7 @@ use crate::choices::in_order;
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
-    message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
+    left_open, message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
     request_rows, resolution_rows, short_answer, state_banners, text_status, timeline, tool_name,
     tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
@@ -36,7 +36,7 @@ pub enum Line {
 struct Printed {
     rows: Vec<String>,
     /// What the rows were built from, to skip items that have not changed.
-    built_from: Option<(usize, Option<ItemOutcome>)>,
+    built_from: Option<(usize, Option<ItemOutcome>, Option<bool>)>,
     dispatch: Option<&'static str>,
 }
 
@@ -400,8 +400,9 @@ impl Plain {
     fn settled(&self, state: &State, item: &Item) -> Vec<Row> {
         let page = self.page;
         let finished = item.outcome.is_some();
+        let left = left_open(state, item);
         let mut rows = Vec::new();
-        let (lines, open) = if finished {
+        let (lines, open) = if finished || left.is_some() {
             (text::lines(&item.text), false)
         } else {
             text::streaming_lines(&item.text)
@@ -439,7 +440,8 @@ impl Plain {
         } else {
             page.line(&mut rows, Style::Chrome, &format!("{heading}:"));
             rows.extend(body);
-            if let Some(words) = text_status(item) {
+            let stopped = (left == Some(true)).then_some("cut off".into());
+            if let Some(words) = text_status(item).or(stopped) {
                 let words = format!("({words})");
                 // Someone else's word is clipped to one row, never wrapped.
                 if matches!(item.outcome, Some(ItemOutcome::Other(_))) {
@@ -455,14 +457,15 @@ impl Plain {
     // What is written here is a record made as things arrive, and cannot be taken
     // back, so it is in the present tense. The banners say when that ends.
     fn item(&mut self, state: &State, item: &Item, out: &mut Vec<String>) {
-        let built_from = Some((item.text.len(), item.outcome.clone()));
+        let left = left_open(state, item);
+        let built_from = Some((item.text.len(), item.outcome.clone(), left));
         let changed = self
             .items
             .get(&item.id)
             .is_none_or(|p| p.built_from != built_from);
         if changed {
             let rows = texts(self.settled(state, item));
-            let finished = item.outcome.is_some();
+            let finished = item.outcome.is_some() || left.is_some();
             let printed = self.items.entry(item.id.clone()).or_default();
             // Hold a bare heading until there is something under it.
             let bare = printed.rows.is_empty() && rows.len() == 1 && !finished;

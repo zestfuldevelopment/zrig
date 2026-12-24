@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Key, REQUEST_DWELL};
+use zrig_terminal::{App, Key, Plain, REQUEST_DWELL};
 
 /// The text of the message that `Enter` sends.
 fn sent_text(app: &mut App) -> String {
@@ -281,4 +281,46 @@ fn rig_cmd_003_ones_own_ctrl_c_does_not_hold_back_typing() {
     assert!(!types_on(&[]));
     // So may one where an answer was begun.
     assert!(!types_on(&[Key::Tab, Key::Char('1'), Key::Interrupt]));
+}
+
+/// An answer whose turn was stopped, and which the provider never marked as ended.
+fn stopped_answer(outcome: Option<TurnOutcome>) -> State {
+    let mut state = ready();
+    state.turns = vec![turn()];
+    state.turns[0].outcome = outcome;
+    let mut answer = said("m1", 6, "one two three");
+    answer.outcome = None;
+    answer.turn = Some(state.turns[0].id.clone());
+    state.items = vec![answer];
+    state
+}
+
+#[test]
+fn rig_cmd_003_an_answer_that_was_stopped_does_not_read_as_streaming() {
+    let screen = |outcome| shown(&mut app(stopped_answer(outcome), (80, 24)));
+    let running = screen(None);
+    assert!(running.contains("(streaming)"), "{running}");
+    let stopped = screen(Some(TurnOutcome::Interrupted));
+    assert!(stopped.contains("assistant (cut off):"), "{stopped}");
+    assert!(stopped.contains("│ one two three"), "{stopped}");
+    assert!(!stopped.contains("streaming"), "{stopped}");
+    let done = screen(Some(TurnOutcome::Completed));
+    assert!(done.contains("assistant:\n│ one two three"), "{done}");
+}
+
+#[test]
+fn rig_cmd_003_plain_mode_prints_the_end_of_a_stopped_answer() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 100);
+    let mut rows = Vec::new();
+    for frame in join(stopped_answer(None)) {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    let before = rows.join("\n");
+    assert!(!before.contains("three"), "{before}");
+    let ended = snapshot(21, stopped_answer(Some(TurnOutcome::Interrupted)));
+    rows.extend(print(&mut printer, ended, now).0);
+    let after = rows.join("\n");
+    assert!(after.contains("three"), "{after}");
+    assert!(after.contains("(cut off)"), "{after}");
 }
