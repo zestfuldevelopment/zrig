@@ -378,11 +378,11 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         _ => false,
     };
     if go.phone || lets_in {
-        tell(&format!(
+        tell(
             "zrig: With --phone, a phone on this computer can connect, send messages and answer \
              requests until the host stops. Commands that run on this computer, also those of \
-             the provider, could read its key and do the same."
-        ));
+             the provider, could read its key and do the same.",
+        );
     }
     // Nobody has to read this again when they come back to a provider that runs.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
@@ -477,9 +477,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
         if started != Started::NeedsYes {
             break started;
         }
-        tell(&format!(
-            "zrig: the host that ran here has ended in the meantime."
-        ));
+        tell("zrig: the host that ran here has ended in the meantime.");
         // This zrig starts the next one, by its own rules.
         if is_anothers && !only_read {
             rules.say(!go.yes);
