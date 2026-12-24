@@ -977,3 +977,37 @@ pub fn background_task(dir: &Path, _: &mut Trace) {
     }
     stand_in.report();
 }
+
+/// Is a session there to resume when the adapter says so? Each run is killed as
+/// soon as it has said it, and the next resumes it. Fails where that does not
+/// work.
+pub fn resumable(dir: &Path, trace: &mut Trace) {
+    let dir = std::fs::canonicalize(dir).expect("scratch directory");
+    let stand_in = StandIn::start(&dir);
+    let mut session = None;
+    for (run, name) in [(1, "a new session"), (2, "resumed"), (3, "resumed again")] {
+        let mut options = stand_in.options(clean);
+        options.persists = true;
+        options.resume = session.clone();
+        // A turn with a call in it, so that there is more to write down.
+        let ls = Call("Bash", json!({"command": "ls"}).to_string());
+        stand_in.will_call(vec![vec![ls]]);
+        let mut host = Host::start(&dir, run, options, trace);
+        host.say("go", trace);
+        let said = host.wait(60, trace, |body| match body {
+            Body::Resumable { session } => Some(session.clone()),
+            _ => None,
+        });
+        let _ = host.child.kill();
+        let _ = host.child.wait();
+        let holds = said.is_some() && session.as_ref().is_none_or(|s| said.as_ref() == Some(s));
+        observed!("{name}: said it can be resumed {holds}");
+        if !holds {
+            observed!("{name}: DOES NOT HOLD");
+            crate::FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        session = said;
+    }
+    stand_in.report();
+}

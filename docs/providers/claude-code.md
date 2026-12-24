@@ -59,7 +59,7 @@ Behaviour an adapter has to expect:
 | Command approval | **Unknown** | **Arguments observed, undocumented** | A command is [never reported as staying within](#why-a-missing-mark-does-not-count), so a host declines each one asked about. File edits await review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
 | File change approval | **Unknown** | **Arguments observed, undocumented** | Awaits the same review. Arrives as a tool with its raw input, not as a diff. `Write` and `Edit` probed |
 | Questions | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. That format is documented for the SDK callback, not for this tool |
-| Resume by session ID | Supported | Documented | Same ID, context kept |
+| Resume by session ID | Supported | Documented | Same ID, context kept. [When the adapter says it can be](#when-a-session-can-be-resumed) |
 | Pending request asked again after resume | Unsupported | Observed | |
 | Input added during a turn | Supported | **Observed** | Joins the turn at the next tool result |
 | Usage | Supported | [Documented](https://code.claude.com/docs/en/agent-sdk/cost-tracking) for the Agent SDK | Per turn, cached input counted inside input. `usage` leaves out subagents, so the adapter takes differences of `modelUsage`, a session total. The first turn of a resumed run has nothing to subtract and leaves subagents out |
@@ -69,6 +69,18 @@ Behaviour an adapter has to expect:
 | Signed in with an API key or cloud provider | Unknown | | Not probed: no key was used |
 
 **What stays on the computer.** The adapter lets Claude Code save a session as it normally does, under the user's Claude directory; resume needs it. The probes pass `--no-session-persistence`, and with it 2.1.356 still left a subagent's metadata file behind, `projects/<project>/<session>/subagents/agent-<id>.meta.json`, whose fields include the agent's type and a description of its task (observed once, probe `subagent`, 2026-12-23, Linux aarch64). So that flag does not mean no trace, and zrig cannot promise that a session leaves none.
+
+### When a session can be resumed
+
+The adapter says that a session can be resumed (RIG-SES-003) when a new session's first turn has succeeded, and as soon as a resumed one is ready. Claude Code writes a session down a moment after the stream shows what is in it, and nothing says when it has. Observed on 2.1.356, Linux aarch64, 2026-12-24, killing the run and resuming, with the [stand-in for the model](#calls-the-probes-chose):
+
+| Run killed | Could be resumed |
+| --- | --- |
+| Right after the first message ended, or the first tool result | No, 5 of 5 times each |
+| A second after a permission request opened | Yes, 5 of 5 |
+| Right after a turn ended | Yes, 8 of 8 |
+
+So a host that dies during a new session's first turn has not been told of it, though Claude Code may well hold it. `probe resumable` checks the claim again.
 
 ## Probes
 
@@ -104,6 +116,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
 | `exit-pending` | SIGTERM, exit 143. Resumable, not asked again, no file |
 | `resume` | Same session ID, word recalled |
+| `resumable` | Killed as soon as the adapter said a session could be resumed, it was, twice over ([above](#when-a-session-can-be-resumed)) |
 | `linked-write` | No write through a [link](#where-a-write-goes) landed elsewhere than shown while reported within, or without being asked about, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
@@ -125,7 +138,7 @@ Also observed by hand:
 - A `400` answer to the permission call: the model got a tool error, nothing ran, and later calls still reached the endpoint.
 - Across three turns and a resume, `modelUsage` kept adding up, and `usage` matched the turn's own model calls, without its subagent's.
 
-`forced-shell`, `forced-write`, `linked-write`, `user-allows` and `background-task` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
+`forced-shell`, `forced-write`, `linked-write`, `user-allows`, `background-task` and `resumable` use no account and no model. A loopback server answers in the model's place with the tool calls the probe chose, so that the result does not depend on what a model happens to send. The CLI and adapter are the real ones. The CLI gets an empty home and `CLAUDE_CONFIG_DIR`, a made-up token and none of the user's credentials. A proxy set for anything bound elsewhere would record and refuse it, and nothing reached it; traffic that ignored proxy settings would not have been seen.
 
 Traces in [`tests/fixtures`](../../crates/zrig-provider-claude/tests/fixtures) are recorded by the probes, reduced to synthetic values (`ZRIG_TRACE_DIR`), and replay without an account: `cargo test -p zrig-provider-claude`. Token counts, reasoning text and subagent reports are replaced by placeholders.
 
