@@ -1244,7 +1244,9 @@ fn rig_ren_001_every_refused_message_has_its_own_line_and_comes_back() {
 fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     let mut app = waiting_app();
     let mut person = Person::new(&mut app);
-    assert!(app.leaving().is_empty());
+    // With no command left open, there is only what the session has used.
+    let quiet = ["Used so far: not known yet."];
+    assert_eq!(app.leaving(), quiet);
     person.press(&mut app, &APPROVE);
     app.key(Key::Interrupt, person.now);
     let rows = app.leaving().join("\n");
@@ -1264,7 +1266,7 @@ fn rig_cmd_001_leaving_the_screen_names_each_command_left_open() {
     shown(&mut app, person.now);
     assert!(app.leaving().join("\n").contains("your interrupt"));
     app.key(Key::Esc, person.now + Duration::from_secs(1));
-    assert!(app.leaving().is_empty());
+    assert_eq!(app.leaving(), quiet);
 }
 
 /// Redirected output allows two columns for a character that some terminals draw

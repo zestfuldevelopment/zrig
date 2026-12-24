@@ -127,6 +127,10 @@ A reconnect that the host confirms keeps all of it, unless a request's revision 
 
 A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 
+## What a session has used
+
+One sentence, for the whole session, out of the way of the work (RIG-COST-001): at the end of the conversation while the details show, and once on leaving the view, in plain mode too. `fixtures/text/usage.json` has its words case by case, and the phone uses the same. The sum is `total_usage` in `zrig-core`. A number that is not whole says "at least", and one that nobody reported says "not reported", never 0. A view that is not up to date says "at least" of every number, because more may have been used. Before a turn has ended the line says that it is not known yet; leaving a session in which no turn ever began says nothing. The cost is the provider's estimate and is called that, with the run's label for its name.
+
 ## Lost events
 
 After a gap or a state that cannot be continued, the client attaches again, once for each cause. `receive` only takes a frame; `recover` then gives the attach to send, so the shared fixtures can stop between the two. The gap itself is over before a full screen is drawn, so the view also says in words that events were lost. Plain mode prints the warning first.
@@ -157,7 +161,7 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Enter` | Confirm a choice, or send the message |
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
-| `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position and the session ID |
+| `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position, the session ID and [what the session has used](#what-a-session-has-used) |
 | `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 

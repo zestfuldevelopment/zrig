@@ -15,6 +15,7 @@ use crate::layout::{
     identity, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
+use crate::usage;
 
 /// A request must have been on screen this long before an answer is taken, so
 /// keys typed or pasted before the person could read it decide nothing.
@@ -848,6 +849,7 @@ impl App {
         for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
+        usage::at_the_end(page, &self.client, &mut rows);
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
             .collect()

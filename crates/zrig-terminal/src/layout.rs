@@ -13,12 +13,13 @@ use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
 
 use crate::client::Client;
 use crate::text::{self, Measure, clip, width, wrap};
+use crate::usage;
 
 pub const GUTTER: &str = "│ ";
 pub const MIN_WIDTH: usize = 24;
 
 /// Cap on a quoted identifier or name inside our own line.
-const NAME_WIDTH: usize = 48;
+pub(crate) const NAME_WIDTH: usize = 48;
 /// Kinds of unsupported event listed before the rest are only counted.
 const UNSUPPORTED_SHOWN: usize = 3;
 
@@ -1415,5 +1416,8 @@ pub(crate) fn transcript(
         }
     }
     between(&mut rows, passed, u64::MAX);
+    if details && !client.connecting() {
+        page.say(&mut rows, Style::Chrome, &usage::line(state, current));
+    }
     (rows, at)
 }

@@ -17,6 +17,7 @@ use crate::layout::{
     unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
+use crate::usage;
 
 pub const HELP: &str = "commands: say <text> · answer <request> <choices> [; <choices>] · \
 text <request> <answer> · interrupt · detach";
@@ -177,6 +178,7 @@ impl Plain {
         for note in &notes {
             note_rows(self.page, &self.client, note, self.reloading, &mut rows);
         }
+        usage::at_the_end(self.page, &self.client, &mut rows);
         texts(rows)
     }
 
