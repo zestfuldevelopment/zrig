@@ -881,7 +881,8 @@ impl App {
             self.details,
         )];
         if let Some(sync) = sync {
-            head.extend(banners(page, state, sync));
+            let can_send = self.client.offered().contains(&Action::Submit);
+            head.extend(banners(page, state, sync, can_send));
         }
         let (mut controls, notes_at) = self.controls(page);
 

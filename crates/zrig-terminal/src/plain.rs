@@ -200,7 +200,8 @@ impl Plain {
         let state_now = if loading {
             Vec::new()
         } else {
-            state_banners(page, self.client.state(), self.client.sync())
+            let can_send = self.client.offered().contains(&Action::Submit);
+            state_banners(page, self.client.state(), self.client.sync(), can_send)
         };
         if !loading {
             // Warnings about the run stay, so being current again is its own news.
