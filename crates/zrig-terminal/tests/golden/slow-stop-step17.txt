@@ -1,10 +1,10 @@
 zrig · connected · working · ‹Fake provider›
 ! Interrupt requested, not acknowledged; the turn has not ended.
-  Earlier attempts: 0 refused, 0 unresolved.
 question:
 question 1 of 1:
 │ Go on?
   withdrawn without an answer: the turn was interrupted
+
 
 
 
