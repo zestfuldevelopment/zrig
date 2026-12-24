@@ -54,8 +54,11 @@ impl Home {
         } else {
             std::env::temp_dir()
         };
-        let path = base.join(format!("zh-{}-{name}", std::process::id()));
-        fs::create_dir(&path).expect("every test has a name of its own");
+        // Two tests can choose the same name, and may run at the same time.
+        static HOMES: AtomicUsize = AtomicUsize::new(0);
+        let home = HOMES.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("zh-{}-{home}{name}", std::process::id()));
+        fs::create_dir(&path).unwrap();
         fs::create_dir(path.join("empty")).unwrap();
         Self(path)
     }
