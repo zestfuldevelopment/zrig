@@ -178,7 +178,7 @@ fn seen_in(
         approvals: mode,
         trusted_workspace: false,
     };
-    let mut adapted = Adapted::open(&case, &codex, &open);
+    let mut adapted = Adapted::open(&case, &hiding(&case, codex), &open);
     let opened = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let active = |body: &Body| matches!(body, Body::SessionReady { sandbox, .. } if *sandbox == Sandbox::Active);
     assert!(
