@@ -48,12 +48,13 @@ fn renamed(value: Value, from: &str, to: &str) -> Value {
     }
 }
 
-/// The same for provider messages, one on each line.
+/// Names the real folder in provider messages, one on each line. Twice gives the same
+/// as once, also in a checkout below a real `/work`.
 pub fn located(messages: &str) -> String {
     let real = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-work");
     let real = real.to_str().expect("UTF-8 path");
     let line = |line: &str| match serde_json::from_str(line) {
-        Ok(message) => renamed(message, SHOWN, real).to_string(),
+        Ok(message) => renamed(renamed(message, real, SHOWN), SHOWN, real).to_string(),
         Err(_) => line.to_owned(),
     };
     messages.lines().map(|text| line(text) + "\n").collect()
