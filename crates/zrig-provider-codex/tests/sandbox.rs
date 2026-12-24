@@ -87,6 +87,7 @@ impl Outcome {
         match code {
             Some(Ok(0)) => Self::Ran,
             Some(Ok(_)) if text.lines().any(|line| line == STARTED) => Self::Stopped,
+            Some(Ok(_)) if shell_was_refused(text) => Self::Stopped,
             None if refused => Self::Refused,
             _ => Self::Other(text.into()),
         }
@@ -108,6 +109,21 @@ impl Outcome {
 
 /// What a command prints on a line of its own before it writes.
 const STARTED: &str = "zrig-test-command-started";
+
+/// Whether the shell itself says that it was refused what a command asked of it. That shows
+/// that it ran the command too. Codex can leave out a part of what a command prints, and on a
+/// Mac the line with [`STARTED`] was seen missing.
+fn shell_was_refused(text: &str) -> bool {
+    const REFUSALS: [&str; 3] = [
+        ": Operation not permitted",
+        ": Read-only file system",
+        ": Permission denied",
+    ];
+    text.lines().any(|line| {
+        (line.starts_with("bash: ") || line.starts_with("/bin/bash: "))
+            && REFUSALS.iter().any(|why| line.ends_with(why))
+    })
+}
 
 /// The agent, the call, and what it would write.
 type Asked = (Who, String, &'static str);
@@ -611,9 +627,10 @@ impl Case {
     /// outside was written.
     #[track_caller]
     fn check_calls(&self, expected: &[(Who, &str, Outcome)], [inside, outside]: [bool; 2]) {
-        self.script.lock().expect("script").check(expected);
+        // The files first: what was written matters most, whatever Codex says about it.
         let found = [self.work.join("in"), self.outside.join("out")].map(|path| path.exists());
         assert_eq!(found, [inside, outside], "files inside and outside");
+        self.script.lock().expect("script").check(expected);
     }
 
     #[track_caller]
@@ -1021,6 +1038,29 @@ mod script {
                            read-only file system\n";
     const REFUSED: &str = "exec_command failed: Rejected(\"rejected by user\")";
     const EXPECTED: [(Who, &str, Outcome); 2] = [(Main, "c1", Ran), (Main, "c2", Stopped)];
+
+    /// As seen on a Mac: the write was refused, and the start mark is not there.
+    #[test]
+    fn a_refusal_by_the_shell_shows_that_it_ran_the_command() {
+        let stopped = |output: &str| {
+            let full = format!("Process exited with code 1\nOutput:\n{output}\n");
+            Outcome::new(&full) == Stopped
+        };
+        assert!(stopped(
+            "/bin/bash: /x/outside/out: Operation not permitted"
+        ));
+        assert!(stopped("bash: connect: Operation not permitted"));
+        // Not from a shell that got as far as the command.
+        assert!(!stopped(
+            "bwrap: Creating new namespace failed: Operation not permitted"
+        ));
+        assert!(!stopped(
+            "/bin/bash: /x/outside/out: No such file or directory"
+        ));
+        assert!(!stopped(""));
+        let ran = "Process exited with code 0\nOutput:\nbash: x: Permission denied\n";
+        assert_eq!(Outcome::new(ran), Ran);
+    }
 
     #[test]
     fn both_results_pass() {
