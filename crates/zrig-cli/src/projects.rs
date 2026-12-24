@@ -129,7 +129,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         _ => None,
     };
     if let Some(ended) = ended.as_ref().filter(|_| !only_read) {
-        let left = if ended.left() {
+        // Only a Windows job holds all that a provider starts. On Unix the host can't see
+        // everything, so it can't say that nothing is left (RIG-LIFE-001, RIG-AUTH-003).
+        let left = if cfg!(unix) || ended.left() {
             " Something that it had started may still be running."
         } else {
             ""

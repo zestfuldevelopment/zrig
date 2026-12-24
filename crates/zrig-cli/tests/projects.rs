@@ -1788,7 +1788,8 @@ fn a_yes_counts_after_the_program_has_moved() {
     fs::rename(first, second).unwrap();
     assert!(home.zrig(&folder, &[]).good);
     home.until_ended(&session, 2);
-    // What it leaves behind is named only if there may be something.
+    // RIG-LIFE-001, RIG-AUTH-003: on Unix the host can't see all that a provider starts,
+    // so it never says that nothing is left.
     const LEFT: &str = "Something that it had started may still be running.";
     const NEXT: &str = "A new start doesn't know this conversation.";
     let host = session.with_added_extension("host");
@@ -1797,7 +1798,7 @@ fn a_yes_counts_after_the_program_has_moved() {
     // From a host that doesn't look, as an earlier zrig didn't.
     let unknown = known.replace("\"left\":false,", "");
     assert!(left != known && unknown != known, "{known}");
-    for (over, may) in [(known, false), (left, true), (unknown, true)] {
+    for (over, may) in [(known, cfg!(unix)), (left, true), (unknown, true)] {
         fs::write(&host, over).unwrap();
         let terminal = home.terminal(&folder, &[]);
         let ended = "Codex exited with code 101. The host goes on without it.";
