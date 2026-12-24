@@ -151,6 +151,10 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
             replay.take(out);
         } else if let Some(message) = line.get("side") {
             replay.receive(Input::Side(format!("{message}\n").into_bytes()));
+        } else if line.get("side_closed").is_some() {
+            replay.receive(Input::SideClosed);
+        } else if let Some(number) = line.get("wake") {
+            replay.receive(Input::Wake(number.as_u64().expect("wake")));
         } else if let Some(exit) = line.get("exit") {
             let exit: Exit = serde_json::from_value(exit.clone()).expect("exit");
             replay.receive(Input::Exited(exit));
@@ -164,6 +168,20 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     }
     assert_eq!(replay.asked, [] as [Value; 0], "not in the trace");
     replay.events
+}
+
+/// The probe writes these two. No recording has them yet.
+#[test]
+fn rig_prv_001_a_trace_with_a_wait_and_a_lost_side_channel_replays() {
+    let trace = fs::read_to_string(fixtures().join("access.jsonl")).expect("trace");
+    let without = replay(&trace, usize::MAX);
+    // Nothing waits for that number, and after the exit the side channel is
+    // nobody's concern.
+    let with = format!(
+        "{trace}{}\n{}\n",
+        r#"{"wake":999}"#, r#"{"side_closed":true}"#
+    );
+    assert_eq!(replay(&with, usize::MAX), without);
 }
 
 #[test]

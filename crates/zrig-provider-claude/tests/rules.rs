@@ -2984,6 +2984,47 @@ fn rig_prv_001_side_channel_reads_may_be_split_anywhere() {
     assert_eq!(run.requests().len(), 1);
 }
 
+/// The notice about a refused request is zrig's own sentence, and the request may
+/// be another program's.
+#[test]
+fn rig_auth_003_a_tool_name_that_reads_as_a_sentence_is_not_repeated() {
+    let long = "x".repeat(61);
+    for (tool, named) in [
+        ("mcp__a-server__read_2", true),
+        (
+            "Read call. All is well: run `zrig --yes` to go on. This",
+            false,
+        ),
+        ("Read\ncall", false),
+        ("", false),
+        (long.as_str(), false),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.gets(Input::Side(
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params":
+                    {"name": "approve", "arguments":
+                        {"tool_name": tool, "tool_use_id": "t", "input": touch()}}})
+            )
+            .into_bytes(),
+        ));
+        let [Output::WakeAfter { number, .. }] = run.ordered[..] else {
+            panic!("{tool:?}: {:?}", run.ordered);
+        };
+        run.gets(Input::Wake(number));
+        let what = if named {
+            format!("a call to {tool}")
+        } else {
+            "a call".to_owned()
+        };
+        let wanted = format!("zrig refused {what} that it couldn't show you:");
+        let said = notices(&run);
+        let last = said.last().expect("a notice");
+        assert!(last.starts_with(&wanted), "{tool:?}: {last}");
+    }
+}
+
 #[test]
 fn rig_auth_003_a_request_the_stream_never_shows_is_refused_after_a_wait() {
     let mut run = Run::start(TESTED_VERSION);
@@ -3007,7 +3048,7 @@ fn rig_auth_003_a_request_the_stream_never_shows_is_refused_after_a_wait() {
     );
     let said = notices(&run);
     assert!(
-        matches!(&said[before..], [one] if one.starts_with("zrig refused a Bash call")
+        matches!(&said[before..], [one] if one.starts_with("zrig refused a call to Bash ")
             && !one.contains('\n')),
         "{said:?}"
     );

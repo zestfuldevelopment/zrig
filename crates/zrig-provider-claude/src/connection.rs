@@ -1429,18 +1429,13 @@ impl ClaudeConnection {
         sink.emit(Body::CapabilitiesChanged {
             support: self.capabilities.support_by_capability(),
         });
-        let go_on = if self.said_resumable {
-            " A new start can go on with this conversation."
-        } else {
-            ""
-        };
         sink.emit(Body::Notice {
             level: Level::Warning,
-            message: format!(
+            message:
                 "The channel that Claude Code asks you on is not open, so nothing more can be \
                  approved. Another program could take its place, so zrig ends this run. A command \
-                 that was running may go on.{go_on}"
-            ),
+                 that was running may go on."
+                    .into(),
         });
         sink.out.push(Output::Kill);
     }
@@ -1455,13 +1450,21 @@ impl ClaudeConnection {
         let waiting = self.waiting.remove(at);
         let call = &waiting.ask.tool_use_id;
         self.refuse(sink, call, &waiting.rpc_id, UNSHOWN);
-        let tool = waiting.ask.tool.chars().filter(|c| !c.is_control());
-        let tool: String = tool.take(60).collect();
+        // The name comes from the request alone, which another program could have
+        // written. So it goes into zrig's sentence only if it can't be one itself.
+        let tool = &waiting.ask.tool;
+        let in_a_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        let named = (1..=60).contains(&tool.len()) && tool.chars().all(in_a_name);
+        let what = if named {
+            format!("a call to {tool}")
+        } else {
+            "a call".to_owned()
+        };
         sink.emit(Body::Notice {
             level: Level::Warning,
             message: format!(
-                "zrig refused a {tool} call that it couldn't show you: Claude Code asked \
-                 about it but did not send the call itself."
+                "zrig refused {what} that it couldn't show you: Claude Code asked about it \
+                 but did not send the call itself."
             ),
         });
     }
