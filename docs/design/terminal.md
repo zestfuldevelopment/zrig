@@ -33,7 +33,7 @@ A folder has one session, and a session has one provider for good. `src/sessions
 - **A renamed folder** has no session until `zrig move`. It is refused while the old folder exists, while the host runs, or if the new folder has a session.
 - **Another folder under the old name** is noticed by its file number and the time it was made. zrig then asks before it goes on. On Windows only the time counts, and Windows gives a folder made within about 15 seconds of the old one's removal the old time.
 - **A folder with more than one project in it**, which is the home folder, everything around it and the top of a drive, needs a typed `yes` in a terminal, once.
-- **One mode so far, "approve edits"** (RIG-AUTH-003): the person approves each edit, and commands that the provider asks about are refused. zrig says so at each start.
+- **One mode so far, "approve edits"** (RIG-AUTH-003): the provider is told to ask before it changes files. The person approves each edit that it asks for, and commands that it asks about are refused. The person's own rules for the provider can still let something run unasked, which zrig can't see. zrig says so at each start.
 - **An unknown version** of `session.json`, and an unknown member or mode in it, is refused and not changed (RIG-CFG-002). A session that cannot be read could be any folder's. So before a folder gets a new one, zrig names the file and asks in a terminal whether the folder is another one. `zrig list` shows the file.
 
 If the provider's program is not found, nothing is made, and the message says where zrig looked and names `--program`. An existing session can still be opened and read then.

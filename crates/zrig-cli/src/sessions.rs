@@ -33,7 +33,9 @@ pub struct About {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
-    /// The person approves each edit. What else the provider asks for is refused.
+    /// The provider is told to ask before it changes files, and the person approves each
+    /// edit that it asks for. What else it asks for is refused. The person's own rules for
+    /// the provider can still let something run unasked, which zrig can't see.
     Edits,
 }
 
