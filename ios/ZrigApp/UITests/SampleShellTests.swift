@@ -36,6 +36,8 @@ final class SampleShellTests: XCTestCase {
         let card = app.descendants(matching: .any)["request-r1"].firstMatch
         let command = card.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'cargo'")).firstMatch
         XCTAssertEqual(command.label, "cargo <U+202E>test")
+        // Drawn in the order it runs, which only the one view for operations does.
+        XCTAssertEqual(command.identifier, "stored-order")
         attach(app, named: "sample-foreign")
 
         // A reason worded as if zrig said it comes after our heading, all of it.
@@ -185,6 +187,80 @@ final class SampleShellTests: XCTestCase {
         for _ in 0..<8 where !approver.exists { app.swipeDown() }
         XCTAssertEqual(approver.label, "It is not known who approves requests")
         attach(app, named: "largest-text-approval")
+    }
+
+    private static let largest = [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+    ]
+
+    /// A scroll view takes a tap on any part of a button that shows. An Allow counts
+    /// only with the line that says what it allows on the screen (RIG-AUTH-003).
+    @MainActor
+    func testAnAllowCanBePressedOnlyWithItsConsequenceInSight() {
+        let app = launch("--sample", Self.largest[0], Self.largest[1])
+        XCTAssertTrue(app.descendants(matching: .any)["composer"].firstMatch.waitForExistence(timeout: 10))
+        // The transcript is the tallest of the scroll views.
+        let views = app.scrollViews.allElementsBoundByIndex
+        guard let transcript = views.max(by: { $0.frame.height < $1.frame.height }) else {
+            return XCTFail("no transcript")
+        }
+        let allow = app.buttons["option-r1-allow"]
+        var pressable = false
+        var held = false
+        // From the end upward, a little at a time, so that the button passes both edges.
+        for _ in 0..<60 {
+            // Longer steps until the button is near.
+            let near = allow.exists && allow.frame.maxY > transcript.frame.minY - 100
+            if allow.exists {
+                let button = allow.frame
+                let shown = transcript.frame
+                if allow.isEnabled {
+                    pressable = true
+                    // Its consequence is its lower part, inside the button's own margin.
+                    XCTAssertLessThanOrEqual(button.maxY, shown.maxY + 20, app.debugDescription)
+                    XCTAssertGreaterThanOrEqual(button.midY, shown.minY, app.debugDescription)
+                } else if button.minY < shown.maxY - 20, button.maxY > shown.maxY + 20 {
+                    // Its name shows, and what it allows does not.
+                    held = true
+                }
+                if button.minY > shown.maxY { break }
+            }
+            let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            from.press(
+                forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: near ? 50 : 150)),
+                withVelocity: .slow,
+                thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(pressable, "Allow could never be pressed")
+        XCTAssertTrue(held, "Allow was never seen cut off and held")
+    }
+
+    /// With the keyboard up there is least room: the box full, and words above the
+    /// transcript and below it that fill what they may.
+    @MainActor
+    func testWithTheKeyboardUpAtTheLargestSizeStopIsWhole() {
+        warmUpKeyboard()
+        let app = launch("--sample-stop-refused", Self.largest[0], Self.largest[1])
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let connection = app.staticTexts["connection"]
+        let top = connection.frame.minY
+        focus(composer, in: app)
+        composer.typeText("one\ntwo\nthree")
+        assertHolds(composer, "one\ntwo\nthree")
+        let keyboard = app.keyboards.firstMatch.frame
+        attach(app, named: "largest-text-keyboard")
+        for button in [app.buttons["send"], app.buttons["interrupt"]] {
+            XCTAssertLessThanOrEqual(button.frame.maxY, keyboard.minY, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(button.frame.minY, composer.frame.maxY, app.debugDescription)
+        }
+        // What does not fit would be half above the screen and half below it.
+        XCTAssertEqual(connection.frame.minY, top, accuracy: 1, app.debugDescription)
+        // Both groups of words keep at least a line.
+        for words in ["connection", "interrupt-status"] {
+            let group = app.scrollViews.containing(.staticText, identifier: words).firstMatch
+            XCTAssertTrue(group.exists && group.frame.height >= 40, "\(words): \(app.debugDescription)")
+        }
     }
 
     /// What a person sends to an agent is what they typed. iOS turns this typo and

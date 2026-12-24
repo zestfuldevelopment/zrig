@@ -51,8 +51,10 @@ struct SessionScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// At the accessibility text sizes the words around the transcript are more
-    /// than the screen has room for. Each group of them then keeps a share of it
-    /// and scrolls, so that none is cut off and the transcript keeps the rest.
+    /// than the screen has room for. Each group of them then keeps at most a share
+    /// of it and scrolls, so that none is cut off and the transcript keeps the rest.
+    /// With the keyboard up a group takes less still, down to a line, before Send
+    /// or Stop is cut.
     private func share(_ part: CGFloat) -> CGFloat? {
         typeSize.isAccessibilitySize ? room * part : nil
     }
@@ -261,6 +263,9 @@ private struct Scrolls<Content: View>: View {
     let spacing: CGFloat
     let content: Content
     @State private var height: CGFloat = 0
+    /// What is kept of the words however short the room is: about a line, to read
+    /// and to scroll by.
+    @ScaledMetric(relativeTo: .footnote) private var line: CGFloat = 16
 
     init(past most: CGFloat?, spacing: CGFloat, @ViewBuilder content: () -> Content) {
         self.most = most
@@ -275,7 +280,9 @@ private struct Scrolls<Content: View>: View {
                     .frame(maxWidth: .infinity)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
             }
-            .frame(height: min(height, most))
+            // Not a set height: where the box and the buttons need the room,
+            // these words give it up and scroll.
+            .frame(minHeight: min(height, most, line), maxHeight: min(height, most))
             // So that it is seen to have more.
             .scrollIndicatorsFlash(onAppear: true)
         } else {

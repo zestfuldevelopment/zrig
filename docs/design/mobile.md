@@ -119,15 +119,19 @@ release build has no way to reach a host.
   sandbox, says why nothing can be chosen (RIG-AUTH-003). If the basis is new to
   this version of the app, only the denial can be chosen. One for a tool that
   never runs in the sandbox says that it runs outside it.
+- An Allow can be pressed only while the line saying how long it holds is on the
+  screen. A scroll view takes a tap on whatever part of a button shows, and at
+  the large text sizes that can be its name alone.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
 - A pending approval says when the run has no sandbox, or it is not known
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
 - At the accessibility text sizes no words are cut off: those above and below the
-  transcript keep a share of the screen each and scroll, the message box has the
-  whole width with the buttons below it, and a pending approval says for itself
-  who approves.
+  transcript keep at most a share of the screen each and scroll, the message box
+  has the whole width with the buttons below it, and a pending approval says for
+  itself who approves. With the keyboard up there is less room, and those words
+  give up theirs, down to a line each, before Send or Stop is cut.
 - A question with a secret answer is shown but cannot be answered here.
 - A newer host can ask with something that this version does not know. The card
   then says that not all of the request is known here, shows the rest, and offers

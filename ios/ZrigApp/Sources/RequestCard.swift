@@ -142,17 +142,9 @@ struct RequestCard: View {
             Text("This cannot be answered from here").font(.footnote)
         }
         ForEach(approval.options) { option in
-            Button {
+            OptionButton(option: option, offered: enabled && approval.offers(option)) {
                 decide(.option(option.id))
-            } label: {
-                VStack {
-                    Text(verbatim: Shown.inline(option.label.text))
-                    Text(option.consequence).font(.caption2)
-                }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .disabled(!enabled || !approval.offers(option))
             .accessibilityIdentifier("option-\(request.id)-\(option.id)")
         }
     }
@@ -204,6 +196,38 @@ struct RequestCard: View {
         case .answers(let answers):
             return answers.flatMap(\.values).map { Shown.inline($0.text) }.joined(separator: ", ")
         }
+    }
+}
+
+/// One answer to an approval, and how long it holds. An Allow can be pressed
+/// only while the line that says how long is on the screen: a scroll view takes a
+/// tap on whatever part of a button shows, and at the large text sizes that can be
+/// its name alone (RIG-AUTH-003).
+private struct OptionButton: View {
+    let option: ApprovalOption
+    let offered: Bool
+    let press: () -> Void
+    /// Whether all of that line is inside what the transcript shows.
+    @State private var readable = false
+
+    var body: some View {
+        Button(action: press) {
+            VStack {
+                Text(verbatim: Shown.inline(option.label.text))
+                Text(option.consequence)
+                    .font(.caption2)
+                    .onGeometryChange(for: Bool.self, of: Self.isWhole) { readable = $0 }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!offered || (option.effect == .allow && !readable))
+    }
+
+    nonisolated private static func isWhole(_ line: GeometryProxy) -> Bool {
+        guard let shown = line.bounds(of: .scrollView) else { return true }
+        // A point to spare, for rounding.
+        return shown.insetBy(dx: -1, dy: -1).contains(CGRect(origin: .zero, size: line.size))
     }
 }
 
