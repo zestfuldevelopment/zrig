@@ -201,8 +201,9 @@ fn a_provider_that_is_killed_in_a_turn_can_be_started_over() {
     let [pid] = found[..] else {
         panic!("one provider: {found:?}");
     };
-    let killed = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
+    // The shell's own `kill`: these tests start no other program.
+    let killed = Command::new("sh")
+        .args(["-c", &format!("kill -KILL {pid}")])
         .status();
     assert!(killed.unwrap().success());
     let screen = terminal.until("The turn was lost");
