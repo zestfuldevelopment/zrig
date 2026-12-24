@@ -595,6 +595,9 @@ fn serve(
     record: &Path,
     launch: &Launch,
 ) -> Result<Hosted, String> {
+    // Of its own, because a host starts nothing where its files are.
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
     let setup = Setup {
         provider: Scripted {
             program: launch.program.clone(),
@@ -609,7 +612,7 @@ fn serve(
         },
         bridge: Bridge::new,
         open: OpenSession {
-            cwd: root.to_owned(),
+            cwd: project,
             resume: None,
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
