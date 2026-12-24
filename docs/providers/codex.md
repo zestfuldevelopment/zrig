@@ -369,7 +369,7 @@ The first column is two runs of each task through the adapter. In "fails, then r
 
 **Codex can't read the project's files when it asks first.** It has no tool of its own for text files and uses commands such as `cat` and `rg`. It asks before each of them, and zrig refuses commands. So the model sees only what the person writes, unless their own rules allow such a command. Whether that should change is John's decision (ZRIG-44). Until then zrig says so before a session starts.
 
-**The project's `AGENTS.md` is missing too.** zrig opens every project as untrusted, and Codex then leaves that file out. The one in the person's Codex folder still arrives. Observed with 0.179.0 on Linux ARM64, without a model: 5 sessions with an untrusted project, and 1 with a trusted one, which had it.
+**The project's `AGENTS.md` is missing too.** zrig opens every project as untrusted, and Codex then leaves that file out. The one in the person's Codex folder still arrives. Observed with 0.179.0 on Linux ARM64, without a model: 5 sessions with an untrusted project, and 1 with a trusted one, which had it. zrig says this too before a session starts. It doesn't mark a project as trusted for it, because Codex then also loads the project's own settings, hooks and command rules (read in the source of 0.179.0, not tried).
 
 So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking.
 
