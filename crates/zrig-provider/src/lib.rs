@@ -25,11 +25,15 @@
 //!   more answers for it, even if the provider has not closed it yet.
 //! - After [`Output::CloseInput`] the adapter writes nothing to the provider's input
 //!   and starts nothing. On a side channel it may still answer, and allows nothing.
-//! - After [`Input::SideClosed`] nothing on the side channel can be answered. The
-//!   adapter closes every open request that could only be answered there, takes no
-//!   more answers for them, withdraws the capabilities that needed it and says so.
-//!   If the provider cannot safely run without the channel, it then asks for
-//!   [`Output::Kill`].
+//! - The side channel is lost once [`Input::SideClosed`] has come, or once the
+//!   adapter has sent [`Output::CloseSide`]. From then on the adapter writes
+//!   nothing there, reads nothing from it and takes no more answers that would go
+//!   there, and it closes every open request that could only be answered there.
+//!   Unless the input is already closed, it also withdraws the capabilities that
+//!   needed the channel and says so, and if the provider cannot safely run without
+//!   it, asks for [`Output::Kill`]. After [`Output::CloseInput`] the provider is on
+//!   its way out and its program goes first: the host's limit for the exit bounds
+//!   what else could take that program's place.
 //! - An operation that needs an unsupported capability is rejected.
 //! - [`Connection::capabilities`] is settled at [`Body::SessionReady`]. A later
 //!   change is announced with [`Body::CapabilitiesChanged`].
@@ -247,11 +251,13 @@ pub enum Output {
     /// Close the side channel for good. [`Input::SideClosed`] follows.
     CloseSide,
     /// Whether the provider waits on the side channel for something that no event
-    /// shows, so that nobody can answer it. Sent when this changes. An adapter has
-    /// no clock. The host does, and may say so if this lasts.
+    /// shows, so that nobody can answer it. Sent when this changes, and the end of
+    /// the run ends it without another. An adapter has no clock. The host does, and
+    /// may say so if this lasts.
     UnshownWait(bool),
-    /// End the provider's process at once, without waiting for it to finish
-    /// anything.
+    /// End the provider's process and what it started, at once, without waiting
+    /// for anything to finish. The host writes nothing more to it, and
+    /// [`Input::Exited`] follows.
     Kill,
     Event(Event),
 }
@@ -263,8 +269,9 @@ pub enum Input {
     Stdout(Vec<u8>),
     /// Any slice of the [`SideChannel`]. Boundaries carry no meaning.
     Side(Vec<u8>),
-    /// The side channel is closed, at either end or because a write to it failed.
-    /// At most once, and it never opens again in this run.
+    /// The side channel is closed, at either end or because a write to it failed,
+    /// or nothing has connected to it within the host's limit. At most once, and it
+    /// never opens again in this run.
     ///
     /// A provider that ends closes it too, and often a moment before its exit can
     /// be seen. So a host first waits briefly for the exit, and if there is one

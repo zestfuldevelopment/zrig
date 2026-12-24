@@ -15,6 +15,10 @@ struct Host {
     server: Server,
     checker: Checker,
     launched: bool,
+    /// Whether the process stays for a while after its input is closed.
+    lingers: bool,
+    /// What the adapter last said about a wait that no event shows.
+    waits: Vec<bool>,
     sent: Vec<String>,
     events: Vec<Body>,
 }
@@ -32,6 +36,8 @@ impl Host {
             connection: provider.connect(RunId(1), &open),
             server,
             checker: Checker::default(),
+            lingers: false,
+            waits: Vec::new(),
             sent: Vec::new(),
             events: Vec::new(),
         };
@@ -73,6 +79,7 @@ impl Host {
                     }
                     self.sent.push(line);
                 }
+                Output::CloseInput if self.lingers => {}
                 Output::CloseInput => {
                     self.connection
                         .receive(Input::Exited(Exit { code: None }), &mut out);
@@ -83,7 +90,7 @@ impl Host {
                 }
                 Output::CloseSide => self.connection.receive(Input::SideClosed, &mut out),
                 // No clock here, so nothing lasts.
-                Output::UnshownWait(_) => {}
+                Output::UnshownWait(waits) => self.waits.push(waits),
                 Output::Kill => {
                     self.sent.push("killed".into());
                     self.connection
@@ -570,6 +577,8 @@ impl Provider for Calling {
             capabilities: self.capabilities(),
             framer: LineFramer::new(16),
             request: None,
+            lost: false,
+            closing: false,
         })
     }
 }
@@ -579,6 +588,9 @@ struct CallingConnection {
     capabilities: CapabilityRecord,
     framer: LineFramer,
     request: Option<RequestId>,
+    /// The side channel is lost.
+    lost: bool,
+    closing: bool,
 }
 
 impl CallingConnection {
@@ -596,7 +608,13 @@ impl CallingConnection {
     }
 
     fn lose_side(&mut self, out: &mut Vec<Output>) {
+        if std::mem::replace(&mut self.lost, true) {
+            return;
+        }
         self.close_request(out, RequestClose::WithoutAnswer);
+        if self.closing {
+            return;
+        }
         self.capabilities
             .withdraw(Capability::CommandApproval, "the side channel closed");
         let support = self.capabilities.support_by_capability();
@@ -643,6 +661,7 @@ impl Connection for CallingConnection {
                     self.close_request(out, RequestClose::WithoutAnswer);
                 }
                 self.emit(out, Body::OpSent { op });
+                self.closing = true;
                 out.push(Output::CloseInput);
             }
             _ => {
@@ -664,8 +683,16 @@ impl Connection for CallingConnection {
         match input {
             Input::Side(bytes) => {
                 for frame in self.framer.push(&bytes) {
+                    if self.lost {
+                        break;
+                    }
+                    if frame == Frame::Line("hold".into()) {
+                        out.push(Output::UnshownWait(true));
+                        continue;
+                    }
                     if frame != Frame::Line("ask".into()) {
                         out.push(Output::CloseSide);
+                        self.lose_side(out);
                         continue;
                     }
                     let id = RequestId(format!("{}-r1", self.run.0));
@@ -730,8 +757,9 @@ fn rig_prv_001_a_provider_that_asks_over_a_side_channel_fits_the_same_host() {
 
 #[test]
 fn rig_auth_003_a_request_dies_with_the_side_channel() {
-    // Closed from outside, and by the adapter on a line it cannot read.
-    for input in [Input::SideClosed, Input::Side(b"nonsense\n".to_vec())] {
+    // Closed from outside, and by the adapter on a line it cannot read, with which
+    // nothing more is read.
+    for input in [Input::SideClosed, Input::Side(b"nonsense\nask\n".to_vec())] {
         let mut host = called();
         host.receive(input);
         assert!(host.events.contains(&Body::RequestClosed {
@@ -744,6 +772,8 @@ fn rig_auth_003_a_request_dies_with_the_side_channel() {
             Support::Unsupported
         );
         assert_eq!(host.sent, ["killed"]);
+        let opened = |body: &&Body| matches!(body, Body::RequestOpened(_));
+        assert_eq!(host.events.iter().filter(opened).count(), 1);
         assert!(matches!(host.events.last(), Some(Body::RunEnded { .. })));
         host.operate("allow", allow());
         assert!(matches!(host.outcome("allow"), Body::OpRejected { .. }));
@@ -760,4 +790,29 @@ fn rig_prv_004_a_shutdown_refuses_on_the_side_channel_before_the_input_closes() 
     host.operate("allow", allow());
     assert!(matches!(host.outcome("allow"), Body::OpRejected { .. }));
     assert_eq!(host.sent, ["side: deny"]);
+}
+
+#[test]
+fn rig_prv_004_a_side_channel_that_closes_during_a_shutdown_ends_nothing() {
+    let mut host = called();
+    host.lingers = true;
+    host.operate("shutdown", Operation::Shutdown);
+    // The program goes before the process does.
+    host.receive(Input::SideClosed);
+    assert_eq!(host.sent, ["side: deny"]);
+    let support = host.connection.capabilities();
+    assert_eq!(
+        support.support(Capability::CommandApproval),
+        Support::Supported
+    );
+    host.receive(Input::Exited(Exit { code: Some(0) }));
+    assert!(matches!(host.events.last(), Some(Body::RunEnded { .. })));
+}
+
+#[test]
+fn rig_auth_003_a_wait_that_no_event_shows_reaches_the_host() {
+    let mut host = Host::open(&Calling, |_| vec![], None);
+    host.receive(Input::Side(b"hold\n".to_vec()));
+    assert_eq!(host.waits, [true]);
+    assert_eq!(host.events.len(), 1);
 }

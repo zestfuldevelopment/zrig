@@ -2931,7 +2931,14 @@ fn rig_auth_003_a_line_that_nothing_can_answer_closes_the_side_channel() {
     for bytes in [b"not JSON\n".to_vec(), vec![b'x'; 33 * 1024 * 1024]] {
         let mut run = Run::start(TESTED_VERSION);
         let (_, request) = run.request("t1", &touch());
+        // What comes with the bad line, or after it, is not read.
+        let replies = run.replies.len();
+        let after = json!({"jsonrpc": "2.0", "id": 9, "method": "ping"});
+        let mut bytes = bytes;
+        bytes.extend(format!("{after}\n").into_bytes());
         run.gets(Input::Side(bytes));
+        run.asks("t2", &touch());
+        assert_eq!(run.replies.len(), replies);
         assert_eq!(run.ordered.first(), Some(&Output::CloseSide));
         assert!(run.killed());
         assert!(run.events.contains(&Body::RequestClosed {

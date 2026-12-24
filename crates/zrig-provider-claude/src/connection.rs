@@ -1423,7 +1423,7 @@ impl ClaudeConnection {
         sink.emit(Body::Notice {
             level: Level::Warning,
             message: format!(
-                "The channel that Claude Code asks you on has closed, so nothing more can be \
+                "The channel that Claude Code asks you on is not open, so nothing more can be \
                  approved. Another program could take its place, so zrig ends this run.{go_on}"
             ),
         });
