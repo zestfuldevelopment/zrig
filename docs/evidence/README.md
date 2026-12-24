@@ -92,6 +92,8 @@ The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted 
 | [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
 | [Claude Code, streamed tool output](2026-12-24T001319Z-506c39c-linux-arm64-claude-code-tool-output.md) | RIG-PRV-001, live, Linux ARM64, with a probe from a later commit. Not reviewed yet |
 
+Since those records were reviewed, the platform squad's isolated build passed at `17140f939e1280a3ed94388c920268848b7fd873`, and their review accepted that record. That commit differs from `506c39c` only in `standalone.toml`, one CI script and `docs/ci.md`. It does not cover the tests that the isolated build leaves out, among them the four tracing tests, nor the phone's tests.
+
 Not recorded yet, so `Pending`:
 
 - **The linked run** (RIG-SES-001 and RIG-REN-001 with a real terminal and the iPhone app). It waits for a Mac. A rehearsal of its drivers in CI (run 51451546234) is not evidence.
