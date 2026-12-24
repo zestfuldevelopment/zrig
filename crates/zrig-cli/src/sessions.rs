@@ -10,6 +10,8 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::background;
+
 const FORMAT: u64 = 1;
 const ABOUT: &str = "session.json";
 
@@ -225,19 +227,29 @@ impl Sessions {
         Ok(Session { directory, about })
     }
 
-    /// The caller has made sure that no host runs there.
+    /// For the host of the session in `directory`. Until the lock is given back, nobody
+    /// changes the session. The host has to have taken the directory by then.
+    pub fn to_serve(directory: &Path) -> io::Result<(Session, File)> {
+        let root = directory.parent().unwrap_or(Path::new("."));
+        let alone = Self::new(root.to_owned()).lock()?;
+        Ok((Self::at(directory)?, alone))
+    }
+
+    /// Fails if a host has just been started, because it has another program.
     pub fn use_program(&self, session: &Session, program: PathBuf) -> io::Result<Session> {
         let _alone = self.lock()?;
+        nothing_runs(session)?;
         let mut session = session.clone();
         session.about.program = Some(program);
         write(&session)?;
         Ok(session)
     }
 
-    /// Notes that `folder` is the session's from now on. The caller has made sure that
-    /// no host runs there.
+    /// Notes that `folder` is the session's from now on. Fails if a host runs, because it
+    /// works in the old one.
     pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
         let _alone = self.lock()?;
+        nothing_runs(session)?;
         match self.find(folder)? {
             Found::Session(other) | Found::Replaced(other)
                 if other.directory != session.directory =>
@@ -281,6 +293,15 @@ fn room_for_a_socket(directory: &Path) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidFilename, words));
     }
     let _ = directory;
+    Ok(())
+}
+
+/// Asked under the lock, which a starting host holds until its directory is taken.
+fn nothing_runs(session: &Session) -> io::Result<()> {
+    if background::running(&session.directory) {
+        let words = "the host of this session has just been started. End it first: `zrig stop`";
+        return Err(io::Error::other(words));
+    }
     Ok(())
 }
 
@@ -552,6 +573,38 @@ mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(computer.found(&taken), Found::Session(its));
         assert_eq!(computer.found(&new), Found::Session(moved));
+    }
+
+    /// Whoever asked before Enter whether a host runs has an old answer by now.
+    #[test]
+    fn rig_ses_003_nobody_changes_the_session_of_a_running_host() {
+        let computer = Computer::new();
+        let (folder, other) = (computer.folder("app"), computer.folder("other"));
+        let session = computer.make(&folder);
+        let (sessions, file) = (&computer.sessions, session.directory.join(ABOUT));
+        let before = fs::read(&file).unwrap();
+        // A host starts. Until it has its directory, nobody else gets the lock.
+        let (served, alone) = Sessions::to_serve(&session.directory).unwrap();
+        assert_eq!(served, session);
+        let lock = File::options().write(true).open(sessions.root.join("lock"));
+        let lock = lock.unwrap();
+        assert!(lock.try_lock().is_err());
+        let host = zrig_store::FsDisk::open(&session.directory).unwrap();
+        drop(alone);
+        lock.try_lock().unwrap();
+        drop(lock);
+        let refused = [
+            sessions.use_program(&session, "/another".into()),
+            sessions.move_to(&session, &other),
+        ];
+        for refused in refused {
+            let why = refused.unwrap_err().to_string();
+            assert!(why.contains("zrig stop"), "{why}");
+        }
+        assert_eq!(fs::read(&file).unwrap(), before);
+        drop(host);
+        sessions.use_program(&session, "/another".into()).unwrap();
+        assert_ne!(fs::read(&file).unwrap(), before);
     }
 
     #[test]

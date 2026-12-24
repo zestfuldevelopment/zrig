@@ -486,6 +486,21 @@ fn a_window_that_waited_is_told_what_the_running_host_lacks() {
     }
 }
 
+/// RIG-SES-002: a session whose host has ended does not go on.
+#[test]
+fn leaving_a_view_says_whether_the_session_goes_on() {
+    let home = Home::new("left");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    let mut terminal = home.terminal(&folder, &[]);
+    terminal.until("The provider exited");
+    home.zrig(&folder, &["stop"]).says("stopped");
+    terminal.keys(CTRL_Q);
+    let shown = terminal.until("the host of this session has ended");
+    assert!(!shown.contains("the session goes on"), "{shown}");
+    terminal.wait();
+}
+
 /// Windows gives a folder that is made at once under the old name its old time of creation.
 #[cfg(unix)]
 #[test]

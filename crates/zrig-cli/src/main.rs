@@ -141,9 +141,7 @@ fn main() -> ExitCode {
         Command::Demo => demo(plain),
         Command::StopDemo => stop_demo(),
         Command::DemoPhone => demo_phone(),
-        Command::Attach(directory) => {
-            attach(&directory, plain, |_| "zrig: the session goes on.".into())
-        }
+        Command::Attach(directory) => attach(&directory, plain, attached_left),
         Command::Help => writeln!(io::stdout(), "{USAGE}"),
     };
     match done {
@@ -168,8 +166,22 @@ fn demo(plain: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn demo_left(_: &Path) -> String {
-    "zrig: the session goes on. `zrig demo` returns to it; `zrig demo stop` ends its host.".into()
+fn demo_left(directory: &Path) -> String {
+    let words = if background::running(directory) {
+        "zrig: the session goes on. `zrig demo` returns to it; `zrig demo stop` ends its host."
+    } else {
+        "zrig: the host of this session has ended. `zrig demo` starts it again."
+    };
+    words.into()
+}
+
+fn attached_left(directory: &Path) -> String {
+    let words = if background::running(directory) {
+        "zrig: the session goes on."
+    } else {
+        "zrig: the host of this session has ended."
+    };
+    words.into()
 }
 
 fn stop_demo() -> io::Result<()> {

@@ -93,6 +93,8 @@ where
         Err(StoreError::InUse(_)) => return Err(Error::InUse),
         Err(error) => return Err(Error::Other(error.into())),
     };
+    // A killed host leaves its own behind, and nobody shall take it for this one's.
+    let _ = std::fs::remove_file(directory.join(listen::ENDPOINT_FILE));
     let served = serve_from(disk, directory, phone, setup, stop, ready);
     served.map_err(|Failure(error)| Error::Other(error))
 }

@@ -70,9 +70,13 @@ fn zrig(home: &Home, columns: u16, rows: u16) -> Terminal {
 
 /// Ctrl-Q, after which the screen and cursor are as they were.
 fn leave(terminal: &mut Terminal) {
+    leave_with(terminal, "the session goes on");
+}
+
+fn leave_with(terminal: &mut Terminal, words: &str) {
     terminal.keys(CTRL_Q);
     terminal.wait();
-    terminal.until("the session goes on");
+    terminal.until(words);
     let screen = terminal.screen.lock().unwrap();
     assert!(!screen.screen().alternate_screen());
     assert!(!screen.screen().hide_cursor());
@@ -142,7 +146,7 @@ fn a_stopped_host_is_shown_and_found_again() {
     leave(&mut other);
     home.stop();
     terminal.until("CLOSED");
-    leave(&mut terminal);
+    leave_with(&mut terminal, "the host of this session has ended");
 }
 
 /// Follows the step the view names when there is no provider, and sends again.

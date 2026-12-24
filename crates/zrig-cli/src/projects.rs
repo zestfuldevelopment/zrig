@@ -128,8 +128,13 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn left(_: &Path) -> String {
-    "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.".into()
+fn left(directory: &Path) -> String {
+    let words = if background::running(directory) {
+        "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host."
+    } else {
+        "zrig: the host of this session has ended. Here, `zrig` starts it again."
+    };
+    words.into()
 }
 
 /// What `zrig` does once everything is asked.
