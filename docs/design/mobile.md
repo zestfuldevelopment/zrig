@@ -128,6 +128,11 @@ release build has no way to reach a host.
   whole width with the buttons below it, and a pending approval says for itself
   who approves.
 - A question with a secret answer is shown but cannot be answered here.
+- A newer host can ask with something that this version does not know. The card
+  then says that not all of the request is known here, shows the rest, and offers
+  nothing to answer it with. It does not judge the access either, and still says
+  so once somebody has answered elsewhere. "Stop" does not wait for such a request
+  (RIG-AUTH-003, RIG-EVT-003).
 - A command's card shows the whole command. A tool that has not finished reads
   as waiting while a pending request names it, as still running once its turn has
   ended, and as running otherwise. The protocol gives an item no waiting state of

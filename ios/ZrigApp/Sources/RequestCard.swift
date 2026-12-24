@@ -17,6 +17,10 @@ struct RequestCard: View {
     /// Open now, as far as anyone here can know.
     private var awaited: Bool { request.status == .pending && view.isCurrent }
 
+    /// A newer host asks with something that this app does not know. The access may hang on
+    /// that, so the card does not judge it.
+    private var incomplete: Bool { !request.isUnderstood }
+
     private func decide(_ answer: Answer) {
         send(.decide(request.id, revision: request.revision, digest: request.digest, answer: answer))
     }
@@ -26,20 +30,15 @@ struct RequestCard: View {
             switch request.ask {
             case .approval(let approval):
                 header(awaited ? "Approval needed" : "Approval")
+                if incomplete { incompleteNote }
                 if let reason = approval.reason {
                     OutsideWords(heading: "The provider's reason:", words: reason)
                         .accessibilityIdentifier("reason-\(request.id)")
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
-                    Label {
-                        Text(verbatim: refusal)
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle")
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .accessibilityIdentifier("refused-\(request.id)")
-                } else if request.status == .pending {
+                    alert(refusal).accessibilityIdentifier("refused-\(request.id)")
+                } else if request.status == .pending && !incomplete {
                     if approval.access == .neverSandboxed {
                         Text("This runs outside the sandbox")
                             .font(.footnote.weight(.semibold))
@@ -60,7 +59,8 @@ struct RequestCard: View {
                 }
             case .question(let questions):
                 header("Question")
-                if request.status == .pending {
+                if incomplete { incompleteNote }
+                if request.status == .pending && !incomplete {
                     QuestionForm(requestID: request.id, questions: questions, enabled: enabled) {
                         decide(.answers($0))
                     }
@@ -77,8 +77,33 @@ struct RequestCard: View {
         .accessibilityIdentifier("request-\(request.id)")
     }
 
-    /// Why nothing here can be chosen.
+    private var incompleteNote: some View {
+        let unknown = "This version of zrig does not know all of this request"
+        let decide = SessionAction.decide(request.id, revision: request.revision)
+        // Not if somebody has answered it, or nobody can any more.
+        let elsewhere = view.controls.blocked.contains {
+            $0.action == decide && $0.reason == .unsupportedRequest
+        }
+        return alert(
+            elsewhere
+                ? "\(unknown), so it cannot be answered here. A newer version can answer it."
+                : "\(unknown)."
+        )
+        .accessibilityIdentifier("incomplete-\(request.id)")
+    }
+
+    private func alert(_ words: String) -> some View {
+        Label {
+            Text(verbatim: words)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle")
+        }
+        .font(.footnote.weight(.semibold))
+    }
+
+    /// Why nothing here can be chosen, as far as this app can judge it.
     private func refusal(_ approval: Approval) -> String? {
+        if incomplete { return nil }
         if approval.access == .expands {
             return "Refused: allowing this would give the provider more access"
         }

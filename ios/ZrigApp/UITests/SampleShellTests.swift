@@ -60,6 +60,34 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-unchecked")
     }
 
+    /// RIG-AUTH-003, RIG-EVT-003: a request that this app does not know in full says so, and
+    /// offers nothing to answer it with. What is known of it still shows.
+    @MainActor
+    func testARequestOfANewerHostCannotBeAnswered() {
+        let app = launch("--sample-newer-host")
+
+        let unknown = "This version of zrig does not know all of this request"
+        let elsewhere = "\(unknown), so it cannot be answered here. A newer version can answer it."
+        // The last has been answered in another view.
+        for (request, words) in [("r1", elsewhere), ("r2", elsewhere), ("r3", "\(unknown).")] {
+            let note = app.staticTexts.matching(identifier: "incomplete-\(request)").firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(note.label, words)
+        }
+        let decision = app.staticTexts.matching(identifier: "decision-r3").firstMatch
+        XCTAssertEqual(decision.label, "Allow, chosen by Terminal")
+        XCTAssertTrue(app.staticTexts["cargo test"].exists)
+        XCTAssertTrue(app.staticTexts["Which profile?"].exists)
+        // Nothing to answer with, and no word about the access.
+        for prefix in ["option-", "choice-", "answer-", "refused-"] {
+            let found = NSPredicate(format: "identifier BEGINSWITH %@", prefix)
+            XCTAssertEqual(app.descendants(matching: .any).matching(found).count, 0, prefix)
+        }
+        // Stopping the turn does not wait for it.
+        XCTAssertTrue(app.buttons["interrupt"].isEnabled)
+        attach(app, named: "sample-newer-host")
+    }
+
     @MainActor
     func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
         let app = launch("--sample")
