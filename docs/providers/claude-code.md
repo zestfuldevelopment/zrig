@@ -8,9 +8,9 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 
 - A Rust host can receive and answer permission requests through a documented CLI flag, [`--permission-prompt-tool`](https://code.claude.com/docs/en/cli-reference). No TypeScript SDK or extra runtime is needed.
 - The flag and the reply format are documented. The arguments the tool receives are not.
-- **No documented request or event tells the adapter whether the Bash sandbox is on.** It reports the sandbox as unknown, reads no settings and [judges each request by itself](#access).
+- **No documented request or event tells the adapter whether the Bash sandbox is on.** It reads no settings and [judges each request by itself](#access). From an undocumented field of `system/init` it takes one thing: [that no sandbox runs](#when-no-sandbox-runs).
 - [An approved edit to Claude Code's configuration](#what-leaves-a-running-sandbox) lets later commands leave a running sandbox, so such an edit is reported as expanding access.
-- **zrig cannot approve a shell command.** No document says that the sandbox flag is the only way one [leaves the sandbox](#why-a-missing-mark-does-not-count), so a host declines every command it is asked about. File edits can be approved. Neither is marked as working until review.
+- **With a sandbox running, zrig cannot approve a shell command.** No document says that the sandbox flag is the only way one [leaves the sandbox](#why-a-missing-mark-does-not-count), so a host declines every command it is asked about. File edits can be approved. With no sandbox, both can, and are shown as running without one. Neither is marked as working until review.
 - Claude Code does not ask about every action, and [three permission modes run commands without asking](#who-decides).
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
@@ -56,7 +56,7 @@ Behaviour an adapter has to expect:
 | Interrupt | Supported | **Observed, undocumented** | `control_request` `interrupt`; the process stays |
 | Interrupt stops a running command | Supported | **Observed, undocumented** | One foreground command. Its result claims the call was rejected, so the adapter reports the outcome as unresolved. Background commands were not probed |
 | Sign-in state | Supported | Documented | The exit code of `claude auth status`. The reply also holds email and organisation; nothing is read from it |
-| Command approval | **Unknown** | **Arguments observed, undocumented** | A command is [never reported as staying within](#why-a-missing-mark-does-not-count), so a host declines each one asked about. File edits await review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
+| Command approval | **Unknown** | **Arguments observed, undocumented** | A command is [never reported as staying within a sandbox](#why-a-missing-mark-does-not-count), so a host declines each one asked about, unless [none runs](#when-no-sandbox-runs). File edits await review of the [access judgement](#access). Only calls that reach zrig are the user's to decide, and an allow rule can let a command [leave the sandbox](#when-the-users-own-settings-decide) without reaching it. **The token can be read by commands the model runs** |
 | File change approval | **Unknown** | **Arguments observed, undocumented** | Awaits the same review. Arrives as a tool with its raw input, not as a diff. `Write` and `Edit` probed |
 | Questions | Supported | **Observed** | `AskUserQuestion` through the same tool, answers in `updatedInput.answers`. That format is documented for the SDK callback, not for this tool |
 | Resume by session ID | Supported | Documented | Same ID, context kept |
@@ -104,6 +104,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `stdin-eof-pending` | Input closed behind the adapter: the process kept waiting, and a late allow **ran the tool** |
 | `exit-pending` | SIGTERM, exit 143. Resumable, not asked again, no file |
 | `resume` | Same session ID, word recalled |
+| `sandbox-field` | With a stand-in for the model, `system/init` said `sandbox_enabled` false with no sandbox and true with one running, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
@@ -150,7 +151,7 @@ Claude Code's [Bash sandbox](https://code.claude.com/docs/en/sandboxing) is off 
 | [`resolveSettings()`](https://code.claude.com/docs/en/agent-sdk/typescript#resolvesettings) | TypeScript SDK, not the CLI. "This function is alpha". It "doesn't fetch server-managed settings" |
 | `/status`, which [reports a sandbox that is not running](https://code.claude.com/docs/en/sandbox-setup) | For a person. Not available under `-p` |
 
-So the run declares the sandbox `unknown`, the adapter asks for no settings, and each approval is judged by what the request itself shows:
+So the adapter asks for no settings, declares the sandbox `unknown` unless [Claude Code says that none runs](#when-no-sandbox-runs), and judges each approval by what the request itself shows. With a sandbox, or with no word of one:
 
 | Request | Access reported |
 | --- | --- |
@@ -159,11 +160,37 @@ So the run declares the sandbox `unknown`, the adapter asks for no settings, and
 | `Write` or `Edit` of any other file, with only the fields probed, landing [at the path shown](#where-a-write-goes) | Within the limits: the tool [never runs in the sandbox](https://code.claude.com/docs/en/sandbox-reference), and the view says so |
 | Everything else: MCP tools, other tools, other fields, a path that cannot be followed, a version or host not probed | **Unknown.** A host refuses it by default |
 
+#### When no sandbox runs
+
+`system/init` carries `sandbox_enabled`, which the vendor does not document. Observed on Linux aarch64, 2026-12-24, with no model and no account:
+
+| Settings | `sandbox_enabled` | Versions |
+| --- | --- | --- |
+| No sandbox setting | `false` | 2.1.356, 2.1.357 |
+| Sandbox on | `true` | 2.1.356, 2.1.357 |
+| Sandbox on in settings, `socat` missing, `failIfUnavailable` false | `false` | 2.1.356, 2.1.357 |
+
+So it says whether a sandbox runs, not what the settings ask for. **The adapter uses only `false`.** Anything else, `true` included, leaves the sandbox `unknown`, because calling a sandbox active on an undocumented field could make a request look safer than it is. A wrong `false` asks the user to allow more than the call gets.
+
+With `false` the session has no sandbox, and there is no limit to expand. This needs no probed version or host. A file edit does need Linux or macOS, because only there does the adapter see that a file has a second name; on Windows it stays unknown:
+
+| Request | Access reported |
+| --- | --- |
+| A `Bash` command with the probed fields and without the flag, naming neither `.claude` nor `.mcp.json` | No sandbox |
+| The probed `Write` or `Edit` of any other file, at the path shown | No sandbox; **unknown** on Windows |
+| The same for one of the user's own plan or memory files | No sandbox on a probed version and host, otherwise **unknown**: that they are not configuration was only probed |
+| What asks for more, as below | **Expands** |
+| Everything else | **Unknown** |
+
+The view says that the call runs without a sandbox. A later `system/init` that no longer says `false` takes it back and replaces each open approval. A sandbox switched on in the middle of a turn is not seen until the next one; the user is then asked to allow more than the call gets.
+
+`sandbox-field` checks the field, both ways. Run it on each new version.
+
 **Within the limits does not mean contained.** It means that allowing the call gives nothing beyond what the session already has. With no sandbox, an allowed command has the user's full access, and a file tool writes wherever it is told.
 
 #### Why a missing mark does not count
 
-A request without `dangerouslyDisableSandbox` is **unknown**, so a host declines it. Reading it as staying inside would rest on the parameter being the only way a request leaves, and no document found says that. A probe cannot show it. **In M0, no command can be approved through zrig with this adapter.** The user's own allow rules, hooks and Claude Code's read-only commands still run without asking.
+With a sandbox running, a request without `dangerouslyDisableSandbox` is **unknown**, so a host declines it. Reading it as staying inside would rest on the parameter being the only way a request leaves, and no document found says that. A probe cannot show it. **With a sandbox running, no command can be approved through zrig with this adapter.** The user's own allow rules, hooks and Claude Code's read-only commands still run without asking.
 
 From the [settings reference](https://code.claude.com/docs/en/settings-reference#sandbox-allowunsandboxedcommands), on `sandbox.allowUnsandboxedCommands`:
 
@@ -320,6 +347,7 @@ Checked against the vendor's pages on 2026-12-22. "SDK only" means documented fo
 | --- | --- | --- | --- |
 | Permission tool arguments `tool_name`, `input`, `tool_use_id` | Every approval | SDK only, as `canUseTool` arguments | No approvals |
 | `dangerouslyDisableSandbox` in a command's input reaching the tool | Telling that a command leaves the sandbox | The [sandbox pages](https://code.claude.com/docs/en/sandboxing) describe the parameter; that it reaches this tool is observed, for [every form tried](#calls-the-probes-chose) | A command that leaves would not be reported as expanding, only as unknown |
+| `sandbox_enabled` in `system/init` | [Saying that no sandbox runs](#when-no-sandbox-runs) | None found | Unknown: no command can be approved |
 | `task_started`, `task_updated` and `task_notification` | Ending a background item when its task does | SDK only | An item ends as completed when its task has only started, unless the request or the result line said it was in the background |
 | `permissionMode` in `system/init` and `system/status` | Who decides | SDK only | Unknown |
 | `interrupt` control request and its reply | Stopping a turn, or another session's work | Named in the [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); format not given | The documented SIGINT ends the process, and the interface cannot ask a host to send it |
@@ -389,7 +417,8 @@ Decided by the maintainers on 2026-12-22.
 
 - Sessions have been run live on Linux aarch64 and a claude.ai sign-in only. CI runs the offline tests on the other hosts, which is not evidence of provider support there.
 - The probe is the only host that has driven the adapter. No session host has.
-- The adapter has been run with a sandbox running only by the `access` probe.
+- The adapter has been run with a sandbox running only by the `access`, `forced-shell`, `forced-write`, `user-allows` and `sandbox-field` probes.
+- That no sandbox runs has been read only on Linux aarch64. No live model and no session host has had such an approval, and switching the sandbox during a session was not probed.
 - The access judgement has not been reviewed, and the capability record does not claim approvals work.
 - Ending a run's descendant processes belongs to [RIG-PLAT-004](../requirements.md#rig-plat-004).
 - Decisions are not durable. The session protocol owns that.

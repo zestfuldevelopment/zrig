@@ -5,7 +5,7 @@ use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
     Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, OpId, OpenSession, Operation,
     Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose, RequestId,
-    RunId, SignIn, Subject, Support, TurnId,
+    RunId, Sandbox, SignIn, Subject, Support, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
 
@@ -1624,4 +1624,137 @@ fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
         let run = Run::started(provider(), ApprovalPosture::AskFirst, TESTED_VERSION, mode);
         assert_eq!(approvers(&run), [by], "{mode}");
     }
+}
+
+/// Only Unix says that a file has a second name, so elsewhere no edit is vouched
+/// for on the strength of there being no sandbox.
+fn edit_without_a_sandbox() -> Access {
+    if cfg!(unix) {
+        Access::Within(Basis::NoSandbox)
+    } else {
+        Access::Unknown
+    }
+}
+
+/// A session whose first `system/init` says this of the sandbox.
+fn saying(version: &str, sandbox: &Value) -> Run {
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, None);
+    run.submit("go");
+    run.says(&init_saying(version, sandbox));
+    run.says(
+        &json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
+        "message": {"content": [{"type": "text", "text": "go"}]}}),
+    );
+    run
+}
+
+fn init_saying(version: &str, sandbox: &Value) -> Value {
+    json!({"type": "system", "subtype": "init", "session_id": "s",
+        "claude_code_version": version, "permissionMode": "default",
+        "sandbox_enabled": sandbox})
+}
+
+fn sandboxes(run: &Run) -> Vec<Sandbox> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::SessionReady { sandbox, .. } | Body::LimitsChanged { sandbox, .. } => {
+                Some(*sandbox)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn rig_auth_003_with_no_sandbox_a_call_is_allowed_as_running_without_one() {
+    let none = Access::Within(Basis::NoSandbox);
+    let command = json!({"command": "make"});
+    let marked = json!({"command": "make", "dangerouslyDisableSandbox": true});
+    let settings = write_to(&absolute("p/.claude/settings.json"));
+    // Nothing here was probed on the second version, and nothing needs to be.
+    for version in [TESTED_VERSION, "9.9.9"] {
+        let run = || saying(version, &json!(false));
+        assert_eq!(sandboxes(&run()), [Sandbox::Inactive], "{version}");
+        for (tool, input, expected) in [
+            ("Bash", &command, none.clone()),
+            ("Write", &plain(), edit_without_a_sandbox()),
+            ("Bash", &marked, Access::Expands),
+            ("Write", &settings, Access::Expands),
+            // What could not be judged still cannot.
+            ("Bash", &json!({"command": "ls .claude"}), Access::Unknown),
+            ("Bash", &json!({"command": "x", "new": 1}), Access::Unknown),
+            ("PowerShell", &command, Access::Unknown),
+            ("mcp__other__tool", &json!({}), Access::Unknown),
+        ] {
+            assert_eq!(
+                judged(&mut run(), tool, input),
+                expected,
+                "{version} {tool} {input}"
+            );
+        }
+        // And it can be allowed.
+        let mut run = run();
+        let (_, request) = run.request("t1", &command);
+        assert_eq!(approval(&request).access, none);
+        run.answer(&request.id, "allow");
+        assert!(run.allowed(), "{version}");
+    }
+}
+
+#[test]
+fn rig_auth_003_only_a_plain_false_says_there_is_no_sandbox() {
+    for said in [json!(true), json!(null), json!("false"), json!(0)] {
+        let mut run = saying(TESTED_VERSION, &said);
+        assert_eq!(sandboxes(&run), [Sandbox::Unknown], "{said}");
+        let access = judged(&mut run, "Bash", &json!({"command": "make"}));
+        assert_eq!(access, Access::Unknown, "{said}");
+    }
+    // Nor a session that says nothing of it.
+    let mut run = Run::start(TESTED_VERSION);
+    assert_eq!(sandboxes(&run), [Sandbox::Unknown]);
+    assert_eq!(judged(&mut run, "Bash", &touch()), Access::Unknown);
+}
+
+#[test]
+fn rig_auth_003_a_plan_file_needs_a_probed_version() {
+    let home = absolute("home/.claude");
+    let note = write_to(&format!("{home}/plans/a.md"));
+    for (version, expected) in [
+        (TESTED_VERSION, edit_without_a_sandbox()),
+        ("9.9.9", Access::Unknown),
+    ] {
+        let provider = ClaudeCode {
+            user_dir: Some(home.clone().into()),
+            ..provider()
+        };
+        let mut run = Run::opened(provider, ApprovalPosture::AskFirst, None);
+        run.submit("go");
+        run.says(&init_saying(version, &json!(false)));
+        run.says(
+            &json!({"type": "user", "isReplay": true, "parent_tool_use_id": null,
+            "message": {"content": [{"type": "text", "text": "go"}]}}),
+        );
+        assert_eq!(judged(&mut run, "Write", &note), expected, "{version}");
+    }
+}
+
+#[test]
+fn rig_auth_003_a_later_turn_can_take_no_sandbox_back() {
+    let mut run = saying(TESTED_VERSION, &json!(false));
+    let (_, request) = run.request("t1", &touch());
+    run.says(&init_saying(TESTED_VERSION, &json!(true)));
+    assert_eq!(sandboxes(&run), [Sandbox::Inactive, Sandbox::Unknown]);
+    // The checker rejects anything between the change and the replacement.
+    let replaced = run.requests().pop().expect("replaced");
+    assert_eq!(replaced.id, request.id);
+    assert_eq!(approval(&replaced).access, Access::Unknown);
+    let stale = run.answer(&request.id, "allow");
+    assert!(run.rejected(&stale, Rejection::InvalidAnswer));
+    assert!(!run.allowed());
+
+    // The same answer again changes nothing.
+    let mut run = saying(TESTED_VERSION, &json!(false));
+    run.says(&init_saying(TESTED_VERSION, &json!(false)));
+    assert_eq!(sandboxes(&run), [Sandbox::Inactive]);
 }
