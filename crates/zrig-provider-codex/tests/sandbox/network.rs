@@ -42,12 +42,13 @@ fn on_a_tested_host() -> bool {
     TESTED_HOSTS.contains(&zrig_provider::current_host().as_str())
 }
 
-/// New and resumed, in both modes, for a person who has allowed the network.
+/// New and resumed, in every mode, for a person who has allowed the network.
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_session_has_no_network_although_the_settings_allow_it() {
     for (approvals, settings, policy) in [
         (ApprovalPosture::AskFirst, Settings::AskFirst, ""),
+        (ApprovalPosture::AskToEdit, Settings::AskFirst, ""),
         (
             ApprovalPosture::ProviderDefault,
             Settings::OnRequest,
@@ -101,6 +102,7 @@ fn rig_auth_003_a_session_has_no_network_although_the_settings_allow_it() {
 fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
     for (approvals, keeps) in [
         (ApprovalPosture::AskFirst, false),
+        (ApprovalPosture::AskToEdit, false),
         (ApprovalPosture::ProviderDefault, true),
     ] {
         let case = Case::new(Settings::OnRequest);
