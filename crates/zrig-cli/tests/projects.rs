@@ -1846,7 +1846,8 @@ fn a_host_of_another_zrig_is_not_asked_for_a_run() {
     home.until_ended(&session, 1);
 
     const WORDS: &str = "is from another version of zrig";
-    const RULES: &str = "You approve each edit";
+    // Every computer's rules have this, also where zrig refuses all edits.
+    const RULES: &str = "the mode is \"approve edits\"";
     let shown = home.run(&folder, &[]);
     assert!(shown.good && shown.err.contains(WORDS), "{}", shown.err);
     assert!(!shown.err.contains(RULES), "{}", shown.err);
