@@ -2239,6 +2239,54 @@ fn a_host_of_another_zrig_is_not_asked_for_a_run() {
     home.until_ended(&session, 3);
 }
 
+/// RIG-AUTH-003: that host ends while `zrig` waits for it. This zrig starts the next one, so
+/// a person reads its rules before the question, and a script gets them too.
+#[test]
+fn after_a_host_of_another_zrig_the_rules_are_said() {
+    let home = Home::new("after");
+    let folder = home.folder("app");
+    home.start(&folder, &["--mode", "edits"]);
+    let session = home.kept().remove(0);
+    home.until_ended(&session, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    const ENDED: &str = "has ended in the meantime";
+    let has_rules = |said: &str| {
+        let (before, after) = said.split_once(ENDED).unwrap();
+        assert!(before.contains("is from another version of zrig"), "{said}");
+        assert!(!before.contains(READS[4]), "{said}");
+        for row in asks_first().lines() {
+            assert!(after.contains(row), "{said}");
+        }
+        assert!(after.contains("  Program: "), "{said}");
+    };
+
+    let host = in_the_place_of_a_host(&home, false, false);
+    let mut terminal = home.terminal(&folder, &[]);
+    terminal.until("is from another version of zrig");
+    drop(host);
+    let asked = terminal.until("Press Enter to go on");
+    has_rules(&asked);
+    assert!(asked.contains("start Codex in"), "{asked}");
+    assert_eq!(home.runs(&session, "run.starting"), 1);
+    terminal.keys("\r");
+    terminal.until("The provider exited");
+    terminal.keys(CTRL_Q);
+    terminal.until("the session goes on");
+    terminal.wait();
+    home.zrig(&folder, &["stop"]).says("stopped");
+
+    let host = in_the_place_of_a_host(&home, false, false);
+    std::thread::scope(|scope| {
+        let before = named(&home);
+        let opens = scope.spawn(|| home.zrig(&folder, &[]));
+        until("it waits", || named(&home) > before);
+        drop(host);
+        let said = opens.join().unwrap();
+        assert!(said.good, "{}", said.err);
+        has_rules(&said.err);
+    });
+}
+
 /// RIG-AUTH-003: an update while somebody reads the rules.
 #[cfg(unix)]
 #[test]
