@@ -470,6 +470,8 @@ fn the_words_before_the_start_are_true_on_this_computer() {
         )
     };
     assert!(said.err.contains(&words), "{}", said.err);
+    let network = "Commands in Codex's sandbox have no network access for now.";
+    assert!(said.err.contains(network), "{}", said.err);
 }
 
 /// Two windows wait for Enter. What the second one asked for is not lost in silence when

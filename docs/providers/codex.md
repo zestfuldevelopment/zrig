@@ -286,11 +286,24 @@ An allowed file change through a symbolic link to a folder outside the workspace
 
 ### Can commands use the network?
 
-The user's own Codex settings can let commands in the sandbox use the network. Codex passes that on to a session that zrig opens, new or resumed, and reports it as `networkAccess`. A command with the network can reach more than the sandbox shows. So unless Codex reports `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
+**Not in zrig, for now.** The user's own Codex settings can let commands in the sandbox use the network, and Codex passes that on to a session that zrig opens. A command with the network can reach more than the sandbox shows, so an approval would promise too much. The adapter therefore sends `sandbox_workspace_write.network_access = false` with every session, new or resumed.
 
-Observed with 0.179.0 on Linux ARM64, new and resumed, 1 run each (`tests/sandbox/network.rs`). Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
+This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and zrig says so before a session starts. It stays until it's decided when a session may use the network.
 
-**This doesn't stop a command that needs no approval.** A session that leaves the policy to Codex runs commands in the sandbox without asking, also with the network. A session that asks first allows none.
+**The check behind it.** Codex reports `networkAccess` for the session. Unless that is `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
+
+Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the network (`tests/sandbox/network.rs`):
+
+| Session | Their settings | Codex reported | A command that tried to open a network connection |
+| --- | --- | --- | --- |
+| Without zrig's setting | `network_access = true` | `true` | Connected |
+| zrig, new and resumed | The same | `false` | Did not connect |
+| zrig, asks first | A named permission profile with the network | `false` | Not tried in a session. With the reported sandbox it did not connect |
+| zrig, policy left to Codex | A named permission profile with the network | **`true`** | Not tried in a session. With the reported sandbox it connected |
+
+Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
+
+**What stays open:** a session that leaves the policy to Codex runs commands without asking. With a named permission profile, or with full access, they keep the network, and the adapter can only say that the sandbox is unknown. zrig doesn't start such sessions yet. A session that asks first replaces both.
 
 ### Does the sandbox start?
 
@@ -378,7 +391,7 @@ Codex calls two of these events unstable. For each new version, `tests/schema.rs
 
 Not tried: an agent that starts another one, several at once, and how often a real model starts any.
 
-**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
+**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). But if the user's own settings choose the writable sandbox, a request with no sandbox saves trust too (12 of 12 runs with 0.179.0, in a Git repository). So a session that leaves the policy to Codex can cause it. The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
 ### Other systems
 
