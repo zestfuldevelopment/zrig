@@ -13,8 +13,8 @@ use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch,
     operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
-    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, unknown_sandbox,
-    unknown_sandbox_rows, unsupported_rows,
+    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, turn_rows,
+    unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -55,6 +55,15 @@ struct Listed {
     stale: bool,
 }
 
+/// The lines about an ended turn, as they were said.
+struct EndSaid {
+    turn: TurnId,
+    /// Them without what hangs on the moment, so that only news is said again.
+    rows: Vec<Row>,
+    /// Whether they asked for the message again.
+    asked: bool,
+}
+
 pub struct Plain {
     here: Here,
     page: Page,
@@ -66,6 +75,8 @@ pub struct Plain {
     last_item: Option<ItemId>,
     banners: Vec<Row>,
     said_unknown_sandbox: bool,
+    /// What was last said of a turn that is over.
+    ended: Option<EndSaid>,
     unsupported: HashSet<(String, bool)>,
     offered: String,
     /// The state has been current at least once.
@@ -102,6 +113,7 @@ impl Plain {
             last_item: None,
             banners: Vec::new(),
             said_unknown_sandbox: false,
+            ended: None,
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
@@ -201,10 +213,47 @@ impl Plain {
         texts(rows)
     }
 
+    /// The lines among the banners that have been said of a turn that is over, and hold
+    /// nothing new. Notes what is being said of it for the first time.
+    fn said_before(&mut self, can: Can) -> Vec<Row> {
+        let live = *self.client.sync() == Sync::Live;
+        let state = self.client.state();
+        let Some(turn) = state.turns.last().filter(|turn| turn.outcome.is_some()) else {
+            return Vec::new();
+        };
+        let lines = |current, send| {
+            let can = Can {
+                send,
+                again: None,
+                ..can
+            };
+            let mut rows = Vec::new();
+            turn_rows(self.page, &mut rows, &self.here, state, current, can);
+            rows
+        };
+        let rows = lines(true, false);
+        let said = self.ended.as_ref().is_some_and(|said| {
+            said.turn == turn.id && said.rows == rows && (said.asked || !can.send)
+        });
+        if said {
+            return lines(live, can.send);
+        }
+        // What is said while behind may be said otherwise once current.
+        if live {
+            self.ended = Some(EndSaid {
+                turn: turn.id.clone(),
+                rows,
+                asked: can.send,
+            });
+        }
+        Vec::new()
+    }
+
     /// Voids every number. A request that waits, or did when it was last
     /// printed, is printed again now; another when there is news of it. One
     /// that is gone is forgotten.
     fn renumber(&mut self) {
+        self.ended = None;
         let requests = &self.client.state().requests;
         self.requests
             .retain(|id, _| requests.iter().any(|r| r.id == *id));
@@ -242,11 +291,11 @@ impl Plain {
                 "* Loading the session; actions are off.",
             );
         }
+        let mut can = Can::of(&self.client, "`interrupt` tries again.");
+        can.says_unknown_sandbox = true;
         let state_now = if loading {
             Vec::new()
         } else {
-            let mut can = Can::of(&self.client, "`interrupt` tries again.");
-            can.says_unknown_sandbox = true;
             state_banners(
                 page,
                 &self.here,
@@ -265,7 +314,14 @@ impl Plain {
                 page.say(&mut head, Style::Chrome, "* State is current again.");
             }
             if changed {
-                head.extend(state_now.iter().cloned());
+                // From the end, where the lines about the turn are.
+                let mut news = state_now.clone();
+                for row in self.said_before(can).iter().rev() {
+                    if let Some(at) = news.iter().rposition(|n| n == row) {
+                        news.remove(at);
+                    }
+                }
+                head.append(&mut news);
                 self.banners = state_now;
             }
             // A provider that never says would have this repeated with every banner.

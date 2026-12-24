@@ -235,3 +235,57 @@ fn rig_cmd_003_the_way_to_end_a_turn_is_the_one_the_view_was_handed() {
         }
     }
 }
+
+/// Plain mode prints the warnings again after each catch-up. What it has said of a turn
+/// that is over would then stand under a newer message, and read as if it were about that.
+#[test]
+fn rig_ren_001_what_was_said_of_an_ended_turn_is_not_said_again() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 72).here(started());
+    let mut rows = Vec::new();
+    for frame in join(lost_turn_and_ready()) {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    printer.disconnected();
+    let frames = [
+        welcome(),
+        on(2, attached(22, Next::Events)),
+        event(21),
+        event(22),
+    ];
+    for frame in frames {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    let said = words(&rows.join(" "));
+    assert!(said.contains("CATCHING UP"), "{said}");
+    assert!(said.contains("State is current again."), "{said}");
+    assert_eq!(said.matches(LOST).count(), 1, "{said}");
+
+    // Another turn that is lost is said.
+    let mut state = lost_turn_and_ready();
+    let mut second = turn();
+    second.id = id("turn-2");
+    state.turns.push(second);
+    rows.extend(print(&mut printer, on(2, snapshot(23, state.clone())), now).0);
+    state.turns[1].outcome = Some(TurnOutcome::Lost);
+    rows.extend(print(&mut printer, on(2, snapshot(24, state)), now).0);
+    let said = words(&rows.join(" "));
+    assert_eq!(said.matches(LOST).count(), 2, "{said}");
+}
+
+/// While the run is over, nothing asks for the message. Once a new run takes messages,
+/// asking for it is news.
+#[test]
+fn rig_life_001_the_message_is_asked_for_when_a_new_run_can_take_it() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 72).here(started());
+    let mut rows = Vec::new();
+    let mut frames = join(ended(RunEnd::Exited, None, true));
+    frames.push(snapshot(21, lost_turn_and_ready()));
+    for frame in frames {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    let said = words(&rows.join(" "));
+    assert_eq!(said.matches(LOST).count(), 2, "{said}");
+    assert_eq!(said.matches(AGAIN).count(), 1, "{said}");
+}

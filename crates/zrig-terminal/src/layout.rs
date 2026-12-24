@@ -325,9 +325,9 @@ impl Here {
 #[derive(Clone, Copy)]
 pub(crate) struct Can {
     /// A message can be sent.
-    send: bool,
+    pub(crate) send: bool,
     /// How to ask the turn to stop once more, if that is offered.
-    again: Option<&'static str>,
+    pub(crate) again: Option<&'static str>,
     /// The view says by itself that no sandbox is known of, so the banners leave it out.
     pub(crate) says_unknown_sandbox: bool,
 }
@@ -426,6 +426,19 @@ fn run_banners(
             untested_rows(page, out, run.provider.as_ref());
         }
     }
+    turn_rows(page, out, here, state, current, can);
+}
+
+/// What is to be said of the latest turn: how it ended, and what became of the attempts
+/// to stop it.
+pub(crate) fn turn_rows(
+    page: Page,
+    out: &mut Vec<Row>,
+    here: &Here,
+    state: &State,
+    current: bool,
+    can: Can,
+) {
     let Some(turn) = state.turns.last() else {
         return;
     };
