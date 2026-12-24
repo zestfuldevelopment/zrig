@@ -10,7 +10,7 @@ Codex was probed live. The Claude Code column comes from rig-claude's review of 
 | --- | --- | --- | --- | --- |
 | Resume | Request after start | Launch argument | `session/resume`. `session/load` replays history, which the adapter must hold back | Scripted |
 | Turn ID | From the provider | Made by the adapter | Made by the adapter from the prompt request | Scripted |
-| Request arrives | Standard output | `Callback` | Standard output | Scripted |
+| Request arrives | Standard output | Side channel | Standard output | Scripted |
 | Choices | Listed per request | Allow or deny | Listed. "Always" has no stated duration, so it is not offered | Any |
 | Knows if access expands | Only for the cases probed | Not checked yet | The protocol does not say, so unknown | Scripted |
 | Sandbox reported | Active where probed, otherwise unknown | Reported by the adapter | The protocol does not say, so unknown | Scripted |

@@ -324,7 +324,7 @@ fn wire(trace: &Trace) -> (Vec<(String, Value)>, Vec<String>) {
     let mut asked = Vec::new();
     let mut results = Vec::new();
     for line in &trace.0 {
-        let call = &line["callback"]["body"];
+        let call = &line["side"];
         // The adapter's hooks call the same tool, without a call ID of this kind.
         if call["method"] == "tools/call"
             && let Some(id) = call["params"]["arguments"]["tool_use_id"].as_str()
@@ -1217,9 +1217,7 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         let calls_in = part
             .0
             .iter()
-            .filter(|line| {
-                line["callback"]["body"]["params"]["arguments"]["tool_use_id"].is_string()
-            })
+            .filter(|line| line["side"]["params"]["arguments"]["tool_use_id"].is_string())
             .count();
         let answered = part.0.iter().filter(|line| {
             line["reply"].is_object() && line["reply"].to_string().contains("behavior")
@@ -1284,7 +1282,7 @@ fn allow_until_quiet(host: &mut Host, trace: &mut Trace) -> (Vec<String>, bool) 
             };
             let choice = approval.choices[0].id.0.clone();
             let tool = trace.0.iter().rev().find_map(|line| {
-                let arguments = &line["callback"]["body"]["params"]["arguments"];
+                let arguments = &line["side"]["params"]["arguments"];
                 let id = arguments["tool_use_id"].as_str()?;
                 (Some(id) == request.item.as_ref().map(|item| item.0.as_str()))
                     .then(|| arguments["tool_name"].as_str().map(str::to_owned))?

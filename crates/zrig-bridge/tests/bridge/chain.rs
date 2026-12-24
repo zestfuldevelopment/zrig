@@ -65,7 +65,10 @@ impl Chain {
             match output {
                 Output::Write(bytes) => self.process.write(self.now, &bytes),
                 Output::CloseInput => self.process.close_input(self.now),
-                Output::CallbackReply { .. } => panic!("no callback was made"),
+                Output::WriteSide(_)
+                | Output::CloseSide
+                | Output::WakeAfter { .. }
+                | Output::Kill => panic!("no side channel was offered"),
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
                     let record = self.connection.capabilities();

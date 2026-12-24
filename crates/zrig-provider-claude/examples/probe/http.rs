@@ -1,5 +1,6 @@
-//! The host's side of `Callback`, enough for probes: a loopback HTTP server that
-//! accepts `POST` from a caller holding the bearer token, and nothing else.
+//! A loopback HTTP server, for the probes that stand in for the model or try a
+//! hook or permission tool of their own: it accepts `POST` from a caller holding
+//! the bearer token, and nothing else.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};

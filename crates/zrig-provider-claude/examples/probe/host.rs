@@ -1,20 +1,20 @@
-//! A host for one adapter connection: it runs the process, serves the callback
-//! and records what passes between them.
+//! A host for one adapter connection: it runs the process, serves the side
+//! channel and records what passes between them.
 
-use crate::http;
+use crate::bridge;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use zrig_provider::{
-    Answer, ApprovalPosture, Body, Callback, CallbackReply, Checker, ChoiceId, Connection, Exit,
-    Input, LaunchSpec, OpId, OpenSession, Operation, Output, Provider, ProviderSessionId, Request,
-    RunId, TurnId,
+    Answer, ApprovalPosture, Body, Checker, ChoiceId, Connection, Exit, Input, LaunchSpec, OpId,
+    OpenSession, Operation, Output, Provider, ProviderSessionId, Request, RunId, SideChannel,
+    TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, resolve_path};
 
@@ -22,8 +22,45 @@ pub const MODEL: &str = "haiku";
 
 enum From {
     Stdout(Vec<u8>),
-    Callback(u64, Vec<u8>, Sender<Option<Vec<u8>>>),
+    Side(Vec<u8>),
+    SideClosed,
+    Wake(u64),
     Closed,
+}
+
+/// The side channel's connection, once the program has made it.
+type SideStream = Arc<Mutex<Option<TcpStream>>>;
+
+/// Takes the first connection and no other, and passes on its lines.
+fn serve_side(send: Sender<From>) -> (SideChannel, SideStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("an address").to_string();
+    let stream = SideStream::default();
+    let taken = stream.clone();
+    thread::spawn(move || {
+        let Ok((accepted, _)) = listener.accept() else {
+            return;
+        };
+        drop(listener);
+        let writer = accepted.try_clone().expect("a second handle");
+        *taken.lock().unwrap_or_else(PoisonError::into_inner) = Some(writer);
+        let mut reader = BufReader::new(accepted);
+        loop {
+            let mut line = Vec::new();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(1..) if send.send(From::Side(line)).is_ok() => {}
+                _ => break,
+            }
+        }
+        let _ = send.send(From::SideClosed);
+    });
+    let program = std::env::current_exe().expect("this program");
+    let side = SideChannel {
+        program: program.into(),
+        args: vec![bridge::ARGUMENT.into(), address.into()],
+        set_env: Vec::new(),
+    };
+    (side, stream)
 }
 
 /// The command for `spec`, with nothing inherited beyond what it names.
@@ -92,10 +129,11 @@ pub struct Host {
     pub child: Child,
     pub stdin: Option<ChildStdin>,
     input: Receiver<From>,
+    /// For the thread that waits out what the adapter asked to be woken after.
+    wake: Sender<From>,
     pub connection: Box<dyn Connection>,
     checker: Checker,
-    replies: BTreeMap<u64, Sender<Option<Vec<u8>>>>,
-    _server: http::Server,
+    side: SideStream,
     pub events: Vec<Body>,
     /// Events already looked at by `wait`.
     seen: usize,
@@ -145,28 +183,9 @@ impl Host {
             provider.user_dir = Some(dir);
         }
         let (send, input) = channel();
-        let mut random = [0; 32];
-        getrandom::fill(&mut random).expect("random token");
-        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let callbacks = Mutex::new((0u64, send.clone()));
-        let server = http::Server::start(
-            token.clone(),
-            Arc::new(move |body| {
-                let (reply, answer) = channel();
-                {
-                    let mut next = callbacks.lock().expect("callback lock");
-                    next.0 += 1;
-                    next.1.send(From::Callback(next.0, body, reply)).ok()?;
-                }
-                answer.recv().ok().flatten()
-            }),
-        )
-        .expect("callback server");
-        let callback = Callback {
-            url: format!("http://{}/mcp", server.address()),
-            token,
-        };
-        let mut spec = provider.launch(&open, Some(&callback)).expect("a command");
+        let wake = send.clone();
+        let (side, stream) = serve_side(send.clone());
+        let mut spec = provider.launch(&open, Some(&side)).expect("a command");
         if options.isolated {
             let at = spec.args.iter().position(|a| a == "--setting-sources");
             spec.args[at.expect("a settings flag") + 1] = "".into();
@@ -201,10 +220,10 @@ impl Host {
             stdin: child.stdin.take(),
             child,
             input,
+            wake,
             connection: provider.connect(RunId(run), &open),
             checker: Checker::default(),
-            replies: BTreeMap::new(),
-            _server: server,
+            side: stream,
             events: Vec::new(),
             seen: 0,
             next_op: 1,
@@ -231,17 +250,32 @@ impl Host {
                     trace.0.push(json!({"close_input": true}));
                     self.stdin = None;
                 }
-                Output::CallbackReply { id, reply } => {
-                    let body = match reply {
-                        CallbackReply::Json(body) => Some(body),
-                        CallbackReply::Accepted => Some(Vec::new()),
-                        CallbackReply::Refused => None,
-                    };
-                    let shown = body.as_deref().map(parsed);
-                    trace.0.push(json!({"reply": {"id": id, "body": shown}}));
-                    if let Some(waiting) = self.replies.remove(&id) {
-                        let _ = waiting.send(body);
+                Output::WriteSide(bytes) => {
+                    trace.0.push(json!({"reply": parsed(&bytes)}));
+                    let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(side) = side.as_mut() {
+                        // A broken connection shows up as its closing.
+                        let _ = side.write_all(&bytes);
                     }
+                }
+                Output::CloseSide => {
+                    trace.0.push(json!({"close_side": true}));
+                    let mut side = self.side.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(side) = side.take() {
+                        let _ = side.shutdown(Shutdown::Both);
+                    }
+                }
+                Output::Kill => {
+                    trace.0.push(json!({"kill": true}));
+                    let _ = self.child.kill();
+                }
+                Output::WakeAfter { number, after } => {
+                    let send = self.wake.clone();
+                    thread::spawn(move || {
+                        thread::sleep(after);
+                        // The probe may be over by then.
+                        let _ = send.send(From::Wake(number));
+                    });
                 }
                 Output::Event(event) => {
                     self.checker.observe(&event).expect("event rules");
@@ -289,12 +323,25 @@ impl Host {
                     line
                 })
             }
-            From::Callback(id, body, reply) => {
-                trace
-                    .0
-                    .push(json!({"callback": {"id": id, "body": parsed(&body)}}));
-                self.replies.insert(id, reply);
-                Input::Callback { id, body }
+            From::Side(line) => {
+                trace.0.push(json!({"side": parsed(&line)}));
+                Input::Side(line)
+            }
+            From::SideClosed => {
+                // A process that ends takes the program with it, and its exit is
+                // then what happened.
+                for _ in 0..20 {
+                    if !matches!(self.child.try_wait(), Ok(None)) {
+                        return true;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                trace.0.push(json!({"side_closed": true}));
+                Input::SideClosed
+            }
+            From::Wake(number) => {
+                trace.0.push(json!({"wake": number}));
+                Input::Wake(number)
             }
             From::Closed => {
                 let code = self.child.wait().expect("child is waitable").code();

@@ -2,6 +2,8 @@
 //! that call the same tool before a call is let through.
 
 use serde_json::{Value, json};
+use std::ffi::OsString;
+use zrig_provider::SideChannel;
 
 const SERVER: &str = "zrig";
 const TOOL: &str = "approve";
@@ -52,17 +54,26 @@ pub(crate) fn add_hooks(settings: &mut Value) {
     });
 }
 
-/// Inline `--mcp-config`. The token is named, not included, because arguments
-/// are visible to other users. Claude Code expands the variable.
-pub(crate) fn config(url: &str, token_variable: &str, timeout_ms: u64) -> String {
-    let authorization = format!("Bearer ${{{token_variable}}}");
-    json!({"mcpServers": {SERVER: {
-        "type": "http",
-        "url": url,
-        "headers": {"Authorization": authorization},
+/// Inline `--mcp-config`. Claude Code starts the program and speaks MCP with it
+/// over its standard streams. A variable is named and not included, because
+/// arguments are visible to other users. Claude Code expands it.
+pub(crate) fn config(side: &SideChannel, timeout_ms: u64) -> String {
+    // A path that is not text starts nothing, and a checked call is then refused.
+    let text = |value: &OsString| value.to_string_lossy().into_owned();
+    let mut server = json!({
+        "type": "stdio",
+        "command": text(&side.program),
+        "args": side.args.iter().map(text).collect::<Vec<_>>(),
         "timeout": timeout_ms,
-    }}})
-    .to_string()
+    });
+    if !side.set_env.is_empty() {
+        let named = side.set_env.iter();
+        server["env"] = named
+            .map(|(name, _)| (name.clone(), json!(format!("${{{name}}}"))))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+    }
+    json!({"mcpServers": {SERVER: server}}).to_string()
 }
 
 /// The arguments of a permission call. The shape is observed, not documented.
@@ -90,8 +101,7 @@ pub(crate) enum Message {
     Notification,
 }
 
-pub(crate) fn read(body: &[u8]) -> Option<Message> {
-    let message: Value = serde_json::from_slice(body).ok()?;
+pub(crate) fn read(message: &Value) -> Option<Message> {
     let method = message.get("method")?.as_str()?;
     let params = &message["params"];
     let Some(id) = message.get("id").cloned() else {

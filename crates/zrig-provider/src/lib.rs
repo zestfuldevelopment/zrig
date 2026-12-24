@@ -23,7 +23,17 @@
 //!   and a view shows it as unknown.
 //! - Once the item or turn a request belongs to has ended, the adapter takes no
 //!   more answers for it, even if the provider has not closed it yet.
-//! - After [`Output::CloseInput`] the adapter writes nothing and starts nothing.
+//! - After [`Output::CloseInput`] the adapter writes nothing to the provider's input
+//!   and starts nothing. On a side channel it may still answer, and allows nothing.
+//! - The side channel is lost once [`Input::SideClosed`] has come, or once the
+//!   adapter has sent [`Output::CloseSide`]. From then on the adapter writes
+//!   nothing there, reads nothing from it and takes no more answers that would go
+//!   there, and it closes every open request that could only be answered there.
+//!   Unless the input is already closed, it also withdraws the capabilities that
+//!   needed the channel and says so, and if the provider cannot safely run without
+//!   it, asks for [`Output::Kill`]. After [`Output::CloseInput`] the provider is on
+//!   its way out and its program goes first: the host's limit for the exit bounds
+//!   what else could take that program's place.
 //! - An operation that needs an unsupported capability is rejected.
 //! - [`Connection::capabilities`] is settled at [`Body::SessionReady`]. A later
 //!   change is announced with [`Body::CapabilitiesChanged`].
@@ -79,6 +89,7 @@ pub use framing::{Frame, LineFramer};
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// What the host asks for when it opens a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +119,7 @@ pub enum ApprovalPosture {
 }
 
 /// How to start the provider process. The host performs the launch.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub program: OsString,
     pub args: Vec<OsString>,
@@ -116,26 +127,56 @@ pub struct LaunchSpec {
     /// Variables to copy from the host environment. Pass only these and
     /// `set_env`.
     pub pass_env: Vec<String>,
-    /// Variables to set. Put secrets such as [`Callback::token`] here, never in
-    /// `args`, which other users of the machine can read.
+    /// Variables to set. Put secrets such as those of [`SideChannel::set_env`]
+    /// here, never in `args`, which other users of the machine can read.
     pub set_env: Vec<(String, String)>,
 }
 
-/// An HTTP endpoint the host serves for one run, for providers that ask
-/// questions by calling back. It listens on loopback only and must refuse any
-/// request without the token, because every local process can reach it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Callback {
-    pub url: String,
-    /// Expected as `Authorization: Bearer <token>`. New for each run.
-    pub token: String,
+/// Shows the names of `set_env` and no value.
+impl std::fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaunchSpec")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("pass_env", &self.pass_env)
+            .field("set_env", &names(&self.set_env))
+            .finish()
+    }
 }
 
-impl std::fmt::Debug for Callback {
+fn names(variables: &[(String, String)]) -> Vec<&str> {
+    variables.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A second pair of byte streams for one run, for a provider that asks over one.
+/// The provider starts this program, which connects it to the host. The host
+/// decides what the program is, carries the bytes both ways as
+/// [`Input::Side`] and [`Output::WriteSide`], and lets nobody else connect.
+///
+/// The provider speaks JSON-RPC 2.0 on it, one message to a line, as MCP does.
+/// So the program can refuse what is open and what comes later once it has lost
+/// the host, and stays alive to do it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SideChannel {
+    /// By its whole path, so that neither `PATH` nor a project's folder chooses
+    /// it.
+    pub program: OsString,
+    /// Nothing secret, since other users of the machine can read arguments.
+    pub args: Vec<OsString>,
+    /// What the program needs in its environment, which may be secret. It goes
+    /// into [`LaunchSpec::set_env`].
+    pub set_env: Vec<(String, String)>,
+}
+
+/// Shows the names of `set_env` and no value.
+impl std::fmt::Debug for SideChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Callback")
-            .field("url", &self.url)
-            .finish_non_exhaustive()
+        f.debug_struct("SideChannel")
+            .field("program", &self.program)
+            .field("args", &self.args)
+            .field("set_env", &names(&self.set_env))
+            .finish()
     }
 }
 
@@ -144,16 +185,16 @@ pub trait Provider {
     /// What this adapter supports, before a process has reported its version.
     fn capabilities(&self) -> CapabilityRecord;
 
-    /// Whether the host must serve a [`Callback`] for each run.
-    fn needs_callback(&self) -> bool {
+    /// Whether the host must serve a [`SideChannel`] for each run.
+    fn needs_side_channel(&self) -> bool {
         false
     }
 
     /// Starting and resuming may need different arguments, so the request is
-    /// part of the launch. `callback` is present when `needs_callback` is true.
+    /// part of the launch. `side` is present when `needs_side_channel` is true.
     /// `None` means there is no process to start, and the host connects the byte
     /// stream some other way.
-    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec>;
+    fn launch(&self, open: &OpenSession, side: Option<&SideChannel>) -> Option<LaunchSpec>;
 
     /// A command that reports the sign-in state, for providers whose connection
     /// does not. It must not start a login.
@@ -199,6 +240,11 @@ pub trait Connection {
 }
 
 /// What the host does or publishes, in order.
+///
+/// An adapter that has no receipt says [`Body::OpSent`], and for an answer
+/// [`RequestClose::AfterAnswer`], along with the bytes it wants written. Both are
+/// true only once everything written before them has left the host. The host
+/// reports them then, and neither of them if a write fails.
 #[allow(
     clippy::large_enum_variant,
     reason = "outputs are few and short-lived, and a box would burden every adapter"
@@ -209,23 +255,25 @@ pub enum Output {
     Write(Vec<u8>),
     /// Close the provider's input. The provider should then exit.
     CloseInput,
-    /// Answer the held callback request.
-    CallbackReply {
-        id: u64,
-        reply: CallbackReply,
+    /// Write these bytes to the [`SideChannel`], after all earlier ones, and
+    /// flush.
+    WriteSide(Vec<u8>),
+    /// Close the side channel for good. [`Input::SideClosed`] follows, unless the
+    /// process exits first: then only [`Input::Exited`] comes.
+    CloseSide,
+    /// Send [`Input::Wake`] with this number, once, after this long. An adapter has
+    /// no clock. Nothing takes this back: an adapter that has nothing left to do
+    /// for a number does nothing with it.
+    WakeAfter {
+        number: u64,
+        after: Duration,
     },
+    /// End the provider's process at once, with what it started as far as the host
+    /// reaches that, without waiting for anything to finish. The host writes nothing
+    /// more to it, and [`Input::Exited`] follows. A command that the provider was
+    /// running may go on.
+    Kill,
     Event(Event),
-}
-
-/// What the host sends back for one callback request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CallbackReply {
-    /// Status 200 with this JSON.
-    Json(Vec<u8>),
-    /// Status 202 with no body. The message was taken and needs no answer.
-    Accepted,
-    /// Status 400 with no body. Nothing was done.
-    Refused,
 }
 
 /// What reached the host from the provider.
@@ -233,10 +281,22 @@ pub enum CallbackReply {
 pub enum Input {
     /// Any slice of standard output or the stream. Boundaries carry no meaning.
     Stdout(Vec<u8>),
-    /// The body of a request to the [`Callback`]. The host holds it open until
-    /// the matching [`Output::CallbackReply`]. `id` is unique within the run.
-    Callback { id: u64, body: Vec<u8> },
+    /// Any slice of the [`SideChannel`]. Boundaries carry no meaning.
+    Side(Vec<u8>),
+    /// The side channel is closed, at either end or because a write to it failed,
+    /// or nothing has connected to it within the host's limit. At most once, and it
+    /// never opens again in this run.
+    ///
+    /// A provider that ends closes it too, and often a moment before its exit can
+    /// be seen. So a host first waits briefly for the exit, and if there is one
+    /// sends [`Input::Exited`] alone.
+    SideClosed,
+    /// The time asked for with [`Output::WakeAfter`] is over. The host first hands
+    /// over everything it had read from the provider by then, so that what is
+    /// already there is not taken for missing. It does not come after
+    /// [`Input::Exited`].
+    Wake(u64),
     /// The process has exited, or the stream has closed, and its output has been
-    /// read to the end.
+    /// read to the end. Nothing from the side channel follows.
     Exited(Exit),
 }

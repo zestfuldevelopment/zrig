@@ -1,8 +1,8 @@
 //! Drives Claude Code through `claude -p` with stream-json input and output.
 //!
-//! Permission requests arrive on the host's callback endpoint, where Claude
-//! Code calls the tool named by `--permission-prompt-tool` over MCP. Observed
-//! behavior and its limits are in `docs/providers/claude-code.md`.
+//! Permission requests arrive on the run's side channel: Claude Code starts the
+//! host's program as an MCP server and calls the tool named by
+//! `--permission-prompt-tool`. Observed behavior and its limits are in `docs/providers/claude-code.md`.
 
 mod access;
 mod capabilities;
@@ -15,12 +15,9 @@ pub use capabilities::{TESTED_HOST, TESTED_VERSION};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use zrig_provider::{
-    ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
-    Provider, RunId, SignIn, current_host,
+    ApprovalPosture, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession, Provider, RunId,
+    SideChannel, SignIn, current_host,
 };
-
-/// Holds [`Callback::token`] in the child's environment.
-pub const TOKEN_VARIABLE: &str = "ZRIG_CALLBACK_TOKEN";
 
 /// How long Claude Code waits for one permission call. Without this it gives up
 /// after about a minute.
@@ -176,13 +173,13 @@ impl Provider for ClaudeCode {
         capabilities::record()
     }
 
-    fn needs_callback(&self) -> bool {
+    fn needs_side_channel(&self) -> bool {
         true
     }
 
     // Never `--bare`, which cannot use a subscription sign-in, and never a mode
     // that skips prompts.
-    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, side: Option<&SideChannel>) -> Option<LaunchSpec> {
         let mut args: Vec<String> = [
             "-p",
             "--input-format",
@@ -214,20 +211,20 @@ impl Provider for ClaudeCode {
         if let Some(session) = &open.resume {
             args.push(format!("--resume={session}"));
         }
-        // Without a callback, Claude Code refuses whatever needs permission.
-        if let Some(callback) = callback {
+        // Without a side channel, Claude Code refuses whatever needs permission.
+        if let Some(side) = side {
             args.extend([
                 "--permission-prompt-tool".into(),
                 mcp::PROMPT_TOOL.into(),
                 "--mcp-config".into(),
-                mcp::config(&callback.url, TOKEN_VARIABLE, PROMPT_TIMEOUT_MS),
+                mcp::config(side, PROMPT_TIMEOUT_MS),
             ]);
         }
         // zrig's choice for now: a workflow's agents make calls that the stream
         // never shows, so nobody could be asked about them. The setting, because
         // the `env` of a user's or a project's settings can unset the variable.
         let mut settings = serde_json::json!({"disableWorkflows": true});
-        if callback.is_some() && open.approvals == ApprovalPosture::AskFirst {
+        if side.is_some() && open.approvals == ApprovalPosture::AskFirst {
             mcp::add_hooks(&mut settings);
         }
         args.push(format!("--settings={settings}"));
@@ -235,9 +232,8 @@ impl Provider for ClaudeCode {
         let mut spec = self.spec(args, open.cwd.clone());
         spec.set_env
             .push(("CLAUDE_CODE_DISABLE_WORKFLOWS".into(), "1".into()));
-        if let Some(callback) = callback {
-            spec.set_env
-                .push((TOKEN_VARIABLE.into(), callback.token.clone()));
+        if let Some(side) = side {
+            spec.set_env.extend(side.set_env.iter().cloned());
         }
         Some(spec)
     }
@@ -265,7 +261,8 @@ impl Provider for ClaudeCode {
         Box::new(connection::ClaudeConnection::new(
             run,
             open.clone(),
-            capabilities::record(),
+            // Nobody knows yet which version answers, so nothing counts as observed.
+            capabilities::record().narrowed("unknown", &self.host),
             self.host.clone(),
             access::Judge {
                 resolve: self.resolve,

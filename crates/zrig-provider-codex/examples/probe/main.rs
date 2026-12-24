@@ -318,7 +318,10 @@ impl Probe {
                     }
                 }
                 Output::CloseInput => live.stdin = None,
-                Output::CallbackReply { .. } => unreachable!("Codex does not call back"),
+                Output::WriteSide(_)
+                | Output::CloseSide
+                | Output::WakeAfter { .. }
+                | Output::Kill => unreachable!("Codex has no side channel"),
                 Output::Event(event) => {
                     if let Err(violation) = live.checker.observe(&event) {
                         return Err(format!("contract violation: {}", violation.0).into());

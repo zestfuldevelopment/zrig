@@ -57,8 +57,9 @@ pub(crate) fn record() -> CapabilityRecord {
              sandbox flag is the only way a request leaves the sandbox, so no command is \
              reported as staying within and the host declines each one asked about; only calls that reach zrig are the user's to decide, as \
              the user's allow rules, their hooks and read-only commands run unasked, and an allow rule \
-             for a command can let it leave the sandbox unasked; commands the model \
-             runs can read the callback token, so they could cancel a request but not answer one",
+             for a command can let it leave the sandbox unasked; a command outside the sandbox \
+             could take the place of zrig's program on the side channel and answer, until zrig \
+             has ended the run",
         ),
         (
             C::FileChangeApproval,
@@ -123,7 +124,7 @@ pub(crate) fn record() -> CapabilityRecord {
     CapabilityRecord {
         adapter: "claude-code".into(),
         adapter_version: env!("CARGO_PKG_VERSION").into(),
-        transport: "stdio stream-json with an MCP callback".into(),
+        transport: "stdio stream-json and an MCP server on a side channel".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
         observed: vec![observation],

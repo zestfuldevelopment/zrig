@@ -11,6 +11,7 @@
 //! resumes one. Output can name local paths, so do not commit it. With
 //! `ZRIG_TRACE_DIR` set, each probe also writes a reduced trace there.
 
+mod bridge;
 mod config;
 mod host;
 mod http;
@@ -58,7 +59,6 @@ const PROBES: &[(&str, Probe)] = &[
     ("resume", resume),
     ("resumable", stand_in::resumable),
     ("stopped", stand_in::stopped),
-    ("token-visibility", token_visibility),
     ("signal-interrupt", signal_interrupt),
     ("long-approval", long_approval),
     ("default-mcp-timeout", default_mcp_timeout),
@@ -91,6 +91,11 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let wanted: Vec<String> = std::env::args().skip(1).collect();
+    if let [first, address] = wanted.as_slice()
+        && first == bridge::ARGUMENT
+    {
+        bridge::run(address);
+    }
     let version = Command::new("claude")
         .arg("--version")
         .output()
@@ -895,26 +900,6 @@ fn resume(dir: &Path, trace: &mut Trace) {
         ready.map(|(id, resumed)| (resumed, id == session))
     );
     report(&mut second, trace);
-}
-
-/// Whether the commands a model runs can read the callback token.
-fn token_visibility(dir: &Path, trace: &mut Trace) {
-    let mut host = start(dir, trace);
-    host.say(
-        &run_tool("test -n \"$ZRIG_CALLBACK_TOKEN\" && touch visible.txt || touch hidden.txt"),
-        trace,
-    );
-    let Some(request) = host.request(trace) else {
-        return observed!("no permission request");
-    };
-    host.choose(&request, "allow", trace);
-    observed!("turn: {}", host.turn_ended(trace));
-    observed!(
-        "a tool saw the token variable: {}",
-        exists(dir, "visible.txt")
-    );
-    host.close(trace);
-    trace.0.clear();
 }
 
 /// The documented way to interrupt, which the adapter does not use.

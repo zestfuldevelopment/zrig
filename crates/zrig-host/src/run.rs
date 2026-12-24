@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use zrig_core::{Call, Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
-    Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
-    OpId, Operation, Output, Request, RequestId, Sandbox,
+    Access, Approver, Ask, Body, CapabilityRecord, Connection, Event, Exit, Input, OpId, Operation,
+    Output, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -79,7 +79,7 @@ impl Default for Limits {
 /// What the driver has seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// Bytes from the provider, or a request to the callback.
+    /// Bytes from the provider, or what became of it.
     /// [`Input::Exited`] is the last one, after the output was read to its end.
     Input(Input),
     /// The oldest [`Act::Write`] that has no answer yet is done.
@@ -96,10 +96,6 @@ pub enum Act {
     Write(Vec<u8>),
     /// After all earlier writes.
     CloseInput,
-    Reply {
-        id: u64,
-        reply: CallbackReply,
-    },
     /// Stop the process now, without waiting for writes.
     Kill,
     /// For the session.
@@ -392,9 +388,9 @@ impl<B: Bridge> Run<B> {
                     self.kill_soon();
                     self.acts.push_back(Act::CloseInput);
                 }
-                Output::CallbackReply { id, reply } => {
-                    self.acts.push_back(Act::Reply { id, reply });
-                }
+                Output::Kill => self.acts.push_back(Act::Kill),
+                // Only a provider with a side channel asks for these, and none is started.
+                Output::WriteSide(_) | Output::CloseSide | Output::WakeAfter { .. } => {}
                 Output::Event(event) => self.event(event),
             }
         }
