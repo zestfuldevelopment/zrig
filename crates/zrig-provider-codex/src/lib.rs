@@ -31,8 +31,12 @@ impl Default for Codex {
 }
 
 impl Provider for Codex {
+    /// The version is the tested one until Codex has said its own.
     fn capabilities(&self) -> CapabilityRecord {
-        capabilities::record()
+        CapabilityRecord {
+            host: self.host.clone(),
+            ..capabilities::record()
+        }
     }
 
     // Codex applies its own trust list to a directory's hooks and settings, so
