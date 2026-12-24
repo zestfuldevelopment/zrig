@@ -351,8 +351,13 @@ impl Case {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
-        let root = tmp.expect("folder").join(name);
+        let mut tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        // On Windows this gives a path that starts with `\\?\`, and PowerShell cannot
+        // write there.
+        if cfg!(unix) {
+            tmp = tmp.canonicalize().expect("folder");
+        }
+        let root = tmp.join(name);
         assert!(
             !root.starts_with(std::env::temp_dir()) && !root.starts_with("/tmp"),
             "the sandbox lets commands write to temporary directories"
