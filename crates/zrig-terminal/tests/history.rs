@@ -7,6 +7,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use zrig_terminal::zrig_core::digest;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Key, Line, Plain, REQUEST_DWELL};
 
@@ -14,7 +15,6 @@ use zrig_terminal::{App, Key, Line, Plain, REQUEST_DWELL};
 fn other() -> State {
     let mut state = waiting();
     state.requests[0] = request("req-1", 7, approval_of(command("rm -r /work")));
-    state.requests[0].digest = "digest-other".into();
     state
 }
 
@@ -203,7 +203,10 @@ fn rig_auth_003_nor_do_typed_words() {
     person.press(&mut app, &[Key::Tab, Key::Char('3'), Key::Char('x')]);
     assert!(screen_text(&app.frame()).contains("answer> x_"));
 
-    state.requests[0].digest = "digest-other".into();
+    // The same ID and revision, but it asks something else.
+    if let Ask::Question { questions } = &mut state.requests[0].ask {
+        questions[0].prompt = "Which tag?".into();
+    }
     app.receive(snapshot(21, state));
     draw(&mut app, person.now);
     person.press(&mut app, &[Key::Char('3')]);
@@ -647,7 +650,7 @@ fn rig_evt_005_a_result_in_a_replay_is_placed_after_all_that_is_loaded() {
     app.unreadable();
     app.recover();
     app.receive(on(2, attached(5, Next::Events)));
-    for (n, frame) in replayed("digest-req-1-1").into_iter().enumerate() {
+    for (n, frame) in replayed(approval().ask).into_iter().enumerate() {
         app.receive(frame);
         if n == 2 {
             app.receive(turned_down(&out[0], 3));
@@ -713,7 +716,7 @@ fn happened(sequence: u64, body: EventBody) -> HostFrame {
 
 /// A history read again event by event: a request appears before the state is
 /// current.
-fn replayed(digest: &str) -> Vec<HostFrame> {
+fn replayed(ask: Ask) -> Vec<HostFrame> {
     let admitted = |actor: &str| {
         ActorAdmitted {
             actor: id(actor),
@@ -742,8 +745,8 @@ fn replayed(digest: &str) -> Vec<HostFrame> {
         revision: 1,
         turn: None,
         item: None,
-        ask: approval().ask,
-        digest: digest.into(),
+        digest: digest(&ask),
+        ask,
     };
     [
         admitted("me"),
@@ -761,7 +764,7 @@ fn replayed(digest: &str) -> Vec<HostFrame> {
 #[test]
 fn rig_auth_003_plain_mode_prints_a_request_again_only_once() {
     let now = Instant::now();
-    for digest in ["digest-req-1-1", "digest-other"] {
+    for ask in [waiting(), other()].map(|state| state.requests[0].ask.clone()) {
         let mut printer = Plain::new(client(), 80);
         for frame in join(waiting()) {
             print(&mut printer, frame, now);
@@ -770,7 +773,7 @@ fn rig_auth_003_plain_mode_prints_a_request_again_only_once() {
         printer.disconnected();
         print(&mut printer, welcome(), now);
         let mut rows = print(&mut printer, on(2, attached(5, Next::Events)), now).0;
-        for frame in replayed(digest) {
+        for frame in replayed(ask) {
             rows.extend(print(&mut printer, frame, now).0);
         }
         let rows = rows.join("\n");

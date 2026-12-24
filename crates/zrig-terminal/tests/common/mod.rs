@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use zrig_terminal::zrig_core::digest;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Client, Here, Key, Plain, Screen};
 
@@ -53,7 +54,11 @@ pub fn attached(head: u64, next: Next) -> HostFrame {
     })
 }
 
-pub fn snapshot(sequence: u64, state: State) -> HostFrame {
+/// Each request gets the digest that belongs to it, however a test has changed it.
+pub fn snapshot(sequence: u64, mut state: State) -> HostFrame {
+    for request in &mut state.requests {
+        request.digest = digest(&request.ask);
+    }
     HostFrame::Snapshot(Snapshot {
         schema: SCHEMA,
         session: session(),
@@ -200,8 +205,8 @@ pub fn request(name: &str, sequence: u64, ask: Ask) -> Request {
         sequence,
         turn: Some(id("turn-1")),
         item: None,
+        digest: digest(&ask),
         ask,
-        digest: format!("digest-{name}-1"),
         status: RequestStatus::Pending,
         decision: None,
         reason: None,

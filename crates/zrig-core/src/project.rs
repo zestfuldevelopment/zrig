@@ -4,6 +4,8 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use zrig_proto::*;
 
+use crate::digest::digest;
+
 /// The event refers to something the state does not have, or that has ended.
 struct Inapplicable;
 
@@ -626,7 +628,17 @@ pub fn check_decide(
         check_turn(state, turn)?;
     }
     let run = check_run(state, None)?;
+    // First, because what was not read in full cannot be judged either.
+    if !is_understood(request) {
+        return Err(Reason::UnsupportedRequest);
+    }
     check_ask(run, &request.ask)
+}
+
+/// Whether this version knows all that is asked. A newer host may ask with members that
+/// were dropped here. Its digest covers them, so it is not the digest of what is left.
+pub fn is_understood(request: &Request) -> bool {
+    digest(&request.ask) == request.digest
 }
 
 /// Whether work may still be approved for this turn. A request that was opened

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
-use zrig_terminal::zrig_core::Sync;
 use zrig_terminal::zrig_core::proto::*;
+use zrig_terminal::zrig_core::{Sync, digest};
 use zrig_terminal::{App, Deliver, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
 
 const APPROVE: [Key; 3] = [Key::Tab, Key::Char('1'), Key::Enter];
@@ -49,7 +49,7 @@ fn rig_cmd_002_choose_then_confirm_sends_one_decision() {
         Decide {
             request: id("req-1"),
             revision: 1,
-            digest: "digest-req-1-1".into(),
+            digest: digest(&approval().ask),
             answer: Answer::Option { option: id("once") },
         }
     );
@@ -194,6 +194,107 @@ fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
     }
 }
 
+/// A newer host asks for more than this version knows. Its digest covers that too, so it is
+/// not the one of what is left here.
+fn of_a_newer_host(state: State) -> Vec<HostFrame> {
+    let mut frames = join(state);
+    let Some(HostFrame::Snapshot(snapshot)) = frames.last_mut() else {
+        panic!("no snapshot");
+    };
+    snapshot.state.requests[0].digest = format!("sha256:{:064}", 1);
+    frames
+}
+
+/// What both modes show of these frames, with one space between words.
+fn both_modes(frames: &[HostFrame]) -> [String; 2] {
+    let now = Instant::now();
+    let mut app = App::new(client(), (80, 40));
+    let mut printer = Plain::new(client(), 80);
+    let mut printed = Vec::new();
+    for frame in frames {
+        app.receive(frame.clone());
+        printed.extend(print(&mut printer, frame.clone(), now).0);
+    }
+    [shown(&mut app, now), printed.join("\n")]
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+#[test]
+fn rig_auth_003_a_request_that_is_not_known_in_full_is_not_judged() {
+    let choices = vec![option("once", "Allow once", Effect::Allow, Scope::Once)];
+    for access in [None, Some(Access::Expands), Some(Access::NoMarker)] {
+        let open = asking(access, choices.clone());
+        let mut decided = open.clone();
+        decided.requests[0].status = RequestStatus::Decided;
+        decided.requests[0].decision = Some(Decision {
+            answer: Answer::Option { option: id("once") },
+            by: id("act_other"),
+            command: id("cmd_other"),
+            dispatch: None,
+        });
+        for (state, more) in [(open, true), (decided, false)] {
+            // The check can tell: what is known in full is judged and has no such note.
+            for text in both_modes(&join(state.clone())) {
+                assert!(!text.contains("does not know all"), "{text}");
+                let refused = state.requests[0].ask.clone();
+                let judged = !matches!(
+                    refused,
+                    Ask::Approval {
+                        access: Some(Access::NoMarker),
+                        ..
+                    }
+                );
+                assert_eq!(text.contains("The host declines it."), judged, "{text}");
+            }
+            for text in both_modes(&of_a_newer_host(state)) {
+                let note = "This version of zrig does not know all of this request";
+                assert!(text.contains(note), "{text}");
+                assert_eq!(
+                    text.contains("A newer version can answer it."),
+                    more,
+                    "{text}"
+                );
+                assert!(!text.contains("declines"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rig_auth_003_a_request_that_is_not_known_in_full_cannot_be_answered() {
+    for request in [approval(), questions()] {
+        let mut state = waiting();
+        state.requests = vec![request];
+        let newer = of_a_newer_host(state);
+
+        let mut app = App::new(client(), (80, 40));
+        for frame in newer.clone() {
+            app.receive(frame);
+        }
+        let mut person = Person::new(&mut app);
+        let out = person.press(&mut app, &APPROVE);
+        assert!(out.is_empty(), "{out:?}");
+        let screen = shown(&mut app, person.now);
+        assert!(screen.contains("does not know all of this"), "{screen}");
+        assert!(screen.contains("Answering is off"), "{screen}");
+        assert!(!screen.contains("[1]"), "{screen}");
+        // It holds no interrupt back.
+        assert_eq!(person.press(&mut app, &[Key::Interrupt]).len(), 1);
+
+        let now = Instant::now();
+        let mut printer = Plain::new(client(), 80);
+        let rows = newer
+            .into_iter()
+            .flat_map(|frame| print(&mut printer, frame, now).0);
+        let out = rows.collect::<Vec<_>>().join("\n");
+        assert!(out.contains("does not know all of this"), "{out}");
+        assert!(!out.contains("to answer"), "{out}");
+        let read = now + REQUEST_DWELL;
+        assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
+        assert!(matches!(printer.line("interrupt", read), Line::Send(_)));
+    }
+}
+
 #[test]
 fn rig_auth_003_only_what_core_offers_is_numbered() {
     let state = asking(
@@ -246,13 +347,13 @@ fn a_new_revision_clears_the_choice() {
     person.press(&mut app, &[Key::Tab, Key::Char('1')]);
     let mut changed = waiting();
     changed.requests[0].revision = 2;
-    changed.requests[0].digest = "digest-req-1-2".into();
     changed.requests[0].ask = approval_of(command("rm -r /"));
     app.receive(snapshot(21, changed));
     assert!(person.press(&mut app, &[Key::Enter]).is_empty());
     let out = person.press(&mut app, &[Key::Char('2'), Key::Enter]);
     assert_eq!(decision(&out[0]).revision, 2);
-    assert_eq!(decision(&out[0]).digest, "digest-req-1-2");
+    let ask = approval_of(command("rm -r /"));
+    assert_eq!(decision(&out[0]).digest, digest(&ask));
 }
 
 #[test]
@@ -498,12 +599,29 @@ fn rig_ren_001_an_approval_says_when_there_is_no_sandbox() {
     let screen = shown(&mut app, Instant::now());
     // Once for the session and once on the request itself.
     assert_eq!(screen.matches("NO SANDBOX").count(), 2, "{screen}");
-    let (out, _) = plain_after(without_a_sandbox(), &[]);
+    said_before_the_answer(without_a_sandbox(), "NO SANDBOX");
+}
+
+/// Printed on the request itself, and above the way to answer it.
+fn said_before_the_answer(state: State, words: &str) {
+    let (out, _) = plain_after(state, &[]);
     let request = &out[out.find("== request 1 ==").unwrap()..];
-    assert!(
-        request.find("NO SANDBOX") < request.find("to answer"),
-        "{out}"
-    );
+    let (said, answer) = (request.find(words), request.find("to answer"));
+    assert!(said.is_some() && said < answer, "{out}");
+}
+
+/// A newer host may report another state. It never looks like one that is known here.
+#[test]
+fn rig_ren_001_an_approval_says_when_the_sandbox_state_is_not_known_here() {
+    let mut state = waiting();
+    state.run.as_mut().unwrap().sandbox = Some(Sandbox::Other("active_for_files".into()));
+    let words = "The sandbox state is not one this version knows";
+    let mut app = app(state.clone(), (80, 40));
+    let screen = shown(&mut app, Instant::now());
+    // Once for the session and once on the request itself.
+    assert_eq!(screen.matches(words).count(), 2, "{screen}");
+    assert!(!screen.contains("active_for_files"), "{screen}");
+    said_before_the_answer(state, words);
 }
 
 #[test]
@@ -690,7 +808,6 @@ fn plain_answers_name_a_printed_request() {
     // A new revision is a new number; the old line no longer applies.
     let mut changed = waiting();
     changed.requests[0].revision = 2;
-    changed.requests[0].digest = "digest-req-1-2".into();
     print(&mut printer, snapshot(21, changed.clone()), printed);
     assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));
     let Line::Send(frame) = printer.line("answer 2 2\r\n", read) else {

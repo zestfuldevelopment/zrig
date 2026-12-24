@@ -203,6 +203,9 @@ open_enum! {
         InvalidAnswer = "invalid_answer",
 
         // Reported by a client about its own view.
+        /// The host is newer, and the request has something that this reader does not
+        /// know. Nobody agrees to what they were not shown.
+        UnsupportedRequest = "unsupported_request",
         CatchingUp = "catching_up",
         Gap = "gap",
         Resync = "resync",

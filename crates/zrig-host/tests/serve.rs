@@ -123,14 +123,7 @@ async fn the_scripted_provider_plays_whole_turns() {
                 replica.state().requests.len() == turn
             })
             .await;
-        let answer = CommandBody::Decide(Decide {
-            request: RequestId::new(format!("request-{turn}")).unwrap(),
-            revision: 1,
-            digest: format!("digest-{turn}"),
-            answer: Answer::Option {
-                option: OptionId::new(option).unwrap(),
-            },
-        });
+        let answer = answer(phone.replica.as_ref().unwrap(), option);
         let decide = phone.command(&format!("decide-{turn}"), answer);
         phone.commands.send(decide).unwrap();
         phone.until_text(said).await;

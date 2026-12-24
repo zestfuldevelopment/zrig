@@ -107,8 +107,8 @@ fn begin(turn: u64, dispatch: DispatchId, target: Target) -> Vec<Vec<EventBody>>
         revision: 1,
         turn: Some(id.clone()),
         item: None,
+        digest: zrig_core::digest(&ask),
         ask,
-        digest: format!("digest-{turn}"),
     };
     vec![
         vec![
