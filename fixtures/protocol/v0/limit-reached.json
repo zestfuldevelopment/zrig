@@ -1,0 +1,44 @@
+{
+  "name": "limit-reached",
+  "requirements": ["RIG-COST-001", "RIG-REN-001"],
+  "about": "The provider says that a limit of the account is reached, once with the time at which it lifts the limit and once without. That is an entry at its place in the timeline and not a state, because nobody says when the limit is over. It blocks nothing, and here the provider goes on. It is no part of the conversation, so the second start has nothing above it that the provider could miss.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":1005,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_1","kind":"limit","text":"The provider reports that a limit is reached.","outcome":"completed","resets_at":1798135200}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":1006,"kind":"run.ended","skippable":false,"ends_commit":true,"body":{"run":1,"reason":"exited","exit_code":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":1007,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":2,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":8},"id":"e8","at":1008,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":2,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":9},"id":"e9","at":1009,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":2}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":10},"id":"e10","at":1010,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_2","kind":"limit","text":"The provider reports that a limit is reached.","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":11},"id":"e11","at":1011,"kind":"item.added","skippable":true,"ends_commit":true,"body":{"item":"itm_3","turn":"trn_1","kind":"agent_message","text":"It went on.","outcome":"completed"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":12},"id":"e12","at":1012,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":12,"next":"events"}}},
+    {"deliver": ["e1","e2","e3","e4","e5","e6","e7","e8","e9","e10","e11","e12"]},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":12},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"e2"}],
+        "run": {"id":2,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":2,"outcome":"completed","interrupts":[]}],
+        "items": [
+          {"id":"itm_1","sequence":5,"kind":"limit","text":"The provider reports that a limit is reached.","outcome":"completed","resets_at":1798135200},
+          {"id":"itm_2","sequence":10,"kind":"limit","text":"The provider reports that a limit is reached.","outcome":"completed"},
+          {"id":"itm_3","sequence":11,"turn":"trn_1","kind":"agent_message","text":"It went on.","outcome":"completed"}
+        ],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }}
+  ]
+}

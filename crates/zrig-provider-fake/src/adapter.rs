@@ -495,6 +495,8 @@ impl Adapter {
                             input_tokens: None,
                             cached_input_tokens: None,
                             output_tokens: Some(tokens - before),
+                            estimated_cost_usd_micros: None,
+                            partial: false,
                         },
                     );
                 }

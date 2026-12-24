@@ -2,7 +2,7 @@ use crate::strict::{Members, optional, required};
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, Cursor, DispatchId, DispatchStatus,
     EventId, ItemId, ItemKind, ItemOutcome, Operation, Outcome, RequestId, RunEnd, RunMode,
-    RunProvider, SCHEMA, Sandbox, SessionId, StoppedBy, Support, TurnId, TurnOutcome,
+    RunProvider, SCHEMA, Sandbox, SessionId, StoppedBy, Support, TurnId, TurnOutcome, Usage,
     WithdrawReason, strict,
 };
 use serde::de::Error as _;
@@ -235,6 +235,7 @@ event_bodies! {
     RunEnded = "run.ended", skippable: false;
     TurnStarted = "turn.started", skippable: false;
     TurnEnded = "turn.ended", skippable: false;
+    UsageReported = "usage.reported", skippable: true;
     ItemAdded = "item.added", skippable: true;
     ItemDelta = "item.delta", skippable: true;
     ItemEnded = "item.ended", skippable: true;
@@ -369,6 +370,14 @@ pub struct TurnEnded {
     pub detail: Option<String>,
 }
 
+/// The turn's total so far, and not what came on top. So the last report counts, and the
+/// same one again changes nothing. It may come after the end of the turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageReported {
+    pub turn: TurnId,
+    pub usage: Usage,
+}
+
 /// A new entry at the end of the timeline. Its turn may already have ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemAdded {
@@ -383,6 +392,10 @@ pub struct ItemAdded {
     /// an item with nothing more to say about its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ItemOutcome>,
+    /// With `Limit`, when the provider lifts it, in seconds since the Unix epoch. For
+    /// display only. Left out when the provider has not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
     /// The actor and command behind a user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<ActorId>,

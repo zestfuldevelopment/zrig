@@ -3,6 +3,6 @@
 {"run":1,"type":"notice","level":"warning","message":"Claude Code may approve actions without asking"}
 {"run":1,"type":"turn_started","turn":"1-t1"}
 {"run":1,"type":"op_acknowledged","op":"op-1","turn":"1-t1"}
-{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"usage","turn":"1-t1","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40,"partial":true}
 {"run":1,"type":"turn_ended","turn":"1-t1","end":"interrupted"}
 {"run":1,"type":"run_ended","exit":{"code":1},"resumable":"00000000-0000-4000-8000-000000000001"}

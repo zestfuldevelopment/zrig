@@ -3,7 +3,7 @@
 use crate::{
     ActorId, Answer, Approver, Ask, CommandId, CommandKind, DispatchId, EventId, ItemId, ItemKind,
     ItemOutcome, Operation, RequestId, RunEnd, RunMode, RunProvider, Sandbox, StoppedBy, Support,
-    TurnId, TurnOutcome, WithdrawReason,
+    TurnId, TurnOutcome, Usage, WithdrawReason,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,6 +22,10 @@ pub struct State {
     /// above that it could have known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh_start: Option<u64>,
+    /// Committed events before this one are missing: the sequence of the latest
+    /// `history.lost`. So what is added up over the session is not whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_lost: Option<u64>,
     pub turns: Vec<Turn>,
     /// The timeline.
     pub items: Vec<Item>,
@@ -106,6 +110,9 @@ pub struct Turn {
     /// Every attempt to interrupt it, the latest last. They stay after the turn
     /// ends, so a turn that completed first shows both facts.
     pub interrupts: Vec<InterruptState>,
+    /// The latest report. Left out as long as there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
 }
 
 /// One attempt. It is requested while `dispatch` is pending or sent, then
@@ -169,6 +176,9 @@ pub struct Item {
     pub stopped_by: Option<StoppedBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i64>,
+    /// See [`ItemAdded`](crate::ItemAdded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<ActorId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -4,7 +4,7 @@
 //! The model is written from `docs/design/session-protocol.md`, not from the code.
 //! It reads nothing but the stored events and what the clients sent.
 
-use zrig_core::{Call, Session, Start, Task};
+use zrig_core::{Call, Session, Start, Sum, Task, total_usage};
 use zrig_host::logic::Run;
 
 use super::*;
@@ -119,6 +119,32 @@ impl Scripted {
             }
             _ => None,
         };
+        let limit = match &cause {
+            Cause::Provider(Run::Signal {
+                signal: Signal::Limit { resets_at, .. },
+                ..
+            }) if dead.is_none() => Some(*resets_at),
+            _ => None,
+        };
+        // RIG-CMD-003: nobody waits for one that was refused, so the log says nothing.
+        if let Cause::Provider(Run::Signal {
+            signal: Signal::InterruptDelayed { dispatch },
+            ..
+        }) = &cause
+        {
+            let turns = self.state().turns.iter();
+            let mut attempts = turns
+                .filter(|turn| turn.outcome.is_none())
+                .flat_map(|turn| &turn.interrupts);
+            let is_refused = attempts.any(|attempt| {
+                let of_it = attempt.dispatch.as_ref().filter(|d| d.id == *dispatch);
+                !attempt.delayed && of_it.is_some_and(|d| d.status == DispatchStatus::Refused)
+            });
+            if is_refused && dead.is_none() {
+                let what = "interrupt refused just before its time was over";
+                NOTES.with_borrow_mut(|notes| notes.seen.push(what));
+            }
+        }
         let Decision {
             events,
             effects,
@@ -141,6 +167,14 @@ impl Scripted {
             let what = format!("started as {start:?}, logged as {logged:?}");
             NOTES.with_borrow_mut(|notes| notes.wrong.push(what));
         }
+        let logged = events.iter().find_map(|event| match event {
+            EventBody::ItemAdded(e) if e.kind == ItemKind::Limit => Some(e.resets_at),
+            _ => None,
+        });
+        if logged != limit {
+            let what = format!("a limit until {limit:?}, logged as {logged:?}");
+            NOTES.with_borrow_mut(|notes| notes.wrong.push(what));
+        }
         let logged = self.goes_on(&events);
         if let Some(expected) = goes_on.filter(|expected| *expected != logged) {
             let what = format!("asked to go on, and confirmed: {expected:?}, logged as {logged:?}");
@@ -153,9 +187,9 @@ impl Scripted {
                         notes.shown.push((e.request.clone(), e.revision));
                     }
                     EventBody::TurnStarted(e) => notes.turns.push(e.turn.clone()),
-                    // The provider has no name for a notice or a message.
+                    // The provider has no name for a remark or a message.
                     EventBody::ItemAdded(e)
-                        if !matches!(e.kind, ItemKind::Notice | ItemKind::UserMessage) =>
+                        if !is_remark(&e.kind) && e.kind != ItemKind::UserMessage =>
                     {
                         notes.items.push(e.item.clone());
                     }
@@ -198,7 +232,10 @@ struct Running {
 
 struct Turned {
     active: bool,
+    /// Its run ended before it did.
+    lost: bool,
     interrupts: Vec<DispatchId>,
+    used: Option<Usage>,
 }
 
 struct Asking {
@@ -240,6 +277,10 @@ pub(super) struct Model {
     own: u64,
     /// The conversation: each entry and request, with the session and the run it came in.
     said: BTreeMap<String, (u64, u64)>,
+    /// There is a notice or a limit, which are no part of it.
+    remarked: bool,
+    /// Some of the log is gone.
+    history_lost: bool,
     /// Situations that occurred.
     pub seen: Vec<&'static str>,
 }
@@ -317,6 +358,34 @@ pub(super) struct Outside<'a> {
     pub shown: &'a BTreeMap<(RequestId, u64), Offer>,
     pub turns: &'a BTreeMap<TurnId, (u64, Name)>,
     pub items: &'a BTreeMap<ItemId, (u64, Name)>,
+    /// What the provider said that each turn had used, one after the other.
+    pub used: &'a BTreeMap<(u64, Name), Vec<Usage>>,
+}
+
+/// What is said about the session at a place in it, and to nobody. No provider has it in
+/// its conversation.
+fn is_remark(kind: &ItemKind) -> bool {
+    matches!(kind, ItemKind::Notice | ItemKind::Limit)
+}
+
+/// How the contract has it in the log. No reader takes a larger number than the largest,
+/// so that one stands for more.
+pub(super) fn written(said: Usage) -> Usage {
+    let numbers = [
+        said.input_tokens,
+        said.cached_input_tokens,
+        said.output_tokens,
+        said.estimated_cost_usd_micros,
+    ];
+    let too_large = numbers.iter().any(|n| n.is_some_and(|n| n > MAX_INTEGER));
+    let [input, cached, output, cost] = numbers.map(|n| n.map(|n| n.min(MAX_INTEGER)));
+    Usage {
+        input_tokens: input,
+        cached_input_tokens: cached,
+        output_tokens: output,
+        estimated_cost_usd_micros: cost,
+        partial: said.partial || too_large,
+    }
 }
 
 fn check(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
@@ -366,7 +435,64 @@ impl Model {
             });
             check(same, || format!("{} is shown as {request:?}", request.id))?;
         }
+        self.used(state)?;
         self.known(state)
+    }
+
+    /// RIG-COST-001: each turn shows what was said last about what it has used, and the sum
+    /// over all turns says for each number whether anything can be missing.
+    fn used(&mut self, state: &State) -> Result<(), String> {
+        for turn in &state.turns {
+            let used = self.turns.get(&turn.id).and_then(|known| known.used);
+            check(used == turn.usage, || {
+                format!("{} has used {used:?}, shown {:?}", turn.id, turn.usage)
+            })?;
+        }
+        let (lost, at) = (self.history_lost, state.history_lost);
+        check(lost == at.is_some(), || {
+            format!("history was lost: {lost}, shown at {at:?}")
+        })?;
+        let turns: Vec<_> = self.turns.values().collect();
+        let sum = |number: fn(&Usage) -> Option<u64>| {
+            let numbers = turns.iter().filter_map(|t| number(&t.used?));
+            let sum = numbers.map(u128::from).reduce(|a, b| a + b)?;
+            let is_missing = |t: &&Turned| {
+                let used = t.used.unwrap_or_default();
+                t.lost || used.partial || (!t.active && number(&used).is_none())
+            };
+            let too_large = sum > u128::from(MAX_INTEGER);
+            Some(Sum {
+                value: if too_large { MAX_INTEGER } else { sum as u64 },
+                whole: !lost && !too_large && !turns.iter().any(is_missing),
+            })
+        };
+        // Nobody can tell before a turn has ended.
+        let expected = turns.iter().any(|t| !t.active).then(|| {
+            [
+                sum(|used| used.input_tokens),
+                sum(|used| used.cached_input_tokens),
+                sum(|used| used.output_tokens),
+                sum(|used| used.estimated_cost_usd_micros),
+            ]
+        });
+        let shown = total_usage(state).map(|total| {
+            [
+                total.input_tokens,
+                total.cached_input_tokens,
+                total.output_tokens,
+                total.estimated_cost_usd_micros,
+            ]
+        });
+        check(shown == expected, || {
+            format!("all turns have used {expected:?}, shown as {shown:?}")
+        })?;
+        for sum in expected.into_iter().flatten().flatten() {
+            self.seen.push(match sum.whole {
+                true => "sum of what the turns used is whole",
+                false => "sum of what the turns used is not whole",
+            });
+        }
+        Ok(())
     }
 
     /// RIG-SES-003, RIG-REN-001: from the places that the state names, a view can tell for
@@ -386,7 +512,7 @@ impl Model {
         check(shown.map(|c| c.confirmed) == goes_on, || {
             format!("run {now} goes on: {goes_on:?}, shown as {shown:?}")
         })?;
-        let items = state.items.iter().filter(|i| i.kind != ItemKind::Notice);
+        let items = state.items.iter().filter(|i| !is_remark(&i.kind));
         let items = items.map(|i| (i.id.to_string(), i.sequence));
         let requests = state.requests.iter();
         let requests = requests.map(|r| (r.id.to_string(), r.sequence));
@@ -681,6 +807,9 @@ impl Model {
                     self.own += 1;
                     if !self.said.is_empty() {
                         self.seen.push("run started anew below a conversation");
+                    } else if self.remarked {
+                        self.seen
+                            .push("run started anew below nothing but a remark");
                     }
                 }
             }
@@ -713,7 +842,9 @@ impl Model {
                         self.seen.push("dispatch left in doubt");
                     }
                 }
-                self.turns.values_mut().for_each(|turn| turn.active = false);
+                for turn in self.turns.values_mut() {
+                    turn.lost |= std::mem::take(&mut turn.active);
+                }
                 self.withdraw(|_| true);
             }
             EventBody::TurnStarted(e) => {
@@ -721,7 +852,9 @@ impl Model {
                 check(run.is_some(), || format!("{} in a dead run", e.turn))?;
                 let turn = Turned {
                     active: true,
+                    lost: false,
                     interrupts: vec![],
+                    used: None,
                 };
                 let name = by.turns.get(&e.turn).ok_or("a turn that nobody began")?;
                 self.turn_names.bind(&e.turn, *name)?;
@@ -730,9 +863,27 @@ impl Model {
             }
             EventBody::TurnEnded(e) => {
                 let turn = self.turns.get_mut(&e.turn).filter(|turn| turn.active);
-                turn.ok_or("a turn ends that is not active")?.active = false;
+                let turn = turn.ok_or("a turn ends that is not active")?;
+                turn.active = false;
+                turn.lost = e.outcome == TurnOutcome::Lost;
                 self.withdraw(|request| request.turn.as_ref() == Some(&e.turn));
             }
+            EventBody::UsageReported(e) => {
+                let turn = self.turns.get_mut(&e.turn);
+                let turn = turn.ok_or("an unknown turn has used something")?;
+                let said = by.turns.get(&e.turn).and_then(|name| by.used.get(name));
+                check(said.is_some_and(|said| said.contains(&e.usage)), || {
+                    format!("nobody said that {} has used {:?}", e.turn, e.usage)
+                })?;
+                check(turn.used != Some(e.usage), || {
+                    format!("{} has used the same as before", e.turn)
+                })?;
+                turn.used = Some(e.usage);
+                if !turn.active {
+                    self.seen.push("usage reported after the end of its turn");
+                }
+            }
+            EventBody::HistoryLost(_) => self.history_lost = true,
             EventBody::InterruptRequested(e) => {
                 let turn = self.turns.get(&e.turn).ok_or("an unknown turn")?;
                 let mut earlier = turn.interrupts.iter().map(|id| &self.dispatches[id]);
@@ -762,8 +913,13 @@ impl Model {
                 });
             }
             EventBody::ItemAdded(e) => {
-                if e.kind != ItemKind::Notice {
+                if is_remark(&e.kind) {
+                    self.remarked = true;
+                } else {
                     self.say(e.item.to_string());
+                }
+                if e.kind == ItemKind::Limit {
+                    self.seen.push("provider reached a limit");
                 }
                 if let Some(name) = by.items.get(&e.item) {
                     self.item_names.bind(&e.item, *name)?;
@@ -1062,10 +1218,81 @@ mod tests {
                 assert!(judged(&world, log, &shown).is_err(), "nobody asked");
                 shown.insert(key(two), world.shown[&key(one)].clone());
                 assert!(judged(&world, log, &shown).is_err(), "one shown twice");
+                *cases.entry("two requests").or_default() += 1;
             }
         }
         let reached: Vec<_> = cases.keys().copied().collect();
-        let all = ["no item", "no turn", "old item", "old turn", "operation"];
+        let all = [
+            "no item",
+            "no turn",
+            "old item",
+            "old turn",
+            "operation",
+            "two requests",
+        ];
+        assert_eq!(reached, all, "{cases:?}");
+    }
+
+    /// RIG-COST-001: a view shows what the provider said last about each turn, and the log
+    /// has nothing that it did not say.
+    #[test]
+    fn a_wrong_number_is_noticed() {
+        let mut cases: BTreeMap<&str, u64> = BTreeMap::new();
+        for seed in (0..60).step_by(3) {
+            let world = played(seed);
+            let log = &world.truth.events;
+            let mut state = State::default();
+            log.iter().for_each(|event| apply(&mut state, event));
+            let mut change = |what, says: &str, change: &dyn Fn(&mut State)| {
+                let mut state = state.clone();
+                change(&mut state);
+                let found = Model::default().judge(log, &state, &world.outside());
+                let found = found.expect_err(what);
+                assert!(found.contains(says), "seed {seed}, {what}: {found}");
+                *cases.entry(what).or_default() += 1;
+            };
+            for (at, turn) in state.turns.iter().enumerate() {
+                let Some(mut usage) = turn.usage else {
+                    change("made up", "has used None", &|state| {
+                        state.turns[at].usage = Some(Usage::default())
+                    });
+                    continue;
+                };
+                change("left out", "shown None", &|state| {
+                    state.turns[at].usage = None
+                });
+                usage.partial ^= true;
+                change("the opposite", "has used Some", &|state| {
+                    state.turns[at].usage = Some(usage)
+                });
+            }
+            let lost = state.history_lost.xor(Some(1));
+            change("another history", "history was lost: ", &|state| {
+                state.history_lost = lost
+            });
+
+            let reports = log.iter().enumerate();
+            let reports = reports.filter_map(|(at, event)| match event.decode() {
+                Ok(EventBody::UsageReported(e)) => Some((at, e)),
+                _ => None,
+            });
+            for (at, mut report) in reports {
+                report.usage.input_tokens = Some(77);
+                let mut log = log.clone();
+                log[at] = with(&log[at], report);
+                let found = judged(&world, &log, &world.shown).expect_err("made up");
+                assert!(found.contains("nobody said"), "seed {seed}: {found}");
+                *cases.entry("in the log").or_default() += 1;
+            }
+        }
+        let reached: Vec<_> = cases.keys().copied().collect();
+        let all = [
+            "another history",
+            "in the log",
+            "left out",
+            "made up",
+            "the opposite",
+        ];
         assert_eq!(reached, all, "{cases:?}");
     }
 
@@ -1079,7 +1306,7 @@ mod tests {
             let log = &world.truth.events;
             let mut state = State::default();
             log.iter().for_each(|event| apply(&mut state, event));
-            let items = state.items.iter().filter(|i| i.kind != ItemKind::Notice);
+            let items = state.items.iter().filter(|i| !is_remark(&i.kind));
             let mut said: Vec<_> = items.map(|i| i.sequence).collect();
             said.extend(state.requests.iter().map(|r| r.sequence));
             let mut change = |what, says: &str, change: &dyn Fn(&mut State)| {
@@ -1251,10 +1478,10 @@ mod tests {
     /// driver says so, and every view shows it.
     #[test]
     fn a_turn_that_goes_on_is_said_once_and_only_then() {
-        let mut said = 0;
+        let (mut said, mut hidden, mut made_up) = (0, 0, 0);
         for seed in (0..150).step_by(3) {
-            // Few seeds have one, and two are enough.
-            if said > 1 {
+            // Few seeds have one, and these are enough.
+            if said > 1 && hidden > 0 && made_up > 0 {
                 break;
             }
             let world = played(seed);
@@ -1307,12 +1534,16 @@ mod tests {
             let Some(attempt) = attempts.into_iter().next() else {
                 continue;
             };
+            // The host said it and no view shows it, or the other way round.
+            hidden += u64::from(attempt.delayed);
+            made_up += u64::from(!attempt.delayed);
             attempt.delayed = !attempt.delayed;
             let found = Model::default().judge(log, &state, &world.outside());
             let found = found.expect_err("a view shows something else");
             assert!(found.contains("not shown as the host said"), "{found}");
         }
-        assert!(said > 1, "{said}");
+        let cases = (said, hidden, made_up);
+        assert!(said > 1 && hidden > 0 && made_up > 0, "{cases:?}");
     }
 
     /// RIG-CMD-004: an interrupt goes to the turn that the person saw.

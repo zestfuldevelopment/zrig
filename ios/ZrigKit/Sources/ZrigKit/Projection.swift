@@ -43,6 +43,7 @@ extension SessionState {
         case .historyLost:
             // A revocation may be among the lost events.
             actors = []
+            historyLost = sequence
         case .actorAdmitted(let e):
             if let index = actors.firstIndex(where: { $0.id == e.actor }) {
                 guard !actors[index].revoked else { return false }
@@ -61,10 +62,9 @@ extension SessionState {
         case .runStarting(let e):
             if let run { guard run.status == .ended, e.run > run.id else { return false } }
             let continues = e.continues == true
-            // Notices are no part of the conversation that a provider keeps.
-            if !continues, !requests.isEmpty || items.contains(where: { $0.kind != .notice }) {
-                freshStart = sequence
-            }
+            // Notices and limits are no part of the conversation that a provider keeps.
+            let said = items.contains { $0.kind != .notice && $0.kind != .limit }
+            if !continues, said || !requests.isEmpty { freshStart = sequence }
             run = Run(
                 id: e.run, label: e.label, status: .starting, directory: e.directory, mode: e.mode,
                 continues: continues ? Continues(since: sequence, confirmed: false) : nil,
@@ -99,6 +99,9 @@ extension SessionState {
             turns[index].outcome = e.outcome
             turns[index].detail = e.detail
             withdrawRequests(of: e.turn, .turnEnded)
+        case .usageReported(let e):
+            guard let index = turns.lastIndex(where: { $0.id == e.turn }) else { return false }
+            turns[index].usage = e.usage
         case .interruptRequested(let e):
             guard let index = turns.lastIndex(where: { $0.id == e.turn }), turns[index].outcome == nil
             else { return false }
@@ -115,7 +118,8 @@ extension SessionState {
             items.append(
                 Item(
                     id: e.item, sequence: sequence, turn: e.turn, kind: e.kind, text: e.text,
-                    operation: e.operation, outcome: e.outcome, by: e.by, command: e.command))
+                    operation: e.operation, outcome: e.outcome, resetsAt: e.resets_at, by: e.by,
+                    command: e.command))
         case .itemDelta(let e):
             guard let index = openItem(e.item) else { return false }
             items[index].text.append(e.text)

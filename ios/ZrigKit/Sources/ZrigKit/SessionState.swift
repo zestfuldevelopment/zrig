@@ -10,6 +10,9 @@ public struct SessionState: Equatable, Sendable, Codable {
     /// above: the sequence of that `run.starting`. Nil as long as there was nothing above
     /// that it could have known.
     public var freshStart: UInt64?
+    /// Committed events before this one are missing: the sequence of the latest
+    /// `history.lost`. So what is added up over the session is not whole.
+    public var historyLost: UInt64?
     public var turns: [Turn] = []
     public var items: [Item] = []
     public var requests: [SessionRequest] = []
@@ -20,6 +23,29 @@ public struct SessionState: Equatable, Sendable, Codable {
     private enum CodingKeys: String, CodingKey {
         case title, actors, run, turns, items, requests, unsupported
         case freshStart = "fresh_start"
+        case historyLost = "history_lost"
+    }
+}
+
+/// What all turns of a session have used together. Nil for a number means that no turn has
+/// reported it. A view says so, and never 0.
+public struct TotalUsage: Equatable, Sendable, Codable {
+    public struct Sum: Equatable, Sendable, Codable {
+        public var value: UInt64
+        /// Otherwise something is or may be missing, and it is at least this much.
+        public var whole: Bool
+    }
+
+    public var inputTokens: Sum?
+    public var cachedInputTokens: Sum?
+    public var outputTokens: Sum?
+    public var estimatedCostUSDMicros: Sum?
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens"
+        case cachedInputTokens = "cached_input_tokens"
+        case outputTokens = "output_tokens"
+        case estimatedCostUSDMicros = "estimated_cost_usd_micros"
     }
 }
 
@@ -32,6 +58,35 @@ public enum ToolState: Equatable, Sendable {
 }
 
 extension SessionState {
+    /// Adds up the turns. Nil before one has ended, because what it lacks may still come:
+    /// a view then says nothing about usage.
+    public var totalUsage: TotalUsage? {
+        guard turns.contains(where: { $0.outcome != nil }) else { return nil }
+        return TotalUsage(
+            inputTokens: sum { $0.inputTokens },
+            cachedInputTokens: sum { $0.cachedInputTokens },
+            outputTokens: sum { $0.outputTokens },
+            estimatedCostUSDMicros: sum { $0.estimatedCostUSDMicros })
+    }
+
+    private func sum(_ number: (Usage) -> UInt64?) -> TotalUsage.Sum? {
+        let largest = UInt64(StrictJSON.largest)
+        var sum: UInt64?
+        var whole = historyLost == nil
+        for turn in turns {
+            if let number = turn.usage.flatMap(number) {
+                let (value, overflow) = number.addingReportingOverflow(sum ?? 0)
+                let fits = !overflow && value <= largest
+                sum = fits ? value : largest
+                whole = whole && fits
+            } else if turn.outcome != nil {
+                whole = false
+            }
+            whole = whole && turn.usage?.partial != true && turn.outcome != .lost
+        }
+        return sum.map { TotalUsage.Sum(value: $0, whole: whole) }
+    }
+
     /// Whether a tool of this turn may still be running: nothing has said that it
     /// ended, or what was said leaves that open.
     public func toolsMayRun(in turn: TurnID) -> Bool {
@@ -111,6 +166,8 @@ public struct Turn: Equatable, Sendable, Codable {
     public var detail: WireString?
     /// Every attempt to interrupt it, the latest last.
     public var interrupts: [InterruptState] = []
+    /// The latest report. Nil as long as there is none.
+    public var usage: Usage?
 }
 
 public struct InterruptState: Equatable, Sendable, Codable {
@@ -137,6 +194,9 @@ public struct Item: Equatable, Sendable, Codable, Identifiable {
     public var outcome: ItemOutcome?
     public var stoppedBy: StoppedBy?
     public var exitCode: Int64?
+    /// With `limit`, when the provider lifts it, in seconds since the Unix epoch. For
+    /// display only. Nil when the provider has not said.
+    public var resetsAt: UInt64?
     public var by: ActorID?
     public var command: CommandID?
     public var dispatch: DispatchState?
@@ -145,6 +205,7 @@ public struct Item: Equatable, Sendable, Codable, Identifiable {
         case id, sequence, turn, kind, text, operation, outcome, by, command, dispatch
         case stoppedBy = "stopped_by"
         case exitCode = "exit_code"
+        case resetsAt = "resets_at"
     }
 }
 

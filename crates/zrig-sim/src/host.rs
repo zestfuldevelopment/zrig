@@ -124,7 +124,7 @@ macro_rules! make {
 mod fake;
 mod real;
 use fake::Fake;
-use real::{Model, Offer, Outside, Scripted, carries, refuses};
+use real::{Model, Offer, Outside, Scripted, carries, refuses, written};
 
 // ---- the disk ----
 
@@ -363,6 +363,8 @@ struct Notes {
     items: Vec<ItemId>,
     /// What must not follow from its cause.
     wrong: Vec<String>,
+    /// Situations that only the logic can tell, because the log says nothing of them.
+    seen: Vec<&'static str>,
     /// Each command, and the digest that the host gave it.
     digests: Vec<(String, String)>,
 }
@@ -739,6 +741,7 @@ impl StandIn {
                             text: "x".repeat((roll / 100 % 90) as usize),
                             operation: None,
                             outcome: Some(ItemOutcome::Completed),
+                            resets_at: None,
                             by: None,
                             command: None,
                         }
@@ -802,6 +805,7 @@ impl StandIn {
                             text: "go".into(),
                             operation: None,
                             outcome: Some(ItemOutcome::Completed),
+                            resets_at: None,
                             by: Some(by),
                             command: Some(id.clone()),
                         }
@@ -1373,6 +1377,9 @@ struct World<L: Driven> {
     starts: u64,
     /// What the provider asked, for each revision that people saw.
     shown: BTreeMap<(RequestId, u64), Offer>,
+    /// All that the provider has said about what each of its turns has used, as the
+    /// contract has it written.
+    used: BTreeMap<(u64, Name), Vec<Usage>>,
     /// What the provider calls each turn and item, with its start.
     turns: BTreeMap<TurnId, (u64, Name)>,
     items: BTreeMap<ItemId, (u64, Name)>,
@@ -1542,6 +1549,7 @@ impl<L: Driven> World<L> {
             late: BTreeSet::new(),
             starts: 0,
             shown: BTreeMap::new(),
+            used: BTreeMap::new(),
             turns: BTreeMap::new(),
             items: BTreeMap::new(),
             refused: BTreeMap::new(),
@@ -1581,6 +1589,7 @@ impl<L: Driven> World<L> {
             shown: &self.shown,
             turns: &self.turns,
             items: &self.items,
+            used: &self.used,
         }
     }
 
@@ -2007,13 +2016,15 @@ impl<L: Driven> World<L> {
         };
         let done = host.input(self.clock, input);
         self.name(said);
-        let (causes, digests, wrong) = NOTES.with_borrow_mut(|notes| {
+        let (causes, digests, wrong, seen) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.causes),
                 std::mem::take(&mut notes.digests),
                 std::mem::take(&mut notes.wrong),
+                std::mem::take(&mut notes.seen),
             )
         });
+        seen.into_iter().for_each(|what| self.hit(what));
         if let Some(what) = wrong.first() {
             self.breach(Rule::Follows, what.clone());
         }
@@ -2240,6 +2251,14 @@ impl<L: Driven> World<L> {
             let Some((run, signal)) = fake.act(roll) else {
                 return;
             };
+            if let Signal::Usage { turn, usage } = &signal {
+                // It counts from the start of its turn on, and only from the turn's run.
+                let turn = (fake.start, *turn);
+                if run == fake.run && self.turns.values().any(|known| *known == turn) {
+                    let said = self.used.entry(turn).or_default();
+                    said.push(written(*usage));
+                }
+            }
             if let Some(dispatch) = fake.closed.take() {
                 let heard = self.heard.entry(dispatch).or_default();
                 heard.push(DispatchStatus::Closed);
@@ -2274,8 +2293,11 @@ impl<L: Driven> World<L> {
         if !L::REAL {
             return self.input(Input::Provider(Provider::Took(dispatch)));
         }
-        let (run, message, left_out) = self.calls[&dispatch];
-        if left_out {
+        let (.., left_out) = self.calls[&dispatch];
+        // Few get as far as an answer, so more of these are refused.
+        let fake = self.fake.as_ref();
+        let answers = fake.is_some_and(|fake| fake.has_answer(&dispatch));
+        if left_out || (answers && self.rng.chance(40)) {
             status = DispatchStatus::Refused;
         } else {
             status = [
@@ -2290,6 +2312,11 @@ impl<L: Driven> World<L> {
                 self.given.push(dispatch.clone());
             }
         }
+        self.says_of(dispatch, status);
+    }
+
+    fn says_of(&mut self, dispatch: DispatchId, status: DispatchStatus) {
+        let (run, message, _) = self.calls[&dispatch];
         let heard = self.heard.get(&dispatch);
         let is_final = heard.is_some_and(|heard| {
             heard.contains(&DispatchStatus::Acknowledged)
@@ -2321,8 +2348,10 @@ impl<L: Driven> World<L> {
     /// then. A real driver says so once, and not of one that was refused or whose turn
     /// has ended. This one may, because the two can cross.
     fn takes_long(&mut self, run: u64, dispatch: DispatchId) {
-        if self.rng.chance(50) {
-            self.news(dispatch.clone());
+        match self.rng.range(0, 4) {
+            0 => self.says_of(dispatch.clone(), DispatchStatus::Refused),
+            1 => self.news(dispatch.clone()),
+            _ => {}
         }
         if self.rng.chance(30) {
             self.due.push((self.clock, run, dispatch.clone()));
@@ -2399,7 +2428,8 @@ impl<L: Driven> World<L> {
         }
     }
 
-    /// People see exactly the requests that the provider waits for.
+    /// People see exactly the requests that the provider waits for, and what it said last
+    /// about what each turn has used.
     fn compare(&mut self) {
         let live = self.truth.state.run.as_ref();
         let live = live.filter(|run| run.status != RunStatus::Ended);
@@ -2419,6 +2449,15 @@ impl<L: Driven> World<L> {
         open.sort_unstable();
         if waits != open {
             let detail = format!("the provider waits for {waits:?}, and people see {open:?}");
+            return self.breach(Rule::Follows, detail);
+        }
+        let wrong = self.truth.state.turns.iter().find_map(|turn| {
+            let of_it = self.turns.get(&turn.id);
+            let of_it = of_it.filter(|(start, _)| *start == fake.start)?;
+            let said = self.used.get(of_it).and_then(|said| said.last());
+            (said != turn.usage.as_ref()).then(|| format!("{said:?} is shown as {turn:?}"))
+        });
+        if let Some(detail) = wrong {
             self.breach(Rule::Follows, detail);
         }
     }

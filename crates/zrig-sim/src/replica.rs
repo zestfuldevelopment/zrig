@@ -368,6 +368,7 @@ impl History {
                 text: "text".into(),
                 operation: None,
                 outcome: Some(ItemOutcome::Completed),
+                resets_at: None,
                 by: None,
                 command: None,
             }),
@@ -447,6 +448,7 @@ impl History {
             text: "go".into(),
             operation: None,
             outcome: Some(ItemOutcome::Completed),
+            resets_at: None,
             by: Some(make!(ActorId, "{OWNER}")),
             command: Some(command.clone()),
         });

@@ -2235,6 +2235,30 @@ fn resumable(run: &Run) -> Vec<&str> {
         .collect()
 }
 
+/// Input and output tokens, the cost, and whether something is or may be missing.
+type Used = (Option<u64>, Option<u64>, Option<u64>, bool);
+
+fn used(run: &Run) -> Vec<Used> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Usage {
+                input_tokens,
+                output_tokens,
+                estimated_cost_usd_micros,
+                partial,
+                ..
+            } => Some((
+                *input_tokens,
+                *output_tokens,
+                *estimated_cost_usd_micros,
+                *partial,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 fn turn_result(subtype: &str) -> Value {
     json!({"type": "result", "subtype": subtype, "is_error": subtype != "success",
         "session_id": "s", "result": "", "usage": {}, "modelUsage": {}})
@@ -2269,4 +2293,280 @@ fn rig_ses_003_a_resumed_session_can_be_resumed_again_as_soon_as_it_is_ready() {
     run.init("other", TESTED_VERSION);
     run.says(&turn_result("success"));
     assert_eq!(resumable(&run), Vec::<&str>::new());
+}
+
+/// A result whose turn used 7 tokens each way itself, in a session that has used
+/// `total` of each kind of token and this many dollars.
+fn spent(subtype: &str, total: u64, dollars: f64) -> Value {
+    json!({"type": "result", "subtype": subtype, "terminal_reason": "completed",
+        "usage": {"input_tokens": 7, "output_tokens": 7},
+        "total_cost_usd": dollars,
+        "modelUsage": {"m": {"inputTokens": total, "cacheReadInputTokens": 0,
+                             "cacheCreationInputTokens": 0, "outputTokens": total}}})
+}
+
+/// The next turn of a run ends with this result.
+fn turn_ends(run: &mut Run, result: &Value) {
+    run.submit("more");
+    run.says(result);
+}
+
+#[test]
+fn rig_cost_001_a_resumed_runs_first_turn_is_partial() {
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("s"));
+    run.submit("go");
+    run.init("s", TESTED_VERSION);
+    // The totals hold earlier runs' turns, so only the turn's own numbers are
+    // known, and they leave out its subagents and the cost.
+    run.says(&spent("success", 500, 0.5));
+    turn_ends(&mut run, &spent("success", 520, 0.75));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(7), Some(7), None, true),
+            (Some(20), Some(20), Some(250_000), false),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_zero_is_not_the_same_as_not_reported() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("success", 10, 0.01));
+    turn_ends(&mut run, &spent("success", 10, 0.01));
+    // Nothing at all, then only the output.
+    turn_ends(&mut run, &finished());
+    let mut output = finished();
+    output["usage"] = json!({"output_tokens": 0});
+    turn_ends(&mut run, &output);
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), false),
+            (Some(0), Some(0), Some(0), false),
+            (None, Some(0), None, true),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_a_turn_that_did_not_succeed_is_partial() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("error_during_execution", 10, 0.01));
+    turn_ends(&mut run, &spent("success", 25, 0.02));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), true),
+            (Some(15), Some(15), Some(10_000), false),
+        ]
+    );
+}
+
+/// Between two ordinary turns comes an odd one: what it reports, and what the
+/// turn after it then reports. A turn's own `usage` says 7 and 7.
+#[test]
+fn rig_cost_001_nothing_odd_looks_whole_or_spoils_the_next_turn() {
+    const HUGE: u64 = u64::MAX;
+    // Ten more tokens each way and a cent: whole, or not.
+    let whole = (Some(10), Some(10), Some(10_000), false);
+    let cut = (Some(10), Some(10), Some(10_000), true);
+    // Nothing to subtract from: the turn's own numbers, and no cost.
+    let own = (Some(7), Some(7), None, true);
+    let no_cost = (Some(10), Some(10), None, true);
+    let odd = |change: &dyn Fn(&mut Value)| {
+        let mut result = spent("success", 20, 0.02);
+        change(&mut result);
+        result
+    };
+    let field = |name: &str, value: Value| odd(&|result| result[name] = value.clone());
+    let mut table = vec![
+        ("ordinary", odd(&|_| ()), whole, whole),
+        ("is_error", field("is_error", json!(true)), cut, whole),
+        (
+            "deferred",
+            field("stop_reason", json!("tool_deferred")),
+            cut,
+            whole,
+        ),
+    ];
+    for subtype in [
+        "error_during_execution",
+        "error_max_turns",
+        "error_max_budget_usd",
+        "error_max_structured_output_retries",
+    ] {
+        table.push((subtype, field("subtype", json!(subtype)), cut, whole));
+    }
+    // What the SDK names besides `completed`, each on a result that still calls
+    // itself a success.
+    for reason in [
+        "max_turns",
+        "tool_deferred",
+        "aborted_streaming",
+        "aborted_tools",
+        "hook_stopped",
+        "stop_hook_prevented",
+        "background_requested",
+        "blocking_limit",
+        "rapid_refill_breaker",
+        "prompt_too_long",
+        "image_error",
+        "model_error",
+        "api_error",
+        "malformed_tool_use_exhausted",
+        "budget_exhausted",
+        "structured_output_retry_exhausted",
+        "tool_deferred_unavailable",
+        "turn_setup_failed",
+    ] {
+        table.push((reason, field("terminal_reason", json!(reason)), cut, whole));
+    }
+    for (name, total, usage) in [
+        ("the largest number", HUGE, HUGE),
+        ("just past exact", 1 << 53, 1 << 53),
+    ] {
+        let result = odd(&|result| {
+            result["modelUsage"]["m"]["inputTokens"] = json!(total);
+            result["modelUsage"]["m"]["cacheReadInputTokens"] = json!(1);
+            result["usage"]["input_tokens"] = json!(usage);
+            result["usage"]["cache_read_input_tokens"] = json!(1);
+        });
+        table.push((name, result, (None, Some(7), None, true), own));
+    }
+    // Cached input that cannot be read leaves the input unknown, and is never
+    // counted as none.
+    for key in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
+        for value in [json!(1u64 << 53), json!(HUGE), json!(-1), json!("5")] {
+            let result = odd(&|result| {
+                result["modelUsage"] = json!({});
+                result["usage"][key] = value.clone();
+            });
+            table.push(("cached", result, (None, Some(7), None, true), own));
+        }
+    }
+    table.push((
+        "a reason that is no text",
+        field("terminal_reason", json!(5)),
+        cut,
+        whole,
+    ));
+    table.push((
+        "no reason",
+        field("terminal_reason", Value::Null),
+        whole,
+        whole,
+    ));
+    table.extend([
+        ("fewer tokens", spent("success", 5, 0.02), own, own),
+        ("a smaller cost", spent("success", 20, 0.001), own, own),
+        ("a huge cost", spent("success", 20, 1e30), no_cost, no_cost),
+    ]);
+    for (name, result, then, after) in table {
+        let mut run = Run::start(TESTED_VERSION);
+        run.says(&spent("success", 10, 0.01));
+        turn_ends(&mut run, &result);
+        turn_ends(&mut run, &spent("success", 30, 0.03));
+        assert_eq!(used(&run)[1..], [then, after], "{name}");
+    }
+}
+
+#[test]
+fn rig_cost_001_no_turn_is_counted_twice() {
+    let mut run = Run::start(TESTED_VERSION);
+    run.says(&spent("success", 10, 0.01));
+    // No totals, so the next ones hold this turn too.
+    let mut bare = spent("success", 0, 0.0);
+    bare.as_object_mut()
+        .expect("an object")
+        .remove("modelUsage");
+    turn_ends(&mut run, &bare);
+    turn_ends(&mut run, &spent("success", 40, 0.04));
+    turn_ends(&mut run, &spent("success", 45, 0.05));
+    // Totals that went backwards, as zeroed ones would.
+    turn_ends(&mut run, &spent("success", 0, 0.0));
+    turn_ends(&mut run, &spent("success", 50, 0.06));
+    assert_eq!(
+        used(&run),
+        [
+            (Some(10), Some(10), Some(10_000), false),
+            (Some(7), Some(7), None, true),
+            (Some(7), Some(7), None, true),
+            (Some(5), Some(5), Some(10_000), false),
+            (Some(7), Some(7), None, true),
+            (Some(7), Some(7), None, true),
+        ]
+    );
+}
+
+#[test]
+fn rig_cost_001_only_a_rejection_reports_a_limit() {
+    // Stands for an identifier in every field that is not read.
+    const OTHER: &str = "zz-made-up-identifier";
+    let limit = |status: Value, resets_at: Value| {
+        json!({"type": "rate_limit_event", "uuid": OTHER, "session_id": "s",
+            "rate_limit_info": {"status": status, "resetsAt": resets_at,
+                "rateLimitType": OTHER, "overageStatus": OTHER,
+                "usageScopes": {"others": {OTHER: {"resetsAt": 1}}}}})
+    };
+    let reported = |run: &Run| -> Vec<Option<u64>> {
+        let of = |body: &Body| match body {
+            Body::LimitReached { resets_at } => Some(*resets_at),
+            _ => None,
+        };
+        run.events.iter().filter_map(of).collect()
+    };
+    let mut run = Run::start(TESTED_VERSION);
+    let time = json!(1_800_000_000);
+    for status in [
+        json!("allowed"),
+        json!("allowed_warning"),
+        json!(OTHER),
+        Value::Null,
+    ] {
+        run.says(&limit(status, time.clone()));
+    }
+    run.says(&json!({"type": "rate_limit_event"}));
+    assert_eq!(reported(&run), []);
+
+    // Once in a turn, whatever another window then says.
+    run.says(&limit(json!("rejected"), time.clone()));
+    run.says(&limit(json!("rejected"), time.clone()));
+    run.says(&limit(json!("allowed"), time.clone()));
+    run.says(&limit(json!("rejected"), json!(1_900_000_000)));
+    assert_eq!(reported(&run), [Some(1_800_000_000)]);
+    // A time that cannot be read as seconds is left out.
+    let unreadable = [json!(1_800_000_000_000_u64), json!(OTHER), Value::Null];
+    for time in unreadable {
+        run.says(&finished());
+        run.submit("more");
+        run.says(&limit(json!("rejected"), time));
+    }
+    assert_eq!(reported(&run), [Some(1_800_000_000), None, None, None]);
+
+    let shown = serde_json::to_string(&run.events).expect("events");
+    assert!(!shown.contains(OTHER), "{shown}");
+}
+
+#[test]
+fn rig_cost_001_an_agent_still_running_makes_a_turn_partial() {
+    for (tool, input, partial) in [
+        ("Agent", json!({"prompt": "go"}), true),
+        ("Bash", background(), false),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("a", tool, &input);
+        run.says(&task(
+            "task_started",
+            "a",
+            &json!({"is_backgrounded": true}),
+        ));
+        run.says(&result_of("a", false));
+        run.says(&spent("success", 10, 0.01));
+        assert_eq!(
+            used(&run),
+            [(Some(10), Some(10), Some(10_000), partial)],
+            "{tool}"
+        );
+    }
 }

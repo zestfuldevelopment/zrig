@@ -22,6 +22,7 @@ Each `.json` file has the committed events in `events` and a delivery script in 
 | `settled` | Take what the client now says about commands that it made in a `command` step. Compare the ID, and the `status` and `reason` as in a result, in this order. The status `unknown` means that nobody knows. Nothing is said twice. |
 | `reconnect` | Compare whether the client connects again by itself. The replica is closed. |
 | `tools_may_run` | Compare the turns in which a tool may still be running, as a view warns after an interrupt, in the order of the state |
+| `total_usage` | Compare what all turns of the session have used together: for each number the sum, and whether it is whole. A number that no turn has reported is left out. `total` itself is left out as long as no turn has ended |
 | `expect` | Compare everything: cursor, sync status, state, actions and blocked actions |
 
 A frame that names no session goes to every replica. `cursor` is left out until the host has answered the first attach.

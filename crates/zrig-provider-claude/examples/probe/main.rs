@@ -19,11 +19,13 @@ mod reduce;
 mod stand_in;
 
 use host::{Host, Options, Trace, command};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zrig_provider::{
     Answer, Ask, Body, ItemEnd, ItemKind, LaunchSpec, Operation, Provider, ProviderSessionId,
     Request,
@@ -59,6 +61,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("signal-interrupt", signal_interrupt),
     ("long-approval", long_approval),
     ("default-mcp-timeout", default_mcp_timeout),
+    ("usage-shape", usage_shape),
     ("hook-permission-request", raw::hook_permission_request),
     ("hook-defer", raw::hook_defer),
     ("control-protocol", raw::control_protocol),
@@ -176,6 +179,99 @@ fn report(host: &mut Host, trace: &mut Trace) {
     let code = host.close(trace);
     observed!("{:?}", outcomes(host));
     observed!("closed, exit {code:?}");
+}
+
+/// The names and types of a value's fields, never what they hold.
+fn shape(value: &Value, path: &str, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                // Some keys are data: a model, whose name can name an account,
+                // or an identifier. Neither is printed.
+                let id = name.len() >= 8 && name.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+                let name = if path.ends_with("modelUsage") {
+                    "<model>"
+                } else if path.ends_with(".others") || id {
+                    "<id>"
+                } else {
+                    name
+                };
+                shape(value, &format!("{path}.{name}"), found);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                shape(item, &format!("{path}[]"), found);
+            }
+        }
+        value => {
+            let kind = match value {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                _ => "string",
+            };
+            found.insert(format!("{path}: {kind}"));
+        }
+    }
+}
+
+/// Which fields the messages about usage and limits carry. What they hold says
+/// something about the account, so only names and types are printed, and whether
+/// the totals grew. Two short turns.
+fn usage_shape(dir: &Path, trace: &mut Trace) {
+    let mut host = start(dir, trace);
+    for prompt in ["Reply OK", "Reply OK again"] {
+        host.say(prompt, trace);
+        observed!("turn: {}", host.turn_ended(trace));
+    }
+    let mut found = BTreeSet::new();
+    let mut totals = Vec::new();
+    // Its unit is not documented.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|t| t.as_secs());
+    let soon = now.map(|now| now..now + 8 * 24 * 60 * 60).expect("a clock");
+    let mut in_seconds = BTreeSet::new();
+    for message in trace.0.iter().map(|line| &line["provider"]) {
+        match message["type"].as_str() {
+            Some("rate_limit_event") => {
+                shape(message, "rate_limit_event", &mut found);
+                let resets = message["rate_limit_info"]["resetsAt"].as_u64();
+                in_seconds.insert(resets.map(|at| soon.contains(&at)));
+            }
+            Some("result") => {
+                for name in ["usage", "modelUsage", "total_cost_usd"] {
+                    shape(&message[name], &format!("result.{name}"), &mut found);
+                }
+                let models = message["modelUsage"].as_object();
+                let output = models.map(|models| {
+                    let each = models.values().filter_map(|m| m["outputTokens"].as_u64());
+                    each.sum::<u64>()
+                });
+                let own = message["usage"]["output_tokens"].as_u64();
+                totals.push((output, own, message["total_cost_usd"].as_f64()));
+            }
+            _ => {}
+        }
+    }
+    for field in found {
+        observed!("{field}");
+    }
+    observed!("resetsAt is within eight days when read as Unix seconds: {in_seconds:?}");
+    if let [first, second] = totals.as_slice() {
+        let grew = first.0.zip(second.0).map(|(a, b)| b > a);
+        let dearer = first.2.zip(second.2).map(|(a, b)| b > a);
+        let share = second.0.zip(first.0).map(|(b, a)| b - a.min(b));
+        observed!("modelUsage grew: {grew:?}; total_cost_usd grew: {dearer:?}");
+        observed!(
+            "its growth covers the second turn's usage: {:?}",
+            share.zip(second.1).map(|(share, own)| share >= own)
+        );
+    } else {
+        observed!("NOT CHECKED: {} results", totals.len());
+    }
+    report(&mut host, trace);
 }
 
 fn check_sign_in(provider: &ClaudeCode, spec: &LaunchSpec) {

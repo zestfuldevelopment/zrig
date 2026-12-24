@@ -561,6 +561,11 @@ fn every_event() -> Vec<Body> {
             input_tokens: Some(1),
             cached_input_tokens: None,
             output_tokens: Some(2),
+            estimated_cost_usd_micros: None,
+            partial: false,
+        },
+        Body::LimitReached {
+            resets_at: Some(1_800_000_000),
         },
         Body::Notice {
             level: Level::Info,
@@ -608,9 +613,10 @@ fn every_event() -> Vec<Body> {
             Body::Malformed { .. } => 18,
             Body::RunEnded { .. } => 19,
             Body::Resumable { .. } => 20,
+            Body::LimitReached { .. } => 21,
         });
     }
-    assert_eq!(kinds.len(), 21);
+    assert_eq!(kinds.len(), 22);
     events
 }
 
@@ -1272,13 +1278,93 @@ fn a_person_can_read_what_the_provider_said() {
     for state in [SignIn::SignedIn, SignIn::NotRequired, SignIn::Unknown] {
         assert_eq!(test.event(Body::SignIn { state }), []);
     }
-    let usage = Body::Usage {
-        turn: "t".into(),
-        input_tokens: Some(1),
-        cached_input_tokens: Some(1),
-        output_tokens: Some(1),
+}
+
+/// RIG-COST-001: a limit keeps the time that the provider gave, or that it gave none.
+#[test]
+fn a_reached_limit_keeps_its_time() {
+    let mut test = Test::new();
+    for resets_at in [None, Some(1_800_000_000)] {
+        let text = "The provider reports that a limit is reached.".to_owned();
+        let signal = test.signal(Body::LimitReached { resets_at });
+        assert_eq!(signal, Signal::Limit { text, resets_at });
+    }
+}
+
+/// RIG-COST-001, RIG-COST-002: an adapter reports what was used since its last report, and
+/// the session gets the turn's total each time. A number that only some of the reports have
+/// is less than what the turn used. A number that none of them has stays unknown.
+#[test]
+fn what_an_adapter_reports_adds_up_for_each_turn() {
+    type Numbers = [Option<u64>; 4];
+    let mut test = Test::new();
+    let mut total = |turn: &str, [input, cached, output, cost]: Numbers, partial| {
+        let signal = test.signal(Body::Usage {
+            turn: turn.into(),
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: output,
+            estimated_cost_usd_micros: cost,
+            partial,
+        });
+        let Signal::Usage { turn, usage } = signal else {
+            panic!("{signal:?}");
+        };
+        let numbers = [
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.output_tokens,
+            usage.estimated_cost_usd_micros,
+        ];
+        (turn, numbers, usage.partial)
     };
-    assert_eq!(test.event(usage), []);
+    let (first, second, third) = (Name(0), Name(1), Name(2));
+    let nothing = [None; 4];
+
+    // One turn after the other, and a late report for the first one.
+    let numbers = [Some(100), Some(0), Some(7), None];
+    assert_eq!(total("a", numbers, false), (first, numbers, false));
+    let numbers = [Some(1), Some(2), Some(3), Some(4)];
+    assert_eq!(total("b", numbers, false), (second, numbers, false));
+    let sum = [Some(101), Some(2), Some(10), None];
+    let more = [Some(1), Some(2), Some(3), None];
+    assert_eq!(total("a", more, false), (first, sum, false));
+
+    // Each number for itself: once with it and once without, in either order.
+    for index in 0..4 {
+        for with_it_first in [false, true] {
+            let turn = format!("{index} {with_it_first}");
+            let mut one = nothing;
+            one[index] = Some(5);
+            let reports = if with_it_first {
+                [one, nothing]
+            } else {
+                [nothing, one]
+            };
+            let (_, numbers, partial) = total(&turn, reports[0], false);
+            assert_eq!((numbers, partial), (reports[0], false));
+            let (_, numbers, partial) = total(&turn, reports[1], false);
+            assert_eq!((numbers, partial), (one, true));
+            // What is missing stays missing.
+            let (_, numbers, partial) = total(&turn, one, false);
+            one[index] = Some(10);
+            assert_eq!((numbers, partial), (one, true));
+        }
+    }
+
+    // A report can say only that something is missing. The numbers stand.
+    let numbers = [Some(1), None, Some(3), None];
+    assert_eq!(total("c", numbers, false).1, numbers);
+    let (_, still, partial) = total("c", nothing, true);
+    assert_eq!((still, partial), (numbers, true));
+    let (_, twice, partial) = total("c", numbers, false);
+    assert_eq!((twice, partial), ([Some(2), None, Some(6), None], true));
+
+    // The largest number does not turn into a small one.
+    let largest = [Some(u64::MAX); 4];
+    assert_eq!(total("d", largest, false).1, largest);
+    assert_eq!(total("d", [Some(1); 4], false).1, largest);
+    assert_ne!(total("e", nothing, false).0, third);
 }
 
 /// Some providers repeat each message that they get. The session has it already, from

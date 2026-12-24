@@ -111,6 +111,12 @@ pub enum Signal {
         outcome: TurnOutcome,
         detail: Option<String>,
     },
+    /// All that a turn has used so far, and not only what came on top. Nothing follows
+    /// from the same again.
+    Usage {
+        turn: Name,
+        usage: Usage,
+    },
 
     ItemStarted {
         item: Name,
@@ -151,6 +157,12 @@ pub enum Signal {
     /// Text for a person, also about output that nobody understood.
     Notice {
         text: String,
+    },
+    /// The provider says that a limit of the account is reached, and when it lifts that,
+    /// in seconds since the Unix epoch. `text` is for a view that does not know limits.
+    Limit {
+        text: String,
+        resets_at: Option<u64>,
     },
     /// Always the last one.
     Ended {
@@ -489,6 +501,7 @@ impl<'a> Work<'a> {
             text: submit.text.clone(),
             operation: None,
             outcome: Some(ItemOutcome::Completed),
+            resets_at: None,
             by: Some(actor.clone()),
             command: Some(command.clone()),
         });
@@ -638,6 +651,15 @@ impl<'a> Work<'a> {
                 });
                 self.withdraw_all(run.id, &turn);
             }
+            Signal::Usage { turn, usage } => {
+                let turn = self.names.turn(turn);
+                let usage = writable(usage);
+                // Unlike what else names a turn, a number does not show that one runs.
+                let known = find_turn(self.state, &turn);
+                if known.is_some_and(|known| known.usage != Some(usage)) {
+                    self.write(UsageReported { turn, usage });
+                }
+            }
 
             Signal::ItemStarted {
                 item,
@@ -658,6 +680,7 @@ impl<'a> Work<'a> {
                     text,
                     operation,
                     outcome: None,
+                    resets_at: None,
                     by: None,
                     command: None,
                 });
@@ -706,6 +729,10 @@ impl<'a> Work<'a> {
             } => self.close(run, request, after_answer),
 
             Signal::Notice { text } => self.notice(text),
+            Signal::Limit { text, resets_at } => {
+                let resets_at = resets_at.filter(|at| *at <= MAX_INTEGER);
+                self.remark(ItemKind::Limit, text, resets_at);
+            }
             Signal::Ended {
                 reason,
                 exit_code,
@@ -732,17 +759,22 @@ impl<'a> Work<'a> {
     }
 
     fn notice(&mut self, text: String) {
-        if text.is_empty() {
-            return;
+        if !text.is_empty() {
+            self.remark(ItemKind::Notice, text, None);
         }
+    }
+
+    /// An entry that nobody said to anybody.
+    fn remark(&mut self, kind: ItemKind, text: String, resets_at: Option<u64>) {
         let item = self.new_id(ItemId::new);
         self.write(ItemAdded {
             item,
             turn: None,
-            kind: ItemKind::Notice,
+            kind,
             text,
             operation: None,
             outcome: Some(ItemOutcome::Completed),
+            resets_at,
             by: None,
             command: None,
         });
@@ -959,6 +991,22 @@ fn still_known(
         }
     }
     now
+}
+
+/// No reader takes a larger number than the largest here. It then is at least that much.
+fn writable(usage: Usage) -> Usage {
+    let mut partial = usage.partial;
+    let mut fit = |number: Option<u64>| {
+        partial |= number.is_some_and(|number| number > MAX_INTEGER);
+        number.map(|number| number.min(MAX_INTEGER))
+    };
+    Usage {
+        input_tokens: fit(usage.input_tokens),
+        cached_input_tokens: fit(usage.cached_input_tokens),
+        output_tokens: fit(usage.output_tokens),
+        estimated_cost_usd_micros: fit(usage.estimated_cost_usd_micros),
+        partial,
+    }
 }
 
 /// No reader takes a larger number.

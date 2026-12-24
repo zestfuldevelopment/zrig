@@ -24,7 +24,7 @@
 {"run":1,"type":"op_sent","op":"op-3"}
 {"run":1,"type":"request_closed","request":"1-1","close":"without_answer"}
 {"run":1,"type":"item_ended","item":"item-3","end":"not_run","exit_code":null,"text":null}
-{"run":1,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100}
+{"run":1,"type":"usage","turn":"turn-1","input_tokens":100,"cached_input_tokens":100,"output_tokens":100,"partial":true}
 {"run":1,"type":"op_acknowledged","op":"op-2","turn":null}
 {"run":1,"type":"turn_ended","turn":"turn-1","end":"interrupted"}
 {"run":1,"type":"op_sent","op":"op-4"}
