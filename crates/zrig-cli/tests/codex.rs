@@ -209,10 +209,15 @@ impl Place {
         Remote::attach(target, serde_json::from_value(of("session")).unwrap())
     }
 
-    fn zrig(&self, folder: &Path, arguments: &[&str]) {
-        // The mode in which Codex reads by itself, where that can be had. A script has to
-        // name it.
-        let is_new = arguments.contains(&"--provider") && !arguments.contains(&"--mode");
+    /// What it says on standard error.
+    fn zrig(&self, folder: &Path, arguments: &[&str]) -> String {
+        // A file, because on Windows a host holds the pipes of the command that started it.
+        let said = self.root.join("said");
+        // What a new session gets at a terminal. A script has to name it.
+        let is_new = arguments
+            .iter()
+            .any(|it| ["--provider", "new"].contains(it))
+            && !arguments.contains(&"--mode");
         let reads = is_new && reads_here();
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
@@ -221,7 +226,7 @@ impl Place {
             .args(
                 arguments
                     .first()
-                    .is_some_and(|it| it.starts_with("--"))
+                    .is_some_and(|it| it.starts_with("--") || *it == "new")
                     .then_some("--yes"),
             )
             .current_dir(folder)
@@ -235,12 +240,15 @@ impl Place {
             .env("LOCALAPPDATA", self.state.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
+            .stderr(fs::File::create(&said).unwrap())
             .spawn()
             .unwrap();
         // The view leaves, and the host goes on.
         let _ = view.stdin.take().unwrap().write_all(b"detach\n");
         let ended = view.wait();
-        assert!(ended.unwrap().success(), "zrig {arguments:?}");
+        let said = fs::read_to_string(said).unwrap();
+        assert!(ended.unwrap().success(), "zrig {arguments:?}: {said}");
+        said
     }
 
     /// The process numbers of the host and of Codex.
@@ -669,6 +677,41 @@ async fn a_refused_command_does_not_end_the_turn() {
     let mut items = state.items.iter();
     let command = items.find(|item| item.kind == ItemKind::Tool).unwrap();
     assert_eq!(command.outcome, Some(ItemOutcome::NotRun));
+}
+
+/// RIG-SES-001. A real Codex that is stopped while it asks leaves a request behind, and
+/// `zrig new` says so.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn starting_over_names_a_request_that_nobody_answered() {
+    check_version();
+    if !TESTED_HOSTS.contains(&zrig_provider::current_host().as_str()) {
+        eprintln!("left out: Codex's requests can only be allowed on {TESTED_HOSTS:?}");
+        return;
+    }
+    let model = Model::start();
+    let place = Place::new("new", &model);
+    let project = place.folder("app");
+    let new = ["new", "--provider", "codex"];
+    let said = place.zrig(&project, &new);
+    assert!(!said.contains("no answer"), "{said}");
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("edit", EDIT);
+    view.until("the question", |view, _| asks(view)).await;
+    view.leave();
+    place.zrig(&project, &["stop"]);
+    let said = place.zrig(&project, &new);
+    assert!(
+        said.contains("in session 1, a request got no answer"),
+        "{said}"
+    );
+    assert!(said.contains("will be session 2"), "{said}");
+    // The next one is not told of it again, and nothing was written.
+    place.zrig(&project, &["stop"]);
+    let said = place.zrig(&project, &new);
+    assert!(!said.contains("no answer"), "{said}");
+    assert!(!project.join("hello.txt").exists());
 }
 
 /// The whole of a task: send, read, approve an edit, interrupt, go on, leave and return.
