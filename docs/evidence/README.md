@@ -91,10 +91,12 @@ The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted 
 | [Claude Code probes](2026-12-23T224435Z-506c39c-linux-arm64-claude-code.md) | RIG-PRV-001, live, Linux ARM64 |
 | [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
 | [Claude Code, streamed tool output](2026-12-24T001319Z-506c39c-linux-arm64-claude-code-tool-output.md) | RIG-PRV-001, live, Linux ARM64, with a probe from a later commit |
+| [Linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md) | RIG-SES-001 and RIG-REN-001: the terminal client and the iPhone app, in the simulator, on one running session. Not reviewed yet |
 
 Since those records were reviewed, the platform squad's isolated build passed at `17140f939e1280a3ed94388c920268848b7fd873`, and their review accepted that record. That commit differs from `506c39c` only in `standalone.toml`, one CI script and `docs/ci.md`. It does not cover the tests that the isolated build leaves out, among them the four tracing tests, nor the phone's tests.
 
+Earlier records say that the linked run is not recorded yet. It was run after they were reviewed: see the [linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md).
+
 Not recorded yet, so `Pending`:
 
-- **The linked run** (RIG-SES-001 and RIG-REN-001 with a real terminal and the iPhone app). It waits for a Mac. A rehearsal of its drivers in CI (run 51451546234) is not evidence.
 - **Codex with a real model.** It can run from 2026-12-26 21:58 UTC, on the same revision. The [probes of 2026-12-22](../providers/codex.md) are earlier evidence, from before this revision, and fill no cell.
