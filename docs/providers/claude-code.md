@@ -14,7 +14,8 @@ Observed 2026-12-22 with Claude Code **2.1.356** on **Linux aarch64**, signed in
 - Claude Code does not ask about every action, and [three permission modes run commands without asking](#who-decides).
 - [Some other things the adapter needs](#undocumented-dependencies) are undocumented too, including the interrupt that keeps the process alive.
 - Closing the CLI's input does **not** cancel a pending permission request. The adapter withdraws requests before it closes input.
-- Commands the model runs **can read the callback token**. They cannot answer a request, but could cancel a real one.
+- Commands the model runs **can read the callback token**. With it they cannot answer a request, but can get a real call refused and, going by the code (not tried), keep zrig from saying that a call ran unasked.
+- **A callback on a loopback port [is not safe](#why-the-loopback-callback-is-to-be-replaced)** once the host is gone, or behind a proxy. zrig's host does not run a provider that calls back.
 - The documented sign-in route is an API key or a supported cloud provider. [Subscription sign-in is an open question](#terms).
 
 ## Transport
@@ -50,6 +51,15 @@ Behaviour an adapter has to expect:
 - A non-zero exit can follow an interrupted turn. It is not by itself a crash.
 - The result of a background command or agent says only that it started. Its item stays open, past the turn, until [`task_notification`](https://code.claude.com/docs/en/agent-sdk/typescript#sdktasknotificationmessage) names the call, and ends as that says: completed, failed, [cancelled](#what-an-interrupt-leaves-behind), or unresolved. The adapter takes a call to be such a one if it asks for `run_in_background`, is a `Monitor`, or its result line carries `backgroundTaskId` or an `async_launched` status ([documented](https://code.claude.com/docs/en/agent-sdk/typescript) for the SDK; the line's `tool_use_result` is observed), or a task event says so. An end that names no call, and whose task was never tied to one, leaves the item unresolved when the run ends.
 - If Claude Code opens a session other than the one asked for, the adapter reports no session, so that no host continues it, then interrupts and closes.
+
+### Why the loopback callback is to be replaced
+
+Observed with Claude Code 2.1.356 on Linux ARM64 and the stand-in for the model:
+
+- **A killed host.** Claude Code goes on for a few seconds and sends its next permission request to the same port. Whoever listens there then, another user too, is obeyed, and can change what the call writes. The token protects the host from a caller, not Claude Code from a listener.
+- **A proxy.** With `HTTP_PROXY` set, the request and its token go through the proxy unless both `NO_PROXY` and `no_proxy` exempt `127.0.0.1`, and a `NO_PROXY` in Claude Code's settings wins over both.
+
+A bridge that Claude Code starts, with a private socket to the host, is to replace it. Until then nothing but the adapter's probes runs this way.
 
 ## Capability record
 
