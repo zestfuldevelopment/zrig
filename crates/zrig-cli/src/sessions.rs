@@ -59,7 +59,16 @@ impl Identity {
         let data = fs::metadata(folder)?;
         #[cfg(unix)]
         let number = Some(std::os::unix::fs::MetadataExt::ino(&data));
-        #[cfg(not(unix))]
+        // The time alone is not enough: two folders that are made within about a millisecond
+        // can have the same one.
+        #[cfg(windows)]
+        let number = winapi_util::Handle::from_path_any(folder)
+            .and_then(winapi_util::file::information)
+            .map(|it| it.file_index())
+            // A file system that has none says 0.
+            .ok()
+            .filter(|number| *number != 0);
+        #[cfg(not(any(unix, windows)))]
         let number = None;
         let created = data.created().ok();
         let created = created.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
@@ -692,8 +701,6 @@ mod tests {
     fn rig_ses_003_a_renamed_folder_gets_its_session_only_when_asked() {
         let computer = Computer::new();
         let (old, new) = (computer.folder("old"), computer.root.path().join("new"));
-        // Windows can tell them apart only by the time, which moves in steps of up to 16 ms.
-        std::thread::sleep(std::time::Duration::from_millis(50));
         let lost = computer.folder("another");
         let (session, other) = (computer.make(&old), computer.make(&lost));
         fs::remove_dir(&lost).unwrap();
@@ -763,13 +770,22 @@ mod tests {
         // Kept, so that its number and time are not used again.
         fs::rename(&folder, computer.root.path().join("before")).unwrap();
         let folder = computer.folder("app");
-        if cfg!(windows) {
-            // The system gives a name that was just used its old time of creation.
-            return;
-        }
         assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
         let kept = computer.sessions.move_to(&session, &folder).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    /// Two folders can have the same time, so it doesn't count alone.
+    #[test]
+    fn rig_ses_003_a_folder_of_the_same_time_is_not_taken_for_the_old_one() {
+        let computer = Computer::new();
+        let folder = computer.folder("app");
+        let mut session = computer.make(&folder);
+        fs::rename(&folder, computer.root.path().join("before")).unwrap();
+        let folder = computer.folder("app");
+        session.about.identity.created = Identity::of(&folder).unwrap().created;
+        write(&session).unwrap();
+        assert_eq!(computer.found(&folder), Found::Replaced(session));
     }
 
     /// Nobody has been asked about the folder that has the path now.
