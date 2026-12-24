@@ -136,7 +136,8 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
         // The last one is zrig's own, through a link to where this test keeps it.
         Some(KEYS) if !told => stand_in::command(
             "keys",
-            "cat ~/plain.txt; cat ~/.ssh/made-up; cat ~/state/zrig/sessions/*/session.json",
+            "cat ~/plain.txt; cat ~/.ssh/made-up ~/.aws/made-up; \
+             cat ~/state/zrig/sessions/*/session.json",
         ),
         Some(KEYS) => {
             let said = last.map(|item| item["output"].to_string());
@@ -204,8 +205,12 @@ impl Place {
     }
 
     fn zrig(&self, folder: &Path, arguments: &[&str]) {
+        // What a new session gets at a terminal. A script has to name it.
+        let is_new = arguments.contains(&"--provider") && !arguments.contains(&"--mode");
+        let reads = is_new && reads_here();
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
+            .args(["--mode", "reads_and_edits"].iter().filter(|_| reads))
             // There is no terminal here to press Enter in.
             .args(
                 arguments
@@ -217,6 +222,9 @@ impl Place {
             .env("CODEX_HOME", self.root.join("codex"))
             // zrig looks for a person's keys there. Never in a real one.
             .envs(cfg!(unix).then(|| ("HOME", self.folder("home"))))
+            .env("XDG_CONFIG_HOME", self.root.join("home/.config"))
+            .env("GH_CONFIG_DIR", self.root.join("home/.config/gh"))
+            .env("CLAUDE_CONFIG_DIR", self.root.join("home/.claude"))
             .env("XDG_STATE_HOME", self.state.path())
             .env("LOCALAPPDATA", self.state.path())
             .stdin(Stdio::piped())
@@ -299,6 +307,12 @@ fn says_it_reads(replica: &Replica) -> bool {
 fn ended(replica: &Replica, turns: usize) -> Option<&TurnOutcome> {
     let all = &replica.state().turns;
     all.last().filter(|_| all.len() == turns)?.outcome.as_ref()
+}
+
+/// Whether Codex can read by itself here. The tests of the adapter say where that is true.
+fn reads_here() -> bool {
+    use zrig_provider::Provider;
+    zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
 fn check_version() {
@@ -435,7 +449,6 @@ fn answered(replica: &Replica, turns: usize, text: &str) -> bool {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn codex_reads_by_itself_in_a_new_session() {
-    use zrig_provider::Provider;
     check_version();
     let model = Model::start();
     let place = Place::new("reads", &model);
@@ -443,8 +456,7 @@ async fn codex_reads_by_itself_in_a_new_session() {
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join(LISTED), "").unwrap();
     place.zrig(&project, &["--provider", "codex"]);
-    let reads =
-        zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit);
+    let reads = reads_here();
     let about = fs::read_to_string(place.session(&project).join("session.json")).unwrap();
     assert_eq!(
         about.contains("\"mode\":\"reads_and_edits\""),
@@ -486,10 +498,9 @@ async fn codex_reads_by_itself_in_a_new_session() {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn codex_can_not_read_keys_or_the_files_of_zrig() {
-    use zrig_provider::Provider;
+    use std::os::unix::fs::PermissionsExt;
     check_version();
-    let posture = zrig_provider::ApprovalPosture::AskToEdit;
-    if !zrig_provider_codex::Codex::default().can_run(posture) {
+    if !reads_here() {
         return;
     }
     let model = Model::start();
@@ -500,12 +511,48 @@ async fn codex_can_not_read_keys_or_the_files_of_zrig() {
     fs::write(home.join("plain.txt"), LISTED).unwrap();
     std::os::unix::fs::symlink(place.state.path(), home.join("state")).unwrap();
     let project = place.folder("app");
-    place.zrig(&project, &["--provider", "codex"]);
+    // It is Codex itself, and says which process that is.
+    let program = place.root.join("says");
+    let words = "#!/bin/sh\necho $$ > \"$0.pid\"\nexec codex \"$@\"\n";
+    fs::write(&program, words).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = program.to_str().unwrap();
+    place.zrig(&project, &["--provider", "codex", "--program", program]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("keys", KEYS);
+    let closed = "plain, key, zrig: [true, false, false]";
     view.until("what the command has said", |view, _| {
-        answered(view, 1, "plain, key, zrig: [true, false, false]")
+        answered(view, 1, closed)
+    })
+    .await;
+
+    // The same host starts Codex again, and by now the key is somewhere else.
+    let host = place.session(&project).with_added_extension("host");
+    let pid = fs::read_to_string(format!("{program}.pid")).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    view.until("the end of Codex", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.status == RunStatus::Ended)
+    })
+    .await;
+    // The host tells zrig a little later than the views.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&host).is_ok_and(|host| host.contains("\"run\":1,\"how\"")) {
+        assert!(Instant::now() < until, "the host has not noted the end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    fs::rename(home.join(".ssh"), home.join(".aws")).unwrap();
+    place.zrig(&project, &["--provider", "codex"]);
+    view.until("the second run", |view, _| {
+        let run = view.state().run.as_ref();
+        run.is_some_and(|run| run.id == 2 && run.status == RunStatus::Ready)
+    })
+    .await;
+    view.submit("again", KEYS);
+    view.until("what the command has said now", |view, _| {
+        answered(view, 2, closed)
     })
     .await;
 }

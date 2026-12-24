@@ -33,6 +33,11 @@ fn main() {
             .current_dir(&project)
             .env("HOME", &root)
             .env("USERPROFILE", &root)
+            // zrig looks for a person's keys there too. Never in a real one.
+            .env("XDG_CONFIG_HOME", root.join(".config"))
+            .env("GH_CONFIG_DIR", root.join(".config/gh"))
+            .env("CODEX_HOME", root.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
             .env("XDG_STATE_HOME", root.join("s"))
             .env("LOCALAPPDATA", root.join("s"))
             .env("PATH", &bin)

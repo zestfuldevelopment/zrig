@@ -1,6 +1,7 @@
 //! The providers that a person can choose. Only this file knows their names.
 
 use std::env;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +12,10 @@ use zrig_host::process::Setup;
 use zrig_host::program::Exactly;
 use zrig_host::run::Limits;
 use zrig_host::service::{Error, Started, serve_agreed};
-use zrig_provider::{ApprovalPosture, OpenSession, Provider, current_host};
+use zrig_provider::{
+    ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
+    Provider, RunId, SignIn, current_host,
+};
 use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
 use crate::background;
@@ -59,7 +63,7 @@ pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<
 pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     let here = current_host();
     // What is true only of this provider comes with its name.
-    let (tested, reading) = match provider {
+    let (tested, reading, pictures) = match provider {
         CODEX => (
             TESTED_HOSTS
                 .contains(&here.as_str())
@@ -70,9 +74,10 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
             // untrusted, and gets the person's own. Whether there is one depends on the
             // person's settings, so this is always said.
             ", so Codex can't read text files or the project's AGENTS.md: put what it needs \
-             into your message. It can open any picture unasked.",
+             into your message.",
+            Some("  Pictures: opened unasked, also outside the project. They go to OpenAI."),
         ),
-        _ => (None, "."),
+        _ => (None, ".", None),
     };
     let provider = name(provider);
     let edits = match tested {
@@ -96,15 +101,19 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
                  session ends."
             ),
             format!(
-                "  Commands: no writing, no network. {provider} knows AGENTS.md only if it opens it."
+                "  Commands: no writing, no network. Project's AGENTS.md: only if {provider} opens it."
             ),
             own,
         ],
-        Mode::Edits => vec![
-            format!("  Edits: {edits}"),
-            format!("  Commands: zrig refuses them{reading}"),
-            own,
-        ],
+        Mode::Edits => {
+            let mut rows = vec![
+                format!("  Edits: {edits}"),
+                format!("  Commands: zrig refuses them{reading}"),
+            ];
+            rows.extend(pictures.map(str::to_owned));
+            rows.push(own);
+            rows
+        }
     }
 }
 
@@ -126,51 +135,134 @@ pub fn holds_keys(folder: &Path) -> bool {
     places.iter().any(|place| is_inside(folder, place))
 }
 
-/// Where the common places for a person's keys are named. They are only looked for, and
-/// nothing here opens one.
-#[derive(Default)]
-struct Keys {
-    home: Option<PathBuf>,
-    codex: Option<PathBuf>,
-    claude: Option<PathBuf>,
-}
+/// The common places for a person's keys, whether they are there or not. They are only looked
+/// for, and nothing here opens one.
+struct Keys(Vec<PathBuf>);
 
 impl Keys {
+    const IN_HOME: [&str; 17] = [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".azure",
+        ".config/gcloud",
+        ".config/gh",
+        ".config/git/credentials",
+        ".git-credentials",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".cargo/credentials",
+        ".cargo/credentials.toml",
+        ".docker/config.json",
+        ".kube/config",
+        ".codex/auth.json",
+        ".claude/.credentials.json",
+    ];
+
+    /// Variables that name a folder in the place of one of those, and what is in it.
+    const MOVED: [(&str, &str); 7] = [
+        ("XDG_CONFIG_HOME", "gh"),
+        ("XDG_CONFIG_HOME", "git/credentials"),
+        ("CARGO_HOME", "credentials"),
+        ("CARGO_HOME", "credentials.toml"),
+        ("DOCKER_CONFIG", "config.json"),
+        ("CODEX_HOME", "auth.json"),
+        ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+    ];
+
+    /// Variables that name the place itself. npm reads both of its own.
+    const ITSELF: [&str; 5] = [
+        "GH_CONFIG_DIR",
+        "CLOUDSDK_CONFIG",
+        "AZURE_CONFIG_DIR",
+        "NPM_CONFIG_USERCONFIG",
+        "npm_config_userconfig",
+    ];
+
     fn from_env(folder: &Path) -> Self {
-        // A program takes a path that is not whole as one in the folder that it starts in.
-        let set = |name| {
-            let path = env::var_os(name).filter(|path| !path.is_empty())?;
-            Some(folder.join(path))
-        };
-        Self {
-            home: env::home_dir(),
-            codex: set("CODEX_HOME"),
-            claude: set("CLAUDE_CONFIG_DIR"),
-        }
+        Self::of(folder, env::home_dir(), |name| env::var_os(name))
     }
 
-    /// Those that there are, by their real paths, and each of them once.
+    fn of(folder: &Path, home: Option<PathBuf>, set: impl Fn(&str) -> Option<OsString>) -> Self {
+        // A program takes a path that is not whole as one in the folder that it starts in.
+        let named = |name| {
+            let path = set(name).filter(|path| !path.is_empty())?;
+            Some(folder.join(path))
+        };
+        let mut all = Vec::new();
+        if let Some(home) = home {
+            all.extend(Self::IN_HOME.map(|name| home.join(name)));
+        }
+        let moved = Self::MOVED.iter();
+        all.extend(moved.filter_map(|(name, file)| Some(named(name)?.join(file))));
+        all.extend(Self::ITSELF.iter().filter_map(|name| named(name)));
+        // This one can name several files.
+        let several = set("KUBECONFIG").unwrap_or_default();
+        let several = env::split_paths(&several).filter(|path| !path.as_os_str().is_empty());
+        all.extend(several.map(|path| folder.join(path)));
+        Self(all)
+    }
+
+    /// Those that there are now, by their real paths, and each of them once.
     fn places(&self) -> Vec<PathBuf> {
-        let in_home = [
-            ".ssh",
-            ".gnupg",
-            ".aws",
-            ".config/gh",
-            ".netrc",
-            ".codex/auth.json",
-            ".claude/.credentials.json",
-        ];
-        let in_home = in_home
-            .iter()
-            .filter_map(|name| Some(self.home.as_ref()?.join(name)));
-        let codex = self.codex.iter().map(|folder| folder.join("auth.json"));
-        let claude = self.claude.iter();
-        let claude = claude.map(|folder| folder.join(".credentials.json"));
-        let all = in_home.chain(codex).chain(claude);
-        let mut real: Vec<PathBuf> = all.filter_map(|place| place.canonicalize().ok()).collect();
+        let real = self.0.iter().filter_map(|place| place.canonicalize().ok());
+        let mut real: Vec<PathBuf> = real.collect();
         real.sort();
         real.dedup();
         real
+    }
+}
+
+/// Codex, kept out of zrig's own files and the places for keys that there are. They are
+/// looked up for each run, because a host can start Codex again days later. If one comes
+/// between the two calls for a run, the adapter's check finds it open and closes the session.
+/// One that comes after that is open until the next run.
+struct KeptOut {
+    codex: Codex,
+    /// Where zrig keeps its files, by its real path.
+    own: PathBuf,
+    keys: Keys,
+}
+
+impl KeptOut {
+    fn now(&self) -> Codex {
+        let mut private = vec![self.own.clone()];
+        private.extend(self.keys.places());
+        Codex {
+            private,
+            ..self.codex.clone()
+        }
+    }
+}
+
+impl Provider for KeptOut {
+    fn capabilities(&self) -> CapabilityRecord {
+        self.codex.capabilities()
+    }
+
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        self.codex.can_run(approvals)
+    }
+
+    fn needs_callback(&self) -> bool {
+        self.codex.needs_callback()
+    }
+
+    fn launch(&self, open: &OpenSession, callback: Option<&Callback>) -> Option<LaunchSpec> {
+        self.now().launch(open, callback)
+    }
+
+    fn sign_in_check(&self) -> Option<LaunchSpec> {
+        self.codex.sign_in_check()
+    }
+
+    fn sign_in_state(&self, exit: Exit, stdout: &[u8]) -> SignIn {
+        self.codex.sign_in_state(exit, stdout)
+    }
+
+    fn connect(&self, run: RunId, open: &OpenSession) -> Box<dyn Connection> {
+        self.now().connect(run, open)
     }
 }
 
@@ -215,17 +307,16 @@ pub fn serve(
     match about.provider.as_str() {
         CODEX => {
             let own = background::state_of(&session.directory);
-            let mut private = vec![own.map_err(|error| Error::Other(error.into()))?];
-            private.extend(Keys::from_env(&about.folder).places());
-            let mut provider = Codex {
-                private,
-                ..Codex::default()
-            };
+            let mut codex = Codex::default();
             if let Some(program) = &about.program {
-                provider.program = program.into();
+                codex.program = program.into();
             }
             let setup = Setup {
-                provider,
+                provider: KeptOut {
+                    codex,
+                    own: own.map_err(|error| Error::Other(error.into()))?,
+                    keys: Keys::from_env(&about.folder),
+                },
                 bridge: Bridge::new,
                 open,
                 label: "Codex".into(),
@@ -271,15 +362,75 @@ mod tests {
             there.push(root.join("credentials"));
         }
         there.sort();
-        let keys = |codex: Option<PathBuf>| Keys {
-            home: Some(home.clone()),
-            codex,
-            claude: Some(home.join("other")),
+        let keys = |codex: Option<PathBuf>| {
+            Keys::of(&root, Some(home.clone()), |name| match name {
+                "CODEX_HOME" => codex.clone().map(Into::into),
+                "CLAUDE_CONFIG_DIR" => Some(home.join("other").into()),
+                _ => None,
+            })
         };
         assert_eq!(keys(None).places(), there);
         // The same one again, under another name.
         let codex = home.join("other").join("..").join(".codex");
         assert_eq!(keys(Some(codex)).places(), there);
-        assert_eq!(Keys::default().places(), [""; 0].map(PathBuf::from));
+        // An empty variable is as good as none, and not the folder itself.
+        let nothing = Keys::of(&root, None, |_| Some("".into()));
+        assert_eq!(nothing.places(), [""; 0].map(PathBuf::from));
+    }
+
+    /// RIG-AUTH-003: also where a variable has moved it.
+    #[test]
+    fn every_place_for_keys_is_looked_for() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        // Each variable names a folder of its own name, as a path in the project.
+        let there = [
+            "home/.ssh",
+            "home/.gnupg",
+            "home/.aws",
+            "home/.azure",
+            "home/.config/gcloud",
+            "home/.config/gh",
+            "home/.config/git/credentials",
+            "home/.git-credentials",
+            "home/.netrc",
+            "home/.npmrc",
+            "home/.pypirc",
+            "home/.cargo/credentials",
+            "home/.cargo/credentials.toml",
+            "home/.docker/config.json",
+            "home/.kube/config",
+            "home/.codex/auth.json",
+            "home/.claude/.credentials.json",
+            "XDG_CONFIG_HOME/gh",
+            "XDG_CONFIG_HOME/git/credentials",
+            "GH_CONFIG_DIR",
+            "CARGO_HOME/credentials",
+            "CARGO_HOME/credentials.toml",
+            "DOCKER_CONFIG/config.json",
+            "CLOUDSDK_CONFIG",
+            "AZURE_CONFIG_DIR",
+            "NPM_CONFIG_USERCONFIG",
+            "CODEX_HOME/auth.json",
+            "CLAUDE_CONFIG_DIR/.credentials.json",
+            "one",
+            "two",
+        ];
+        let mut there = there.map(|place| root.join(place));
+        for place in &there {
+            fs::create_dir_all(place).unwrap();
+        }
+        there.sort();
+        let keys = Keys::of(&root, Some(root.join("home")), |name| match name {
+            "KUBECONFIG" => Some(env::join_paths(["one", "", "two"]).unwrap()),
+            // The same variable on Windows.
+            "npm_config_userconfig" => Some("NPM_CONFIG_USERCONFIG".into()),
+            name => Some(name.into()),
+        });
+        assert_eq!(keys.places(), there);
+        let small = Keys::of(&root, None, |name| {
+            (name == "npm_config_userconfig").then(|| "one".into())
+        });
+        assert_eq!(small.places(), [root.join("one")]);
     }
 }
