@@ -249,40 +249,46 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(held, "Allow was never seen cut off and held")
     }
 
-    /// With the keyboard up the transcript is lower than the longest of these
-    /// lines, which can then never be on the screen whole.
+    /// On its side with the keyboard up, the transcript is lower than the longest of
+    /// these lines, which can then never be on the screen whole.
     @MainActor
     func testAnAllowTallerThanTheRoomCanBePressedOnceItWasAllRead() {
         warmUpKeyboard()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         let app = launch("--sample-lasting", Self.largest[0], Self.largest[1])
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        composer.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        app.typeText("one\ntwo\nthree")
-        let allow = app.buttons["option-r1-beyond"]
-        let transcript = app.scrollViews.containing(.button, identifier: "option-r1-beyond").firstMatch
+        focus(composer, in: app)
+        composer.typeText("one\ntwo\nthree")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        for _ in 0..<20 where window.frame.width <= window.frame.height { Thread.sleep(forTimeInterval: 0.5) }
+        XCTAssertGreaterThan(window.frame.width, window.frame.height)
+        // The one that shows the card, or what comes after it.
+        let transcript = app.scrollViews.containing(
+            NSPredicate(format: "identifier BEGINSWITH 'option-r1-' OR identifier == 'unsupported'")
+        ).firstMatch
         XCTAssertTrue(transcript.waitForExistence(timeout: 10), app.debugDescription)
-        // Otherwise this is not that case: its three lines are about 140 points.
-        XCTAssertLessThan(transcript.frame.height, 130)
-        XCTAssertFalse(allow.isEnabled, app.debugDescription)
-        // Upward through the card, a little at a time, without reaching the keyboard.
-        for _ in 0..<60 where !allow.isEnabled {
-            let from = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-            from.press(
-                forDuration: 0.05,
-                thenDragTo: transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)),
-                withVelocity: .slow, thenHoldForDuration: 0.3)
+        let shown = transcript.frame
+        // Otherwise this is not that case: its two lines are about 96 points.
+        XCTAssertLessThan(shown.height, 90, app.debugDescription)
+        XCTAssertGreaterThan(shown.height, 20, app.debugDescription)
+        let corner = app.coordinate(withNormalizedOffset: .zero)
+        let high = corner.withOffset(CGVector(dx: shown.midX, dy: shown.minY + 3))
+        let low = corner.withOffset(CGVector(dx: shown.midX, dy: shown.maxY - 3))
+        func drag(from: XCUICoordinate, to: XCUICoordinate) {
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(allow.isEnabled, "Allow never became available\n" + app.debugDescription)
+        let allow = app.buttons["option-r1-beyond"]
+        // To the end, then upward through the card, without reaching the keyboard.
+        for _ in 0..<6 { drag(from: low, to: high) }
+        for _ in 0..<40 where !(allow.exists && allow.isEnabled) { drag(from: high, to: low) }
+        XCTAssertTrue(allow.exists && allow.isEnabled, "Allow never became available\n" + app.debugDescription)
         XCTAssertTrue(app.keyboards.firstMatch.exists, "a drag inside the transcript put the keyboard away")
         attach(app, named: "largest-text-tall-consequence")
 
         // A drag on down, to the foot of the screen, puts the keyboard away.
-        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
-            forDuration: 0.05,
-            thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)),
-            withVelocity: .slow, thenHoldForDuration: 0.3)
+        drag(from: high, to: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
     }

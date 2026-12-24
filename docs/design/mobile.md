@@ -136,6 +136,10 @@ release build has no way to reach a host.
   has the whole width with the buttons below it, and a pending approval says for
   itself who approves. With the keyboard up there is less room, and those words
   give up theirs, down to a line each, before Send or Stop is cut.
+- The message box takes at most about a third of the room there is, so it shows
+  fewer lines with the keyboard up, and the transcript keeps some height. With the
+  phone on its side the buttons stay beside the box, and the words around the
+  transcript keep to their shares at every text size.
 - A question with a secret answer is shown but cannot be answered here.
 - A newer host can ask with something that this version does not know. The card
   then says that not all of the request is known here, shows the rest, and offers

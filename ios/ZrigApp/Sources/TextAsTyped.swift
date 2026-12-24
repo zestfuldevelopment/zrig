@@ -51,14 +51,16 @@ private func keepAsTyped(_ field: some Typed) {
     }
 #endif
 
-/// The message box: it grows with its text, and scrolls past eight lines.
+/// The message box: it grows with its text, and scrolls past eight lines, or past
+/// as many as fit in `tallest`.
 struct MessageBox: View {
     @Binding var text: String
     /// Each change lets go of the keyboard.
     let release: Int
+    let tallest: CGFloat
 
     var body: some View {
-        GrowingText(text: $text, release: release)
+        GrowingText(text: $text, release: release, tallest: tallest)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text("Message")
@@ -78,6 +80,7 @@ private struct GrowingText: UIViewRepresentable {
 
     @Binding var text: String
     let release: Int
+    let tallest: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -114,7 +117,9 @@ private struct GrowingText: UIViewRepresentable {
         guard let width = proposal.width, width.isFinite, let font = uiView.font else { return nil }
         let wanted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         // Fewer lines at the accessibility sizes, where eight would fill the screen.
-        let lines: CGFloat = uiView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 8
+        let usual: CGFloat = uiView.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 3 : 8
+        // Never less than a line, which is what is being typed.
+        let lines = max(1, min(usual, ((tallest - 2 * Self.inset) / font.lineHeight).rounded(.down)))
         let most = (font.lineHeight * lines + 2 * Self.inset).rounded(.up)
         uiView.isScrollEnabled = wanted > most
         return CGSize(width: width, height: min(wanted, most))

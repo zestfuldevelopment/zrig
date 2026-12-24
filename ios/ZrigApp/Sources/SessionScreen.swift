@@ -49,14 +49,18 @@ struct SessionScreen: View {
     /// The height the screen has, which the keyboard takes its part of.
     @State private var room: CGFloat = 0
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
+
+    /// A phone on its side: little height, and width to spare.
+    private var low: Bool { heightClass == .compact }
 
     /// At the accessibility text sizes the words around the transcript are more
     /// than the screen has room for. Each group of them then keeps at most a share
     /// of it and scrolls, so that none is cut off and the transcript keeps the rest.
     /// With the keyboard up a group takes less still, down to a line, before Send
-    /// or Stop is cut.
+    /// or Stop is cut. A phone on its side does so at every text size.
     private func share(_ part: CGFloat) -> CGFloat? {
-        typeSize.isAccessibilitySize ? room * part : nil
+        typeSize.isAccessibilitySize || low ? room * part : nil
     }
 
     var body: some View {
@@ -214,11 +218,15 @@ struct SessionScreen: View {
                 }
             }
             // At the accessibility sizes the box has the whole width, and the
-            // buttons go below it. The box is the same view either way.
+            // buttons go below it, unless the phone is on its side. The box is the
+            // same view either way.
             let controls =
-                typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
+                typeSize.isAccessibilitySize && !low
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout())
             controls {
-                MessageBox(text: $model.draft, release: released)
+                // Its share of what there is, so that with the keyboard up there is
+                // still a transcript to read, and to drag the keyboard away by.
+                MessageBox(text: $model.draft, release: released, tallest: room * 0.3)
                 #if DEBUG
                     .onAppear { model.record("box appears") }
                     .onDisappear { model.record("box goes") }
@@ -255,7 +263,8 @@ struct SessionScreen: View {
                 }
             }
         }
-        .padding()
+        .padding(.horizontal)
+        .padding(.vertical, low ? 8 : 16)
     }
 }
 
