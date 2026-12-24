@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+#[cfg(unix)]
+use plain::COMMAND;
 use plain::{BUG, HELD as KEPT, Holding, OPEN, Silent, TURN, Words};
 
 use support::running::{Remote, random_ids};
@@ -149,6 +151,7 @@ fn a_provider() {
         | "distant parent"
         | "distant grandparent"
         | "unmarked quitter"
+        | "unseen quitter"
         | "server's quitter"
         | "server's parent" => {
             start_beating(
@@ -162,6 +165,14 @@ fn a_provider() {
             );
             while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            // zrig looks when a command starts. Once this provider is gone, what it has
+            // started has other parents.
+            if !matches!(does.as_str(), "unmarked quitter" | "unseen quitter") {
+                println!("{COMMAND}");
+                while !std::fs::read_to_string(&heard).unwrap().contains("looked") {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
             if does.ends_with("quitter") {
                 println!("over");
@@ -369,6 +380,7 @@ impl Provider for Plain {
         }
         Box::new(Silent {
             loud: true,
+            tells: self.does.starts_with("distant") || self.does.starts_with("server's"),
             waits: self.does == "never opens",
             sticks: self.does == "stuck",
             ..Silent::default()
@@ -457,6 +469,23 @@ impl Test {
     fn view(&self) -> Remote {
         let target = Target::local(&self.directory()).unwrap();
         Remote::attach(target, self.session.clone())
+    }
+
+    /// Lets the provider go on once zrig has heard of its command, and with that had a
+    /// look at what hangs on it.
+    #[cfg(unix)]
+    async fn looked(&self) {
+        let mut view = self.view();
+        view.until("the command", |replica, _| {
+            let items = &replica.state().items;
+            items.iter().any(|item| item.text == COMMAND)
+        })
+        .await;
+        sleep(Duration::from_millis(200)).await;
+        let heard = self.root.path().join("heard");
+        let mut file = std::fs::OpenOptions::new();
+        let mut file = file.append(true).open(heard).unwrap();
+        file.write_all(b"looked\n").unwrap();
     }
 
     fn heard(&self) -> Vec<String> {
@@ -1016,7 +1045,6 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
     for (does, killed) in [
         ("distant quitter", false),
         ("distant parent", true),
-        ("distant grandparent", true),
         ("distant parent", false),
         ("server's quitter", false),
         ("server's parent", true),
@@ -1024,6 +1052,7 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
     ] {
         let test = Test::start(does).await;
         let mut view = test.view();
+        test.looked().await;
         if killed {
             let provider = timeout(SOON, async {
                 loop {
@@ -1044,7 +1073,10 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
                 .await;
             // It says nothing of something that may go on.
             let state = view.replica.as_ref().unwrap().state();
-            assert!(!format!("{state:?}").contains("may still be running"));
+            assert!(
+                !format!("{state:?}").contains("may still be running"),
+                "{does} {killed}: {state:?}"
+            );
             if !falls_silent(test.root.path()).await {
                 goes_on.push((does, killed));
             }
@@ -1077,6 +1109,7 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
 async fn nothing_goes_on_far_away_after_a_bug_in_the_adapter() {
     let test = Test::start("distant parent").await;
     let mut view = test.view();
+    test.looked().await;
     let started = async {
         while !test.heard().iter().any(|line| line.starts_with("pid ")) {
             sleep(Duration::from_millis(5)).await;
@@ -1092,6 +1125,46 @@ async fn nothing_goes_on_far_away_after_a_bug_in_the_adapter() {
     assert_eq!(run.unwrap().reason, Some(RunEnd::Lost));
     assert!(falls_silent(test.root.path()).await);
     test.stop().await;
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: the name of the run ends nothing. What has left the
+/// provider while it ran, and what zrig never saw hanging on it, goes on, and the session
+/// says so, with the program's name.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_has_left_the_provider_goes_on_and_is_named() {
+    for does in ["distant grandparent", "unseen quitter"] {
+        let test = Test::start(does).await;
+        let mut view = test.view();
+        let number = |word: &str| {
+            let heard = test.heard();
+            let number = heard.iter().find_map(|line| line.strip_prefix(word));
+            number.and_then(|number| rustix::process::Pid::from_raw(number.parse().ok()?))
+        };
+        if does != "unseen quitter" {
+            test.looked().await;
+            let provider = timeout(SOON, async {
+                loop {
+                    if let Some(provider) = number("pid ") {
+                        break provider;
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            let provider = provider.await.expect("it says its number");
+            rustix::process::kill_process(provider, rustix::process::Signal::KILL).unwrap();
+        }
+        view.until("the end", |replica, _| has_ended(replica.state(), 1))
+            .await;
+        let state = format!("{:?}", view.replica.as_ref().unwrap().state());
+        let far = number("far ").unwrap();
+        let goes_on = rustix::process::test_kill_process(far).is_ok();
+        rustix::process::kill_process(far, rustix::process::Signal::KILL).unwrap();
+        assert!(goes_on, "{does}");
+        let said = "may still be running. zrig did not end it. By name: ";
+        assert!(state.contains(said), "{does}: {state}");
+        test.stop().await;
+    }
 }
 
 /// What is closing down after its provider has ended by itself gets a moment for that.

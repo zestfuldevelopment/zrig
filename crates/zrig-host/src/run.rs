@@ -209,11 +209,14 @@ impl<B: Bridge> Run<B> {
     }
 
     /// Call this before the exit is seen if what the provider has started may not all have
-    /// ended.
-    pub fn leaves_something(&mut self) {
-        let text =
-            "Something that the provider has started may still be running. zrig did not end it."
-                .into();
+    /// ended. `names` are those of their programs, as far as the host has them.
+    pub fn leaves_something(&mut self, names: &[String]) {
+        let mut text = String::from(
+            "Something that the provider has started may still be running. zrig did not end it.",
+        );
+        if !names.is_empty() {
+            text = format!("{text} By name: {}.", names.join(", "));
+        }
         self.acts.push_back(Act::Report(Signal::Notice { text }));
     }
 

@@ -1,21 +1,18 @@
 //! Ends what a provider has started and left behind, on Unix (RIG-LIFE-001, RIG-AUTH-003).
 //!
-//! A provider can start a command in a process group of its own. Once the provider is gone,
-//! nothing else ties that command to it: its parent is another one then. Two things stay:
+//! Which processes those are is in `tree.rs`: what is in the provider's session, and what
+//! hangs on the provider by its parents. zrig looks while the provider runs, because once
+//! the provider is gone its children have other parents, and then the last look counts.
 //!
-//! - **The session.** The host starts each provider as the leader of a session of its own, and
-//!   whatever it starts belongs to that until it makes another one. As long as one of them is
-//!   there, the system gives the number of the session to nobody else.
-//! - **A name in the environment,** for what has made a session of its own. Each run has one,
-//!   which everything that the provider starts inherits.
-//!
-//! What this doesn't end is a process that has neither. Some providers give their commands a
-//! variable of their own, and by that the host notices some of these and says so.
+//! Each run also has a name, which everything that the provider starts inherits. **It ends
+//! nothing**, because what a person starts inside a program of the run inherits it too. By
+//! it, zrig notices what it has left, and says that this may still be running.
 //!
 //! If the host itself is killed, nobody is left to look. So a program that starts providers
-//! can keep a [`Guard`] beside it, which is a process of its own.
+//! can keep a [`Guard`] beside it, which is a process of its own. The host tells it what
+//! its looks have found.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +20,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
+
+use crate::tree::{Look, Process, Record, Under};
 
 const NAME: &str = "ZRIG_RUN";
 
@@ -32,6 +31,18 @@ const LONGEST: Duration = Duration::from_secs(2);
 
 /// What is closing down when its provider has exited by itself may take this long.
 const GRACE: Duration = Duration::from_secs(1);
+
+/// What is asked to end may take this long before it is made to.
+const ASKED: Duration = Duration::from_secs(1);
+
+/// Between two looks while something ends.
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// How often the host looks while it has a reason to. On macOS, each look starts `ps`.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const EVERY: Duration = Duration::from_secs(1);
+#[cfg(target_os = "macos")]
+pub(crate) const EVERY: Duration = Duration::from_secs(5);
 
 /// What the names of all runs of this process begin with.
 fn of_this_process() -> io::Result<&'static str> {
@@ -47,10 +58,13 @@ fn of_this_process() -> io::Result<&'static str> {
 /// Everything that one run has started.
 pub(crate) struct Whole {
     mark: Mark,
-    session: Pid,
+    leader: Pid,
+    /// When the provider was started, as the system counts.
+    since: u64,
+    record: Record,
 }
 
-/// The name of one run. Nobody else has it, so nobody else's processes are ended.
+/// The name of one run. Nobody else has it.
 pub(crate) struct Mark(String);
 
 impl Mark {
@@ -68,66 +82,203 @@ impl Mark {
     /// `leader` was started with this name, and leads a session of its own. Until the
     /// result is dropped, its exit status must not be collected.
     pub fn started(self, leader: Pid) -> Whole {
+        let number = leader.as_raw_nonzero().get();
+        // It can have exited already. Until its status is collected, this can still be read.
+        let since = system::start_of(number).unwrap_or_default();
         let mut watched = watched();
-        watched.sessions.insert(leader.as_raw_nonzero().get());
-        watched.tell('+', leader);
+        watched.runs.insert(number, (since, Vec::new()));
+        watched.tell(&started(number, since));
         Whole {
             mark: self,
-            session: leader,
+            leader,
+            since,
+            record: Record::default(),
         }
     }
 }
 
 impl Whole {
-    /// Ends every process of the run that is still there. False if one may go on. It
-    /// blocks for as long as that takes. With `gently`, they first get a moment to end by
-    /// themselves.
-    pub fn end_all(&self, gently: bool) -> bool {
-        let sought = Sought {
-            variable: Variable::Is(format!("{NAME}={}", self.mark.0)),
-            sessions: [self.session.as_raw_nonzero().get()].into(),
-        };
-        sought.end(gently)
+    fn number(&self) -> i32 {
+        self.leader.as_raw_nonzero().get()
+    }
+
+    /// Looks at what hangs on the provider now. True if something does that is not in the
+    /// provider's session, so that another look is soon due.
+    pub fn look(&mut self) -> bool {
+        let number = self.number();
+        if let Ok(look) = system::look() {
+            self.record.note(&look, number);
+            let mut watched = watched();
+            let changed = watched.runs.get_mut(&number).is_some_and(|(_, last)| {
+                let changed = *last != self.record.last;
+                last.clone_from(&self.record.last);
+                changed
+            });
+            if changed {
+                watched.tell(&under(number, &self.record.last));
+            }
+        }
+        !self.record.last.is_empty()
+    }
+
+    /// Ends what the run takes with it. Says what may still be running, by the names of
+    /// the programs as far as zrig has them. It blocks for as long as that takes. With
+    /// `gently`, the processes first get a moment to end by themselves.
+    pub fn end_all(&mut self, gently: bool) -> Result<(), Vec<String>> {
+        let number = self.number();
+        end(number, &mut self.record, gently);
+        let variable = Variable::Is(format!("{NAME}={}", self.mark.0));
+        left(Some((number, self.since, &self.record)), &variable)
     }
 }
 
 impl Drop for Whole {
     /// From now on, the number of the session can become somebody else's.
     fn drop(&mut self) {
+        let number = self.number();
         let mut watched = watched();
-        watched
-            .sessions
-            .remove(&self.session.as_raw_nonzero().get());
-        watched.tell('-', self.session);
+        watched.runs.remove(&number);
+        watched.tell(&format!("-{number}\n"));
     }
+}
+
+/// Ends what the run takes with it. Each is first asked to end, so that for example an
+/// editor can save what it holds, and then made to.
+fn end(leader: i32, record: &mut Record, gently: bool) {
+    // Who is chosen stays chosen, also when the parent that it hung on has ended.
+    let mut chosen = HashSet::new();
+    let mut until_gone = |longest: Duration, act: &mut dyn FnMut(&Process)| {
+        let until = Instant::now() + longest;
+        loop {
+            let Ok(look) = system::look() else { return };
+            record.note(&look, leader);
+            chosen.extend(record.found(&look, leader).ended.iter().map(Process::key));
+            let still = look.all().filter(|one| chosen.contains(&one.key()));
+            let mut still = still.peekable();
+            if still.peek().is_none() {
+                return;
+            }
+            still.for_each(&mut *act);
+            if Instant::now() > until {
+                return;
+            }
+            std::thread::sleep(PAUSE);
+        }
+    };
+    if gently {
+        until_gone(GRACE, &mut |_| {});
+    }
+    let mut asked = HashSet::new();
+    until_gone(ASKED, &mut |one| {
+        if asked.insert(one.key()) {
+            system::signal(one, Signal::TERM);
+        }
+    });
+    until_gone(LONGEST, &mut |one| system::signal(one, Signal::KILL));
+}
+
+/// What may still be running of a run, or of all runs if only their names are known. `Ok`
+/// if zrig can tell that nothing is.
+fn left(run: Option<(i32, u64, &Record)>, variable: &Variable) -> Result<(), Vec<String>> {
+    // What has just been ended is gone within milliseconds.
+    let until = Instant::now() + Duration::from_millis(200);
+    loop {
+        let unknown = |_| Vec::new();
+        let look = system::look().map_err(unknown)?;
+        let named = system::named(variable).map_err(unknown)?;
+        let may_be = |one: &&Process| {
+            named.contains(&one.id)
+                || run.is_some_and(|(leader, since, record)| {
+                    record.ever.contains(&one.key())
+                        || one.session == leader
+                        || system::is_hidden(one, &look, since)
+                })
+        };
+        let left: Vec<i32> = look.all().filter(may_be).map(|one| one.id).collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(shown(system::names(&left)));
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// A few names of programs, fit to be shown. They can be anything.
+fn shown(names: Vec<String>) -> Vec<String> {
+    let clean = |name: String| {
+        let fits = |it: &char| it.is_ascii_graphic() || *it == ' ';
+        name.chars().filter(fits).take(30).collect::<String>()
+    };
+    let names: BTreeSet<_> = names.into_iter().map(clean).collect();
+    names
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .take(3)
+        .collect()
 }
 
 /// Whether a process still has this variable after a moment, or nobody can say. It ends
 /// none, and blocks for as long as it looks.
 pub(crate) fn is_left((name, value): &(String, String)) -> bool {
-    let sought = Sought {
-        variable: Variable::Is(format!("{name}={value}")),
-        sessions: BTreeSet::new(),
-    };
-    !until_none(|| sought.find(), |_| {}, LONGEST)
+    let variable = Variable::Is(format!("{name}={value}"));
+    let until = Instant::now() + LONGEST;
+    loop {
+        match system::named(&variable) {
+            Ok(found) if found.is_empty() => return false,
+            Ok(_) if Instant::now() <= until => std::thread::sleep(PAUSE),
+            _ => return true,
+        }
+    }
+}
+
+enum Variable {
+    Is(String),
+    Begins(String),
+}
+
+impl Variable {
+    fn is_named(&self, variable: &[u8]) -> bool {
+        match self {
+            Variable::Is(name) => variable == name.as_bytes(),
+            Variable::Begins(name) => variable.starts_with(name.as_bytes()),
+        }
+    }
 }
 
 /// What the guard of this process has to know.
 #[derive(Default)]
 struct Watched {
-    sessions: BTreeSet<i32>,
+    /// By the session of each run that is not over: when it began, and what the last look
+    /// has found under its provider.
+    runs: BTreeMap<i32, (u64, Vec<Under>)>,
     /// The guard's process, and its input. That closes with this process, and nobody else
     /// has it.
     guard: Option<(u32, ChildStdin)>,
 }
 
 impl Watched {
-    fn tell(&mut self, what: char, session: Pid) {
+    fn tell(&mut self, line: &str) {
         if let Some((_, guard)) = &mut self.guard {
             // If the guard is gone, the next one hears it at its start.
-            let _ = guard.write_all(format!("{what}{}\n", session.as_raw_nonzero()).as_bytes());
+            let _ = guard.write_all(line.as_bytes());
         }
     }
+}
+
+fn started(session: i32, since: u64) -> String {
+    format!("+{session} {since}\n")
+}
+
+fn under(session: i32, all: &[Under]) -> String {
+    let mut line = format!("={session}");
+    for it in all {
+        let own = u8::from(it.parents_own);
+        let (id, start, parent, parent_start) = (it.id, it.start, it.parent, it.parent_start);
+        line += &format!(" {id}:{start}:{parent}:{parent_start}:{own}");
+    }
+    line + "\n"
 }
 
 fn watched() -> MutexGuard<'static, Watched> {
@@ -136,24 +287,25 @@ fn watched() -> MutexGuard<'static, Watched> {
     watched.unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A process that ends everything that the providers of this process have started, once this
-/// process is gone, however it went. It ends by itself then, and also when this is dropped.
-/// Only the last one that was started counts.
+/// A process that ends what the providers of this process have started, once this process
+/// is gone, however it went. It ends by itself then, and also when this is dropped. Only
+/// the last one that was started counts.
 pub struct Guard(Child);
 
 impl Guard {
     /// `command` has to start a process that calls [`stand_guard`].
     pub fn start(mut command: Command) -> io::Result<Self> {
-        // If a provider of another host has started this one, that host ends it with all
-        // else of its run. The guard has to outlive that, so it leaves that run.
+        // If a provider of another host has started this one, that host has to know it as
+        // one of its own.
         command.env_remove(NAME);
         // First, so that no run is missed.
         let mut watched = watched();
         let mut process = command.stdin(Stdio::piped()).spawn()?;
         let mut alive = process.stdin.take().expect("it is piped");
         let mut told = format!("{}\n", of_this_process()?);
-        for session in &watched.sessions {
-            told += &format!("+{session}\n");
+        for (session, (since, last)) in &watched.runs {
+            told += &started(*session, *since);
+            told += &under(*session, last);
         }
         alive.write_all(told.as_bytes())?;
         watched.guard = Some((process.id(), alive));
@@ -173,129 +325,193 @@ impl Drop for Guard {
     }
 }
 
-/// What the process of a [`Guard`] does. False if something may go on.
-pub fn stand_guard() -> bool {
+/// What the process of a [`Guard`] does. `None` if it was left with no run to end, and
+/// otherwise whether it can tell that nothing of the runs may go on.
+pub fn stand_guard() -> Option<bool> {
     // Works because it leads no group yet.
     let _ = rustix::process::setsid();
-    let Some((name, sessions)) = hear(io::stdin().lock()) else {
+    let Some((name, runs)) = hear(io::stdin().lock()) else {
         // It went before it could start anything.
-        return true;
+        return None;
     };
+    if runs.is_empty() {
+        return None;
+    }
     let variable = Variable::Begins(format!("{NAME}={name}-"));
-    // The provider has seen that its input closed, and may be closing down.
-    Sought { variable, sessions }.end(true)
+    let mut is_all = true;
+    for (leader, (since, mut record)) in runs {
+        // The provider has seen that its input closed, and may be closing down.
+        end(leader, &mut record, true);
+        is_all &= left(Some((leader, since, &record)), &variable).is_ok();
+    }
+    // Runs that are over can have left something too.
+    Some(left(None, &variable).is_ok() && is_all)
 }
 
-/// Comes back when the other process has ended, with what its runs are called and with the
-/// sessions of those that were not over.
-fn hear(mut input: impl BufRead) -> Option<(String, BTreeSet<i32>)> {
+/// By the session of each run that is not over: when it began, and what has been seen.
+type Runs = BTreeMap<i32, (u64, Record)>;
+
+/// Comes back when the other process has ended, with what its runs are called and with
+/// those that were not over.
+fn hear(mut input: impl BufRead) -> Option<(String, Runs)> {
     let mut name = None;
-    let mut sessions = BTreeSet::new();
+    let mut runs = Runs::new();
     let mut line = String::new();
     while matches!(input.read_line(&mut line), Ok(1..)) {
+        // Without its end, the other one was killed in the middle of the line.
         let Some(said) = line.strip_suffix('\n') else {
             break;
         };
-        let session = |number: &str| number.parse::<i32>().ok();
-        if let Some(session) = said.strip_prefix('+').and_then(session) {
-            sessions.insert(session);
-        } else if let Some(session) = said.strip_prefix('-').and_then(session) {
-            sessions.remove(&session);
+        if let Some(said) = said.strip_prefix('+') {
+            let mut words = said.split(' ').map(str::parse::<i64>);
+            if let (Some(Ok(session)), Some(since)) = (words.next(), said.split(' ').nth(1))
+                && let (Ok(session), Ok(since)) = (i32::try_from(session), since.parse())
+            {
+                runs.insert(session, (since, Record::default()));
+            }
+        } else if let Some(session) = said.strip_prefix('-').and_then(|it| it.parse().ok()) {
+            runs.remove(&session);
+        } else if let Some(said) = said.strip_prefix('=') {
+            let mut words = said.split(' ');
+            let session = words.next().and_then(|it| it.parse().ok());
+            if let Some((_, record)) = session.and_then(|it: i32| runs.get_mut(&it)) {
+                record.last = words.filter_map(heard).collect();
+                let seen = record.last.iter().map(|it| (it.id, it.start));
+                record.ever.extend(seen);
+            }
         } else {
             name = Some(said.to_owned());
         }
         line.clear();
     }
-    Some((name?, sessions))
+    Some((name?, runs))
 }
 
-enum Variable {
-    Is(String),
-    Begins(String),
-}
-
-/// Every process that is in one of these sessions, or has such a variable.
-struct Sought {
-    variable: Variable,
-    sessions: BTreeSet<i32>,
-}
-
-impl Sought {
-    /// Again and again, because one that is just starting another is not alone.
-    fn end(&self, gently: bool) -> bool {
-        gently && until_none(|| self.find(), |_| {}, GRACE)
-            || until_none(|| self.find(), |id| self.end_one(id), LONGEST)
-    }
-
-    fn is_named(&self, variable: &[u8]) -> bool {
-        match &self.variable {
-            Variable::Is(name) => variable == name.as_bytes(),
-            Variable::Begins(name) => variable.starts_with(name.as_bytes()),
-        }
-    }
+fn heard(word: &str) -> Option<Under> {
+    let mut parts = word.split(':');
+    let mut next = || parts.next();
+    Some(Under {
+        id: next()?.parse().ok()?,
+        start: next()?.parse().ok()?,
+        parent: next()?.parse().ok()?,
+        parent_start: next()?.parse().ok()?,
+        parents_own: next()? == "1",
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-impl Sought {
-    fn find(&self) -> io::Result<Vec<Pid>> {
-        let mut found = Vec::new();
-        for entry in std::fs::read_dir("/proc")? {
-            let id = entry?.file_name().to_str().and_then(|id| id.parse().ok());
-            if let Some(id) = id.and_then(Pid::from_raw)
-                && self.has(id)
-            {
-                found.push(id);
-            }
-        }
-        Ok(found)
+mod system {
+    use super::*;
+
+    fn read(id: i32, file: &str) -> io::Result<Vec<u8>> {
+        std::fs::read(format!("/proc/{id}/{file}"))
     }
 
-    /// The environment of another user's process cannot be read, but its session can.
-    fn has(&self, id: Pid) -> bool {
-        let read = |file| std::fs::read(format!("/proc/{}/{file}", id.as_raw_nonzero()));
-        // The name of the program can have spaces and brackets in it.
-        let Ok(stat) = read("stat") else { return false };
+    fn all_ids() -> io::Result<Vec<i32>> {
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir("/proc")? {
+            let id = entry?.file_name();
+            let id: Option<i32> = id.to_str().and_then(|id| id.parse().ok());
+            ids.extend(id);
+        }
+        Ok(ids)
+    }
+
+    /// What `stat` says after the name of the program, which can have spaces and brackets.
+    fn facts(id: i32) -> Option<Vec<String>> {
+        let stat = read(id, "stat").ok()?;
         let stat = String::from_utf8_lossy(&stat);
-        let mut facts = stat
-            .rsplit(')')
-            .next()
-            .unwrap_or_default()
-            .split(' ')
-            .skip(1);
-        // One that has ended and is still listed starts nothing any more.
-        if matches!(facts.next(), None | Some("Z" | "X")) {
+        let facts = stat.rsplit(')').next()?.split_ascii_whitespace();
+        Some(facts.map(str::to_owned).collect())
+    }
+
+    /// Also of one that has ended and is still listed.
+    pub fn start_of(id: i32) -> Option<u64> {
+        facts(id)?.get(19)?.parse().ok()
+    }
+
+    /// One that has ended and is still listed starts nothing any more, so it is not given.
+    fn process(id: i32) -> Option<Process> {
+        let facts = facts(id)?;
+        let mut facts = facts.iter().map(String::as_str);
+        if matches!(facts.next()?, "Z" | "X") {
+            return None;
+        }
+        let parent = facts.next()?.parse().ok()?;
+        let session = facts.nth(1)?.parse().ok()?;
+        let terminal = facts.next()? != "0";
+        let start = facts.nth(14)?.parse().ok()?;
+        Some(Process {
+            id,
+            parent,
+            session,
+            start,
+            terminal,
+        })
+    }
+
+    pub fn look() -> io::Result<Look> {
+        Ok(all_ids()?.into_iter().filter_map(process).collect())
+    }
+
+    /// Every process that has such a variable.
+    pub fn named(variable: &Variable) -> io::Result<HashSet<i32>> {
+        let has = |id: &i32| {
+            let all = read(*id, "environ");
+            all.is_ok_and(|all| all.split(|byte| *byte == 0).any(|it| variable.is_named(it)))
+        };
+        Ok(all_ids()?.into_iter().filter(has).collect())
+    }
+
+    /// Whether `one` could be of a run that began at `since` without anybody being able to
+    /// tell: it was started since, its parents don't say where it came from, and the
+    /// system doesn't show its environment. A run can't leave the group of the system
+    /// (`cgroup`) in which this process is.
+    pub fn is_hidden(one: &Process, look: &Look, since: u64) -> bool {
+        if one.start < since {
             return false;
         }
-        let session = facts.nth(2).and_then(|session| session.parse().ok());
-        session.is_some_and(|session| self.sessions.contains(&session))
-            || read("environ")
-                .is_ok_and(|all| all.split(|byte| *byte == 0).any(|it| self.is_named(it)))
+        let Ok(me) = i32::try_from(std::process::id()) else {
+            return true;
+        };
+        let group = |of: &str| std::fs::read(format!("/proc/{of}/cgroup")).ok();
+        is_cut_off(one, look, me)
+            && read(one.id, "environ")
+                .is_err_and(|why| why.kind() == io::ErrorKind::PermissionDenied)
+            && group(&one.id.to_string()) == group("self")
     }
 
-    /// Ends this process, but only if it belongs to the run itself. Since it was found, it
+    pub fn names(ids: &[i32]) -> Vec<String> {
+        let name = |id: &i32| {
+            let name = read(*id, "comm").ok()?;
+            Some(String::from_utf8_lossy(&name).trim_end().to_owned())
+        };
+        ids.iter().filter_map(name).collect()
+    }
+
+    /// Sends a signal, but only if it is still the process that was seen. Since then, it
     /// can have ended, and its number can have passed to another program.
-    fn end_one(&self, id: Pid) {
+    pub fn signal(one: &Process, signal: Signal) {
         use rustix::process::{PidfdFlags, pidfd_open, pidfd_send_signal};
+        let Some(id) = Pid::from_raw(one.id) else {
+            return;
+        };
         // It stays with the process that has the number now, and never means another one.
-        if let Ok(process) = pidfd_open(id, PidfdFlags::empty())
-            && self.has(id)
+        if let Ok(handle) = pidfd_open(id, PidfdFlags::empty())
+            && process(one.id).is_some_and(|now| now.start == one.start)
         {
-            let _ = pidfd_send_signal(process, Signal::KILL);
+            let _ = pidfd_send_signal(handle, signal);
         }
     }
 }
 
 #[cfg(target_os = "macos")]
-impl Sought {
-    fn find(&self) -> io::Result<Vec<Pid>> {
-        self.list(&["-A"])
-    }
+mod system {
+    use super::*;
 
-    /// macOS has no files for this, and `ps` shows the environment behind the command.
-    fn list(&self, which: &[&str]) -> io::Result<Vec<Pid>> {
+    fn ps(arguments: &[&str]) -> io::Result<String> {
         let listed = Command::new("/bin/ps")
-            .args(which)
-            .args(["-E", "-ww", "-o", "pid=,stat=,command="])
+            .args(arguments)
             .env_clear()
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -303,79 +519,206 @@ impl Sought {
         if !listed.status.success() {
             return Err(io::Error::other("ps has failed"));
         }
-        let listed = String::from_utf8_lossy(&listed.stdout);
+        Ok(String::from_utf8_lossy(&listed.stdout).into_owned())
+    }
+
+    const FACTS: &str = "pid=,ppid=,stat=,tty=,lstart=";
+
+    fn session(id: i32) -> i32 {
+        let session = Pid::from_raw(id).and_then(|id| rustix::process::getsid(Some(id)).ok());
+        session.map_or(0, |session| session.as_raw_nonzero().get())
+    }
+
+    pub fn look() -> io::Result<Look> {
+        Ok(listed(&ps(&["-A", "-o", FACTS])?, session))
+    }
+
+    /// Every process that has such a variable. `ps` shows the environment behind the
+    /// command, but not that of the system's own programs while System Integrity
+    /// Protection is on.
+    pub fn named(variable: &Variable) -> io::Result<HashSet<i32>> {
+        let listed = ps(&["-A", "-E", "-ww", "-o", "pid=,stat=,command="])?;
         let lines = listed.lines().filter_map(|line| {
             let mut words = line.split_ascii_whitespace();
-            let id = Pid::from_raw(words.next()?.parse().ok()?)?;
-            // One that has ended and is still listed starts nothing any more.
+            let id = words.next()?.parse().ok()?;
             if words.next()?.starts_with('Z') {
                 return None;
             }
-            let session = rustix::process::getsid(Some(id)).ok();
-            let session = session.map(|session| session.as_raw_nonzero().get());
-            let is_one = session.is_some_and(|session| self.sessions.contains(&session))
-                || words.any(|word| self.is_named(word.as_bytes()));
-            is_one.then_some(id)
+            words
+                .any(|word| variable.is_named(word.as_bytes()))
+                .then_some(id)
         });
         Ok(lines.collect())
     }
 
-    /// Ends this process, but only if it belongs to the run itself. macOS has no handle
-    /// that stays with a process. It gives numbers out in order up to 99999, so between the
-    /// look and the signal tens of thousands of processes would have to start.
-    fn end_one(&self, id: Pid) {
-        let number = id.as_raw_nonzero().to_string();
-        if self.list(&["-p", &number]).is_ok_and(|found| found == [id]) {
-            let _ = rustix::process::kill_process(id, Signal::KILL);
+    /// Only [`is_hidden`] asks for it, and that looks at nothing on macOS.
+    pub fn start_of(_: i32) -> Option<u64> {
+        None
+    }
+
+    /// The host says on macOS after every run that something may still be running.
+    pub fn is_hidden(_: &Process, _: &Look, _: u64) -> bool {
+        false
+    }
+
+    pub fn names(ids: &[i32]) -> Vec<String> {
+        let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+        let listed = ps(&["-p", &ids.join(","), "-o", "comm="]).unwrap_or_default();
+        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).trim().to_owned();
+        listed.lines().map(name).collect()
+    }
+
+    /// Sends a signal, but only if it is still the process that was seen. macOS has no
+    /// handle that stays with a process. It gives numbers out in order up to 99999, so
+    /// between the look and the signal tens of thousands of processes would have to start.
+    pub fn signal(one: &Process, signal: Signal) {
+        let number = one.id.to_string();
+        let now = ps(&["-p", &number, "-o", FACTS]).map(|it| listed(&it, session));
+        if let (Some(id), Ok(now)) = (Pid::from_raw(one.id), now)
+            && now.get(one.id).is_some_and(|now| now.start == one.start)
+        {
+            let _ = rustix::process::kill_process(id, signal);
         }
     }
 }
 
-fn until_none(
-    find: impl Fn() -> io::Result<Vec<Pid>>,
-    act: impl Fn(Pid),
-    longest: Duration,
-) -> bool {
-    let until = Instant::now() + longest;
-    loop {
-        match find() {
-            Ok(found) if found.is_empty() => return true,
-            Ok(found) => found.into_iter().for_each(&act),
-            Err(_) => return false,
+/// What `ps` of macOS has printed with [`system`]'s columns. `session` gives the session of
+/// a process.
+#[cfg(any(test, target_os = "macos"))]
+fn listed(all: &str, session: impl Fn(i32) -> i32) -> Look {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let line = |line: &str| {
+        let mut words = line.split_ascii_whitespace();
+        let id = words.next()?.parse().ok()?;
+        let parent = words.next()?.parse().ok()?;
+        if words.next()?.starts_with('Z') {
+            return None;
         }
-        if Instant::now() > until {
-            return false;
+        let terminal = !matches!(words.next()?, "??" | "-");
+        // The time of the start in words. It only has to be the same for the same process.
+        let mut start = DefaultHasher::new();
+        words.collect::<Vec<_>>().hash(&mut start);
+        Some(Process {
+            id,
+            parent,
+            session: session(id),
+            start: start.finish(),
+            terminal,
+        })
+    };
+    all.lines().filter_map(line).collect()
+}
+
+/// Whether the parents of `one` don't say where it came from: it has been given to the
+/// system, or to whoever stands in for the system above the process `me`.
+#[cfg(any(test, not(target_os = "macos")))]
+fn is_cut_off(one: &Process, look: &Look, me: i32) -> bool {
+    let mut above = Some(me);
+    while let Some(id) = above {
+        if one.parent == id {
+            return true;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        above = look
+            .get(id)
+            .map(|one| one.parent)
+            .filter(|parent| *parent > 1);
     }
+    one.parent == 1
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn it_says_so_when_something_may_go_on() {
-        let short = Duration::from_millis(20);
-        assert!(until_none(|| Ok(Vec::new()), |_| {}, Duration::ZERO));
-        let unreadable = || Err(io::Error::other("unreadable"));
-        assert!(!until_none(unreadable, |_| {}, LONGEST));
-        // One that is always there, whatever is done to it.
-        let id = Pid::from_raw(1).unwrap();
-        assert!(!until_none(|| Ok(vec![id]), |_| {}, short));
-    }
-
     /// The number of a session that is over can be somebody else's by now.
     #[test]
     fn the_guard_knows_which_runs_are_not_over() {
-        let hear = |said: &str| hear(said.as_bytes());
-        let known =
-            |sessions: &[i32]| Some(("run-a".to_owned(), sessions.iter().copied().collect()));
-        assert_eq!(hear("run-a\n+7\n-7\n+8\n+9\n"), known(&[8, 9]));
-        assert_eq!(hear("run-a\n+7\n-7\n"), known(&[]));
+        let hear = |said: &str| {
+            let (name, runs) = hear(said.as_bytes())?;
+            Some((name, runs.into_keys().collect::<Vec<_>>()))
+        };
+        let known = |sessions: &[i32]| Some(("run-a".to_owned(), sessions.to_vec()));
+        let said = "run-a\n+7 1\n-7\n+8 2\n+9 3\n";
+        assert_eq!(hear(said), known(&[8, 9]));
+        assert_eq!(hear("run-a\n+7 1\n-7\n"), known(&[]));
         // The other one was killed in the middle of a word.
-        assert_eq!(hear("run-a\n+7\n+88"), known(&[7]));
+        assert_eq!(hear("run-a\n+7 1\n+88 2"), known(&[7]));
         assert_eq!(hear("run"), None);
+    }
+
+    #[test]
+    fn the_guard_hears_what_the_last_look_has_found() {
+        let found = [
+            Under {
+                id: 20,
+                start: 200,
+                parent: 11,
+                parent_start: 110,
+                parents_own: true,
+            },
+            Under {
+                id: 21,
+                start: 210,
+                parent: 20,
+                parent_start: 200,
+                parents_own: false,
+            },
+        ];
+        let said = format!(
+            "run-a\n{}{}{}",
+            started(7, 1),
+            under(7, &found[..1]),
+            under(7, &found)
+        );
+        let (_, runs) = hear(said.as_bytes()).unwrap();
+        let (since, record) = &runs[&7];
+        assert_eq!((*since, &record.last[..]), (1, &found[..]));
+        assert!(record.ever.contains(&(20, 200)) && record.ever.contains(&(21, 210)));
+    }
+
+    #[test]
+    fn a_process_is_cut_off_if_its_parents_do_not_say_where_it_came_from() {
+        let process = |id, parent| Process {
+            id,
+            parent,
+            session: id,
+            start: 0,
+            terminal: false,
+        };
+        // This process, 30, is under 20, which is under the system.
+        let all = [process(20, 1), process(30, 20), process(40, 30)];
+        let look: Look = all.into_iter().collect();
+        for (parent, cut_off) in [(1, true), (20, true), (30, true), (40, false), (50, false)] {
+            assert_eq!(
+                is_cut_off(&process(60, parent), &look, 30),
+                cut_off,
+                "{parent}"
+            );
+        }
+    }
+
+    /// The columns that `ps` of macOS gives.
+    #[test]
+    fn it_reads_what_ps_of_macos_prints() {
+        let printed = "  10     1 Ss   ??       Thu Dec 24 21:00:00 2026    \n\
+                       \x20 11    10 S+   ttys003  Thu Dec 24 21:00:01 2026\n\
+                       \x20 12    10 Z    ??       Thu Dec 24 21:00:02 2026\n";
+        let look = listed(printed, |id| id + 100);
+        let (first, second) = (look.get(10).unwrap(), look.get(11).unwrap());
+        assert_eq!(
+            (first.parent, first.session, first.terminal),
+            (1, 110, false)
+        );
+        assert_eq!((second.parent, second.terminal), (10, true));
+        assert_ne!(first.start, second.start);
+        assert!(look.get(12).is_none());
+        assert_eq!(listed(printed, |_| 0).get(10).unwrap().start, first.start);
+    }
+
+    #[test]
+    fn a_few_names_are_shown_and_nothing_else_of_them() {
+        let names = ["b\u{1b}[2Jsh", "node", "node", "\n", "a", "z"].map(String::from);
+        assert_eq!(shown(names.to_vec()), ["a", "b[2Jsh", "node"]);
     }
 
     fn sleeper(mark: Option<&str>) -> Child {
@@ -390,35 +733,107 @@ mod tests {
         child.try_wait().unwrap().is_none()
     }
 
-    /// RIG-LIFE-001: the process that has the number of a marked one by now, and one of
-    /// another run, even if its name begins with this one's, are left alone.
+    fn end_and_collect(mut child: Child) {
+        let _ = child.kill();
+        child.wait().unwrap();
+    }
+
+    /// RIG-LIFE-001: the name of a run ends nothing, and what has it is named. One of
+    /// another run has another name, even if it begins with this one's.
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn it_ends_nothing_but_what_belongs_to_the_run() {
+    fn what_only_has_the_name_goes_on_and_is_named() {
         let mark = Mark::new().unwrap();
         let mut its_own = sleeper(Some(&mark.0));
-        let others = [
-            Some(format!("{}1", mark.0)),
-            Some(mark.0.to_uppercase()),
-            None,
-        ];
-        let mut others = others.map(|name| sleeper(name.as_deref()));
+        let another = sleeper(Some(&format!("{}1", mark.0)));
         assert!(goes_on(&mut its_own));
-
-        let sought = Sought {
-            variable: Variable::Is(format!("{NAME}={}", mark.0)),
-            sessions: BTreeSet::new(),
-        };
-        for other in &others {
-            sought.end_one(Pid::from_child(other));
-        }
-        let ended = sought.end(false);
-        let left = others.each_mut().map(goes_on);
+        let variable = Variable::Is(format!("{NAME}={}", mark.0));
+        let said = left(None, &variable);
         let own_goes_on = goes_on(&mut its_own);
-        for child in others.iter_mut().chain([&mut its_own]) {
-            let _ = child.kill();
-            child.wait().unwrap();
+        end_and_collect(its_own);
+        let after = left(None, &variable);
+        end_and_collect(another);
+        assert_eq!(said, Err(vec!["sleep".to_owned()]));
+        assert_eq!(after, Ok(()));
+        assert!(own_goes_on);
+    }
+
+    /// A shell that does `on_term` when it is asked to end, as the end of a run finds it
+    /// once its provider is gone.
+    fn end_one_that(on_term: &str) -> String {
+        let directory = tempfile::tempdir().unwrap();
+        let said = directory.path().join("said");
+        let script = format!(
+            "trap '{on_term}' TERM; echo ready >> \"$0\"; while :; do /bin/sleep 0.05; done"
+        );
+        let mut command = Command::new("/bin/sh");
+        let command = command.args(["-c", &script]).arg(&said);
+        let mut child = command.spawn().unwrap();
+        while !said.exists() {
+            std::thread::sleep(PAUSE);
         }
-        assert!(ended && !own_goes_on);
-        assert_eq!(left, [true; 3]);
+        let id = i32::try_from(child.id()).unwrap();
+        let start = system::look().unwrap().get(id).unwrap().start;
+        let mut record = Record::default();
+        record.last.push(Under {
+            id,
+            start,
+            parent: 0,
+            parent_start: 0,
+            parents_own: true,
+        });
+        // No session has this number.
+        end(i32::MAX, &mut record, false);
+        let status = child.wait().unwrap();
+        assert!(!status.success() || on_term.contains("exit 0"), "{status}");
+        std::fs::read_to_string(&said).unwrap()
+    }
+
+    #[test]
+    fn what_ends_is_asked_first_and_then_made_to() {
+        assert_eq!(
+            end_one_that("echo saved >> \"$0\"; exit 0"),
+            "ready\nsaved\n"
+        );
+        // It goes on after being asked.
+        assert_eq!(end_one_that("echo asked >> \"$0\""), "ready\nasked\n");
+    }
+
+    /// A provider can exit before the host has had a look at it.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn it_reads_when_a_process_was_started_that_has_just_ended() {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        let mut child = Command::new("/bin/true").spawn().unwrap();
+        let id = Pid::from_child(&child);
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        waitid(WaitId::Pid(id), options).unwrap();
+        let start = system::start_of(id.as_raw_nonzero().get());
+        assert!(
+            system::look()
+                .unwrap()
+                .get(id.as_raw_nonzero().get())
+                .is_none()
+        );
+        child.wait().unwrap();
+        assert!(start.is_some_and(|start| start > 0));
+    }
+
+    #[test]
+    fn a_number_that_another_process_has_by_now_gets_no_signal() {
+        let mut child = sleeper(None);
+        assert!(goes_on(&mut child));
+        let id = i32::try_from(child.id()).unwrap();
+        let seen = *system::look().unwrap().get(id).unwrap();
+        let other = Process {
+            start: seen.start.wrapping_add(1),
+            ..seen
+        };
+        system::signal(&other, Signal::KILL);
+        let after_the_other = goes_on(&mut child);
+        system::signal(&seen, Signal::KILL);
+        let after_its_own = goes_on(&mut child);
+        end_and_collect(child);
+        assert!(after_the_other && !after_its_own);
     }
 }

@@ -73,6 +73,34 @@ pub fn sessions() -> io::Result<Sessions> {
     Ok(Sessions::new(state()?.join("sessions")))
 }
 
+/// It is there from before a provider starts until somebody can tell that nothing of it
+/// is left. So it stays behind however the host and its guard end. On Windows, the job of
+/// a host that ends takes everything along (RIG-LIFE-001).
+fn unconfirmed(directory: &Path) -> PathBuf {
+    directory.with_added_extension("unconfirmed")
+}
+
+/// Call this before a provider starts.
+fn may_leave_something(directory: &Path) {
+    if cfg!(unix)
+        && let Err(error) = fs::write(unconfirmed(directory), "")
+    {
+        eprintln!("zrig could forget that something may still be running: {error}");
+    }
+}
+
+/// Call this once nothing of a run is left. On macOS, nobody can tell that.
+fn nothing_is_left(directory: &Path) {
+    if !cfg!(target_os = "macos") {
+        let _ = fs::remove_file(unconfirmed(directory));
+    }
+}
+
+/// Whether something that an earlier host's provider had started may still be running.
+pub fn may_be_left(directory: &Path) -> bool {
+    unconfirmed(directory).exists()
+}
+
 fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
 }
@@ -476,9 +504,11 @@ fn pace() -> Duration {
 const GUARD: &str = "--guard";
 
 #[cfg(unix)]
-fn guard() -> io::Result<Guard> {
+fn guard(directory: &Path) -> io::Result<Guard> {
+    let directory = std::path::absolute(directory)?;
     let mut command = Command::new(env::current_exe()?);
-    command.arg(GUARD).current_dir("/").stdout(Stdio::null());
+    let command_line = command.arg(GUARD).arg(directory);
+    command_line.current_dir("/").stdout(Stdio::null());
     Guard::start(command)
 }
 
@@ -487,10 +517,16 @@ fn guard() -> io::Result<Guard> {
 pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     let (word, rest) = arguments.split_first()?;
     #[cfg(unix)]
-    if word == GUARD && rest.is_empty() {
+    if word == GUARD
+        && let [directory] = rest
+    {
         return Some(match stand_guard() {
-            true => ExitCode::SUCCESS,
-            false => ExitCode::FAILURE,
+            None => ExitCode::SUCCESS,
+            Some(true) => {
+                nothing_is_left(Path::new(directory));
+                ExitCode::SUCCESS
+            }
+            Some(false) => ExitCode::FAILURE,
         });
     }
     let number = |since: &OsString| since.to_str()?.parse::<u64>().ok();
@@ -549,7 +585,7 @@ fn until_stopped(
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     // Before anything of a provider runs.
     #[cfg(unix)]
-    let mut its_guard = match guard() {
+    let mut its_guard = match guard(directory) {
         Ok(guard) => guard,
         Err(error) => {
             eprintln!("nothing was started, because nobody would end it: {error}");
@@ -563,17 +599,21 @@ fn until_stopped(
     let (place, agreed) = (directory.to_owned(), serves.to_owned());
     // Another folder can have the path by now. The scripted provider works in none.
     let is_the_same = move || agreed.is_empty() || Sessions::to_serve(&place, &agreed).is_ok();
+    let its_directory = directory.to_owned();
+    let all_runs = Arc::clone(&runs);
+    may_leave_something(directory);
     // From now on, so that a stop during the start is not lost.
     std::thread::spawn(move || {
         let mut said = None;
         while !asking.is_asked_to_stop().unwrap_or(false) {
             if let Some(runs) = its_runs.get() {
                 // What fails is tried again with the next look.
-                let _ = one_run_after_another(&asking, runs, &is_the_same, &mut said);
+                let at = &its_directory;
+                let _ = one_run_after_another(at, &asking, runs, &is_the_same, &mut said);
             }
             #[cfg(unix)]
             if !its_guard.stands()
-                && let Ok(guard) = guard()
+                && let Ok(guard) = guard(&its_directory)
             {
                 its_guard = guard;
             }
@@ -603,6 +643,11 @@ fn until_stopped(
     if !matches!(served, Err(Error::InUse)) {
         let _ = fs::remove_file(phone_file(directory));
     }
+    // The stop has ended the run, and may have found that nothing of it is left.
+    let last = all_runs.get().and_then(Runs::over);
+    if last.is_some_and(|over| !over.left) {
+        nothing_is_left(directory);
+    }
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -620,6 +665,7 @@ fn until_stopped(
 /// Asks for the run that somebody has agreed to, and says whether the last one has ended.
 /// `may` tells whether the yes still counts, and `said` is what was said before.
 fn one_run_after_another(
+    directory: &Path,
     hold: &Hold,
     runs: &Runs,
     may: &impl Fn() -> bool,
@@ -628,10 +674,14 @@ fn one_run_after_another(
     if let Some(again) = hold.is_asked_for_a_run()?
         && may()
     {
+        may_leave_something(directory);
         runs.start_after(again.run, again.program);
     }
     let over = runs.over();
     if over != *said {
+        if over.as_ref().is_some_and(|over| !over.left) {
+            nothing_is_left(directory);
+        }
         hold.has_run(over.as_ref().map(in_words))?;
         *said = over;
     }

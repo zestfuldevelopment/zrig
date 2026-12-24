@@ -27,7 +27,7 @@ use zrig_store::Disk;
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
 #[cfg(unix)]
-use crate::left::{Mark, Whole};
+use crate::left::{EVERY, Mark, Whole};
 use crate::listen::is_inside;
 use crate::logic;
 use crate::program::{Exactly, Program};
@@ -44,6 +44,10 @@ const GRACE: Duration = Duration::from_secs(1);
 
 /// How much longer than a provider may take to exit, a stop waits for its thread.
 const STOP_MARGIN: Duration = Duration::from_secs(6);
+
+/// Windows has no looks, see [`Provided::look`].
+#[cfg(windows)]
+const EVERY: Duration = Duration::from_secs(1);
 
 const READ: usize = 16 * 1024;
 
@@ -416,17 +420,36 @@ where
     let mut exited = false;
     // When to stop waiting for the other one of its exit and the end of its output.
     let mut give_up: Option<Instant> = None;
+    // When to look next at what hangs on the provider. There is a reason to while a turn
+    // runs, while something does, and when a command starts or ends.
+    let mut in_turn = false;
+    let mut look_at: Option<Instant> = None;
     loop {
         while let Some(act) = run.next_act() {
             match act {
                 Act::Write(bytes) => drop(to_write.send(Some(bytes))),
-                Act::CloseInput => drop(to_write.send(None)),
+                Act::CloseInput => {
+                    // It may exit right away, and its children then have other parents.
+                    child.look();
+                    drop(to_write.send(None));
+                }
                 // Only a provider with a callback gets here, and none is started.
                 Act::Reply { .. } => {}
                 Act::Kill => child.kill(),
                 Act::Report(signal) => {
-                    if matches!(signal, Signal::Ended { .. }) {
-                        latest(&reports.latest).warning = run.warning().map(Into::into);
+                    match signal {
+                        Signal::Ended { .. } => {
+                            latest(&reports.latest).warning = run.warning().map(Into::into);
+                        }
+                        Signal::TurnStarted { .. } => {
+                            in_turn = true;
+                            look_at = Some(Instant::now());
+                        }
+                        Signal::TurnEnded { .. } => in_turn = false,
+                        Signal::ItemStarted { .. } | Signal::ItemEnded { .. } => {
+                            look_at = Some(Instant::now());
+                        }
+                        _ => {}
                     }
                     if !report(signal) {
                         // The host has stopped, so nobody can steer it any more.
@@ -439,17 +462,22 @@ where
         if run.has_ended() {
             return true;
         }
+        if look_at.is_some_and(|at| at <= Instant::now()) {
+            let is_under = child.look();
+            look_at = (in_turn || is_under).then(|| Instant::now() + EVERY);
+        }
         if exited && !reading {
             // Nothing that it leaves behind goes on.
-            let (code, is_all) = child.finish().await;
+            let (code, left) = child.finish().await;
             #[cfg(unix)]
-            let is_all = is_all && {
+            let left = left.and_then(|()| {
                 let sign = run.session().and_then(|it| setup.provider.sign(it));
-                !sign.is_some_and(|sign| crate::left::is_left(&sign))
-            };
-            latest(&reports.latest).left = !is_all;
-            if !is_all {
-                run.leaves_something();
+                let is_there = sign.is_some_and(|sign| crate::left::is_left(&sign));
+                if is_there { Err(Vec::new()) } else { Ok(()) }
+            });
+            latest(&reports.latest).left = left.is_err();
+            if let Err(names) = left {
+                run.leaves_something(&names);
             }
             run.seen(now(), Seen::Input(Input::Exited(Exit { code })));
             continue;
@@ -467,6 +495,7 @@ where
                 }
                 Some(Order::Stop) => {
                     *stopping = true;
+                    child.look();
                     run.stop(now());
                 }
                 None => {
@@ -497,6 +526,8 @@ where
                 give_up = Some(Instant::now() + LAST_OUTPUT);
             }
             () = sleep_until(wake.unwrap_or(began)), if wake.is_some() => run.tick(now()),
+            // The look itself is above.
+            () = sleep_until(look_at.unwrap_or(began)), if look_at.is_some() => {}
             () = sleep_until(give_up.unwrap_or(began)), if give_up.is_some() => {
                 give_up = None;
                 reading = false;
@@ -693,26 +724,31 @@ impl Provided {
         }
     }
 
+    /// Looks at what hangs on the provider. True if another look is soon due.
+    fn look(&mut self) -> bool {
+        self.whole.as_mut().is_some_and(Whole::look)
+    }
+
     /// Stops what the provider has left behind once it has exited, and only then collects
-    /// its exit status. Returns its code, if it has one, and whether all of the rest has
-    /// ended too.
-    async fn finish(&mut self) -> (Option<i32>, bool) {
+    /// its exit status. Returns its code, if it has one, and what of the rest may still be
+    /// running.
+    async fn finish(&mut self) -> (Option<i32>, Result<(), Vec<String>>) {
         if !self.by_itself {
             self.kill();
         }
         // It has exited, so nothing waits for this thread but the end of the run.
-        let is_all = self
-            .whole
-            .take()
-            .is_none_or(|it| it.end_all(self.by_itself));
+        let whole = self.whole.take();
+        let left = whole.map_or(Ok(()), |mut it| it.end_all(self.by_itself));
         // Its own group, also if nobody could look.
         self.kill();
         let status = self.process.wait().await.ok();
-        (status.and_then(|status| status.code()), is_all)
+        (status.and_then(|status| status.code()), left)
     }
 
     /// Does nothing once the exit status was collected.
     fn kill(&mut self) {
+        // While it still runs, its children have it as their parent.
+        self.look();
         if let Some(group) = self.id() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
@@ -751,12 +787,17 @@ impl Provided {
         let _ = self.job.inner_mut().wait().await;
     }
 
+    /// The job holds all that the provider starts, so there is nothing to look for.
+    fn look(&mut self) -> bool {
+        false
+    }
+
     /// Stops what the provider has left behind once it has exited. Returns its exit code,
     /// and whether the rest was ended too.
-    async fn finish(&mut self) -> (Option<i32>, bool) {
+    async fn finish(&mut self) -> (Option<i32>, Result<(), Vec<String>>) {
         // What is closing down gets a moment. This ends once nothing is left in the job.
         let _ = timeout(GRACE, self.job.wait()).await;
-        let is_all = self.job.start_kill().is_ok();
+        let is_all = self.job.start_kill().map_err(|_| Vec::new());
         let status = self.job.inner_mut().wait().await.ok();
         (status.and_then(|status| status.code()), is_all)
     }
@@ -770,9 +811,9 @@ impl Drop for Provided {
     fn drop(&mut self) {
         self.kill();
         #[cfg(unix)]
-        if let Some(whole) = self.whole.take() {
+        if let Some(mut whole) = self.whole.take() {
             // Nobody is left to hear of it.
-            whole.end_all(false);
+            let _ = whole.end_all(false);
         }
     }
 }

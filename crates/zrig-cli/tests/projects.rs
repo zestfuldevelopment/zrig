@@ -1788,8 +1788,8 @@ fn a_yes_counts_after_the_program_has_moved() {
     fs::rename(first, second).unwrap();
     assert!(home.zrig(&folder, &[]).good);
     home.until_ended(&session, 2);
-    // RIG-LIFE-001, RIG-AUTH-003: on Unix the host can't see all that a provider starts,
-    // so it never says that nothing is left.
+    // RIG-LIFE-001, RIG-AUTH-003: on macOS the host can't see all that a provider starts,
+    // so there it never says that nothing is left.
     const LEFT: &str = "Something that it had started may still be running.";
     const NEXT: &str = "A new start doesn't know this conversation.";
     let host = session.with_added_extension("host");
@@ -1798,13 +1798,45 @@ fn a_yes_counts_after_the_program_has_moved() {
     // From a host that doesn't look, as an earlier zrig didn't.
     let unknown = known.replace("\"left\":false,", "");
     assert!(left != known && unknown != known, "{known}");
-    for (over, may) in [(known, cfg!(unix)), (left, true), (unknown, true)] {
+    let mac = cfg!(target_os = "macos");
+    for (over, may) in [(known, mac), (left, true), (unknown, true)] {
         fs::write(&host, over).unwrap();
         let terminal = home.terminal(&folder, &[]);
         let ended = "Codex exited with code 101. The host goes on without it.";
         terminal.until(ended);
         assert_eq!(terminal.until(NEXT).contains(LEFT), may);
     }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: however a host ends, the next `zrig` says so if nobody has
+/// seen that nothing is left of its provider.
+#[cfg(unix)]
+#[test]
+fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
+    const EARLIER: &str = "Something that an earlier run had started may still be running.";
+    let home = Home::new("note");
+    let folder = home.folder("app");
+    assert!(!home.start(&folder, &[]).err.contains(EARLIER));
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let said = home.zrig(&folder, &[]);
+    assert!(said.good, "{}", said.err);
+    // On macOS, nobody can tell.
+    let mac = cfg!(target_os = "macos");
+    assert_eq!(said.err.contains(EARLIER), mac, "{}", said.err);
+    // As if somebody had ended every zrig at once.
+    let place = home.0.to_str().unwrap();
+    for word in ["--guard", "--serve"] {
+        for process in processes(&[word, place]) {
+            let _ = rustix::process::kill_process(process, rustix::process::Signal::KILL);
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(20);
+    while !processes(&["--serve", place]).is_empty() {
+        assert!(Instant::now() < until, "the host has not ended");
+        sleep(Duration::from_millis(20));
+    }
+    let said = home.zrig(&folder, &[]);
+    assert!(said.err.contains(EARLIER), "{}", said.err);
 }
 
 /// RIG-AUTH-003: the yes is for the program that was there when somebody was asked.
@@ -2114,8 +2146,8 @@ fn what_a_provider_has_started_ends_with_the_host() {
             let ours = String::from_utf8_lossy(&ours.unwrap().stdout).into_owned();
             let guard = ours.lines().find_map(|line| {
                 let words: Vec<_> = line.split_ascii_whitespace().collect();
-                let is_its = words.last() == Some(&"--guard")
-                    && words[1] == host.as_raw_nonzero().to_string();
+                let is_its =
+                    words.contains(&"--guard") && words[1] == host.as_raw_nonzero().to_string();
                 is_its.then(|| words[0].parse().unwrap())
             });
             guard.and_then(rustix::process::Pid::from_raw)
