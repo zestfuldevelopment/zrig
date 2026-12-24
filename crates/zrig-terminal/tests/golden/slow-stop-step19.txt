@@ -1,13 +1,13 @@
 zrig · connected · working · ‹Fake provider›
-! Interrupt requested, not acknowledged; the turn has not ended.
+! The turn is still running. The provider has not acknowledged the
+  interrupt.
+  Earlier attempts: 1 acknowledged.
+  Ctrl-C tries again. If `zrig` started this host, you can end it:
+  leave, then run `zrig stop`. Commands that are running may go on.
 question:
 question 1 of 1:
 │ Go on?
-  withdrawn without an answer: the turn was interrupted
-
-
-
-
+  withdrawn without an answer: someone asked to stop the turn
 
 
 

@@ -78,6 +78,16 @@ fn hostile(s: &str) -> State {
     over.id = id("turn-0");
     over.outcome = Some(TurnOutcome::Failed);
     over.detail = Some(s.into());
+    over.interrupts = vec![InterruptState {
+        by: id("phone"),
+        command: id("cmd-9"),
+        dispatch: Some(Dispatch {
+            id: id("d-9"),
+            status: DispatchStatus::Refused,
+            detail: Some(s.into()),
+        }),
+        delayed: false,
+    }];
     state.turns = vec![turn(), over];
 
     let mut open = said("m2", 2, s);

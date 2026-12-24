@@ -1,10 +1,10 @@
 zrig · connected · working · ‹Fake provider›
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
+  Ctrl-C tries again. If `zrig` started this host, you can end
+   it: leave, then run `zrig stop`. Commands that are running
+  may go on.
 ! Dispatches unresolved: 1. They are not sent again.
-│ Clean the build directory.
-assistant:
-│ I will remove it.
 approval request:
 the provider's reason:
 │ The command deletes files
