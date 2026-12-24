@@ -8,6 +8,8 @@ struct ZrigApp: App {
     #if DEBUG
         private static let vanishing = SampleSession(vanishing: true)
         @State private var withdrawTaps = 0
+
+        init() { MainThreadWatch.start() }
     #endif
 
     var body: some Scene {
@@ -55,6 +57,9 @@ struct ZrigApp: App {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--sample") {
             return SampleSession()
+        }
+        if arguments.contains("--sample-unchecked") {
+            return SampleSession(unchecked: true)
         }
         if arguments.contains("--sample-idle") {
             return SampleSession(idle: true)

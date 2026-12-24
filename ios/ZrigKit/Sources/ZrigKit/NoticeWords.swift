@@ -30,7 +30,8 @@ extension Settled {
     }
 }
 
-private func quoted(_ text: String, limit: Int) -> String {
+/// One line of at most `limit` characters.
+func quoted(_ text: String, limit: Int) -> String {
     let line = String(text.map { $0.isNewline ? "⏎" : $0 })
     return line.count > limit ? "\(line.prefix(limit))…" : line
 }

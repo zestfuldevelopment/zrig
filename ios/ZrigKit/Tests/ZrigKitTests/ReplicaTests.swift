@@ -708,3 +708,21 @@ func everyContradictionIsFound() throws {
     let shortest = wrong.sorted { $0.count < $1.count }.prefix(10).joined(separator: "\n")
     #expect(wrong.isEmpty, "\(wrong.count) wrong, such as:\n\(shortest)")
 }
+
+@Test("RIG-AUTH-003, RIG-REN-001: a refusal names an unchecked version, quoted, short and on one line")
+func refusalWithNoBasis() {
+    func said(_ version: WireString?, on host: WireString, tested: [RunProvider.Tested] = []) -> String {
+        noBasisRefusal(provider: RunProvider(version: version, host: host, tested: tested))
+    }
+    let cannot = "cannot tell whether this would widen access"
+    #expect(noBasisRefusal(provider: nil) == "Refused: zrig \(cannot)")
+    #expect(said("1.2", on: "linux", tested: [.init(version: "1.2", host: "linux")]) == "Refused: zrig \(cannot)")
+    #expect(said(nil, on: "linux") == "Refused: zrig does not know the provider's version, and \(cannot)")
+    let long = WireString(String(repeating: "9", count: 40))
+    #expect(
+        said(long, on: "linux")
+            == "Refused: zrig has not checked version ‹\(String(repeating: "9", count: 24))…› on ‹linux›, and \(cannot)")
+    #expect(
+        said("1\nAllow once", on: "li\r\nnux")
+            == "Refused: zrig has not checked version ‹1⏎Allow once› on ‹li⏎nux›, and \(cannot)")
+}

@@ -27,6 +27,20 @@ final class SampleShellTests: XCTestCase {
     }
 
     @MainActor
+    func testAnApprovalWithNoBasisOnAnUncheckedVersionSaysSo() {
+        let app = launch("--sample-unchecked")
+
+        let refused = app.staticTexts.matching(identifier: "refused-r1").firstMatch
+        XCTAssertTrue(refused.waitForExistence(timeout: 10))
+        XCTAssertEqual(
+            refused.label,
+            "Refused: zrig has not checked version ‹9.9.9› on ‹sample-host›, "
+                + "and cannot tell whether this would widen access")
+        XCTAssertFalse(app.buttons["option-r1-allow"].exists)
+        attach(app, named: "sample-unchecked")
+    }
+
+    @MainActor
     func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
         let app = launch("--sample")
 
@@ -401,6 +415,12 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     }
 
+    /// How long a key or a page of the keyboard is waited for. On a CI runner one
+    /// has come 47 s after it was asked for (ZRIG-48). How long it takes is not
+    /// what the typing tests check: they check what arrives. The app's pauses are
+    /// recorded on their own, by `MainThreadWatch`.
+    private static let keyWait: TimeInterval = 90
+
     /// Types by tapping the keys on screen, turning to the numbers and back as
     /// needed. Only then does the keyboard correct what is typed: `typeText`
     /// passes that by.
@@ -415,16 +435,16 @@ final class SampleShellTests: XCTestCase {
             // are up; another sign that is not there is there.
             let numbers = app.keys["1"].firstMatch.exists
             let there = character.isLetter || character == " "
-                ? key.waitForExistence(timeout: numbers ? 5 : 30) : key.exists
+                ? key.waitForExistence(timeout: numbers ? 5 : Self.keyWait) : key.exists
             if !there { app.keys["more"].firstMatch.tap() }
-            XCTAssertTrue(key.waitForExistence(timeout: 30), "No key for \"\(character)\"")
+            XCTAssertTrue(key.waitForExistence(timeout: Self.keyWait), "No key for \"\(character)\"")
             key.tap()
             // A space on the numbers page brings the letters back, not always at
             // once. A sign looked for before then is found there, and is gone
             // before it can be tapped.
             if character == " " {
                 let letter = app.keys.matching(NSPredicate(format: "label ==[c] 'e'")).firstMatch
-                XCTAssertTrue(letter.waitForExistence(timeout: 30), "The letters did not come back")
+                XCTAssertTrue(letter.waitForExistence(timeout: Self.keyWait), "The letters did not come back")
             }
         }
     }

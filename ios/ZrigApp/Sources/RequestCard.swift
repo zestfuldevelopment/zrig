@@ -29,9 +29,13 @@ struct RequestCard: View {
                 }
                 OperationView(operation: approval.operation)
                 if let refusal = refusal(approval) {
-                    Label(refusal, systemImage: "exclamationmark.triangle")
-                        .font(.footnote.weight(.semibold))
-                        .accessibilityIdentifier("refused-\(request.id)")
+                    Label {
+                        Text(verbatim: refusal)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityIdentifier("refused-\(request.id)")
                 } else if request.status == .pending {
                     if approval.access == .neverSandboxed {
                         Text("This runs outside the sandbox")
@@ -69,13 +73,22 @@ struct RequestCard: View {
         if approval.access == .expands {
             return "Refused: allowing this would give the provider more access"
         }
-        if approval.access?.isWithin != true {
+        guard let access = approval.access else { return noBasis }
+        if !access.isWithin {
             return "Refused: the host cannot say whether this would widen access"
         }
         if request.status == .pending && !approval.staysWithin(view.state.run) {
             return "Cannot be allowed: it was judged under another sandbox state"
         }
         return nil
+    }
+
+    /// The host gave no basis. The run's version counts only where the request
+    /// is from the run now showing.
+    private var noBasis: String {
+        let turn = view.state.turns.first { $0.id == request.turn }
+        let current = turn.map { $0.run == view.state.run?.id } ?? (request.status == .pending)
+        return noBasisRefusal(provider: current ? view.state.run?.provider : nil)
     }
 
     private func header(_ title: String) -> some View {
