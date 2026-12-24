@@ -28,15 +28,11 @@ jobs:
         # Standard GitHub-hosted runners only. Larger runners are billed.
         # `sha512` is npm's published `dist.integrity` for @openai/codex@<version>-<package>.
         include:
-          - name: macos-as-is
+          - name: macos-suite-a
             runner: macos-26
             package: darwin-arm64
             sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
-          - name: macos-sequential
-            runner: macos-26
-            package: darwin-arm64
-            sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
-          - name: macos-without
+          - name: macos-suite-b
             runner: macos-26
             package: darwin-arm64
             sha512: JOzMa/uSwC1HH4qnyNtWF9Mr5cwjF1ZEyC+JlahIja13aBw8K1rEKdSJhYSUddG2aprUwlaIPHAtjs8QSQjnMg==
@@ -137,38 +133,28 @@ jobs:
             exit 1
           fi
 
-      # A trial: one test, many times, three copies at once, up to the first silence.
-      - name: Until Codex goes silent
-        env:
-          JOB: ${{ matrix.name }}
+      # A trial: the whole suite as CI runs it, round after round, up to the first silence.
+      - name: Rounds until Codex goes silent
         run: |
-          case "$JOB" in *sequential) export ZRIG_TRIAL=sequential ;; *without) export ZRIG_TRIAL=without ;; esac
-          ulimit -n 8192
-          bin=$(cargo test --locked -p zrig-provider-codex --test sandbox --no-run --message-format=json | jq -r 'select(.executable != null) | .executable')
-          cd crates/zrig-provider-codex
-          loop() {
-            SECONDS=0
-            runs=0
-            while [ "$SECONDS" -lt 900 ] && [ ! -e "$RUNNER_TEMP/stop" ]; do
-              runs=$((runs + 1))
-              if ! "$bin" --ignored --exact tools_off::rig_auth_003_the_model_gets_no_tool_that_asks_nobody --nocapture > "$RUNNER_TEMP/loop$1.log" 2>&1; then
-                touch "$RUNNER_TEMP/stop"
-                echo "loop $1 failed at run $runs"
-                cp "$RUNNER_TEMP/loop$1.log" "$RUNNER_TEMP/failed$1.log"
-                return
-              fi
-            done
-            echo "loop $1: $runs runs"
-          }
-          loop 1 & loop 2 & loop 3 &
-          wait
-          if [ -e "$RUNNER_TEMP/stop" ]; then
-            for f in "$RUNNER_TEMP"/failed*.log; do echo "=== $f"; tail -n 4000 "$f"; done
-            exit 1
-          fi
-          grep -c 'stand-in asked' "$RUNNER_TEMP/loop1.log"
+          SECONDS=0
+          run=0
+          while [ "$SECONDS" -lt 900 ]; do
+            run=$((run + 1))
+            echo "run $run"
+            cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored --skip preflight --test-threads 4 --nocapture > "$RUNNER_TEMP/sandbox.log" 2>&1 || true
+            grep '^test result' "$RUNNER_TEMP/sandbox.log" || true
+            if grep -q 'went silent\|takes nothing more\|^no a ' "$RUNNER_TEMP/sandbox.log"; then
+              cat "$RUNNER_TEMP/sandbox.log"
+              exit 1
+            fi
+            grep '^test .* FAILED\|panicked at' "$RUNNER_TEMP/sandbox.log" || true
+          done
 
       - name: Crash reports
         if: failure()
         run: |
-          ls -la "$HOME/Library/Logs/DiagnosticReports" || true
+          sleep 60
+          for d in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            echo "== $d"; sudo ls -la "$d" || true
+          done
+          sudo find "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -name 'codex*' -type f | head -3 | while read -r f; do echo "== $f"; sudo head -c 60000 "$f"; done
