@@ -207,3 +207,29 @@ fn rig_cmd_003_a_load_cut_off_leaves_the_key_as_it_was() {
     assert!(said.contains("Ctrl-C/Ctrl-Q leave"), "{said}");
     assert!(press(&mut app));
 }
+
+/// A reconnect that the host confirms keeps what was shown, but more has
+/// happened than that, so a turn may run by now.
+#[test]
+fn rig_cmd_003_while_the_view_catches_up_the_key_stays() {
+    for (before, said_then) in [(ready(), LOADING), (running(), LAST_HEARD)] {
+        let turns = before.turns.len();
+        let mut app = app(before, (72, 24));
+        app.disconnected();
+        app.receive(welcome());
+        app.receive(on(2, attached(22, Next::Events)));
+        assert!(!press(&mut app), "{turns}");
+        let said = words(&mut app);
+        assert!(said.contains(said_then), "{turns}: {said}");
+        assert!(said.contains("Ctrl-Q leave"), "{turns}: {said}");
+        assert!(!said.contains("Ctrl-C"), "{turns}: {said}");
+        app.receive(event(21));
+        app.receive(event(22));
+        let said = words(&mut app);
+        assert!(!said.contains(LOADING), "{turns}: {said}");
+        if turns == 0 {
+            assert!(said.contains("Ctrl-C/Ctrl-Q leave"), "{said}");
+            assert!(press(&mut app));
+        }
+    }
+}
