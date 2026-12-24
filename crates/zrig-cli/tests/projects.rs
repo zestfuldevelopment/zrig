@@ -556,6 +556,25 @@ fn a_replaced_folder_reaches_the_session_only_after_a_yes() {
     assert_eq!(home.kept().len(), 1);
 }
 
+/// RIG-SES-003: nobody waits without a word for a host that cannot open the session.
+#[test]
+fn a_session_that_another_program_has_open_is_named_at_once() {
+    let home = Home::new("open");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let store = fs::File::options()
+        .write(true)
+        .open(home.kept()[0].join("lock"))
+        .unwrap();
+    store.lock().unwrap();
+    home.zrig(&folder, &[])
+        .refused(&["did not start", "another program has this session open"]);
+    assert!(home.list()[0].starts_with("stopped"));
+    drop(store);
+    home.start(&folder, &[]);
+}
+
 /// RIG-SES-002: a session whose host has ended does not go on.
 #[test]
 fn leaving_a_view_says_whether_the_session_goes_on() {

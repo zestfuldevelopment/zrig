@@ -2,6 +2,7 @@
 
 mod attach;
 mod background;
+mod hold;
 mod projects;
 mod providers;
 mod sessions;
@@ -11,6 +12,7 @@ use std::io::{self, BufReader, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use background::NoPhone;
 use zrig_core::proto::{CommandId, SessionId};
 use zrig_terminal::{Here, Session};
 
@@ -171,21 +173,19 @@ fn demo(plain: bool) -> io::Result<()> {
 }
 
 fn demo_left(directory: &Path) -> String {
-    let words = if background::running(directory) {
-        "zrig: the session goes on. `zrig demo` returns to it; `zrig demo stop` ends its host."
-    } else {
-        "zrig: the host of this session has ended. `zrig demo` starts it again."
-    };
-    words.into()
+    background::left(
+        directory,
+        "zrig: the session goes on. `zrig demo` returns to it; `zrig demo stop` ends its host.",
+        "zrig: the host of this session has ended. `zrig demo` starts it again.",
+    )
 }
 
 fn attached_left(directory: &Path) -> String {
-    let words = if background::running(directory) {
-        "zrig: the session goes on."
-    } else {
-        "zrig: the host of this session has ended."
-    };
-    words.into()
+    background::left(
+        directory,
+        "zrig: the session goes on.",
+        "zrig: the host of this session has ended.",
+    )
 }
 
 fn stop_demo() -> io::Result<()> {
@@ -202,11 +202,18 @@ fn say_stopped(was_running: bool) -> io::Result<()> {
 }
 
 fn demo_phone() -> io::Result<()> {
-    let found = background::phone(&background::demo_directory()?);
-    let Some(file) = found else {
-        return Err(io::Error::other(
-            "no host is running; `zrig demo` starts one",
-        ));
+    let file = match background::phone(&background::demo_directory()?)? {
+        Ok(file) => file,
+        Err(NoPhone::NoHost) => {
+            return Err(io::Error::other(
+                "no host is running; `zrig demo` starts one",
+            ));
+        }
+        Err(NoPhone::Starting | NoPhone::NotAllowed) => {
+            return Err(io::Error::other(
+                "the host has not said where a phone finds it. Try again in a moment",
+            ));
+        }
     };
     writeln!(io::stdout(), "{}", file.display())
 }

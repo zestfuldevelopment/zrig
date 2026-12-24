@@ -7,14 +7,15 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::thread::sleep;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
 use zrig_host::demo;
 use zrig_host::service::{Error, Phone};
-use zrig_store::{FsDisk, StoreError};
 
+use crate::hold::{self, Hold};
 use crate::providers;
 use crate::sessions::{Sessions, private_directory};
 
@@ -30,6 +31,8 @@ const PACE: Duration = Duration::from_millis(3000);
 /// How long a host may take to appear or to go.
 const PATIENCE: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(50);
+/// How a host ends if another one has the directory.
+const IN_USE: u8 = 3;
 
 /// Where everything of `zrig` is kept, for this user only.
 fn state() -> io::Result<PathBuf> {
@@ -59,11 +62,6 @@ pub fn sessions() -> io::Result<Sessions> {
     Ok(Sessions::new(state()?.join("sessions")))
 }
 
-/// The file whose presence asks the host of `directory` to stop.
-fn stop_file(directory: &Path) -> PathBuf {
-    directory.with_added_extension("stop")
-}
-
 fn log_file(directory: &Path) -> PathBuf {
     directory.with_added_extension("log")
 }
@@ -74,28 +72,35 @@ fn phone_file(directory: &Path) -> PathBuf {
     directory.join("phone.json")
 }
 
-/// Whether a host has `directory`: from the moment it takes it until it has ended. A
-/// killed one leaves its files behind, but not its hold.
-pub fn running(directory: &Path) -> bool {
-    // Asked only of a directory that a host has had: opening makes one.
-    directory.join("lock").exists() && matches!(FsDisk::open(directory), Err(StoreError::InUse(_)))
+/// Whether a host has `directory`.
+pub fn running(directory: &Path) -> io::Result<bool> {
+    Ok(hold::current(directory)?.is_some())
 }
 
-/// Where a phone finds the host of `directory`, if one has said so.
-pub fn phone(directory: &Path) -> Option<PathBuf> {
-    let file = phone_file(directory);
-    // An older one than the endpoint is left over from a host that was killed.
-    let is_its_own = made(&file)? >= made(&endpoint(directory))?;
-    (is_its_own && running(directory)).then_some(file)
+/// What to say when a view of the session in `directory` has ended.
+pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
+    match running(directory) {
+        Ok(true) => goes_on.into(),
+        Ok(false) => has_ended.into(),
+        Err(error) => format!("zrig: cannot tell whether the session goes on: {error}"),
+    }
 }
 
-/// What a host makes when clients can find it.
-fn endpoint(directory: &Path) -> PathBuf {
-    directory.join("endpoint.json")
+/// Where a phone finds the host of `directory`, or why it does not.
+pub fn phone(directory: &Path) -> io::Result<Result<PathBuf, NoPhone>> {
+    Ok(match hold::current(directory)? {
+        None => Err(NoPhone::NoHost),
+        Some(host) if !host.ready => Err(NoPhone::Starting),
+        Some(host) if !host.phone => Err(NoPhone::NotAllowed),
+        Some(_) => Ok(phone_file(directory)),
+    })
 }
 
-fn made(file: &Path) -> Option<SystemTime> {
-    fs::metadata(file).and_then(|it| it.modified()).ok()
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoPhone {
+    NoHost,
+    Starting,
+    NotAllowed,
 }
 
 /// Written whole, and for this user only.
@@ -128,44 +133,57 @@ pub fn start_session(directory: &Path, phone: bool) -> io::Result<()> {
 fn start(directory: &Path, arguments: &[OsString], phone: bool) -> io::Result<()> {
     let parent = directory.parent().expect("it is below the state directory");
     private_directory(parent)?;
-    // A killed host leaves its endpoint behind. This one is not told from a new one by
-    // its content, but by its time. Looked at before the question whether a host runs:
-    // one that comes in between counts either way.
-    let old = made(&endpoint(directory));
-    let old = old.filter(|_| !running(directory));
-    let ready = || {
-        let now = made(&endpoint(directory));
-        now.is_some() && now != old && (!phone || self::phone(directory).is_some())
-    };
-    let mut child = spawn(directory, parent, arguments)?;
-    let until = Instant::now() + PATIENCE;
+    start_with(directory, phone, PATIENCE, || {
+        spawn(directory, parent, arguments)
+    })
+}
+
+fn start_with(
+    directory: &Path,
+    phone: bool,
+    patience: Duration,
+    mut spawn: impl FnMut() -> io::Result<Child>,
+) -> io::Result<()> {
+    let until = Instant::now() + patience;
+    let mut child: Option<Child> = None;
     loop {
-        let ended = child.try_wait()?;
-        if ready() {
+        // This process's own one, or one that somebody else has started.
+        let host = hold::current(directory)?;
+        if let Some(host) = host.as_ref().filter(|host| host.ready) {
+            if phone && !host.phone {
+                let words = "a host runs here, and no phone can connect to it";
+                return Err(io::Error::other(words));
+            }
             return Ok(());
         }
-        let failed = ended.is_some_and(|status| !status.success());
-        if failed || Instant::now() > until {
-            let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
-            let why = match said.lines().last() {
-                Some(why) => why,
-                None if phone && running(directory) => {
-                    "another one runs, and no phone may connect to it"
-                }
-                None => "it did not say why",
-            };
-            return Err(io::Error::other(format!("the host did not start: {why}")));
+        let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
+        if let Some(status) = ended {
+            if status.success() {
+                let words = "the host was asked to stop while it started";
+                return Err(io::Error::other(words));
+            }
+            if status.code() != Some(IN_USE.into()) {
+                let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
+                let why = said.lines().last().unwrap_or("it did not say why");
+                return Err(io::Error::other(format!("the host did not start: {why}")));
+            }
+            child = None;
         }
-        // It ended because the directory was in use. If that was by a host about to end,
-        // or by somebody who only looked, nobody has it now.
-        if ended.is_some() && !running(directory) {
-            child = spawn(directory, parent, arguments)?;
+        if Instant::now() > until {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the host has not finished starting. It may still do so: `zrig list` shows \
+                 whether it runs",
+            ));
+        }
+        if child.is_none() && host.is_none() {
+            child = Some(spawn()?);
         }
         sleep(LOOK);
     }
 }
 
-/// Always starts one: a second one finds the directory in use and ends.
+/// If another one is faster, this one ends with [`IN_USE`].
 fn spawn(directory: &Path, parent: &Path, arguments: &[OsString]) -> io::Result<Child> {
     let log = File::create(log_file(directory))?;
     let mut command = Command::new(env::current_exe()?);
@@ -220,11 +238,9 @@ pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     }
     (word == SERVE).then(|| {
         until_stopped(directory, |asked, ready| {
-            let found = Sessions::to_serve(directory);
-            let (session, alone) = found.map_err(|error| Error::Other(error.into()))?;
+            let session = Sessions::to_serve(directory);
+            let session = session.map_err(|error| Error::Other(error.into()))?;
             providers::serve(&session, phone, asked, |started| {
-                // The directory is taken, and everybody can see that.
-                drop(alone);
                 ready(started.phone.as_ref());
             })
         })
@@ -236,40 +252,52 @@ fn until_stopped(
     directory: &Path,
     host: impl FnOnce(oneshot::Receiver<()>, &mut dyn FnMut(Option<&Phone>)) -> Result<(), Error>,
 ) -> ExitCode {
-    let stop = stop_file(directory);
+    let hold = match Hold::take(directory) {
+        Ok(Some(hold)) => Arc::new(hold),
+        Ok(None) => return ExitCode::from(IN_USE),
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Where an earlier build put the key, with less to protect it.
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
     let (ask, asked) = oneshot::channel::<()>();
-    let mut ask = Some(ask);
+    let asking = Arc::clone(&hold);
+    // From now on, so that a stop during the start is not lost.
+    std::thread::spawn(move || {
+        while !asking.is_asked_to_stop().unwrap_or(false) {
+            sleep(LOOK);
+        }
+        let _ = ask.send(());
+    });
     let served = host(asked, &mut |phone| {
         // One that a killed host left behind has a port that is somebody else's now.
         let _ = fs::remove_file(phone_file(directory));
-        if let Some(phone) = phone {
+        let told = phone.is_some_and(|phone| {
             let line = serde_json::to_vec(phone).expect("it has only plain values");
-            if let Err(error) = tell_the_phone(directory, &line) {
+            let told = tell_the_phone(directory, &line);
+            if let Err(error) = &told {
                 eprintln!("a phone cannot be told where the session is: {error}");
             }
-        }
-        let (stop, ask) = (stop.clone(), ask.take().expect("a host is ready once"));
-        // Left over from a time when no host was there to take it.
-        let _ = fs::remove_file(&stop);
-        std::thread::spawn(move || {
-            while !stop.exists() {
-                sleep(LOOK);
-            }
-            let _ = fs::remove_file(&stop);
-            let _ = ask.send(());
+            told.is_ok()
         });
-    });
-    match served {
-        Ok(()) => {
-            let _ = fs::remove_file(phone_file(directory));
-            ExitCode::SUCCESS
+        if let Err(error) = hold.is_ready(told) {
+            eprintln!("nobody can be told that the host is ready: {error}");
         }
-        // Another host has the directory, and the file is its own.
-        Err(Error::InUse) => ExitCode::SUCCESS,
+    });
+    if !matches!(served, Err(Error::InUse)) {
+        let _ = fs::remove_file(phone_file(directory));
+    }
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            match error {
+                Error::InUse => eprintln!(
+                    "another program has this session open, such as an older zrig. End it first"
+                ),
+                error => eprintln!("{error}"),
+            }
             ExitCode::FAILURE
         }
     }
@@ -281,30 +309,21 @@ pub fn stop(directory: &Path) -> io::Result<bool> {
 }
 
 fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
-    if !running(directory) {
+    let Some(host) = hold::current(directory)? else {
         return Ok(false);
-    }
-    let stop = stop_file(directory);
+    };
     let until = Instant::now() + patience;
-    // The host takes the request by removing it. One that is just starting removes it
-    // unread, so it is made again until the host has ended.
-    while running(directory) {
+    // Only this one. Whoever starts another one after it wants that one to run.
+    while hold::ask_to_stop(directory, &host.id)? {
         if Instant::now() > until {
-            // Do not leave the request lying.
-            let _ = fs::remove_file(&stop);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the host was asked to stop and has not ended yet. `zrig list` shows whether \
                  it still runs",
             ));
         }
-        if !stop.exists() {
-            File::create(&stop)?;
-        }
         sleep(LOOK);
     }
-    let _ = fs::remove_file(&stop);
-    let _ = fs::remove_file(phone_file(directory));
     Ok(true)
 }
 
@@ -325,73 +344,123 @@ mod tests {
         (root, directory)
     }
 
-    fn wait_for(file: &Path) {
+    fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {
         let until = Instant::now() + PATIENCE;
-        while !file.exists() {
-            assert!(Instant::now() < until, "{} never came", file.display());
+        while !is_so() {
+            assert!(Instant::now() < until, "{what}");
             sleep(Duration::from_millis(5));
         }
     }
 
-    /// RIG-SES-003. A starting host clears what an earlier stop left behind. That can be
-    /// the stop that somebody has just asked for.
+    /// A process that ends like this, in the place of a host.
+    fn ends_with(code: u8) -> io::Result<Child> {
+        let code = format!("exit {code}");
+        if cfg!(windows) {
+            Command::new("cmd").args(["/c", &code]).spawn()
+        } else {
+            Command::new("sh").args(["-c", &code]).spawn()
+        }
+    }
+
+    /// RIG-SES-003.
     #[test]
     fn a_stop_is_not_lost_while_the_host_starts() {
         let (_root, directory) = directory();
-        let host = FsDisk::open(&directory).unwrap();
-        // It has no endpoint yet.
-        assert!(running(&directory));
-        let asked = {
-            let directory = directory.clone();
-            std::thread::spawn(move || stop(&directory))
-        };
-        let request = stop_file(&directory);
-        wait_for(&request);
-        fs::remove_file(&request).unwrap();
-        wait_for(&request);
-        fs::remove_file(&request).unwrap();
-        // It has taken the request and is still ending.
-        sleep(LOOK * 4);
-        assert!(!asked.is_finished());
-        drop(host);
-        assert!(asked.join().unwrap().unwrap());
-        assert!(!request.exists());
+        let host = Hold::take(&directory).unwrap().unwrap();
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| stop(&directory));
+            wait_until("it is asked", || host.is_asked_to_stop().unwrap());
+            // It gets ready all the same, and is still ending.
+            host.is_ready(false).unwrap();
+            assert!(host.is_asked_to_stop().unwrap());
+            sleep(LOOK * 4);
+            assert!(!asked.is_finished());
+            drop(host);
+            assert!(asked.join().unwrap().unwrap());
+        });
         assert!(!stop(&directory).unwrap());
     }
 
     #[test]
     fn a_host_that_goes_on_is_not_called_stopped() {
         let (_root, directory) = directory();
-        let host = FsDisk::open(&directory).unwrap();
-        fs::write(endpoint(&directory), "").unwrap();
-        fs::write(phone_file(&directory), "").unwrap();
+        let host = Hold::take(&directory).unwrap().unwrap();
+        host.is_ready(true).unwrap();
         let why = stop_within(&directory, LOOK * 4).unwrap_err();
         assert!(why.to_string().contains("has not ended yet"), "{why}");
-        assert!(phone(&directory).is_some());
-        assert!(!stop_file(&directory).exists());
+        assert_eq!(phone(&directory).unwrap(), Ok(phone_file(&directory)));
         drop(host);
-        assert!(phone(&directory).is_none());
+        assert_eq!(phone(&directory).unwrap(), Err(NoPhone::NoHost));
     }
 
-    /// The host that is started here is this test program, which does not know the
-    /// arguments and fails.
+    /// Somebody starts another host as soon as the first one has ended.
     #[test]
-    fn what_a_killed_host_left_behind_is_not_taken_for_a_new_one() {
+    fn a_stop_never_reaches_the_next_host() {
         let (_root, directory) = directory();
-        drop(FsDisk::open(&directory).unwrap());
-        fs::write(phone_file(&directory), "").unwrap();
-        fs::write(endpoint(&directory), "").unwrap();
-        let old = File::options().write(true).open(phone_file(&directory));
-        let earlier = SystemTime::now() - Duration::from_secs(60);
-        old.unwrap().set_modified(earlier).unwrap();
-        assert!(!running(&directory));
-        let why = start_session(&directory, false).unwrap_err();
-        assert!(why.to_string().contains("did not start"), "{why}");
+        let first = Hold::take(&directory).unwrap().unwrap();
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| stop(&directory));
+            wait_until("it is asked", || first.is_asked_to_stop().unwrap());
+            drop(first);
+            let second = Hold::take(&directory).unwrap().unwrap();
+            assert!(asked.join().unwrap().unwrap());
+            assert!(!second.is_asked_to_stop().unwrap());
+        });
+    }
 
-        // The next host has its endpoint, and has not yet said where a phone finds it.
-        let _host = FsDisk::open(&directory).unwrap();
-        assert!(phone(&directory).is_none());
-        tell_the_phone(&directory, b"{}").unwrap();
-        assert!(phone(&directory).is_some());
+    #[test]
+    fn a_host_that_was_stopped_while_it_started_is_not_started_again() {
+        let (_root, directory) = directory();
+        let mut started = 0;
+        let ended = start_with(&directory, false, PATIENCE, || {
+            started += 1;
+            ends_with(0)
+        });
+        let why = ended.unwrap_err().to_string();
+        assert!(why.contains("asked to stop"), "{why}");
+        assert_eq!(started, 1);
+    }
+
+    /// Clients can find a killed host's endpoint, and another window has just started a
+    /// host that does not listen yet.
+    #[test]
+    fn started_means_that_this_host_is_ready() {
+        let (_root, directory) = directory();
+        fs::create_dir(&directory).unwrap();
+        fs::write(directory.join("endpoint.json"), "{}").unwrap();
+        let killed = Hold::take(&directory).unwrap().unwrap();
+        killed.is_ready(true).unwrap();
+        drop(killed);
+        let host = Hold::take(&directory).unwrap().unwrap();
+        let start = |phone, patience| {
+            start_with(&directory, phone, patience, || panic!("one runs already"))
+        };
+        assert_eq!(phone(&directory).unwrap(), Err(NoPhone::Starting));
+        let why = start(false, LOOK * 3).unwrap_err().to_string();
+        assert!(why.contains("not finished starting"), "{why}");
+        std::thread::scope(|scope| {
+            let started = scope.spawn(|| start(false, PATIENCE));
+            sleep(LOOK * 3);
+            assert!(!started.is_finished());
+            host.is_ready(false).unwrap();
+            started.join().unwrap().unwrap();
+        });
+        assert_eq!(phone(&directory).unwrap(), Err(NoPhone::NotAllowed));
+        let why = start(true, PATIENCE).unwrap_err().to_string();
+        assert!(why.contains("no phone can connect"), "{why}");
+    }
+
+    /// The faster one ends before it is ready, so somebody has to start one again.
+    #[test]
+    fn a_start_goes_on_after_a_faster_one_has_failed() {
+        let (_root, directory) = directory();
+        let mut started = 0;
+        let ended = start_with(&directory, false, PATIENCE, || {
+            started += 1;
+            ends_with(if started < 3 { IN_USE } else { 1 })
+        });
+        let why = ended.unwrap_err().to_string();
+        assert!(why.contains("did not start"), "{why}");
+        assert_eq!(started, 3);
     }
 }

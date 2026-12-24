@@ -264,12 +264,12 @@ impl Sessions {
         Ok(Session { directory, about })
     }
 
-    /// For the host of the session in `directory`. Until the lock is given back, nobody
-    /// changes the session. The host has to have taken the directory by then.
-    pub fn to_serve(directory: &Path) -> io::Result<(Session, File)> {
+    /// For the host that has taken `directory`. Nobody changes the session after that,
+    /// and whoever has begun to do so before is done when this has the lock.
+    pub fn to_serve(directory: &Path) -> io::Result<Session> {
         let root = directory.parent().unwrap_or(Path::new("."));
-        let alone = Self::new(root.to_owned()).lock()?;
-        Ok((Self::at(directory)?, alone))
+        let _alone = Self::new(root.to_owned()).lock()?;
+        Self::at(directory)
     }
 
     /// Fails if a host has just been started, because it has another program.
@@ -333,9 +333,10 @@ fn room_for_a_socket(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Asked under the lock, which a starting host holds until its directory is taken.
+/// Asked under the lock, which a host that has taken its directory waits for before it
+/// reads the session.
 fn nothing_runs(session: &Session) -> io::Result<()> {
-    if background::running(&session.directory) {
+    if background::running(&session.directory)? {
         let words = "the host of this session has just been started. End it first: `zrig stop`";
         return Err(io::Error::other(words));
     }
@@ -620,16 +621,17 @@ mod tests {
         let session = computer.make(&folder);
         let (sessions, file) = (&computer.sessions, session.directory.join(ABOUT));
         let before = fs::read(&file).unwrap();
-        // A host starts. Until it has its directory, nobody else gets the lock.
-        let (served, alone) = Sessions::to_serve(&session.directory).unwrap();
-        assert_eq!(served, session);
-        let lock = File::options().write(true).open(sessions.root.join("lock"));
-        let lock = lock.unwrap();
-        assert!(lock.try_lock().is_err());
-        let host = zrig_store::FsDisk::open(&session.directory).unwrap();
-        drop(alone);
-        lock.try_lock().unwrap();
-        drop(lock);
+        // A host starts while somebody else changes the session.
+        let changing = sessions.lock().unwrap();
+        let host = crate::hold::Hold::take(&session.directory).unwrap();
+        let reading = {
+            let directory = session.directory.clone();
+            std::thread::spawn(move || Sessions::to_serve(&directory).unwrap())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!reading.is_finished());
+        drop(changing);
+        assert_eq!(reading.join().unwrap(), session);
         let refused = [
             sessions.use_program(&session, "/another".into()),
             sessions.move_to(&session, &other),

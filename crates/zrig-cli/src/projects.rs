@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use zrig_terminal::Here;
 
+use crate::background::NoPhone;
 use crate::sessions::{Found, Mode, Named, Place, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
@@ -55,7 +56,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
         (Found::Replaced(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
-            let host = if background::running(&session.directory) {
+            let host = if background::running(&session.directory)? {
                 " Its host still runs in the old one and is ended then."
             } else {
                 ""
@@ -117,7 +118,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             session
         }
     };
-    let runs = background::running(&session.directory);
+    let runs = background::running(&session.directory)?;
     if let Some(program) = go.program
         && session.about.program.as_ref() != Some(&program)
     {
@@ -140,12 +141,11 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
 }
 
 fn left(directory: &Path) -> String {
-    let words = if background::running(directory) {
-        "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host."
-    } else {
-        "zrig: the host of this session has ended. Here, `zrig` starts it again."
-    };
-    words.into()
+    background::left(
+        directory,
+        "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.",
+        "zrig: the host of this session has ended. Here, `zrig` starts it again.",
+    )
 }
 
 /// What `zrig` does once everything is asked.
@@ -164,10 +164,10 @@ impl Next {
         let Self::Open(session) = self else {
             return Ok(false);
         };
-        if !background::running(&session.directory) {
+        if !background::running(&session.directory)? {
             return Ok(false);
         }
-        if go.phone && background::phone(&session.directory).is_none() {
+        if go.phone && background::phone(&session.directory)? == Err(NoPhone::NotAllowed) {
             return Err(refused(
                 "the host of this session runs, and no phone may connect to it. Use `zrig \
                  stop`, and then `zrig --phone`",
@@ -324,13 +324,17 @@ pub fn stop(folder: Option<&Path>) -> io::Result<()> {
 
 pub fn phone(folder: Option<&Path>) -> io::Result<()> {
     let session = its_session(folder)?;
-    let Some(file) = background::phone(&session.directory) else {
-        return Err(refused(if background::running(&session.directory) {
-            "no phone may connect to this session. Use `zrig stop`, and then `zrig --phone`"
-        } else {
-            "no host is running; `zrig --phone` starts one that a phone can reach"
-        }));
-    };
+    let file = background::phone(&session.directory)?.map_err(|why| {
+        refused(match why {
+            NoPhone::NoHost => {
+                "no host is running; `zrig --phone` starts one that a phone can reach"
+            }
+            NoPhone::Starting => "the host is still starting. Try again in a moment",
+            NoPhone::NotAllowed => {
+                "no phone may connect to this session. Use `zrig stop`, and then `zrig --phone`"
+            }
+        })
+    })?;
     writeln!(io::stdout(), "{}", file.display())
 }
 
@@ -341,7 +345,7 @@ pub fn list() -> io::Result<()> {
         return writeln!(out, "zrig: there are no sessions");
     }
     for session in &sessions {
-        let state = if background::running(&session.directory) {
+        let state = if background::running(&session.directory)? {
             "running"
         } else {
             "stopped"
@@ -373,7 +377,7 @@ pub fn move_here(old: &Path) -> io::Result<()> {
         Some(Named::Its(session) | Named::Another(session)) => session,
         None => return Err(no_session(Some(old))),
     };
-    if background::running(&session.directory) {
+    if background::running(&session.directory)? {
         // Another folder's name would not lead to this session.
         let which = match session.place() {
             Place::Another => String::new(),
