@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Client, Key, Plain, Screen};
+use zrig_terminal::{App, Client, Here, Key, Plain, Screen};
 
 pub fn id<T: std::str::FromStr>(s: &str) -> T
 where
@@ -266,8 +266,16 @@ pub fn decided(mut state: State, option: &str, by: &str, status: DispatchStatus)
     state
 }
 
+/// As a view knows it that was opened where `zrig` started the host.
+pub fn started() -> Here {
+    Here {
+        folder: None,
+        start_over: Some(("zrig stop".into(), "zrig".into())),
+    }
+}
+
 pub fn app(state: State, size: (u16, u16)) -> App {
-    let mut app = App::new(client(), size);
+    let mut app = App::new(client(), size).here(started());
     for frame in join(state) {
         app.receive(frame);
     }

@@ -91,7 +91,7 @@ fn attaches(frames: Vec<ClientFrame>) -> Vec<Value> {
 fn run(fixture: &Value, session: &str, viewer: &str) -> Vec<(usize, String)> {
     let name = text(&fixture["name"]);
     let events = fixture["events"].as_array().unwrap();
-    let mut app = App::new(Client::new(id(session), ids()), (72, 32));
+    let mut app = App::new(Client::new(id(session), ids()), (72, 32)).here(started());
     let welcome = || {
         HostFrame::Welcome(Welcome {
             schema: SCHEMA,
@@ -347,8 +347,8 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
 
 #[test]
 fn rig_ren_001_unhappy_states() {
-    let mut app = App::new(client(), (64, 24));
-    let mut printer = Plain::new(client(), 64);
+    let mut app = App::new(client(), (64, 24)).here(started());
+    let mut printer = Plain::new(client(), 64).here(started());
     let mut log = String::new();
     for (name, frames, dropped) in checkpoints() {
         let now = Instant::now();

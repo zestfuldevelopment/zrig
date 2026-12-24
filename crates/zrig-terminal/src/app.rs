@@ -11,7 +11,7 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, identity,
+    Here, MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, identity,
     option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
@@ -113,6 +113,7 @@ pub struct Screen {
 
 pub struct App {
     client: Client,
+    here: Here,
     size: (usize, usize),
     focus: Option<RequestId>,
     picking: Picking,
@@ -158,9 +159,16 @@ fn choices(request: &Request, step: usize) -> usize {
 }
 
 impl App {
+    /// With what the caller knows about where the view is.
+    pub fn here(mut self, here: Here) -> Self {
+        self.here = here;
+        self
+    }
+
     pub fn new(client: Client, size: (u16, u16)) -> Self {
         Self {
             client,
+            here: Here::default(),
             size: (size.0.into(), size.1.into()),
             focus: None,
             picking: Picking::default(),
@@ -872,16 +880,18 @@ impl App {
         let state = self.client.state();
         // Before anything arrives there is no state to warn about.
         let sync = (!self.client.connecting()).then(|| self.client.sync());
-        let mut head = vec![status_line(
+        let folder = self.here.folder.as_deref();
+        let mut head = status_line(
             page,
+            folder,
             state,
             sync,
             self.client.cursor(),
             self.client.session(),
             self.details,
-        )];
+        );
         if let Some(sync) = sync {
-            head.extend(banners(page, state, sync));
+            head.extend(banners(page, &self.here, state, sync));
         }
         let (mut controls, notes_at) = self.controls(page);
 

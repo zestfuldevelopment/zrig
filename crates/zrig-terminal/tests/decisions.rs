@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
+use zrig_terminal::Here;
 use zrig_terminal::zrig_core::Sync;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Deliver, Key, Line, Plain, REQUEST_DWELL, Session, paint, plain};
@@ -1238,6 +1239,7 @@ fn rig_cmd_002_input_waiting_behind_a_slow_output_decides_nothing() {
     plain(
         &mut session,
         crate::common::session(),
+        Here::default(),
         BufReader::new(typed),
         &mut out,
         80,

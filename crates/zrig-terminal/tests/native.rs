@@ -22,6 +22,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zrig_terminal::Here;
 
 use crossterm::terminal::is_raw_mode_enabled;
 use portable_pty::CommandBuilder;
@@ -207,17 +208,18 @@ fn the_program_in_the_terminal() {
         let mut session = Recorded::new(&fenced());
         let id = common::id("ses_1");
         if show == "fixture" {
-            zrig_terminal::interactive(&mut session, id, ids()).unwrap();
+            zrig_terminal::interactive(&mut session, id, Here::default(), ids()).unwrap();
         } else {
             let input = BufReader::new(io::stdin());
             let output = &mut io::stdout();
-            zrig_terminal::plain(&mut session, id, input, output, 80, None, ids()).unwrap();
+            let here = Here::default();
+            zrig_terminal::plain(&mut session, id, here, input, output, 80, None, ids()).unwrap();
         }
         std::process::exit(0);
     }
     if show == "failure" {
         let failed = panic::catch_unwind(AssertUnwindSafe(|| {
-            zrig_terminal::interactive(&mut Fails, common::session(), ids())
+            zrig_terminal::interactive(&mut Fails, common::session(), Here::default(), ids())
         }));
         assert!(failed.is_err());
         // On Windows these read the console's mode, which is where line
@@ -256,7 +258,7 @@ fn the_program_in_the_terminal() {
     // takes at once.
     let later = (show == "late").then(large_request);
     let mut session = Canned { state, sent, later };
-    zrig_terminal::interactive(&mut session, common::session(), ids()).unwrap();
+    zrig_terminal::interactive(&mut session, common::session(), Here::default(), ids()).unwrap();
     std::process::exit(0);
 }
 

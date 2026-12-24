@@ -174,14 +174,30 @@ fn received(state: &State) -> bool {
     state.run.is_some() || !state.items.is_empty() || !state.requests.is_empty()
 }
 
+/// What the program that opens a view knows about where it is.
+#[derive(Clone, Debug, Default)]
+pub struct Here {
+    /// The folder the session works in, with the home folder written as `~`.
+    pub folder: Option<String>,
+    /// The commands that end this host and start another: stop, then start.
+    /// Without them, no view says how to start over.
+    pub start_over: Option<(String, String)>,
+}
+
+/// Columns a folder needs to be worth showing on the top line.
+const FOLDER_WIDTH: usize = 24;
+
+/// The top line. The folder takes what is left of it, cut at the front, or has
+/// a row of its own where too little is left.
 pub(crate) fn status_line(
     page: Page,
+    folder: Option<&str>,
     state: &State,
     sync: Option<&Sync>,
     cursor: Option<&Cursor>,
     session: &SessionId,
     details: bool,
-) -> Row {
+) -> Vec<Row> {
     let Some(sync) = sync else {
         let mut out = Vec::new();
         page.line(
@@ -189,7 +205,7 @@ pub(crate) fn status_line(
             Style::Chrome,
             "zrig · connecting to the session host",
         );
-        return out.remove(0);
+        return out;
     };
     let link = match sync {
         Sync::Live => "connected",
@@ -232,9 +248,26 @@ pub(crate) fn status_line(
     if let Some(run) = &state.run {
         words.push_str(&format!(" · {}", text::quoted(&run.label, 32)));
     }
+    let mut below = None;
+    if let Some(folder) = folder {
+        let wide = |text: &str| width(text, page.measure);
+        // The marks around it, and what stands before them.
+        let room = page.width.saturating_sub(wide(&words) + wide(" · ‹›"));
+        if room >= FOLDER_WIDTH || wide(&text::inline(folder)) <= room {
+            let folder = text::quoted_end(folder, room, page.measure);
+            words.push_str(&format!(" · {folder}"));
+        } else {
+            let room = page.width.saturating_sub(wide("  in ‹›"));
+            let folder = text::quoted_end(folder, room, page.measure);
+            below = Some(format!("  in {folder}"));
+        }
+    }
     let mut out = Vec::new();
     page.line(&mut out, Style::Chrome, &words);
-    out.remove(0)
+    if let Some(below) = below {
+        page.line(&mut out, Style::Chrome, &below);
+    }
+    out
 }
 
 fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
@@ -284,20 +317,28 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
 
 /// The state of the provider run and of the latest turn, where it is not the
 /// normal course of things.
-fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
+fn run_banners(page: Page, out: &mut Vec<Row>, here: &Here, state: &State, current: bool) {
     if let Some(run) = &state.run {
         match run.status {
             RunStatus::Ready => {}
-            // Not every host is one that `zrig stop` ends, and the provider starts over
-            // without what it knew.
             RunStatus::Starting if run.delayed => {
-                let words = tense(
+                let mut words = tense(
                     current,
-                    "! The provider has not finished starting. It may still do so. If `zrig` \
-                     started this host, you can start over: leave, run `zrig stop`, then `zrig`.",
+                    "! The provider has not finished starting. It may still do so.",
                     "! The provider had not finished starting.",
-                );
-                page.say(out, Style::Alert, words);
+                )
+                .to_string();
+                // Not every host is one that the command ends, and the provider
+                // starts over without what it knew.
+                if current && let Some((stop, start)) = &here.start_over {
+                    words.push_str(&format!(
+                        " If `zrig` started this host, you can start over: leave, run `{}`, \
+                         then `{}`.",
+                        text::inline(stop),
+                        text::inline(start)
+                    ));
+                }
+                page.say(out, Style::Alert, &words);
             }
             RunStatus::Starting => {
                 let words = tense(
@@ -498,16 +539,16 @@ pub(crate) fn unsupported_rows(page: Page, out: &mut Vec<Row>, event: &Unsupport
 
 /// Banners for the states a person must not mistake for normal. Unsupported
 /// events are listed separately, by [`unsupported_rows`].
-pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
+pub(crate) fn state_banners(page: Page, here: &Here, state: &State, sync: &Sync) -> Vec<Row> {
     let mut out = Vec::new();
     sync_banner(page, &mut out, sync, received(state));
-    run_banners(page, &mut out, state, *sync == Sync::Live);
+    run_banners(page, &mut out, here, state, *sync == Sync::Live);
     unresolved_banner(page, &mut out, state);
     out
 }
 
-pub(crate) fn banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
-    let mut out = state_banners(page, state, sync);
+pub(crate) fn banners(page: Page, here: &Here, state: &State, sync: &Sync) -> Vec<Row> {
+    let mut out = state_banners(page, here, state, sync);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
     kinds.sort_by_key(|u| u.skippable);

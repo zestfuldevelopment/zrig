@@ -11,7 +11,7 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
+    Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
     option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
     state_banners, timeline, tool_name, tool_status, unsupported_rows,
 };
@@ -52,6 +52,7 @@ struct Listed {
 }
 
 pub struct Plain {
+    here: Here,
     page: Page,
     client: Client,
     items: HashMap<ItemId, Printed>,
@@ -76,10 +77,17 @@ fn texts(rows: Vec<Row>) -> Vec<String> {
 }
 
 impl Plain {
+    /// With what the caller knows about where the view is.
+    pub fn here(mut self, here: Here) -> Self {
+        self.here = here;
+        self
+    }
+
     pub fn new(client: Client, width: u16) -> Self {
         Self {
             page: Page::new(width.into(), Measure::Cautious),
             client,
+            here: Here::default(),
             items: HashMap::new(),
             requests: HashMap::new(),
             listed: 0,
@@ -108,6 +116,12 @@ impl Plain {
                 text::quoted(self.client.session().as_str(), 48)
             ),
         );
+        if let Some(folder) = &self.here.folder {
+            let room = self.page.width.saturating_sub(10);
+            let folder = text::quoted_end(folder, room, self.page.measure);
+            let words = format!("  in {folder}");
+            self.page.line(&mut out, Style::Chrome, &words);
+        }
         self.page.say(&mut out, Style::Chrome, HELP);
         texts(out)
     }
@@ -200,7 +214,7 @@ impl Plain {
         let state_now = if loading {
             Vec::new()
         } else {
-            state_banners(page, self.client.state(), self.client.sync())
+            state_banners(page, &self.here, self.client.state(), self.client.sync())
         };
         if !loading {
             // Warnings about the run stay, so being current again is its own news.

@@ -45,6 +45,8 @@ If a phone may connect, `phone.json` in the session directory, which only the us
 
 The demo is in `zrig/scripted` beside `sessions`, with the scripted provider's own count in `scripted.provider.txt`. That provider waits 3 s before each step, long enough to leave in the middle of a turn. `zrig demo` says on standard error that the provider is scripted. The line at the top of the screen names the provider of the run, so nobody takes what the script shows for real work.
 
+The program that opens a view hands it what it knows about where the view is (`Here`). The folder, written with `~` for the home folder, ends the top line, quoted and cut at the front; with less than 24 columns left, it has a row of its own. Plain mode says it once, at the start. The commands that start over are `zrig stop` and `zrig` in a project, and `zrig demo stop` and `zrig demo` for the demo, and a view names only those it was handed. `zrig attach` hands over neither folder nor commands, because who started that host is not known.
+
 ## State and actions
 
 The view draws core's `State` and `Sync` and offers only the actions core's `Controls` lists, less those this client already has in flight. It derives no session state and does not filter actions of its own accord. It keeps scroll, focus, drafts, the choice not yet sent, and the commands sent and not yet answered.

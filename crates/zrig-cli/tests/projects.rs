@@ -224,7 +224,9 @@ fn rig_ses_003_every_folder_has_its_own_session_and_returns_to_it() {
     );
 
     for again in [&[][..], &["--provider", "codex"]] {
-        assert!(home.zrig(&folders[0], again).good);
+        // The view says which folder it is in.
+        home.zrig(&folders[0], again)
+            .says(&format!("\n  in ‹~{sep}one{sep}app›\n"));
     }
     assert_eq!(home.kept(), kept);
     let inside = home.folder("one/app/src");
