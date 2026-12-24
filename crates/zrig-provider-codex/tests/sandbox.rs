@@ -37,6 +37,10 @@ mod agents;
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+// The hook is a shell command.
+#[cfg(unix)]
+#[path = "sandbox/hooks.rs"]
+mod hooks;
 #[path = "sandbox/network.rs"]
 mod network;
 #[path = "sandbox/refused.rs"]
