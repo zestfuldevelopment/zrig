@@ -352,7 +352,10 @@ async fn an_impostor_on_the_pipe_gets_no_proof() {
     std::fs::create_dir(&directory).unwrap();
     let name = format!(r"\\.\pipe\zrig-impostor-{}", std::process::id());
     let session = SessionId::new("s1").unwrap();
-    let endpoint = serde_json::json!({ "session": session, "pipe": name, "key": KEY });
+    let shown = directory.join("shown");
+    let endpoint = serde_json::json!({
+        "session": session, "pipe": name, "key": KEY, "shown": shown,
+    });
     std::fs::write(directory.join("endpoint.json"), endpoint.to_string()).unwrap();
     let mut pipe = ServerOptions::new().create(&name).unwrap();
     let target = Target::Directory {
@@ -361,7 +364,8 @@ async fn an_impostor_on_the_pipe_gets_no_proof() {
     };
     let terminal = Remote::attach(target, session);
     for _ in 0..2 {
-        pipe.connect().await.unwrap();
+        let came = timeout(Duration::from_secs(20), pipe.connect()).await;
+        came.expect("the client comes").unwrap();
         let next = ServerOptions::new().create(&name).unwrap();
         let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
         let mut buffer = [0; 1024];
