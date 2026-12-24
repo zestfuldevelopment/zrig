@@ -974,7 +974,17 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let launch = codex.launch(open, None).expect("a program");
+        Self::started_as(case, codex, codex, open)
+    }
+
+    /// `starts` gives the command line, and `codex` judges what comes of it.
+    fn started_as(
+        case: &Case,
+        starts: &zrig_provider_codex::Codex,
+        codex: &zrig_provider_codex::Codex,
+        open: &OpenSession,
+    ) -> Self {
+        let launch = starts.launch(open, None).expect("a program");
         let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");

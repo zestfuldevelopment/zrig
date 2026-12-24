@@ -385,6 +385,75 @@ fn rig_auth_003_no_turn_starts_unless_what_is_private_is_out_of_reach() {
     assert!(warns(&events, "could open zrig's own files"), "{events:?}");
 }
 
+/// Only the exit code 0 says that each place was closed. What the command prints does not
+/// count, because Codex can leave out a part of it.
+#[test]
+fn rig_auth_003_a_missing_answer_does_not_mean_closed() {
+    for result in [
+        json!({"result": {}}),
+        json!({"result": {"exitCode": null, "stdout": "", "stderr": ""}}),
+        json!({"result": {"exitCode": "0"}}),
+        json!({"result": {"exitCode": 124, "stdout": "", "stderr": ""}}),
+        json!({"result": {"exitCode": 2, "stderr": "Permission denied"}}),
+        json!({"error": {"code": -32600, "message": "no"}}),
+    ] {
+        let mut connection = connect(1, None, AskToEdit);
+        connection.start(&mut Vec::new());
+        let text = "hello".into();
+        operate(&mut *connection, "early", Operation::Submit { text });
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        feed_exactly(&mut *connection, &agent);
+        feed_exactly(&mut *connection, &opened("on-request", "readOnly"));
+        let mut answer = result.clone();
+        answer["id"] = json!("sandbox-check");
+        let (events, written) = feed_exactly(&mut *connection, &answer);
+        assert!(!asks_for_a_turn(&written), "{result}: {written:?}");
+        assert!(
+            warns(&events, "could not see its sandbox start"),
+            "{result}: {events:?}"
+        );
+    }
+}
+
+/// The command itself, here without a sandbox. A place that is gone fails to open, as a
+/// closed one does.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_the_check_finds_each_place_that_opens() {
+    let folder = private();
+    let file = folder.join("file");
+    fs::write(&file, "").expect("file");
+    let gone = |name: &str| folder.join(name);
+    let runs = |project: &std::path::Path, private: Vec<PathBuf>| {
+        let mut params = {
+            let codex = Codex { private, ..codex() };
+            let (_, written) = opens(&codex, TESTED_VERSION, &opened("on-request", "readOnly"), 0);
+            let check = written.into_iter().find(is_sandbox_check);
+            check.expect("a check")["params"]["command"].take()
+        };
+        params[3] = json!(project);
+        let command = params.as_array().expect("a command").iter();
+        let command: Vec<_> = command.map(|part| part.as_str().expect("text")).collect();
+        let ran = std::process::Command::new(command[0])
+            .args(&command[1..])
+            .output();
+        let ran = ran.expect("sh");
+        assert!(ran.stdout.is_empty(), "{ran:?}");
+        ran.status.code()
+    };
+    let closed = || vec![gone("one"), gone("two")];
+    assert_eq!(runs(&folder, closed()), Some(0));
+    for open in [folder.clone(), file.clone()] {
+        for at in 0..=2 {
+            let mut private = closed();
+            private.insert(at, open.clone());
+            assert_eq!(runs(&folder, private), Some(3), "{open:?} {at}");
+        }
+    }
+    // Then nothing works, and a place that doesn't open shows nothing.
+    assert_eq!(runs(&gone("project"), closed()), Some(1));
+}
+
 fn warns(events: &[Body], part: &str) -> bool {
     let warning = |body: &Body| {
         matches!(body, Body::Notice { level: Level::Warning, message }
