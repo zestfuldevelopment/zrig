@@ -563,8 +563,8 @@ fn reads_here() -> bool {
 }
 
 const READS: [&str; 5] = [
-    "  Reading: without asking, also outside the project. All of it goes to OpenAI.",
-    "  Only zrig's own files and common places for keys are closed to it.",
+    "  Reading, pictures too: without asking, also outside the project.",
+    "  All of it goes to OpenAI. Closed: zrig's own files, common places for keys.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Codex knows AGENTS.md only if it opens it.",
     "  Your own Codex rules and hooks can let edits and commands through unasked.",
