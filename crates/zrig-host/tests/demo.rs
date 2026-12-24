@@ -122,6 +122,7 @@ async fn start_from<B: run::Bridge>(
             trusted_workspace: false,
         },
         label: "Scripted provider".into(),
+        directory: None,
         limits: run::Limits::default(),
     };
     let before = counted(root, "started");
