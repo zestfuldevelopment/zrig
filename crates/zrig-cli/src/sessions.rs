@@ -597,7 +597,9 @@ mod tests {
     impl Computer {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let sessions = Sessions::new(root.path().join("state/zrig/sessions"));
+            // Short, because a Mac's folder for temporary files leaves little of what the
+            // path of a socket can have.
+            let sessions = Sessions::new(root.path().join("state/s"));
             Self { root, sessions }
         }
 
