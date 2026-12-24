@@ -670,10 +670,12 @@ fn no_unreadable_host(folder: &Path, sessions: &Sessions) -> io::Result<()> {
     for it in sessions.of_no_known_folder()? {
         if background::running(&it.directory)? {
             return Err(refused(format!(
-                "a host still runs for a session that can't be read and may be one of {}. {}\n\
-                 End it first: `zrig stop`, which asks before it ends that one",
+                "a host runs for a session whose file can't be read, so zrig can't tell which \
+                 folder it belongs to. It could be {}. {}\nEnd that host first: `zrig stop \"{}\"`, \
+                 which asks for a yes",
                 name(folder),
-                it.why
+                it.why,
+                it.directory.display()
             )));
         }
     }
@@ -918,6 +920,9 @@ fn no_session(folder: Option<&Path>) -> io::Error {
 pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     let sessions = background::sessions()?;
     let whole = chosen(folder)?;
+    if sessions.keeps(&whole) {
+        return stop_one(&whole, &sessions);
+    }
     let named = sessions.named_if_readable(&whole)?;
     let OfFolder {
         sessions: all,
@@ -985,6 +990,28 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
         eprintln!("zrig: a session of this folder can't be read. {}", it.why);
     }
     Ok(())
+}
+
+/// For the directory of a session that can't be read and names no folder: ends its host and
+/// no other one.
+fn stop_one(directory: &Path, sessions: &Sessions) -> io::Result<()> {
+    let mut unknown = sessions.of_no_known_folder()?.into_iter();
+    let Some(it) = unknown.find(|it| it.directory.file_name() == directory.file_name()) else {
+        return Err(refused(
+            "that is not a session whose folder is unknown. `zrig list` shows the sessions, and \
+             `zrig stop <folder>` ends the host of one",
+        ));
+    };
+    if !background::running(&it.directory)? {
+        return writeln!(io::stdout(), "zrig: no host is running");
+    }
+    agreed(&format!(
+        "nobody can tell for which folder this session is, because its file can't be read. {}\n\
+         End its host?",
+        it.why
+    ))?;
+    background::stop(&it.directory)?;
+    writeln!(io::stdout(), "zrig: stopped")
 }
 
 /// Nobody can tell which folder these sessions are for, so only a person can say that such
