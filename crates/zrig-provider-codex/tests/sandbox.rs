@@ -38,6 +38,8 @@ mod agents;
 mod file_changes;
 #[path = "sandbox/network.rs"]
 mod network;
+#[path = "sandbox/refused.rs"]
+mod refused;
 #[path = "sandbox/resume.rs"]
 mod resume;
 #[path = "sandbox/reviewer.rs"]
