@@ -7,11 +7,13 @@
 //! an error: a provider may start a program again that ends, and that one would
 //! take whatever listens in the same place.
 //!
-//! On Unix there is no secret. The directory is private to the user, the host
-//! takes one connection and removes the socket, and each end checks that the
-//! other runs as the same user. That does not stop a command of the provider
-//! from removing a socket in a directory it can write to, so the directory must
-//! not be one.
+//! On Unix there is no secret. The host takes one connection of the same user
+//! and removes the socket. The program talks only to the process the host named
+//! when it started it, as the system reports it, so a socket that something else
+//! has put there is not obeyed. A command of the provider can remove a socket in
+//! a directory it can write to, so the socket goes into the user's runtime
+//! directory on Linux, and into the session's directory only if the project
+//! does not contain it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -36,16 +38,34 @@ const AHEAD: usize = 16;
 pub struct Listener(platform::Listener);
 
 impl Listener {
-    /// Listens in `directory`, which must be private to the user and one that no
-    /// command of the provider can write to. `program` with `args` starts
-    /// zrig's [`bridge`]; where to connect is added as the last argument.
+    /// Listens where the commands of a provider that works in `project` can't
+    /// write, or fails. `session` is the session's directory, private to the
+    /// user. `program` with `args` starts zrig's [`bridge`]; where to connect
+    /// and the host's process ID are added as the last two arguments.
     pub fn open(
-        directory: &Path,
+        session: &Path,
+        project: &Path,
+        program: OsString,
+        args: Vec<OsString>,
+    ) -> io::Result<(Self, SideChannel)> {
+        // Elsewhere nothing says what that variable names.
+        let runtime = cfg!(target_os = "linux")
+            .then(|| std::env::var_os("XDG_RUNTIME_DIR"))
+            .flatten()
+            .map(PathBuf::from);
+        Self::open_in(runtime.as_deref(), session, project, program, args)
+    }
+
+    fn open_in(
+        runtime: Option<&Path>,
+        session: &Path,
+        project: &Path,
         program: OsString,
         mut args: Vec<OsString>,
     ) -> io::Result<(Self, SideChannel)> {
-        let (listener, endpoint) = platform::Listener::open(directory)?;
+        let (listener, endpoint) = platform::Listener::open(runtime, session, project)?;
         args.push(endpoint.into_os_string());
+        args.push(std::process::id().to_string().into());
         let channel = SideChannel {
             program,
             args,
@@ -61,19 +81,17 @@ impl Listener {
     }
 }
 
-/// Where a socket in `directory` goes. The path is whole, because the provider
-/// starts the program in the project's directory.
+/// A new name. Short, since the whole path of a socket has little room.
 #[cfg(unix)]
-fn endpoint(directory: &Path) -> io::Result<PathBuf> {
+fn name(prefix: &str) -> io::Result<String> {
     let random = crate::listen::random()?;
-    // Short, since the whole path of a socket has little room.
-    let name: String = random.0[..4].iter().map(|b| format!("{b:02x}")).collect();
-    Ok(std::path::absolute(directory)?.join(format!("s{name}")))
+    let hex: String = random.0[..4].iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{prefix}{hex}"))
 }
 
-/// The whole work of the program that the provider starts. It returns when its
-/// standard input closes.
-pub fn bridge(endpoint: &Path) -> ExitCode {
+/// The whole work of the program that the provider starts, given the last two
+/// arguments of its [`SideChannel`]. It returns when its standard input closes.
+pub fn bridge(endpoint: &Path, host: u32) -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build();
@@ -84,7 +102,7 @@ pub fn bridge(endpoint: &Path) -> ExitCode {
     std::thread::spawn(move || read_lines(io::stdin().lock(), &send));
     runtime.block_on(async {
         // With no host to reach, everything is refused.
-        let host = platform::connect(endpoint).await.ok();
+        let host = platform::connect(endpoint, host).await.ok();
         carry(input, io::stdout(), host).await;
     });
     ExitCode::SUCCESS
@@ -213,13 +231,13 @@ async fn carry<S: AsyncRead + AsyncWrite>(
 
 #[cfg(unix)]
 mod platform {
-    use super::{Path, PathBuf, Stream, endpoint, io};
+    use super::{Path, PathBuf, Stream, io, name};
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     use tokio::net::{UnixListener, UnixStream};
 
-    fn same_user(stream: &UnixStream) -> bool {
-        stream
-            .peer_cred()
-            .is_ok_and(|peer| peer.uid() == rustix::process::geteuid().as_raw())
+    fn user() -> u32 {
+        rustix::process::geteuid().as_raw()
     }
 
     #[derive(Debug)]
@@ -227,25 +245,65 @@ mod platform {
         /// Until the one connection is taken.
         listener: Option<UnixListener>,
         path: PathBuf,
+        /// The directory made for the socket alone.
+        folder: Option<PathBuf>,
     }
 
     impl Listener {
-        pub fn open(directory: &Path) -> io::Result<(Self, PathBuf)> {
-            let path = endpoint(directory)?;
+        pub fn open(
+            runtime: Option<&Path>,
+            session: &Path,
+            project: &Path,
+        ) -> io::Result<(Self, PathBuf)> {
+            // Links are resolved, both to compare and to listen: a link in the
+            // project could be turned elsewhere afterwards.
+            let project = fs::canonicalize(project)?;
+            if let Some(runtime) = runtime
+                && let Ok(listening) = Self::in_runtime(runtime, &project)
+            {
+                return Ok(listening);
+            }
+            let session = fs::canonicalize(session)?;
+            if session.starts_with(&project) {
+                return Err(io::Error::other(
+                    "the project contains zrig's own files, so zrig has no place to \
+                     listen where the provider's commands can't write",
+                ));
+            }
+            Self::bind(session.join(name("s")?), None)
+        }
+
+        /// In a new directory of its own in the user's runtime directory.
+        fn in_runtime(runtime: &Path, project: &Path) -> io::Result<(Self, PathBuf)> {
+            let resolved = fs::canonicalize(runtime)?;
+            let found = fs::metadata(&resolved)?;
+            let usable = runtime.is_absolute()
+                && found.is_dir()
+                && found.uid() == user()
+                && !resolved.starts_with(project);
+            if !usable {
+                return Err(io::Error::other("not a runtime directory to use"));
+            }
+            let folder = resolved.join(name("zrig-")?);
+            fs::DirBuilder::new().mode(0o700).create(&folder)?;
+            Self::bind(folder.join("s"), Some(folder.clone())).inspect_err(|_| {
+                let _ = fs::remove_dir(&folder);
+            })
+        }
+
+        fn bind(path: PathBuf, folder: Option<PathBuf>) -> io::Result<(Self, PathBuf)> {
             let listener = UnixListener::bind(&path).map_err(|error| {
                 io::Error::new(
                     error.kind(),
                     format!("cannot listen on {}: {error}", path.display()),
                 )
             })?;
-            let listener = Some(listener);
-            Ok((
-                Self {
-                    listener,
-                    path: path.clone(),
-                },
-                path,
-            ))
+            let listening = Self {
+                listener: Some(listener),
+                path: path.clone(),
+                folder,
+            };
+            Ok((listening, path))
         }
 
         pub async fn accept(&mut self) -> io::Result<Box<dyn Stream>> {
@@ -254,7 +312,7 @@ mod platform {
             };
             loop {
                 let (stream, _) = listener.accept().await?;
-                if same_user(&stream) {
+                if stream.peer_cred().is_ok_and(|peer| peer.uid() == user()) {
                     self.close();
                     return Ok(Box::new(stream));
                 }
@@ -264,7 +322,10 @@ mod platform {
         fn close(&mut self) {
             if self.listener.take().is_some() {
                 // What stays behind is harmless: the next run has another name.
-                let _ = std::fs::remove_file(&self.path);
+                let _ = fs::remove_file(&self.path);
+                if let Some(folder) = &self.folder {
+                    let _ = fs::remove_dir(folder);
+                }
             }
         }
     }
@@ -275,12 +336,15 @@ mod platform {
         }
     }
 
-    pub async fn connect(endpoint: &Path) -> io::Result<UnixStream> {
+    /// The host that started this program, and nothing else that listens there.
+    pub async fn connect(endpoint: &Path, host: u32) -> io::Result<UnixStream> {
         let stream = UnixStream::connect(endpoint).await?;
-        if same_user(&stream) {
+        let peer = stream.peer_cred()?;
+        let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+        if peer.uid() == user() && pid == Some(host) {
             Ok(stream)
         } else {
-            Err(io::Error::other("another user listens there"))
+            Err(io::Error::other("it is not the host that listens there"))
         }
     }
 }
@@ -301,7 +365,7 @@ mod platform {
     pub struct Listener;
 
     impl Listener {
-        pub fn open(_: &Path) -> io::Result<(Self, PathBuf)> {
+        pub fn open(_: Option<&Path>, _: &Path, _: &Path) -> io::Result<(Self, PathBuf)> {
             Err(unsupported())
         }
 
@@ -310,7 +374,7 @@ mod platform {
         }
     }
 
-    pub async fn connect(_: &Path) -> io::Result<tokio::io::DuplexStream> {
+    pub async fn connect(_: &Path, _: u32) -> io::Result<tokio::io::DuplexStream> {
         Err(unsupported())
     }
 }
@@ -450,31 +514,77 @@ mod tests {
         .await;
     }
 
+    /// A project, and a session's directory and a runtime directory beside it.
+    #[cfg(unix)]
+    struct Places {
+        base: tempfile::TempDir,
+    }
+
+    #[cfg(unix)]
+    impl Places {
+        fn new() -> Self {
+            let base = tempfile::tempdir().expect("directory");
+            for name in ["p", "s", "r"] {
+                std::fs::create_dir(base.path().join(name)).expect("directory");
+            }
+            Self { base }
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.base.path().join(name)
+        }
+
+        /// Listens, and gives the socket and the host's process ID as named.
+        fn open(
+            &self,
+            runtime: Option<&str>,
+            session: &str,
+            project: &str,
+        ) -> io::Result<(Listener, PathBuf, u32)> {
+            let (listener, channel) = Listener::open_in(
+                runtime.map(|name| self.at(name)).as_deref(),
+                &self.at(session),
+                &self.at(project),
+                "/opt/zrig".into(),
+                vec!["__bridge".into()],
+            )?;
+            assert_eq!(channel.program, OsString::from("/opt/zrig"));
+            assert!(channel.set_env.is_empty());
+            let [first, path, host] = &channel.args[..] else {
+                panic!("{:?}", channel.args)
+            };
+            assert_eq!(first, "__bridge");
+            let host = host.to_str().expect("text").parse().expect("a process ID");
+            Ok((listener, PathBuf::from(path), host))
+        }
+
+        /// The directory the socket is in, under the name it has here.
+        fn holds(&self, socket: &Path, name: &str) -> bool {
+            let held = std::fs::canonicalize(self.at(name)).expect("there");
+            socket.starts_with(held)
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn rig_auth_003_the_host_takes_one_connection_and_removes_the_socket() {
-        let directory = tempfile::tempdir().expect("directory");
-        let program = OsString::from("/opt/zrig");
-        let args = vec![OsString::from("__bridge")];
-        let (mut listener, channel) =
-            Listener::open(directory.path(), program.clone(), args).expect("listening");
-        let path = PathBuf::from(channel.args.last().expect("where to connect"));
-        assert_eq!(channel.program, program);
-        assert_eq!(channel.args.first(), Some(&OsString::from("__bridge")));
-        assert!(channel.set_env.is_empty() && path.is_absolute() && path.exists());
+        let places = Places::new();
+        let (mut listener, path, host) = places.open(None, "s", "p").expect("listening");
+        assert_eq!(host, std::process::id());
+        assert!(path.is_absolute() && places.holds(&path, "s") && path.exists());
 
-        let (bridge, host) = tokio::join!(platform::connect(&path), listener.accept());
-        let (bridge, host) = (bridge.expect("connected"), host.expect("taken"));
+        let (bridge, taken) = tokio::join!(platform::connect(&path, host), listener.accept());
+        let (bridge, taken) = (bridge.expect("connected"), taken.expect("taken"));
         assert!(!path.exists());
-        assert!(platform::connect(&path).await.is_err());
+        assert!(platform::connect(&path, host).await.is_err());
         assert!(listener.accept().await.is_err());
 
         // The two ends are joined.
-        let mut host = tokio::io::BufReader::new(host);
+        let mut taken = tokio::io::BufReader::new(taken);
         running(Some(bridge), async |provider| {
             provider.writes(call(1)).await;
             let mut line = String::new();
-            host.read_line(&mut line).await.expect("a line");
+            taken.read_line(&mut line).await.expect("a line");
             assert_eq!(serde_json::from_str::<Value>(&line).expect("JSON"), call(1));
         })
         .await;
@@ -483,21 +593,119 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn rig_auth_003_a_listener_that_nobody_used_leaves_nothing() {
-        let directory = tempfile::tempdir().expect("directory");
-        let (listener, channel) =
-            Listener::open(directory.path(), "zrig".into(), Vec::new()).expect("listening");
-        let path = PathBuf::from(&channel.args[0]);
-        assert!(path.exists());
-        drop(listener);
-        assert!(!path.exists());
+        let places = Places::new();
+        for runtime in [None, Some("r")] {
+            let (listener, path, _) = places.open(runtime, "s", "p").expect("listening");
+            assert!(path.exists());
+            drop(listener);
+            assert!(!path.exists());
+        }
+        for name in ["s", "r"] {
+            let left = std::fs::read_dir(places.at(name)).expect("there").count();
+            assert_eq!(left, 0, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rig_auth_003_the_socket_goes_where_the_projects_commands_cannot_write() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let places = Places::new();
+
+        // The runtime directory, in a directory of its own that is private.
+        let (_listener, path, _) = places.open(Some("r"), "s", "p").expect("listening");
+        assert!(places.holds(&path, "r"));
+        let folder = path.parent().expect("a directory");
+        let mode = std::fs::metadata(folder)
+            .expect("there")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+
+        // The project is the home directory, which holds the session.
+        std::fs::create_dir(places.at("p/s")).expect("directory");
+        let (_listener, path, _) = places.open(Some("r"), "p/s", "p").expect("listening");
+        assert!(places.holds(&path, "r"));
+
+        // With no runtime directory to use there is then no place: none at
+        // all, one that is missing, one inside the project, and a link to one.
+        symlink(places.at("p/s"), places.at("linked")).expect("a link");
+        std::fs::create_dir(places.at("p/r")).expect("directory");
+        for runtime in [None, Some("missing"), Some("p/r")] {
+            for session in ["p/s", "linked"] {
+                let refused = places.open(runtime, session, "p").expect_err("no place");
+                assert!(
+                    refused.to_string().contains("zrig's own files"),
+                    "{refused}"
+                );
+            }
+        }
+
+        // A link from the project to a session outside it is followed once.
+        symlink(places.at("s"), places.at("p/link")).expect("a link");
+        let (_listener, path, _) = places.open(None, "p/link", "p").expect("listening");
+        assert!(places.holds(&path, "s"));
+    }
+
+    /// Ends the program it holds, also when a test fails.
+    #[cfg(unix)]
+    struct Started(std::process::Child);
+
+    #[cfg(unix)]
+    impl Drop for Started {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    const STRANGER: &str = "ZRIG_TEST_STRANGER";
+
+    /// Not a test by itself: the program that takes the socket's place. It keeps
+    /// whoever connects, until it is ended.
+    #[cfg(unix)]
+    #[test]
+    fn stranger() {
+        let Some(path) = std::env::var_os(STRANGER) else {
+            return;
+        };
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("listening");
+        let _callers: Vec<_> = listener.incoming().collect();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rig_auth_003_a_socket_that_another_program_put_there_is_not_obeyed() {
+        let places = Places::new();
+        let (_listener, path, host) = places.open(None, "s", "p").expect("listening");
+        // As a command could that may write there.
+        std::fs::remove_file(&path).expect("removed");
+        let program = std::env::current_exe().expect("this program");
+        let started = std::process::Command::new(program)
+            .args(["--exact", "side::tests::stranger", "--test-threads=1"])
+            .env(STRANGER, &path)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("started");
+        let started = Started(started);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        // The system names the process that listens, and not the one that asks.
+        while let Err(error) = platform::connect(&path, started.0.id()).await {
+            assert!(std::time::Instant::now() < deadline, "{error}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused = platform::connect(&path, host)
+            .await
+            .expect_err("not the host");
+        assert!(refused.to_string().contains("not the host"), "{refused}");
     }
 
     #[cfg(unix)]
     #[test]
-    fn rig_prv_004_the_socket_is_named_by_a_whole_path_and_anew() {
-        let [first, second] = [0, 1].map(|_| endpoint(Path::new("session")).expect("a path"));
-        assert!(first.is_absolute() && first.parent().is_some_and(|p| p.ends_with("session")));
+    fn rig_prv_004_each_name_is_new_and_short() {
+        let [first, second] = [0, 1].map(|_| name("s").expect("a name"));
         assert_ne!(first, second);
-        assert_eq!(first.file_name().expect("a name").len(), 9);
+        assert_eq!(first.len(), 9);
     }
 }
