@@ -28,6 +28,9 @@ pub struct Reaction {
     pub notes: Vec<(Note, Option<u64>)>,
     /// Text of the messages the host turned down, to give back to their author.
     pub returned: Vec<String>,
+    /// The host did not confirm where this client was. What it shows from here
+    /// may be another history, so nothing chosen against what it showed counts.
+    pub unconfirmed: bool,
     /// The host's history is no longer the one this client was following. The
     /// number is where the new one ended when the client learned of it.
     pub history_changed: Option<u64>,
@@ -207,6 +210,7 @@ impl Client {
         }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
+            out.unconfirmed = !confirmed;
             if let Some((incarnation, head, next)) = attached {
                 // The host says `diverged` only of a position that was named to it.
                 let replaced = self

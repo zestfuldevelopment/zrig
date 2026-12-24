@@ -49,6 +49,9 @@ struct Listed {
     since: Option<Instant>,
     status: RequestStatus,
     receipt: &'static str,
+    /// Printed before the session was loaded again, so its number names
+    /// nothing.
+    stale: bool,
 }
 
 pub struct Plain {
@@ -67,6 +70,9 @@ pub struct Plain {
     /// The last state shown was not current.
     behind: bool,
     said_loading: bool,
+    /// The host has not confirmed where this view was, and the state is not
+    /// current yet.
+    reloading: bool,
 }
 
 fn texts(rows: Vec<Row>) -> Vec<String> {
@@ -90,6 +96,7 @@ impl Plain {
             been_live: false,
             behind: false,
             said_loading: false,
+            reloading: false,
         }
     }
 
@@ -115,6 +122,7 @@ impl Plain {
     /// Takes a frame from the host: rows to append and frames to send.
     pub fn receive(&mut self, frame: HostFrame) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
+        self.reloading |= reaction.unconfirmed;
         self.react(reaction)
     }
 
@@ -187,6 +195,14 @@ impl Plain {
         }
         let page = self.page;
         let mut head = Vec::new();
+        // A request of the same name need not be the same request
+        // (RIG-AUTH-003), so one that waits is printed and read again.
+        if self.reloading && *self.client.sync() == Sync::Live {
+            self.reloading = false;
+            for listed in self.requests.values_mut() {
+                listed.stale = true;
+            }
+        }
         // While the history first loads, what it passes through is not news.
         self.been_live |= *self.client.sync() == Sync::Live;
         let loading = !self.been_live && matches!(self.client.sync(), Sync::CatchingUp { .. });
@@ -370,17 +386,21 @@ impl Plain {
         let mut since = known.and_then(|k| k.since);
         let mut rows = Vec::new();
         let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
-        if known.is_none_or(|k| {
+        let changed = |k: &Listed| {
             k.revision != request.revision
                 || k.digest != request.digest
                 || (waiting && k.sandbox != sandbox)
-        }) {
-            if known.is_some() {
-                page.say(
-                    &mut rows,
-                    Style::Alert,
-                    "* A request changed. Read it again.",
-                );
+        };
+        let mut stale = known.is_some_and(|k| k.stale);
+        if known.is_none_or(|k| changed(k) || (waiting && k.stale)) {
+            stale = false;
+            if let Some(known) = known {
+                let words = if changed(known) {
+                    "* A request changed. Read it again."
+                } else {
+                    "* The session was loaded again. Read the request again."
+                };
+                page.say(&mut rows, Style::Alert, words);
             }
             self.listed += 1;
             number = self.listed;
@@ -418,6 +438,7 @@ impl Plain {
                 since,
                 status: request.status,
                 receipt,
+                stale,
             },
         );
         if !rows.is_empty() {

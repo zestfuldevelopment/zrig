@@ -213,6 +213,11 @@ pub struct App {
     /// One of those stopped waiting without an answer from here. Keys meant
     /// for it may still arrive, so none is taken as a message until Esc.
     held: bool,
+    /// The host has not confirmed where this view was, and the state is not
+    /// current yet.
+    reloading: bool,
+    /// Why typing is held back is that the session was loaded again.
+    reloaded: bool,
 }
 
 /// The question at `step`, if the request asks questions.
@@ -253,6 +258,8 @@ impl App {
             laid_waiting: None,
             on_screen: Vec::new(),
             held: false,
+            reloading: false,
+            reloaded: false,
         }
     }
 
@@ -285,14 +292,33 @@ impl App {
             .cloned()
             .collect();
         let reaction = self.client.receive(frame);
+        self.reloading |= reaction.unconfirmed;
         let waiting = self.answerable();
         if others.iter().any(|id| !waiting.contains(id)) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
         let effect = self.react(reaction);
-        self.check_focus(shown);
+        if self.reloading {
+            // Also the frame that makes the state current: keys pressed before
+            // it were pressed at what stood there before.
+            self.forget_card();
+            self.reloading = *self.client.sync() != Sync::Live;
+        } else {
+            self.check_focus(shown);
+        }
         effect
+    }
+
+    /// Closes the open request, with all that was read and chosen for it. One
+    /// of the same name need not be the same request (RIG-AUTH-003).
+    fn forget_card(&mut self) {
+        if self.focus.is_some() {
+            self.held = true;
+            self.reloaded = true;
+            self.notice = None;
+        }
+        self.leave_request();
     }
 
     /// Asks again for what was lost, and says so: the new attach ends the gap
@@ -478,6 +504,7 @@ impl App {
         self.leave_request();
         // Going to another request shows that the change was seen.
         self.held &= next.is_none();
+        self.reloaded &= self.held;
         self.focus = next;
         self.move_on();
     }
@@ -528,6 +555,7 @@ impl App {
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
+                self.reloaded = false;
                 self.move_on();
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
@@ -951,7 +979,11 @@ impl App {
             page.say(&mut out, Style::Chrome, &format!("  {hint}"));
         }
         if self.held && self.focus.is_none() {
-            let words = "* A request stopped waiting. Press Esc before you type.";
+            let words = if self.reloaded {
+                "* The session was loaded again. Press Esc before you type."
+            } else {
+                "* A request stopped waiting. Press Esc before you type."
+            };
             page.say(&mut out, Style::Alert, words);
         }
         let notes_at = out.len();
