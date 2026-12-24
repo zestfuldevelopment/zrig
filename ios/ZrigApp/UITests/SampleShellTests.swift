@@ -356,6 +356,27 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-ended-top")
     }
 
+    /// RIG-CMD-003, RIG-REN-001: a refused Stop says that the turn has not ended, then the
+    /// reason as words from outside, and then what the person can do.
+    @MainActor
+    func testARefusedStopSaysThatTheTurnHasNotEnded() {
+        let app = launch("--sample-stop-refused")
+        let status = app.staticTexts["interrupt-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(status.label, "Interrupt refused. The turn has not ended.")
+        let reason = app.descendants(matching: .any)["interrupt-refusal"].firstMatch
+        XCTAssertTrue(reason.label.hasPrefix("The reason given:"), reason.label)
+        for part in ["<U+202E>Nothing runs.", "zrig stopped the turn."] {
+            XCTAssertTrue(reason.label.contains(part), reason.label)
+        }
+        XCTAssertEqual(
+            app.staticTexts["interrupt-way-out"].label,
+            "You can try again. If zrig started this host, you can end it on the computer with zrig stop. "
+                + "Commands that are running may go on.")
+        XCTAssertTrue(app.buttons["interrupt"].isEnabled)
+        attach(app, named: "sample-stop-refused")
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")

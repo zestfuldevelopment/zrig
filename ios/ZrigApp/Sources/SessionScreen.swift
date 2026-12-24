@@ -150,6 +150,29 @@ struct SessionScreen: View {
         .background(view.sync == .live ? Color.green.opacity(0.15) : Color.orange.opacity(0.2))
     }
 
+    /// What became of Stop, why it was refused, and what the person can do.
+    @ViewBuilder
+    private func interruption(_ stop: InterruptWords) -> some View {
+        Text(stop.status)
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+            .accessibilityIdentifier("interrupt-status")
+        if let refusal = stop.refusal {
+            // Mostly the provider's, but its adapter can refuse as well.
+            OutsideWords(heading: "The reason given:", words: refusal)
+                .font(.footnote)
+                // More would push the session off the screen, except where this scrolls.
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 6)
+                .accessibilityIdentifier("interrupt-refusal")
+        }
+        if let wayOut = stop.wayOut {
+            Text(wayOut)
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("interrupt-way-out")
+        }
+    }
+
     private var interruptible: TurnID? {
         for case .interrupt(let turn) in view.controls.actions { return turn }
         return nil
@@ -178,8 +201,8 @@ struct SessionScreen: View {
                 if let problem = model.update.problem {
                     Text(problem.label).font(.footnote).accessibilityIdentifier("problem")
                 }
-                if let label = view.interruptLabel {
-                    Text(label).font(.footnote).accessibilityIdentifier("interrupt-status")
+                if let stop = view.interruptWords {
+                    interruption(stop)
                 }
                 if let label = view.submitBlockedLabel {
                     Text(label).font(.caption2).foregroundStyle(.secondary)

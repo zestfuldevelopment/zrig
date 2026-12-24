@@ -95,6 +95,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample-revoked") {
             return SampleSession(revoked: true)
         }
+        if arguments.contains("--sample-stop-refused") {
+            return SampleSession(refusing: true)
+        }
         if arguments.contains("--sample-ended") {
             return SampleSession(ended: true)
         }

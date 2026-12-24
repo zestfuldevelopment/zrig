@@ -48,7 +48,8 @@ extension Reason {
         case "busy": "a turn is active"
         case "unsupported": "not supported by this provider"
         case "unknown_turn": "no such turn"
-        case "interrupted": "the turn was interrupted"
+        // The turn may still be running.
+        case "interrupted": "someone asked to stop the turn"
         case "turn_ended": "the turn has ended"
         case "already_requested": "already requested"
         case "unknown_request": "no such request"
