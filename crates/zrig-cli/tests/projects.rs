@@ -2091,20 +2091,53 @@ fn clients_show_themselves_in_the_runtime_folder_if_it_is_private() {
     fs::remove_dir_all(&project).unwrap();
 }
 
+/// Every process: its ID, its parent's, and its command, if asked for with its variables
+/// behind it. Linux is asked directly, so that no `ps` has to be installed there.
+#[cfg(target_os = "linux")]
+fn listed(with_variables: bool) -> Vec<(i32, i32, String)> {
+    let all = fs::read_dir("/proc").unwrap().flatten();
+    let all = all.filter_map(|entry| {
+        let id = entry.file_name().to_str()?.parse().ok()?;
+        // What has gone in the meantime, or is somebody else's, reads as empty.
+        let read = |name: &str| {
+            let all = fs::read(entry.path().join(name)).unwrap_or_default();
+            String::from_utf8_lossy(&all).replace('\0', " ")
+        };
+        // The name can have spaces and brackets. The state and the parent follow it.
+        let stat = read("stat");
+        let parent = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(1)?;
+        let mut command = read("cmdline");
+        if with_variables {
+            command += &read("environ");
+        }
+        Some((id, parent.parse().ok()?, command))
+    });
+    all.collect()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn listed(with_variables: bool) -> Vec<(i32, i32, String)> {
+    let how = if with_variables { "-AEww" } else { "-axww" };
+    let listed = Command::new("ps")
+        .args([how, "-o", "pid=,ppid=,command="])
+        .output();
+    let listed = String::from_utf8_lossy(&listed.unwrap().stdout).into_owned();
+    let lines = listed.lines().filter_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let id = words.next()?.parse().ok()?;
+        let parent = words.next()?.parse().ok()?;
+        Some((id, parent, words.collect::<Vec<_>>().join(" ")))
+    });
+    lines.collect()
+}
+
 /// The processes whose command has all of these words.
 #[cfg(unix)]
 fn processes(words: &[&str]) -> Vec<rustix::process::Pid> {
-    let listed = Command::new("ps")
-        .args(["-axww", "-o", "pid=,command="])
-        .output();
-    let listed = listed.unwrap();
-    let listed = String::from_utf8_lossy(&listed.stdout);
-    let lines = listed.lines().filter_map(|line| {
-        let (id, command) = line.trim_start().split_once(' ')?;
-        let is_one = words.iter().all(|word| command.contains(word));
-        is_one.then(|| rustix::process::Pid::from_raw(id.parse().unwrap()).unwrap())
-    });
-    lines.collect()
+    let all = listed(false).into_iter();
+    let all = all.filter(|(_, _, command)| words.iter().all(|word| command.contains(word)));
+    all.map(|(id, _, _)| rustix::process::Pid::from_raw(id).unwrap())
+        .collect()
 }
 
 /// RIG-LIFE-001, RIG-AUTH-003: a command in a group of its own, which nothing tells that the
@@ -2158,17 +2191,12 @@ fn what_a_provider_has_started_ends_with_the_host() {
             panic!("{hosts:?}");
         };
         let of_host = || {
-            let ours = Command::new("ps")
-                .args(["-axww", "-o", "pid=,ppid=,command="])
-                .output();
-            let ours = String::from_utf8_lossy(&ours.unwrap().stdout).into_owned();
-            let guard = ours.lines().find_map(|line| {
-                let words: Vec<_> = line.split_ascii_whitespace().collect();
-                let is_its =
-                    words.contains(&"--guard") && words[1] == host.as_raw_nonzero().to_string();
-                is_its.then(|| words[0].parse().unwrap())
+            let parent_of_it = host.as_raw_nonzero().get();
+            let guard = listed(false).into_iter().find(|(_, parent, command)| {
+                let mut words = command.split_ascii_whitespace();
+                *parent == parent_of_it && words.any(|word| word == "--guard")
             });
-            guard.and_then(rustix::process::Pid::from_raw)
+            guard.and_then(|(id, _, _)| rustix::process::Pid::from_raw(id))
         };
         let mut guard = of_host().expect("a guard stands beside the host");
         within("the guard is in a session of its own", &|| {
@@ -2177,21 +2205,10 @@ fn what_a_provider_has_started_ends_with_the_host() {
         match how {
             "killed" => kill_process(host, Signal::KILL).unwrap(),
             "ended by another" => {
-                let all = if cfg!(target_os = "macos") {
-                    "-AEww"
-                } else {
-                    "axeww"
-                };
-                let all = Command::new("ps")
-                    .args([all, "-o", "pid=,command="])
-                    .output();
-                let all = String::from_utf8_lossy(&all.unwrap().stdout).into_owned();
                 let outer = format!("ZRIG_RUN={outer}");
                 let mut ended = 0;
-                for line in all.lines() {
-                    let mut words = line.split_ascii_whitespace();
-                    let id = words.next().unwrap().parse().unwrap();
-                    if words.any(|word| word == outer) {
+                for (id, _, command) in listed(true) {
+                    if command.split_ascii_whitespace().any(|word| word == outer) {
                         let id = rustix::process::Pid::from_raw(id).unwrap();
                         let _ = kill_process(id, Signal::KILL);
                         ended += 1;
