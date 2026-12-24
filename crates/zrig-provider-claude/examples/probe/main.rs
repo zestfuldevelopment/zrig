@@ -35,6 +35,7 @@ const PROBES: &[(&str, Probe)] = &[
     ("sign-in", sign_in),
     ("signed-out", signed_out),
     ("stream", stream),
+    ("tool-output", tool_output),
     ("approve", approve),
     ("deny", deny),
     ("parallel", parallel),
@@ -224,6 +225,63 @@ fn stream(dir: &Path, trace: &mut Trace) {
     for body in &host.events {
         if matches!(body, Body::SessionReady { .. } | Body::Usage { .. }) {
             observed!("{body:?}");
+        }
+    }
+    report(&mut host, trace);
+}
+
+/// Whether anything of a command's output arrives before the command ends. Times are
+/// from the approval, for each line from the provider and each event of the adapter.
+fn tool_output(dir: &Path, trace: &mut Trace) {
+    // The command spells the lines `tick-$i`, so `tick-1` to `tick-5` are only output.
+    const COMMAND: &str = "for i in 1 2 3 4 5; do echo tick-$i; sleep 1; done";
+    let ticks = |text: &str| {
+        (1..=5)
+            .filter(|i| text.contains(&format!("tick-{i}")))
+            .count()
+    };
+    let mut host = start(dir, trace);
+    host.say(&run_tool(COMMAND), trace);
+    let Some(request) = host.request(trace) else {
+        return observed!("no permission request");
+    };
+    observed!("request: {:?}", request.ask);
+    let (mut lines, mut events) = (trace.0.len(), host.events.len());
+    let allowed = Instant::now();
+    host.choose(&request, "allow", trace);
+    let mut ended = false;
+    loop {
+        let more = host.pump(Duration::from_secs(60), trace);
+        let at = allowed.elapsed().as_secs_f32();
+        for said in trace.0[lines..].iter().filter_map(|l| l.get("provider")) {
+            let held = ticks(&said.to_string());
+            if !ended || held > 0 {
+                let kind = said["type"].as_str().unwrap_or("?");
+                let inner = said["event"]["type"].as_str();
+                let inner = inner.or(said["subtype"].as_str()).unwrap_or("");
+                observed!("{at:.2}s provider {kind} {inner}: {held} of 5 lines");
+            }
+        }
+        lines = trace.0.len();
+        for body in &host.events[events..] {
+            match body {
+                Body::ItemOutput { item, text } if Some(item) == request.item.as_ref() => {
+                    observed!("{at:.2}s output event: {} of 5 lines", ticks(text));
+                }
+                Body::ItemEnded {
+                    item, end, text, ..
+                } if Some(item) == request.item.as_ref() => {
+                    ended = true;
+                    let held = text.as_deref().map_or(0, ticks);
+                    observed!("{at:.2}s call ended {end:?}: its text holds {held} of 5 lines");
+                }
+                _ => {}
+            }
+        }
+        events = host.events.len();
+        let over = |b: &Body| matches!(b, Body::TurnEnded { .. });
+        if !more || host.events.iter().any(over) {
+            break;
         }
     }
     report(&mut host, trace);

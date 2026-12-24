@@ -81,7 +81,7 @@ Home-directory paths, host names, account identifiers, device keys, provider tra
 
 ## ZH-M0 at `506c39c`
 
-The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted all eight records on 2026-12-23 ([review](https://github.com/zestfuldevelopment/zrig/pull/95#issuecomment-8013068957)), and each row's outcome is in its record. A row stays `Pending` where its job did not exercise what the matrix row asks for. The [verification matrix](../verification-matrix.md#zh-m0) says which rows have passed.
+The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted the first eight records on 2026-12-23 ([review](https://github.com/zestfuldevelopment/zrig/pull/95#issuecomment-8013068957)) and the one on streamed tool output on 2026-12-24 ([review](https://github.com/zestfuldevelopment/zrig/pull/99#issuecomment-8014308309)). Each row's outcome is in its record. A row stays `Pending` where its job did not exercise what the matrix row asks for. The [verification matrix](../verification-matrix.md#zh-m0) says which rows have passed.
 
 | Record | Covers |
 | --- | --- |
@@ -90,8 +90,13 @@ The revision is `506c39cd319a3f5aa71fb34f621da2546b8cb04f`. rig-review accepted 
 | [`zrig-demo run`](2026-12-23T224447Z-506c39c-linux-arm64-demo.md) | What each step of the demonstration observed, Linux ARM64 |
 | [Claude Code probes](2026-12-23T224435Z-506c39c-linux-arm64-claude-code.md) | RIG-PRV-001, live, Linux ARM64 |
 | [Codex probes without an account](2026-12-23T224428Z-506c39c-linux-arm64-codex-no-account.md) | RIG-PRV-001, a local server in the model's place, Linux ARM64 |
+| [Claude Code, streamed tool output](2026-12-24T001319Z-506c39c-linux-arm64-claude-code-tool-output.md) | RIG-PRV-001, live, Linux ARM64, with a probe from a later commit |
+| [Linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md) | RIG-SES-001 and RIG-REN-001: the terminal client and the iPhone app, in the simulator, on one running session. Accepted on 2026-12-24 ([review](https://github.com/zestfuldevelopment/zrig/pull/99#issuecomment-8015200482)) |
+
+Since those records were reviewed, the platform squad's isolated build passed at `17140f939e1280a3ed94388c920268848b7fd873`, and their review accepted that record. That commit differs from `506c39c` only in `standalone.toml`, one CI script and `docs/ci.md`. It does not cover the tests that the isolated build leaves out, among them the four tracing tests, nor the phone's tests.
+
+Earlier records say that the linked run is not recorded yet. It was run after they were reviewed: see the [linked run](2026-12-24T003102Z-506c39c-macos-arm64-linked.md).
 
 Not recorded yet, so `Pending`:
 
-- **The linked run** (RIG-SES-001 and RIG-REN-001 with a real terminal and the iPhone app). It waits for a Mac. A rehearsal of its drivers in CI (run 51451546234) is not evidence.
 - **Codex with a real model.** It can run from 2026-12-26 21:58 UTC, on the same revision. The [probes of 2026-12-22](../providers/codex.md) are earlier evidence, from before this revision, and fill no cell.
