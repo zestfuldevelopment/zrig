@@ -191,9 +191,14 @@ fn a_script_that_the_project_would_run_is_refused() {
     let place = |name: &str| it.root.path().join(name);
     std::os::unix::fs::symlink(&it.real, place("project/out")).unwrap();
     std::os::unix::fs::symlink(&it.planted, place("in")).unwrap();
-    for link in ["project/out", "in"] {
+    let real = it.real.parent().unwrap();
+    std::os::unix::fs::symlink(real, place("project/tools")).unwrap();
+    let in_a_folder = format!("project/tools/{INNER}");
+    for link in ["project/out", "in", &in_a_folder] {
         assert!(whole(&place(link)).is_err(), "{link}");
     }
+    let by_name = it.find("#!/usr/bin/env zrig-test-inner", &[&place("project/tools")]);
+    assert!(matches!(by_name, Err(NotFound::Interpreter { .. })));
 }
 
 /// It would start what the project has at that path.
@@ -463,9 +468,18 @@ fn a_link_out_of_the_project_is_not_taken() {
     let other = tool(&place("other"));
     std::fs::create_dir_all(place("project/bin")).unwrap();
     std::os::unix::fs::symlink(&other, place("project/bin").join(NAME)).unwrap();
-    let path = joined(&[place("project/bin"), place("real")]);
-    let folders = Folders::new(&path, &place("project"), Some(root.path()));
-    assert_eq!(folders.find(NAME.as_ref()), Ok(real));
+    std::os::unix::fs::symlink(place("other"), place("project/tools")).unwrap();
+    let search = |first: &str| {
+        let path = joined(&[place(first), place("real")]);
+        let folders = Folders::new(&path, &place("project"), Some(root.path()));
+        folders.find(NAME.as_ref())
+    };
+    for link in ["project/bin", "project/tools", "project/tools/../other"] {
+        assert_eq!(search(link), Ok(real.clone()), "{link}");
+    }
+    // This one only goes past the project, which has no say in it.
+    let past = "project/../other";
+    assert_eq!(search(past), Ok(place(past).join(NAME)));
 }
 
 /// The same folder in other letters, where the file system takes them as the same.

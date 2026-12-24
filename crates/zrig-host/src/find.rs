@@ -57,7 +57,7 @@ impl Folders {
         let place = |folder: &Path| {
             if !folder.is_absolute() {
                 Place::NotAbsolute
-            } else if project.as_ref().is_some_and(|it| leads_into(folder, it)) {
+            } else if project.as_ref().is_some_and(|it| is_up_to(it, folder)) {
                 Place::InProject
             } else {
                 Place::Searched
@@ -148,12 +148,10 @@ impl Folders {
         Ok(program)
     }
 
-    /// The project, if it has this file or if a link leads from one to the other.
+    /// The project, if it decides what this file is.
     fn around(&self, file: &Path) -> Option<&Path> {
         let project = self.project.as_deref()?;
-        let folder = file.parent();
-        let inside = leads_into(file, project) || folder.is_some_and(|it| leads_into(it, project));
-        inside.then_some(project)
+        is_up_to(project, file).then_some(project)
     }
 }
 
@@ -182,6 +180,18 @@ fn is_repository(folder: &Path) -> bool {
     let mut start = [0; 7];
     let read = std::fs::File::open(git).and_then(|mut file| file.read_exact(&mut start));
     read.is_ok() && start == *b"gitdir:"
+}
+
+/// Whether the project decides what is at `path`: it is in the project, or a link leads
+/// from one to the other. That can be the link of any folder on the way.
+fn is_up_to(project: &Path, path: &Path) -> bool {
+    let mut next: Option<&Path> = None;
+    path.ancestors().any(|it| {
+        // `project/..` only goes past the project.
+        let turns_back = next.is_some_and(|next| next.ends_with(".."));
+        next = Some(it);
+        !turns_back && leads_into(it, project)
+    })
 }
 
 fn leads_into(path: &Path, project: &Path) -> bool {
