@@ -18,9 +18,9 @@ fn name(folder: &Path) -> String {
     shown(folder, env::home_dir().as_deref())
 }
 
-/// Something to read before a start, on standard error. At a terminal it breaks between
-/// words, so that none is cut at the edge.
-fn tell(line: &str) {
+/// A sentence for a person, on standard error. At a terminal it breaks between words, so
+/// that none is cut at the edge.
+pub(crate) fn tell(line: &str) {
     let size = io::stderr()
         .is_terminal()
         .then(|| crossterm::terminal::size().ok());
@@ -193,7 +193,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         eprintln!("zrig: {why}");
     }
     // To standard error, so that redirected output holds only the session.
-    eprintln!("{}", left(&session.directory));
+    tell(&left(&session.directory));
     Ok(())
 }
 
