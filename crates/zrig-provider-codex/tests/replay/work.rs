@@ -13,10 +13,16 @@ struct AtWork {
     real: String,
 }
 
+/// The empty folder, with no link in its path.
+fn real() -> PathBuf {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).canonicalize();
+    tmp.expect("folder").join("replay-work")
+}
+
 /// Connects in the empty folder instead of `/work`.
 pub fn connect(codex: &Codex, run: RunId, open: &OpenSession) -> Box<dyn Connection> {
     assert_eq!(open.cwd, Path::new(SHOWN));
-    let real = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-work");
+    let real = real();
     fs::create_dir_all(&real).expect("folder");
     let mut open = open.clone();
     open.cwd.clone_from(&real);
@@ -51,7 +57,7 @@ fn renamed(value: Value, from: &str, to: &str) -> Value {
 /// Names the real folder in provider messages, one on each line. Twice gives the same
 /// as once, also in a checkout below a real `/work`.
 pub fn located(messages: &str) -> String {
-    let real = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-work");
+    let real = real();
     let real = real.to_str().expect("UTF-8 path");
     let line = |line: &str| match serde_json::from_str(line) {
         Ok(message) => renamed(renamed(message, real, SHOWN), SHOWN, real).to_string(),
