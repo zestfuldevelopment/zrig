@@ -212,6 +212,12 @@ impl Asked {
     }
 }
 
+/// An `is_error` that is there but says neither yes nor no. It is never read as
+/// success.
+fn unclear(is_error: &Value) -> bool {
+    !matches!(is_error, Value::Null | Value::Bool(_))
+}
+
 fn say_stopped(sink: &mut Sink) {
     sink.emit(Body::Notice {
         level: Level::Warning,
@@ -1034,6 +1040,7 @@ impl ClaudeConnection {
             return sink.malformed("tool result for no open call");
         }
         let failed = block["is_error"] == json!(true);
+        let unclear = unclear(&block["is_error"]);
         let text = result_text(&block["content"]);
         // The call did not run where zrig refused it and its result is what
         // the request was told. A refusal alone does not show it: the request
@@ -1074,6 +1081,7 @@ impl ClaudeConnection {
             }
         }
         if !failed
+            && !unclear
             && !declined
             && let Some(background) = self
                 .items
@@ -1111,6 +1119,8 @@ impl ClaudeConnection {
             ItemEnd::CancelledBeforeStart(StoppedBy::Person)
         } else if declined {
             ItemEnd::NotRun
+        } else if unclear {
+            ItemEnd::Unresolved
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
             ItemEnd::Unresolved
@@ -1178,6 +1188,10 @@ impl ClaudeConnection {
         } else if message["stop_reason"] == json!("tool_deferred") {
             TurnEnd::Failed {
                 message: "a hook deferred a tool call".into(),
+            }
+        } else if unclear(&message["is_error"]) {
+            TurnEnd::Failed {
+                message: "Claude Code did not say clearly whether the turn succeeded".into(),
             }
         } else if message["is_error"] == json!(true) || subtype != "success" {
             TurnEnd::Failed {

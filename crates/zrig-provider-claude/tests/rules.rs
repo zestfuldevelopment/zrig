@@ -5,7 +5,7 @@ use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, Callback, CallbackReply,
     Capability, Checker, ChoiceId, Connection, Exit, Input, ItemEnd, Limit, OpId, OpenSession,
     Operation, Output, Probed, Provider, ProviderSessionId, Rejection, Request, RequestClose,
-    RequestId, RunId, SignIn, StoppedBy, Subject, Support, TurnId,
+    RequestId, RunId, SignIn, StoppedBy, Subject, Support, TurnEnd, TurnId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST, TESTED_VERSION, TOKEN_VARIABLE, resolve_path};
 
@@ -2769,5 +2769,45 @@ fn rig_cmd_003_only_a_shell_task_of_a_probed_version_is_said_to_be_stopped() {
             &json!({"status": "stopped"}),
         ));
         assert_eq!(ended(&run), [ItemEnd::Unresolved], "{version} {tool}");
+    }
+}
+
+#[test]
+fn rig_cmd_003_an_error_flag_that_says_neither_is_never_read_as_success() {
+    let turn_ended = |run: &Run| {
+        run.events.iter().rev().find_map(|body| match body {
+            Body::TurnEnded { end, .. } => Some(end.clone()),
+            _ => None,
+        })
+    };
+    // The flag, then how a call and a turn with it end. Left out is as good as no.
+    for (flag, call, succeeded) in [
+        (None, ItemEnd::Completed, true),
+        (Some(Value::Null), ItemEnd::Completed, true),
+        (Some(json!(false)), ItemEnd::Completed, true),
+        (Some(json!(true)), ItemEnd::Failed, false),
+        (Some(json!("true")), ItemEnd::Unresolved, false),
+        (Some(json!("false")), ItemEnd::Unresolved, false),
+        (Some(json!(0)), ItemEnd::Unresolved, false),
+        (Some(json!({})), ItemEnd::Unresolved, false),
+    ] {
+        let set = |value: &mut Value| match &flag {
+            Some(flag) => value["is_error"] = flag.clone(),
+            None => {
+                value.as_object_mut().expect("an object").remove("is_error");
+            }
+        };
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls("t", &touch());
+        let mut result = result_of("t", false);
+        set(&mut result["message"]["content"][0]);
+        run.says(&result);
+        assert_eq!(ended(&run), [call], "{flag:?}");
+
+        let mut result = finished();
+        set(&mut result);
+        run.says(&result);
+        let end = turn_ended(&run).expect("the turn ended");
+        assert_eq!(end == TurnEnd::Completed, succeeded, "{flag:?}");
     }
 }
