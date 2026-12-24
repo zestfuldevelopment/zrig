@@ -121,6 +121,9 @@ release build has no way to reach a host.
   never runs in the sandbox says that it runs outside it.
 - A decision, its delivery to the provider and the operation's result are shown
   as separate facts.
+- When nobody has seen this version of the provider stop, the button says "Try to
+  stop", and a line above it says that zrig has not checked it (RIG-PRV-004).
+  What is said after it was pressed is the same on every version.
 - A pending approval says when the run has no sandbox, or it is not known
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
