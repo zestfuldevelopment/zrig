@@ -230,6 +230,8 @@ pub struct App {
     /// One of those stopped waiting without an answer from here. Keys meant
     /// for it may still arrive, so none is taken as a message until Esc.
     held: bool,
+    /// The turn that `Ctrl-C` asked from here to stop.
+    stopped: Option<TurnId>,
     /// The session is being loaded again, and the state is not current yet.
     reloading: bool,
     /// What was shown when that began is no longer at hand: it was emptied for
@@ -287,6 +289,7 @@ impl App {
             laid_waiting: None,
             on_screen: Vec::new(),
             held: false,
+            stopped: None,
             reloading: false,
             old_gone: false,
             been_live: false,
@@ -332,7 +335,8 @@ impl App {
         self.old_gone |= self.reloading && self.client.cursor() != at.as_ref();
         let waiting = self.answerable();
         // A reload has decided about typing at its beginning.
-        if !self.reloading && others.iter().any(|id| !waiting.contains(id)) {
+        let gone = |id| !waiting.contains(id) && !self.given_up(id);
+        if !self.reloading && others.iter().any(gone) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
@@ -351,6 +355,20 @@ impl App {
             self.notice = None;
         }
         effect
+    }
+
+    /// Whether a request stopped waiting because of what the person did: they pressed
+    /// `Ctrl-C` here on its turn, and had not begun to answer it. No key of theirs is then
+    /// still on its way to it.
+    fn given_up(&self, id: &RequestId) -> bool {
+        let answering = self.focus.as_ref() == Some(id)
+            && (!self.picking.selected.is_empty() || !self.picking.typed.is_empty());
+        let request = self.client.state().requests.iter().find(|r| r.id == *id);
+        request.is_some_and(|r| {
+            r.turn.is_some()
+                && r.turn == self.stopped
+                && r.reason == Some(WithdrawReason::Interrupted)
+        }) && !answering
     }
 
     /// Whether the session is being loaded, for the first time or again, over a
@@ -567,19 +585,21 @@ impl App {
         self.scroll.top = None;
     }
 
-    fn next_request(&mut self) {
-        let waiting: Vec<RequestId> = pending(self.client.state())
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
+    /// The request that `Tab` goes to.
+    fn after_focus(&self) -> Option<RequestId> {
+        let waiting = pending(self.client.state());
         let next = match &self.focus {
             None => waiting.first(),
             Some(id) => waiting
                 .iter()
-                .position(|p| p == id)
+                .position(|p| p.id == *id)
                 .and_then(|i| waiting.get(i + 1)),
-        }
-        .cloned();
+        };
+        next.map(|r| r.id.clone())
+    }
+
+    fn next_request(&mut self) {
+        let next = self.after_focus();
         self.leave_request();
         // Going to another request shows that the change was seen.
         self.held &= next.is_none();
@@ -611,6 +631,11 @@ impl App {
             }
             Key::Interrupt => {
                 if let Some(frame) = self.client.interrupt() {
+                    if let ClientFrame::Command(command) = &frame
+                        && let CommandBody::Interrupt(interrupt) = &command.body
+                    {
+                        self.stopped = Some(interrupt.turn.clone());
+                    }
                     return Self::sending(Some(frame));
                 }
                 // While a turn runs, or may, this key never leaves: a view that
@@ -969,6 +994,13 @@ impl App {
     }
 
     /// What stands between the person and sending, and what to do about it.
+    /// Whether nobody has sent anything in this session yet.
+    fn nothing_said(&self) -> bool {
+        let state = self.client.state();
+        let by_a_person = |item: &Item| item.kind == ItemKind::UserMessage;
+        state.turns.is_empty() && !state.items.iter().any(by_a_person)
+    }
+
     fn why_not_send(&self) -> String {
         if self.client.connecting() {
             return "waiting for the host".into();
@@ -1105,7 +1137,12 @@ impl App {
             "> (answering; Esc goes back)".to_string()
         } else if actions.contains(&Action::Submit) && self.shut().is_none() {
             let end = if self.draft.at_end() { "_" } else { "" };
-            format!("> {}{end}", self.draft.shown(page.width - 4))
+            let how = if self.draft.is_empty() && self.nothing_said() {
+                "  Type a message, Enter sends. Alt-Enter: new line."
+            } else {
+                ""
+            };
+            format!("> {}{end}{how}", self.draft.shown(page.width - 4))
         } else if self.draft.is_empty() {
             format!("> ({})", self.why_not_send())
         } else {
@@ -1125,10 +1162,16 @@ impl App {
         } else {
             "Ctrl-C/Ctrl-Q leave"
         };
+        // Offered only where it leads somewhere.
+        let tab = if self.after_focus().is_some() {
+            " · Tab answer"
+        } else {
+            ""
+        };
         page.line(
             &mut out,
             Style::Chrome,
-            &format!("{leave} · Tab answer · Ctrl-O details"),
+            &format!("{leave}{tab} · Ctrl-O details"),
         );
         (out, notes_at)
     }

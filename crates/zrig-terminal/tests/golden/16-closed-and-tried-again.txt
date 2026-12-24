@@ -21,7 +21,7 @@ in directory:
   the answer
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
-Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

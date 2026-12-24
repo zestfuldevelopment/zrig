@@ -21,7 +21,7 @@ zrig · connected · idle · ‹Fake provider›
 
 * Events were lost on the way, so they were asked for again.
 > (an event this version cannot read)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"unsupported_event"}

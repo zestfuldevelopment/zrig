@@ -29,7 +29,7 @@ notice:
 
 
 > (wait until this has finished)
-Ctrl-C interrupt · Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-C interrupt · Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"interrupt","turn":"trn_1"}
 --- blocked ---

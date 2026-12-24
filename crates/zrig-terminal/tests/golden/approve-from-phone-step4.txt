@@ -28,8 +28,8 @@ zrig · connected · idle · ‹Demo› · ‹Fake provider›
 
 
 
-> _
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+> _  Type a message, Enter sends. Alt-Enter: new line.
+Ctrl-C/Ctrl-Q leave · Ctrl-O details
 --- offered ---
 {"kind":"submit"}
 --- blocked ---
