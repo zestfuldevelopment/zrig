@@ -6,6 +6,8 @@
 mod common;
 mod support;
 
+use std::collections::HashSet;
+
 use common::{MemDisk, Rng};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -727,15 +729,22 @@ fn after_a_loss_no_device_keeps_its_access() {
     disk.corrupt(log, |content| content[intact + 60] ^= 1);
     let undisturbed = disk.fork();
     drop(world(&undisturbed, 2));
+    // Those before this were the first host's, and a crash there would be no other case.
+    let first_op = disk.ops();
     let ops = undisturbed.ops();
-    assert!(ops > 0);
-    for op in 0..=ops {
+    assert!(ops > first_op);
+    let mut most = 0;
+    for op in first_op..=ops {
+        let mut losses = HashSet::new();
         for seed in 0..8 {
             let disk = disk.fork();
             disk.crash_at(op, 100);
             let opened = World::open(disk.clone(), 2, Limits::default()).is_ok();
             assert_eq!(opened, op == ops, "crash at {op}");
             let disk = disk.after_power_loss(&mut Rng(seed));
+            let files = disk.files().into_iter();
+            let left = files.map(|(name, _)| (disk.content(&name), name));
+            losses.insert(left.collect::<Vec<_>>());
             let mut world = world(&disk, 3);
             world.connect("tablet").unwrap();
             world.connect("terminal").unwrap();
@@ -755,7 +764,10 @@ fn after_a_loss_no_device_keeps_its_access() {
             world.pump().unwrap();
             world.assert_converged(&["tablet"]);
         }
+        most = most.max(losses.len());
     }
+    // Otherwise the eight cases would be one.
+    assert!(most >= 4, "at most {most} different losses");
 }
 
 /// RIG-EVT-005.
