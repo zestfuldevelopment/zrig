@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 question (changed):
 question 1 of 3:
 │ Which branch?
@@ -9,7 +10,6 @@ question 3 of 3, choose any:
 │ Which parts?
 tool [waiting for an answer] ‹ask›
   │ branch
-
 
 
 

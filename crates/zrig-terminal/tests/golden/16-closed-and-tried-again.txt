@@ -1,7 +1,8 @@
 zrig · connected · working · ‹Fake provider›
+! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.
 you:
 │ Clean the build directory.
 assistant:
@@ -18,7 +19,6 @@ in directory:
   │ Allow once
   the provider closed the request; that does not show it used
   the answer
-
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
 Ctrl-Q leave · Tab answer · Ctrl-O details

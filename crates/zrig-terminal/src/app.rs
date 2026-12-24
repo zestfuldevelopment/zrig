@@ -10,11 +10,13 @@ use zrig_core::proto::*;
 use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction, newest};
+use crate::input::{self, Input};
 use crate::layout::{
-    Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
+    Can, Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
     identity, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
+use crate::usage;
 
 /// A request must have been on screen this long before an answer is taken, so
 /// keys typed or pasted before the person could read it decide nothing.
@@ -39,6 +41,11 @@ const LOADING: &str = "The session is still loading, so it is not known whether 
 pub enum Key {
     Char(char),
     Enter,
+    /// A line end in what is being typed. It sends and confirms nothing.
+    NewLine,
+    Left,
+    Right,
+    Home,
     Tab,
     Esc,
     Backspace,
@@ -46,6 +53,7 @@ pub enum Key {
     Down,
     PageUp,
     PageDown,
+    End,
     Interrupt,
     Detach,
     Details,
@@ -148,7 +156,7 @@ struct Picking {
     selected: BTreeSet<usize>,
     /// Where the arrows are.
     at: Option<usize>,
-    typed: String,
+    typed: Input,
     answers: Vec<QuestionAnswer>,
 }
 
@@ -186,6 +194,9 @@ pub struct Screen {
     pub height: usize,
     /// Nothing can be answered on a screen this small.
     pub too_small: bool,
+    /// Where the terminal's cursor goes, as column and row: inside what is being typed.
+    /// At its end the row draws a cursor of its own.
+    pub cursor: Option<(usize, usize)>,
 }
 
 pub struct App {
@@ -194,7 +205,7 @@ pub struct App {
     size: (usize, usize),
     focus: Option<RequestId>,
     picking: Picking,
-    draft: String,
+    draft: Input,
     /// Messages that were not sent while another draft was being written.
     kept: VecDeque<String>,
     details: bool,
@@ -262,7 +273,7 @@ impl App {
             size: (size.0.into(), size.1.into()),
             focus: None,
             picking: Picking::default(),
-            draft: String::new(),
+            draft: Input::default(),
             kept: VecDeque::new(),
             details: false,
             scroll: Scroll::default(),
@@ -292,7 +303,7 @@ impl App {
     }
 
     pub fn draft(&self) -> &str {
-        &self.draft
+        self.draft.text()
     }
 
     pub fn resize(&mut self, width: u16, height: u16) {
@@ -335,7 +346,7 @@ impl App {
         if self.reloading && (live || over) {
             self.end_reload(live);
         }
-        if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
+        if matches!(self.notice, Some(Notice::Loading)) && !self.turn_unknown() {
             self.notice = None;
         }
         effect
@@ -346,6 +357,13 @@ impl App {
     /// turn runs.
     fn loading(&self) -> bool {
         (self.reloading || !self.been_live) && !matches!(self.client.sync(), Sync::Closed { .. })
+    }
+
+    /// What is at hand does not say whether a turn runs: the session is loading,
+    /// or the view is catching up and the last state heard had none running.
+    fn turn_unknown(&self) -> bool {
+        let behind = matches!(self.client.sync(), Sync::CatchingUp { .. });
+        self.loading() || (behind && self.client.running_turn().is_none())
     }
 
     /// The host did not confirm where this view was, so nothing from before
@@ -452,7 +470,7 @@ impl App {
     /// what they are writing now.
     fn give_back(&mut self, text: String) {
         if self.draft.is_empty() {
-            self.draft = text;
+            self.draft = text.into();
         } else {
             self.kept.push_back(text);
         }
@@ -523,6 +541,8 @@ impl App {
         if self.reloading {
             return;
         }
+        // A terminal hands pasted line ends over as carriage returns.
+        let text = &text.replace("\r\n", "\n").replace('\r', "\n");
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
             None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
@@ -594,7 +614,7 @@ impl App {
                 }
                 // While a turn runs, or may, this key never leaves: a view that
                 // closed would look like a turn that stopped.
-                if self.loading() {
+                if self.turn_unknown() {
                     self.notice = Some(Notice::Loading);
                 } else if let Some(turn) = self.client.running_turn() {
                     self.notice = Some(Notice::TurnRuns(turn.id.clone()));
@@ -618,6 +638,11 @@ impl App {
                     Some(top.min(self.scroll.last))
                 };
             }
+            // In what is being typed, while there is some.
+            Key::End if self.focus.is_none() && !self.draft.is_empty() => self.draft.end(),
+            Key::End if self.typing() && !self.picking.typed.is_empty() => self.picking.typed.end(),
+            // Or to the newest, also past a request in focus.
+            Key::End => self.scroll.top = self.focus.is_some().then_some(usize::MAX),
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
@@ -625,21 +650,25 @@ impl App {
                 self.move_on();
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
-            Key::Char(_) | Key::Enter if self.shut().is_some() => {
+            Key::Char(_) | Key::Enter | Key::NewLine if self.shut().is_some() => {
                 self.notice = Some(Notice::NotSent);
             }
             Key::Char(c) => self.draft.push(c),
-            Key::Backspace => {
-                self.draft.pop();
-            }
+            Key::NewLine => self.draft.push('\n'),
+            Key::Backspace => self.draft.backspace(),
+            Key::Left => self.draft.left(),
+            Key::Right => self.draft.right(),
+            Key::Home => self.draft.home(),
             Key::Enter => {
-                if self.draft.trim().is_empty() {
+                if self.draft.text().trim().is_empty() {
                     // Brought back only when asked, and not sent by this key.
                     if let Some(text) = self.kept.pop_front() {
-                        self.draft = text;
+                        self.draft = text.into();
                     }
                 } else if self.client.offered().contains(&Action::Submit) {
-                    let text = std::mem::take(&mut self.draft);
+                    let text = self.draft.take();
+                    // What was just sent, and the answer to it, are at the end.
+                    self.scroll.top = None;
                     self.move_on();
                     return Self::sending(self.client.submit(text));
                 } else {
@@ -674,9 +703,11 @@ impl App {
         let typing = self.typing();
         match key {
             Key::Char(c) if typing => self.picking.typed.push(c),
-            Key::Backspace if typing => {
-                self.picking.typed.pop();
-            }
+            Key::NewLine if typing => self.picking.typed.push('\n'),
+            Key::Backspace if typing => self.picking.typed.backspace(),
+            Key::Left if typing => self.picking.typed.left(),
+            Key::Right if typing => self.picking.typed.right(),
+            Key::Home if typing => self.picking.typed.home(),
             Key::Char(' ') if multiple => {
                 if let Some(at) = self.picking.at {
                     self.choose(at, true);
@@ -771,10 +802,10 @@ impl App {
                 for &n in &self.picking.selected {
                     match asked.options.get(n) {
                         Some(option) => values.push(option.clone()),
-                        None if self.picking.typed.trim().is_empty() => {
+                        None if self.picking.typed.text().trim().is_empty() => {
                             return self.refuse("Type the answer first.");
                         }
-                        None => values.push(self.picking.typed.clone()),
+                        None => values.push(self.picking.typed.text().to_string()),
                     }
                 }
                 let answered = QuestionAnswer {
@@ -841,6 +872,7 @@ impl App {
         for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
+        usage::at_the_end(page, &self.client, &mut rows);
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
             .collect()
@@ -919,7 +951,7 @@ impl App {
                 }
             }
             Some(Notice::Loading) => {
-                if self.loading() {
+                if self.turn_unknown() {
                     page.say(out, Style::Alert, &format!("* {LOADING}"));
                 }
             }
@@ -1071,14 +1103,15 @@ impl App {
         let composer = if self.focus.is_some() {
             "> (answering; Esc goes back)".to_string()
         } else if actions.contains(&Action::Submit) && self.shut().is_none() {
-            format!("> {}_", tail(&self.draft, page.width - 4))
+            let end = if self.draft.at_end() { "_" } else { "" };
+            format!("> {}{end}", self.draft.shown(page.width - 4))
         } else if self.draft.is_empty() {
             format!("> ({})", self.why_not_send())
         } else {
             // The draft stays in sight, whatever the reason takes.
             let why = format!("> (not yet: {}) ", self.why_not_send());
             let room = page.width.saturating_sub(width(&why, Measure::Cautious));
-            format!("{why}{}", tail(&self.draft, room.max(8)))
+            format!("{why}{}", self.draft.shown(room.max(8)))
         };
         page.line(&mut out, Style::Chrome, &composer);
         let leave = if actions
@@ -1086,7 +1119,7 @@ impl App {
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
             "Ctrl-C interrupt · Ctrl-Q leave"
-        } else if self.loading() || self.client.running_turn().is_some() {
+        } else if self.turn_unknown() || self.client.running_turn().is_some() {
             "Ctrl-Q leave"
         } else {
             "Ctrl-C/Ctrl-Q leave"
@@ -1133,11 +1166,10 @@ impl App {
                     };
                     page.say(out, style, &format!("  [{}] type an answer", typed_at + 1));
                     if marked(typed_at) {
-                        page.line(
-                            out,
-                            Style::Chrome,
-                            &format!("  answer> {}_", tail(&self.picking.typed, page.width - 12)),
-                        );
+                        let typed = &self.picking.typed;
+                        let end = if typed.at_end() { "_" } else { "" };
+                        let shown = typed.shown(page.width - 12);
+                        page.line(out, Style::Chrome, &format!("  answer> {shown}{end}"));
                     }
                 }
             }
@@ -1155,17 +1187,17 @@ impl App {
         let state = self.client.state();
         // Before anything arrives there is no state to warn about.
         let sync = (!self.client.connecting()).then(|| self.client.sync());
-        let mut head = vec![status_line(
+        let mut head = status_line(
             page,
             state,
             sync,
             self.client.cursor(),
             self.client.session(),
             self.details,
-        )];
+        );
         if let Some(sync) = sync {
-            let can_send = self.client.offered().contains(&Action::Submit);
-            head.extend(banners(page, &self.here, state, sync, can_send));
+            let can = Can::of(&self.client, "Ctrl-C tries again.");
+            head.extend(banners(page, &self.here, state, sync, can));
         }
         let (mut controls, notes_at) = self.controls(page);
 
@@ -1180,6 +1212,7 @@ impl App {
                 rows,
                 height,
                 too_small: true,
+                cursor: None,
             };
         }
 
@@ -1211,13 +1244,18 @@ impl App {
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
         let (mut top, mut last) = view(room);
-        // A card that goes on below says so, before `Enter` has to.
+        // Whatever goes on below says so, a card before `Enter` has to.
         // The line takes a row of the transcript, so that no row counts as read
         // under it.
-        let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
-        if cut && request.is_some() {
+        let cut = request.is_some() && focused.as_ref().is_some_and(|b| b.end > top + room);
+        if cut || top < last {
+            let words = if cut || !self.draft.is_empty() {
+                "* More below: PageDown."
+            } else {
+                "* More below: PageDown, or End for the newest."
+            };
             let mut more = Vec::new();
-            page.line(&mut more, Style::Alert, "* More below: PageDown.");
+            page.line(&mut more, Style::Alert, words);
             room = room.saturating_sub(more.len());
             (top, last) = view(room);
             controls.splice(0..0, more);
@@ -1275,10 +1313,12 @@ impl App {
             text: String::new(),
         }));
         rows.extend(controls);
+        let cursor = take_cursor(&mut rows, page.measure);
         Screen {
             rows,
             height,
             too_small: false,
+            cursor,
         }
     }
 
@@ -1390,15 +1430,14 @@ fn named_rows(page: Page, out: &mut Vec<Row>, outcome: &str, command: &CommandBo
     page.say(out, Style::Alert, &format!("{outcome} {what}."));
 }
 
-/// The end of a draft on one row, with nothing in it left invisible.
-fn tail(draft: &str, max: usize) -> String {
-    let shown = text::inline(&draft.replace('\n', "⏎"));
-    let mut from = shown.len();
-    for (i, _) in shown.char_indices().rev() {
-        if width(&shown[i..], Measure::Cautious) > max {
-            break;
-        }
-        from = i;
-    }
-    shown[from..].to_string()
+/// Takes the mark of the cursor out of the rows, and says where it was.
+fn take_cursor(rows: &mut [Row], measure: Measure) -> Option<(usize, usize)> {
+    let (y, row) = rows
+        .iter_mut()
+        .enumerate()
+        .rev()
+        .find(|(_, row)| row.text.contains(input::CURSOR))?;
+    let at = row.text.find(input::CURSOR)?;
+    row.text.remove(at);
+    Some((width(&row.text[..at], measure), y))
 }

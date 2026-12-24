@@ -1,4 +1,4 @@
-zrig · connected · idle · ‹Fake provider›
+zrig · connected · idle · ‹Fake provider› · ‹~/work/kiwi›
 ! The provider exited.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.

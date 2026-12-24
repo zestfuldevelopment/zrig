@@ -3,7 +3,7 @@ zrig · connected · working · ‹Fake provider›
 question:
 question 1 of 1:
 │ Go on?
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 
 
 

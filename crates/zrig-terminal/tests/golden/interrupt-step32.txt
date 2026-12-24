@@ -1,11 +1,11 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn has not ended.
 approval needed:
 command:
 │ make install
-
-
+! It is not known whether the provider has a sandbox.
 
 
 
@@ -27,7 +27,7 @@ command:
 
 
 == your answer to the approval ==
-  Answering is off: the turn was interrupted.
+  Answering is off: someone asked to stop the turn.
 > (this device may not do that)
 Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---

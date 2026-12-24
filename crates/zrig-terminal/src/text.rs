@@ -66,6 +66,23 @@ pub(crate) fn quoted_in(text: &str, max_width: usize, measure: Measure) -> Strin
     format!("‹{}›", clip_in(&inline(text), max_width, measure))
 }
 
+/// As [`quoted_in`] for a path, whose end says the most: cut at the front.
+pub(crate) fn quoted_end(text: &str, max_width: usize, measure: Measure) -> String {
+    let shown = inline(text);
+    if width(&shown, measure) <= max_width {
+        return format!("‹{shown}›");
+    }
+    let room = max_width.saturating_sub(width("…", measure));
+    let mut from = shown.len();
+    for (at, _) in shown.grapheme_indices(true).rev() {
+        if width(&shown[at..], measure) > room {
+            break;
+        }
+        from = at;
+    }
+    format!("‹…{}›", &shown[from..])
+}
+
 /// The last thing done before writing a row: whatever slipped past the
 /// functions above still cannot act on the terminal.
 pub(crate) fn scrub(row: &str) -> std::borrow::Cow<'_, str> {
@@ -283,6 +300,23 @@ mod tests {
 
     fn one(s: &str) -> String {
         lines(s).join("\n")
+    }
+
+    /// ZrigKit's tests read the same table, so that both views spell the same things out.
+    #[test]
+    fn rig_ren_001_text_from_outside_is_drawn_as_the_shared_table_says() {
+        let table = include_str!("../../../fixtures/text/untrusted.json");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(table).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = &case["name"];
+            let text = case["in"].as_str().unwrap();
+            let rows =
+                |key: &str| -> Vec<String> { serde_json::from_value(case[key].clone()).unwrap() };
+            assert_eq!(exact_lines(text), rows("exact"), "{name}: exact");
+            assert_eq!(lines(text), rows("lines"), "{name}: lines");
+            assert_eq!(inline(text), case["inline"], "{name}: inline");
+        }
     }
 
     #[test]

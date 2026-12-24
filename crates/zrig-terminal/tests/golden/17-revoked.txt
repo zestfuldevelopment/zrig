@@ -1,10 +1,10 @@
 zrig · revoked · was working · ‹Fake provider›
 ! REVOKED: this client's access was removed. Nothing can be
   sent. This is the last state received.
+! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn had not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
-│ Clean the build directory.
+  Earlier attempts: 1 refused.
 assistant:
 │ I will remove it.
 approval request:

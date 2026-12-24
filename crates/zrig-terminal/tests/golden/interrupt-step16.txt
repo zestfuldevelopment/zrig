@@ -1,28 +1,28 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn has not ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 acknowledged, 1 refused.
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval needed:
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
-
-
+  withdrawn without an answer: someone asked to stop the turn
 
 == your answer to the approval ==
   [1] (allow once) ‹Allow once›

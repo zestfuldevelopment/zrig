@@ -1,6 +1,6 @@
 zrig · connected · idle · ‹Fake provider›
+! It is not known whether the provider has a sandbox.
 ! unsupported event ×3 · actions off ‹example.new-event›
-
 
 
 

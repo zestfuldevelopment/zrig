@@ -1,14 +1,14 @@
-zrig · connected · idle · ‹Fake provider›
+zrig · connected · idle · ‹Fake provider› · ‹…07><U+001B>[31m; rm -rf /›
 you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 you:
 │ What is the project called?
 assistant:
 │ I don't know. Nobody has told me.
-
-
 
 
 

@@ -661,6 +661,82 @@ fn rig_evt_005_a_result_in_a_replay_is_placed_after_all_that_is_loaded() {
     }
 }
 
+/// Closed for good in the middle of a reload: nothing typed can be sent any
+/// more, so nothing is said about typing.
+#[test]
+fn rig_evt_005_a_close_for_good_ends_the_holding_of_typing() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    person.press(&mut app, &[Key::Tab]);
+    app.unreadable();
+    app.recover();
+    app.receive(on(2, attached(20, Next::Snapshot)));
+    let held = screen_text(&draw(&mut app, person.now));
+    assert!(held.contains("before you type"), "{held}");
+    let reason = CloseReason::Revoked;
+    app.receive(HostFrame::Closed(Closed { reason }));
+    let screen = screen_text(&draw(&mut app, person.now));
+    assert!(!screen.contains("before you type"), "{screen}");
+}
+
+/// The new history has a request under the old name, and goes on. The old line
+/// stands after what was loaded, not at that request.
+#[test]
+fn rig_evt_005_an_old_lost_answer_is_not_placed_at_a_request_of_its_name() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
+    app.receive(turned_down(&out[0], 20));
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(22, Next::Diverged)));
+    let mut loaded = waiting();
+    loaded
+        .items
+        .push(item("t21", 21, ItemKind::AgentMessage, "fresh step"));
+    app.receive(on(2, snapshot(22, loaded.clone())));
+    draw(&mut app, person.now);
+    loaded
+        .items
+        .push(item("t30", 30, ItemKind::AgentMessage, "later step"));
+    app.receive(on(2, snapshot(30, loaded)));
+    // It has left the foot by the third look.
+    for seconds in [1, 20] {
+        draw(&mut app, person.now + Duration::from_secs(seconds));
+    }
+    let screen = screen_text(&draw(&mut app, person.now + Duration::from_secs(21)));
+    let row = |what: &str| screen.lines().position(|row| row.contains(what));
+    assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+    let loaded_at = row("fresh step");
+    assert!(
+        loaded_at.is_some() && row("not applied") > loaded_at,
+        "{screen}"
+    );
+}
+
+/// Plain mode only appends, so a line heard while loading says at once that it
+/// is from before.
+#[test]
+fn rig_evt_005_plain_mode_says_that_a_line_heard_while_loading_is_from_before() {
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 80);
+    for frame in join(waiting()) {
+        print(&mut printer, frame, now);
+    }
+    let Line::Send(out) = printer.line("answer 1 1", now + REQUEST_DWELL) else {
+        panic!("the answer was not sent");
+    };
+    printer.unreadable();
+    printer.recover();
+    print(&mut printer, on(2, attached(20, Next::Snapshot)), now);
+    let reason = Reason::AlreadyDecided;
+    let frame = result(&out, Outcome::Rejected { reason });
+    let mut rows = print(&mut printer, frame, now).0;
+    rows.extend(print(&mut printer, on(2, snapshot(20, waiting())), now).0);
+    let rows = rows.join(" ");
+    assert!(rows.contains("Before the session was loaded"), "{rows}");
+}
+
 /// Also the number of a request that has ended: news of it must not go by it.
 #[test]
 fn rig_auth_003_an_ended_request_loses_its_number_too() {

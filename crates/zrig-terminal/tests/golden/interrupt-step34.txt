@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! It is not known whether the provider has a sandbox.
 ! The turn failed.
   │ The connection was lost
 ! Interrupt requested, not acknowledged; the turn failed.
@@ -7,7 +8,6 @@ approval request:
 command:
 │ make install
   withdrawn without an answer: the turn ended
-
 
 
 

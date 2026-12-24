@@ -140,6 +140,31 @@ fn a_session_is_left_during_a_tool_call_and_continued() {
     assert_eq!(counted.matches("received").count(), 2, "{counted}");
 }
 
+/// RIG-SES-003, RIG-REN-001: a new host starts a new provider, which has never heard of
+/// what is on the screen.
+#[test]
+fn rig_ses_003_after_a_stop_the_view_says_where_the_provider_began_again() {
+    let home = Home::new("again");
+    let mut first = Run::start(&home);
+    first.until("you can now: say");
+    first.say("say run the tests");
+    first.until("make test");
+    let seen = first.detach();
+    assert!(!seen.contains("started again"), "{seen}");
+    home.stop();
+
+    let mut again = Run::start(&home);
+    again.until("you can now: say");
+    let seen = again.detach();
+    let words = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "was started again here. It doesn't know anything above this line.",
+        "doesn't remember this conversation, so say again what you need.",
+    ] {
+        assert_eq!(words.matches(said).count(), 1, "{seen}");
+    }
+}
+
 /// Interrupts a plain view, after its host has been stopped if `stopped`, and returns
 /// once it has said this.
 #[cfg(unix)]

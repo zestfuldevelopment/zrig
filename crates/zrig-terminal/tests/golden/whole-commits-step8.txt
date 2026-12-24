@@ -1,7 +1,7 @@
 zrig · catching up · was idle · ‹Fake provider›
 ! CATCHING UP: newer state has not arrived. Actions are off.
 ! It is not known who decides approvals in this run.
-
+! It is not known whether the provider has a sandbox.
 
 
 
@@ -29,7 +29,7 @@ zrig · catching up · was idle · ‹Fake provider›
 
 
 > (catching up)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"catching_up"}

@@ -78,6 +78,16 @@ fn hostile(s: &str) -> State {
     over.id = id("turn-0");
     over.outcome = Some(TurnOutcome::Failed);
     over.detail = Some(s.into());
+    over.interrupts = vec![InterruptState {
+        by: id("phone"),
+        command: id("cmd-9"),
+        dispatch: Some(Dispatch {
+            id: id("d-9"),
+            status: DispatchStatus::Refused,
+            detail: Some(s.into()),
+        }),
+        delayed: false,
+    }];
     state.turns = vec![turn(), over];
 
     let mut open = said("m2", 2, s);
@@ -275,7 +285,8 @@ fn assert_screen(app: &mut App, width: u16, s: &str) {
     }
 }
 
-/// Only cursor placement, line clearing, colour and synchronised update.
+/// Only cursor placement, showing and hiding it, line clearing, colour and synchronised
+/// update.
 fn assert_no_foreign_sequences(bytes: &[u8], context: &str) {
     let out = std::str::from_utf8(bytes).unwrap();
     let mut parts = out.split('\u{1b}');
@@ -288,7 +299,7 @@ fn assert_no_foreign_sequences(bytes: &[u8], context: &str) {
         let (params, tail) = rest.split_at(end);
         let ours = match tail.chars().next().unwrap() {
             'H' | 'J' | 'K' | 'm' => params.chars().all(|c| c.is_ascii_digit() || c == ';'),
-            'h' | 'l' => params == "?2026",
+            'h' | 'l' => params == "?2026" || params == "?25",
             _ => false,
         };
         assert!(ours, "{context:?}: {part:?}");

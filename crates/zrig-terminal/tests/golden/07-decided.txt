@@ -1,4 +1,5 @@
 zrig · connected · working · ‹Fake provider›
+! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant:
@@ -17,7 +18,6 @@ in directory:
 tool [running] command
   │ cargo test --workspace
   (output lines: 1; Ctrl-O shows details)
-
 
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)

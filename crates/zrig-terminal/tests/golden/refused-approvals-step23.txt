@@ -1,7 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-│ make install
-! zrig cannot tell whether this widens access, so it cannot be
+! It is not known whether the provider has a sandbox.
   allowed. The host declines it.
   refused by the host: it might widen access
 approval request:
@@ -19,6 +18,7 @@ command:
 approval needed:
 command:
 │ make install
+! It is not known whether the provider has a sandbox.
 Not every choice the provider gave is offered: a grant may not outlast
    the session.
 assistant:

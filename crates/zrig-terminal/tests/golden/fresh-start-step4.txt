@@ -1,4 +1,4 @@
-zrig · connected · idle · ‹Fake provider›
+zrig · connected · idle · ‹Fake provider› · ‹~/work/kiwi›
 ! The provider is starting.
 
 

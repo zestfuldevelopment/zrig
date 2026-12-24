@@ -1,0 +1,89 @@
+{
+ "about": "What a person answered to an approval, in one sentence (RIG-AUTH-003), the same words in every view. It stands for the request's card only once the decision's dispatch is sent, closed or acknowledged, the item that the request names has the operation that was asked about, and its outcome is known: not_run, or, if the chosen option allows, also completed, failed or cancelled. The sentence does not say whether anything ran: the item's own line does. `who` is 'You' for this device's actor, and otherwise the actor's label, drawn as `inline` in untrusted.json between \u2039 and \u203a.",
+ "cases": [
+  {
+   "effect": "allow",
+   "scope": "once",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You allowed this once."
+  },
+  {
+   "effect": "allow",
+   "scope": "session",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You allowed this for the session."
+  },
+  {
+   "effect": "allow",
+   "scope": "persistent",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You allowed this, and had it remembered."
+  },
+  {
+   "effect": "deny",
+   "scope": "once",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You denied this."
+  },
+  {
+   "effect": "deny",
+   "scope": "session",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You denied this for the session."
+  },
+  {
+   "effect": "deny",
+   "scope": "persistent",
+   "ends_turn": false,
+   "who": "You",
+   "words": "You denied this, and had it remembered."
+  },
+  {
+   "effect": "allow",
+   "scope": "once",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a allowed this once and ended the turn."
+  },
+  {
+   "effect": "allow",
+   "scope": "session",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a allowed this for the session and ended the turn."
+  },
+  {
+   "effect": "allow",
+   "scope": "persistent",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a allowed this, and had it remembered and ended the turn."
+  },
+  {
+   "effect": "deny",
+   "scope": "once",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a denied this and ended the turn."
+  },
+  {
+   "effect": "deny",
+   "scope": "session",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a denied this for the session and ended the turn."
+  },
+  {
+   "effect": "deny",
+   "scope": "persistent",
+   "ends_turn": true,
+   "who": "\u2039Phone\u203a",
+   "words": "\u2039Phone\u203a denied this, and had it remembered and ended the turn."
+  }
+ ]
+}

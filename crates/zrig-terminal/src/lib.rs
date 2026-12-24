@@ -1,14 +1,18 @@
 //! Terminal view of a zrig session: see `docs/design/terminal.md`.
 
+mod answered;
 mod app;
 mod client;
 #[cfg(feature = "dump")]
 mod dump;
+mod input;
 mod layout;
 mod paint;
 mod plain;
+mod restart;
 mod run;
 mod text;
+mod usage;
 
 pub use app::{App, Effect, Key, REQUEST_DWELL, SELECTION_DWELL, Screen};
 pub use client::{Client, Note, Reaction};

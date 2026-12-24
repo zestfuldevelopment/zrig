@@ -201,6 +201,19 @@ fn rig_ren_001_the_run_and_the_turn_are_told_as_they_stood() {
         state.items = vec![tool("t1", 2, "cargo build")];
         state
     };
+    // The turn goes on after an interrupt with this status.
+    let asked_once = interrupting.clone();
+    let going_on = |status| {
+        let mut state = asked_once.clone();
+        let attempt = &mut state.turns[0].interrupts[0];
+        attempt.delayed = true;
+        attempt.dispatch = Some(Dispatch {
+            id: id("dsp-9"),
+            status,
+            detail: None,
+        });
+        state
+    };
     let slow = {
         let mut state = starting.clone();
         state.run.as_mut().unwrap().delayed = true;
@@ -227,6 +240,26 @@ fn rig_ren_001_the_run_and_the_turn_are_told_as_they_stood() {
         (
             interrupting,
             "the turn has not ended",
+            "the turn had not ended",
+        ),
+        (
+            going_on(DispatchStatus::Acknowledged),
+            "but has not ended the turn",
+            "but had not ended the turn",
+        ),
+        (
+            going_on(DispatchStatus::Sent),
+            "has not acknowledged the interrupt",
+            "had not acknowledged the interrupt",
+        ),
+        (
+            going_on(DispatchStatus::Unresolved),
+            "Ctrl-C tries again",
+            "The turn was still running",
+        ),
+        (
+            going_on(DispatchStatus::Refused),
+            "you can end it",
             "the turn had not ended",
         ),
         (

@@ -4,12 +4,12 @@ you:
 │ Call the project Kiwi.
 assistant:
 │ Done. It is called Kiwi.
+! ‹Fake provider› was started again here. It doesn't know anything
+  above this line.
 you:
 │ What is the project called?
 assistant:
 │ I don't know. Nobody has told me.
-
-
 
 
 

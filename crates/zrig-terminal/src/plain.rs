@@ -11,11 +11,13 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
-    option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
-    state_banners, text_status, timeline, tool_name, tool_status, unsupported_rows,
+    Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
+    message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
+    request_rows, resolution_rows, short_answer, state_banners, text_status, timeline, tool_name,
+    tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
+use crate::usage;
 
 pub const HELP: &str = "commands: say <text> · answer <request> <choices> [; <choices>] · \
 text <request> <answer> · interrupt · detach";
@@ -53,6 +55,15 @@ struct Listed {
     stale: bool,
 }
 
+/// The lines about an ended turn, as they were said.
+struct EndSaid {
+    turn: TurnId,
+    /// Them without what hangs on the moment, so that only news is said again.
+    rows: Vec<Row>,
+    /// Whether they asked for the message again.
+    asked: bool,
+}
+
 pub struct Plain {
     here: Here,
     page: Page,
@@ -63,6 +74,13 @@ pub struct Plain {
     /// The item whose rows were printed last, so a switch gets a new header.
     last_item: Option<ItemId>,
     banners: Vec<Row>,
+    said_unknown_sandbox: bool,
+    /// What was last said of a turn that is over.
+    ended: Option<EndSaid>,
+    /// Where the conversation last said that the provider began anew.
+    fresh_start: Option<u64>,
+    /// The folder that was said last.
+    folder: Option<String>,
     unsupported: HashSet<(String, bool)>,
     offered: String,
     /// The state has been current at least once.
@@ -98,6 +116,10 @@ impl Plain {
             listed: 0,
             last_item: None,
             banners: Vec::new(),
+            said_unknown_sandbox: false,
+            ended: None,
+            fresh_start: None,
+            folder: None,
             unsupported: HashSet::new(),
             offered: String::new(),
             been_live: false,
@@ -174,6 +196,7 @@ impl Plain {
         for note in &notes {
             note_rows(self.page, &self.client, note, self.reloading, &mut rows);
         }
+        usage::at_the_end(self.page, &self.client, &mut rows);
         texts(rows)
     }
 
@@ -196,10 +219,47 @@ impl Plain {
         texts(rows)
     }
 
+    /// The lines among the banners that have been said of a turn that is over, and hold
+    /// nothing new. Notes what is being said of it for the first time.
+    fn said_before(&mut self, can: Can) -> Vec<Row> {
+        let live = *self.client.sync() == Sync::Live;
+        let state = self.client.state();
+        let Some(turn) = state.turns.last().filter(|turn| turn.outcome.is_some()) else {
+            return Vec::new();
+        };
+        let lines = |current, send| {
+            let can = Can {
+                send,
+                again: None,
+                ..can
+            };
+            let mut rows = Vec::new();
+            turn_rows(self.page, &mut rows, &self.here, state, current, can);
+            rows
+        };
+        let rows = lines(true, false);
+        let said = self.ended.as_ref().is_some_and(|said| {
+            said.turn == turn.id && said.rows == rows && (said.asked || !can.send)
+        });
+        if said {
+            return lines(live, can.send);
+        }
+        // What is said while behind may be said otherwise once current.
+        if live {
+            self.ended = Some(EndSaid {
+                turn: turn.id.clone(),
+                rows,
+                asked: can.send,
+            });
+        }
+        Vec::new()
+    }
+
     /// Voids every number. A request that waits, or did when it was last
     /// printed, is printed again now; another when there is news of it. One
     /// that is gone is forgotten.
     fn renumber(&mut self) {
+        self.ended = None;
         let requests = &self.client.state().requests;
         self.requests
             .retain(|id, _| requests.iter().any(|r| r.id == *id));
@@ -237,18 +297,29 @@ impl Plain {
                 "* Loading the session; actions are off.",
             );
         }
+        let mut can = Can::of(&self.client, "`interrupt` tries again.");
+        can.says_unknown_sandbox = true;
         let state_now = if loading {
             Vec::new()
         } else {
-            let can_send = self.client.offered().contains(&Action::Submit);
             state_banners(
                 page,
                 &self.here,
                 self.client.state(),
                 self.client.sync(),
-                can_send,
+                can,
             )
         };
+        // Said once, and again if a later run works elsewhere.
+        if !loading
+            && let Some(at) = folder(self.client.state())
+            && self.folder.as_deref() != Some(at)
+        {
+            self.folder = Some(at.to_owned());
+            let room = page.width.saturating_sub(12);
+            let at = text::quoted_end(at, room, page.measure);
+            page.line(&mut head, Style::Chrome, &format!("* Folder: {at}"));
+        }
         if !loading {
             // Warnings about the run stay, so being current again is its own news.
             let behind = *self.client.sync() != Sync::Live;
@@ -259,9 +330,22 @@ impl Plain {
                 page.say(&mut head, Style::Chrome, "* State is current again.");
             }
             if changed {
-                head.extend(state_now.iter().cloned());
+                // From the end, where the lines about the turn are.
+                let mut news = state_now.clone();
+                for row in self.said_before(can).iter().rev() {
+                    if let Some(at) = news.iter().rposition(|n| n == row) {
+                        news.remove(at);
+                    }
+                }
+                head.append(&mut news);
                 self.banners = state_now;
             }
+            // A provider that never says would have this repeated with every banner.
+            let unknown = unknown_sandbox(self.client.state());
+            if unknown && !self.said_unknown_sandbox {
+                unknown_sandbox_rows(page, &mut head);
+            }
+            self.said_unknown_sandbox = unknown;
         }
         // Once per kind: a flood of one kind must not flood the output.
         for event in &self.client.state().unsupported {
@@ -285,6 +369,15 @@ impl Plain {
                     self.request(&state, request, &mut out)
                 }
                 Entry::Request(_) => {}
+                Entry::FreshStart(at) => {
+                    if self.fresh_start != Some(at) {
+                        self.fresh_start = Some(at);
+                        let mut rows = Vec::new();
+                        fresh_start_rows(page, &mut rows, &state);
+                        out.extend(texts(rows));
+                        self.last_item = None;
+                    }
+                }
             }
         }
 
@@ -440,22 +533,34 @@ impl Plain {
             self.listed += 1;
             number = self.listed;
             since = None;
-            page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
-            let refused = self.client.unanswerable(request);
-            let refused = refused.as_ref();
-            rows.extend(request_rows(page, request, state, refused, "", true));
-            if waiting {
-                self.how_to_answer(request, number, &mut rows);
+            // Answered and done before it is printed here: the tool's line came before this.
+            if let Some((_, words)) = short_answer(state, self.client.actor(), request) {
+                page.say(
+                    &mut rows,
+                    Style::Chrome,
+                    &format!("request {number}: {words}"),
+                );
             } else {
-                let actor = self.client.actor();
-                rows.extend(resolution_rows(page, state, actor, request, true));
+                page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
+                let refused = self.client.unanswerable(request);
+                let refused = refused.as_ref();
+                rows.extend(request_rows(page, request, state, refused, "", true));
+                if waiting {
+                    self.how_to_answer(request, number, &mut rows);
+                } else {
+                    let actor = self.client.actor();
+                    rows.extend(resolution_rows(page, state, actor, request, true));
+                }
             }
         } else if let Some(k) = known {
             if k.status != request.status {
                 page.say(&mut rows, Style::Chrome, &format!("request {number}:"));
                 let actor = self.client.actor();
                 rows.extend(resolution_rows(page, state, actor, request, true));
-            } else if !waiting && k.receipt != receipt {
+            } else if !waiting
+                && k.receipt != receipt
+                && short_answer(state, self.client.actor(), request).is_none()
+            {
                 page.say(
                     &mut rows,
                     Style::Chrome,
