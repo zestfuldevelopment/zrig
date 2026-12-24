@@ -721,8 +721,8 @@ impl CodexConnection {
             sink.emit(Body::Notice {
                 level: Level::Info,
                 message: "Codex reads files and pictures by itself, also outside the project. It \
-                          asks before each edit. zrig's own files and common places for keys are \
-                          closed to it."
+                          asks before each edit. Its commands and its picture tool can't open zrig's \
+                          own files or common places for keys. MCP servers can."
                     .into(),
             });
         }
