@@ -273,15 +273,16 @@ client  makes an empty file, named SHA-256("zrig-shown-v0" 00 nonce endpoint) in
 client  {"kind":"shown","body":{}}
 ```
 
-- This comes first on a Unix socket, where the endpoint is empty, and right after the proof on a named pipe. The loopback listener doesn't have it.
+- This comes first on a Unix socket, where the endpoint is the path of the session directory without links, and right after the proof on a named pipe. The loopback listener doesn't have it.
 - The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
 - The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
 - If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in such a folder, and none among its own files.
 - A host can also refuse at the first step. The view then hears the reason, like any other.
-- A `zrig` in a container needs that folder too, not only the session directory. If it can't write there, the view says so.
+- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result.
+- A `zrig` in a container needs that folder too, not only the session directory, and both at the same path as outside. If one of them doesn't fit, the view says that it was refused.
 - An earlier zrig, on either side, is recognised, and the view says that the versions differ.
 
-Tests: `whoever_cannot_write_beside_the_host_is_refused`, `an_earlier_zrig_is_told_that_it_is_one` and `a_refusal_at_the_first_step_reaches_the_view` in `tests/listen.rs`. In `tests/projects.rs` of `zrig-cli`: `no_provider_starts_in_a_project_that_holds_the_files_of_zrig`, `no_session_is_made_where_zrig_keeps_its_files` and `clients_show_themselves_in_the_runtime_folder_if_it_is_private`.
+Tests: `whoever_cannot_write_beside_the_host_is_refused`, `a_client_answers_only_for_the_socket_that_it_talks_to`, `an_earlier_zrig_is_told_that_it_is_one` and `a_refusal_at_the_first_step_reaches_the_view` in `tests/listen.rs`. In `tests/projects.rs` of `zrig-cli`: `no_provider_starts_in_a_project_that_holds_the_files_of_zrig`, `no_session_is_made_where_zrig_keeps_its_files` and `clients_show_themselves_in_the_runtime_folder_if_it_is_private`.
 
 **Known limits:**
 - A command that runs outside any sandbox can do all that the user can, and nothing here protects against it.

@@ -325,6 +325,10 @@ enum Opened {
 async fn open(target: &Target) -> io::Result<Opened> {
     match target {
         Target::Directory { directory, session } => {
+            // From here on only this path. Whoever has made another directory with the same
+            // files cannot give it the path of the host's.
+            #[cfg(unix)]
+            let directory = &directory.canonicalize()?;
             let mut local = describe(directory)?;
             if local.session != *session {
                 return Err(invalid("another session runs in this directory"));
@@ -338,7 +342,8 @@ async fn open(target: &Target) -> io::Result<Opened> {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
                 let mut stream: Box<dyn Stream> = Box::new(stream);
                 let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-                let closed = show(&mut stream, &mut decoder, &folder, &Endpoint::Socket).await?;
+                let at = Endpoint::Socket(directory.clone());
+                let closed = show(&mut stream, &mut decoder, &folder, &at).await?;
                 decoder.set_limit(MAX_TO_CLIENT);
                 Ok(closed.map_or(Opened::Open(stream, decoder), Opened::Closed))
             }

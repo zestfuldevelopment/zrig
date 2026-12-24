@@ -250,12 +250,14 @@ mod unix {
         /// Listens in the session directory, which must be private and locked by
         /// this process. The lock is what makes removing an old socket safe.
         pub fn bind(directory: &Path, session: &SessionId) -> io::Result<(Self, Found)> {
+            // Clients connect to the path without links, so that one must not be too long.
+            let directory = &directory.canonicalize()?;
             let path = directory.join("sock");
             match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            let shown = Shown::new(directory, Endpoint::Socket)?;
+            let shown = Shown::new(directory, Endpoint::Socket(directory.clone()))?;
             let mut found = Found {
                 files: vec![path.clone()],
                 shown: shown.folder.clone(),

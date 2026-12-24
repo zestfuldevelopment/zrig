@@ -10,6 +10,7 @@
 //! its sandbox: such a command runs as the same user and can read every key.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -77,8 +78,9 @@ pub enum Endpoint {
     Loopback(u16),
     /// The full name of a Windows named pipe.
     Pipe(String),
-    /// The Unix socket in the session directory.
-    Socket,
+    /// The Unix socket in this session directory. Each side has resolved the links in the path
+    /// itself, and the client has connected to that very path.
+    Socket(PathBuf),
 }
 
 impl Endpoint {
@@ -86,7 +88,7 @@ impl Endpoint {
         match self {
             Self::Loopback(port) => port.to_be_bytes().to_vec(),
             Self::Pipe(name) => name.as_bytes().to_vec(),
-            Self::Socket => Vec::new(),
+            Self::Socket(directory) => directory.as_os_str().as_encoded_bytes().to_vec(),
         }
     }
 }
@@ -174,8 +176,8 @@ fn mac(
 }
 
 /// The name of the file that a client makes in the host's folder. It depends on where each
-/// side sees the connection, so whoever took over an old endpoint cannot let a client
-/// answer for them.
+/// side sees the connection, so whoever took over an old endpoint, or has one of their own,
+/// cannot let a client answer for them.
 pub fn shown_name(nonce: &Bytes32, at: &Endpoint) -> String {
     let mut hash = Sha256::new();
     for part in [SHOWN_LABEL, b"\0", &nonce.0, &at.bytes()] {

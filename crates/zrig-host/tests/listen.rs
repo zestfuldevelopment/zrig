@@ -167,6 +167,12 @@ async fn asked(
     shown_in(directory).join(shown_name(&nonce, at))
 }
 
+/// The socket in this directory, as both sides see it.
+#[cfg(unix)]
+fn socket(directory: &Path) -> Endpoint {
+    Endpoint::Socket(directory.canonicalize().unwrap())
+}
+
 /// RIG-AUTH-004, RIG-AUTH-003.
 #[cfg(unix)]
 #[tokio::test]
@@ -187,7 +193,7 @@ async fn a_local_client_is_admitted_by_its_user_and_a_file() {
         .unwrap();
     let client = async {
         // The system can clear the folder while the host runs.
-        let file = asked(&mut stream, root.path(), &Endpoint::Socket).await;
+        let file = asked(&mut stream, root.path(), &socket(root.path())).await;
         std::fs::write(file, "").unwrap();
         let mut both = frame(&FromClient::Shown {});
         both.extend(encode(b"{}", 100).unwrap());
@@ -249,9 +255,9 @@ async fn whoever_cannot_write_beside_the_host_is_refused() {
         let connect = || tokio::net::UnixStream::connect(root.path().join("sock"));
         let (mut other, mut stream) = (connect().await.unwrap(), connect().await.unwrap());
         let theirs = tokio::spawn(listener.accept().await.unwrap().authenticate(find));
-        let theirs_file = asked(&mut other, root.path(), &Endpoint::Socket).await;
+        let theirs_file = asked(&mut other, root.path(), &socket(root.path())).await;
         let client = async {
-            let file = asked(&mut stream, root.path(), &Endpoint::Socket).await;
+            let file = asked(&mut stream, root.path(), &socket(root.path())).await;
             way(&file, &theirs_file);
             stream
                 .write_all(&frame(&FromClient::Shown {}))
@@ -265,6 +271,49 @@ async fn whoever_cannot_write_beside_the_host_is_refused() {
         let reason = "unauthorized".into();
         assert_eq!(closed, Some(FromHost::Closed { reason }), "{name}");
         theirs.abort();
+    }
+}
+
+/// RIG-AUTH-003: a client says which socket it talks to, so it lets nobody else in. Links on
+/// the way to the host's own directory make no difference.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_client_answers_only_for_the_socket_that_it_talks_to() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let folder = root.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    };
+    let (its, another) = (folder("its"), folder("another"));
+    let session = SessionId::new("s1").unwrap();
+    let (mut listener, _found) = Local::bind(&its, &session).unwrap();
+    std::fs::copy(its.join("endpoint.json"), another.join("endpoint.json")).unwrap();
+    let between = tokio::net::UnixListener::bind(another.join("sock")).unwrap();
+    let real = its.join("sock");
+    tokio::spawn(async move {
+        loop {
+            let (mut client, _) = between.accept().await.unwrap();
+            let mut host = tokio::net::UnixStream::connect(&real).await.unwrap();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut host).await;
+            });
+        }
+    });
+    let (link, around) = (root.path().join("link"), root.path().join("around"));
+    std::os::unix::fs::symlink(&its, &link).unwrap();
+    std::os::unix::fs::symlink(root.path(), &around).unwrap();
+    for (directory, is_admitted) in [
+        (its, true),
+        (link, true),
+        (around.join("its"), true),
+        (another, false),
+        (around.join("another"), false),
+    ] {
+        let view = Connection::start(Target::local(&directory).unwrap(), |_| true);
+        let _view = view.unwrap();
+        let peer = listener.accept().await.unwrap().authenticate(find).await;
+        assert_eq!(peer.is_ok(), is_admitted, "{}", directory.display());
     }
 }
 

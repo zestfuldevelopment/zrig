@@ -286,8 +286,9 @@ impl Sessions {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
+        // The host listens at the path without links.
+        room_for_a_socket(&self.root.canonicalize()?.join(&name))?;
         let directory = self.root.join(name);
-        room_for_a_socket(&directory)?;
         private_directory(&directory)?;
         let session = Session { directory, about };
         write(&session)?;

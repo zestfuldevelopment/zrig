@@ -1674,9 +1674,15 @@ fn a_state_folder_with_a_long_path_is_refused_with_a_way_out() {
     home.0 = short.join("x".repeat(100));
     fs::create_dir_all(home.0.join("empty")).unwrap();
     let program = program();
-    home.zrig(&folder, &["--provider", "codex", "--program", &program])
-        .refused(&["too long", "XDG_STATE_HOME"]);
-    assert_eq!(home.kept(), [""; 0].map(PathBuf::from));
+    // A short link to it does not help, because clients use the real path.
+    let link = short.join("link");
+    std::os::unix::fs::symlink(&home.0, &link).unwrap();
+    for state in [home.0.clone(), link] {
+        home.0 = state;
+        home.zrig(&folder, &["--provider", "codex", "--program", &program])
+            .refused(&["too long", "XDG_STATE_HOME"]);
+        assert_eq!(home.kept(), [""; 0].map(PathBuf::from));
+    }
     drop(home);
     let _ = fs::remove_dir_all(short);
 }
