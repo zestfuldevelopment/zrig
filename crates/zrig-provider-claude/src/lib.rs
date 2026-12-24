@@ -261,7 +261,8 @@ impl Provider for ClaudeCode {
         Box::new(connection::ClaudeConnection::new(
             run,
             open.clone(),
-            capabilities::record(),
+            // Nobody knows yet which version answers, so nothing counts as observed.
+            capabilities::record().narrowed("unknown", &self.host),
             self.host.clone(),
             access::Judge {
                 resolve: self.resolve,

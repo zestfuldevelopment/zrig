@@ -3005,3 +3005,28 @@ fn rig_auth_003_more_calls_than_are_kept_are_refused() {
     assert!(run.denied(over));
     assert!(!held.iter().any(|id| run.denied(*id)));
 }
+
+#[test]
+fn rig_auth_003_before_claude_code_has_spoken_nothing_counts_as_observed() {
+    // Another system than the one that was probed.
+    let elsewhere = ClaudeCode {
+        host: "macos-aarch64".into(),
+        ..provider()
+    };
+    let mut run = Run::opened(elsewhere, ApprovalPosture::AskFirst, None);
+    assert!(!run.connection.capabilities().is_fully_observed());
+    run.gets(Input::SideClosed);
+    let said: Vec<&Support> = run
+        .events
+        .iter()
+        .filter_map(|body| match body {
+            Body::CapabilitiesChanged { support } => Some(support.values()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(
+        !said.is_empty() && !said.contains(&&Support::Supported),
+        "{said:?}"
+    );
+}
