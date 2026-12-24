@@ -1,6 +1,6 @@
 //! Reads the recordings, for the tests and for the probe that makes them.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 
@@ -54,4 +54,33 @@ pub fn renamed(value: Value, from: &str, to: &str) -> Value {
         }
         other => other,
     }
+}
+
+/// The recordings in which Codex's word on the network was kept. Before 2026-12-23 the
+/// probe dropped that field, so the others are played as if Codex had said no. That is
+/// assumed, not recorded.
+const WITH_NETWORK: [&str; 3] = [
+    "sandbox-cannot-start",
+    "sandbox-starts",
+    "stand-in-refuse-begun",
+];
+
+pub fn with_network(name: &str, trace: &str) -> String {
+    let kept = trace.contains("\"networkAccess\"");
+    assert_eq!(kept, WITH_NETWORK.contains(&name), "{name}");
+    let complete = |line: &str| {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        for place in [
+            "/provider/result/sandbox",
+            "/provider/params/threadSettings/sandboxPolicy",
+        ] {
+            let sandbox = line.pointer_mut(place).and_then(Value::as_object_mut);
+            if let Some(sandbox) = sandbox.filter(|sandbox| sandbox["type"] != "dangerFullAccess") {
+                sandbox.entry("networkAccess").or_insert(json!(false));
+            }
+        }
+        line.to_string()
+    };
+    let lines: Vec<String> = trace.lines().map(complete).collect();
+    lines.join("\n")
 }

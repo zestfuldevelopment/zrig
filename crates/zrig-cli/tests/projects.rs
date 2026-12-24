@@ -52,8 +52,11 @@ impl Home {
         } else {
             std::env::temp_dir()
         };
-        let path = base.join(format!("zh-{}-{name}", std::process::id()));
-        fs::create_dir(&path).expect("every test has a name of its own");
+        // Two tests can choose the same name, and may run at the same time.
+        static HOMES: AtomicUsize = AtomicUsize::new(0);
+        let home = HOMES.fetch_add(1, Ordering::Relaxed);
+        let path = base.join(format!("zh-{}-{home}{name}", std::process::id()));
+        fs::create_dir(&path).unwrap();
         fs::create_dir(path.join("empty")).unwrap();
         Self(path)
     }
@@ -470,6 +473,13 @@ fn the_words_before_the_start_are_true_on_this_computer() {
         )
     };
     assert!(said.err.contains(&words), "{}", said.err);
+    let reading = "zrig refuses. Codex can't read text files here, because it needs commands for \
+                   that, and it doesn't get the project's AGENTS.md. Put what it needs to see \
+                   into your message. It can open pictures without asking, also outside this \
+                   folder. Your own rules";
+    assert!(said.err.contains(reading), "{}", said.err);
+    let network = "zrig tells Codex to give commands in its sandbox no network access, for now.";
+    assert!(said.err.contains(network), "{}", said.err);
 }
 
 /// Two windows wait for Enter. What the second one asked for is not lost in silence when

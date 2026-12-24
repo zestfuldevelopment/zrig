@@ -12,7 +12,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 
 What zrig allows there because of this: approving an edit to a plain file in the workspace, and interrupting a turn.
 
-**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes a session that asks first if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
+**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes the session if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
 
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
 10. **Signing out does not stop a turn from starting.** It failed after about 15 seconds of retries with status 401. Check the sign-in state first.
 
 11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
-12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
+12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run. **The model is told "rejected by user", also when zrig refused by itself.** The answer has no field for a reason. Two other ways exist, and the adapter uses neither: `developerInstructions` replaces the person's own `developer_instructions` for the session, and `additionalContext` for a turn is experimental. Observed with 0.179.0 and the stand-in, one session each.
 13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both, also for [links](#which-file-an-edit-reaches). It refuses a change with a missing or unknown field, because it could not show the whole change.
 14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
 15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
@@ -65,11 +65,69 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
     | `untrusted`, which zrig sets when it asks first | Before it wrote anything (40 runs, also for paths outside, `.git` and a read-only sandbox) | `declined`, nothing written (4 runs) |
     | `on-request` | After it had written the first file (24 runs). For paths outside, `.git` and a read-only sandbox it asked first (18 runs) | **`declined`, and the first file stayed** (6 runs) |
 
-    So the adapter reports a declined file change as not run only if Codex reports `untrusted`, and otherwise as ended with an unknown result. `stand-in-refuse-begun` is a recording of the second case.
+    So the adapter reports a declined file change as not run only if Codex reports `untrusted`, and only with a Codex version and on a system where this was seen. Otherwise it reports it as ended with an unknown result. `stand-in-refuse-begun` is a recording of the second case.
+
+    Seen through the adapter with 0.179.0, the stand-in and `untrusted`, for edits that add, change, delete and rename files in one patch, and for one that also adds a file outside, from the patch tool and from a script (`tests/sandbox/refused.rs`). Every file was compared before the answer, at the end of the turn and after Codex was gone:
+
+    | System | Refused edits | Something written |
+    | --- | --- | --- |
+    | Linux ARM64 | 24 | Never |
+    | Linux x86-64, Ubuntu 24.04 ([run 51592342137](https://github.com/zestfuldevelopment/zrig/actions/runs/51592342137)) | 120 | Never |
+    | Windows Server 2025, x86-64 (the same run) | 120 | Never |
+    | macOS 26, ARM64 (the same run) | 120 | Never |
+
+    A third of them were refused with "Deny and stop the turn". Codex then does not say how the edit ended, see below. The others were `declined`. On Linux x86-64 and Windows the adapter relies on this one point only, and still allows no request there.
+
+    **When the turn is interrupted, Codex never says how an open edit ended.** Observed with 0.179.0 and the stand-in on Linux ARM64, from the patch tool and from a script:
+
+    | The turn was interrupted | What the edit did |
+    | --- | --- |
+    | While the edit waited for an answer, or together with a refusal | Nothing (36 runs) |
+    | Within 10 ms after it was allowed | Nothing (32 runs) |
+    | 20 to 45 ms after it was allowed | It wrote nothing, or something. **Codex reports the same for both** |
+    | While it wrote 1,500 files, allowed or in a session that doesn't ask | A part of them, or none yet. It wrote nothing more after the turn's end (62 runs) |
+
+    So with a tested version the adapter ends such an edit together with the turn. It is not run if Codex asks first, had asked about this edit and never got an answer that allows it. Otherwise it has ended, and the result is unknown. With another version it stays open, and so does a command in every case, because a command can go on. `tests/sandbox/refused.rs` checks this with the real Codex on each system.
+
+    **For a command, "not run" is Codex's own word.** The adapter passes on `declined` for a command with every version and on every system, once Codex has said its version. It was compared with what happened only with the tested version. Nothing has been seen that speaks against it.
 
     Commands differ. When a retry was refused, cancelled or interrupted, the command was `failed` with exit code 1 (32 runs with `untrusted`). With `on-request` Codex did not offer that retry (24 runs). But `failed` does not say that a command ran, see item 4. After a refused retry its output is only "Command denied by sandbox", without what it had printed before.
 
-Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
+**What happens to a running command if Codex goes away.** Observed with 0.179.0 and the stand-in, a command that Codex was waiting for, 3 rounds on each of GitHub's computers:
+
+| | Linux ARM64 and x86-64 | macOS ARM64 |
+| --- | --- | --- |
+| Codex is killed | The command ends within 13 ms | **The command goes on.** It was still writing after 7 s |
+| zrig's host is killed, which closes Codex's input | Codex and the command end within 69 ms | Both end within 294 ms |
+
+Each command has a process group of its own, so killing Codex's group does not reach it. A command that detached itself from Codex goes on in every case. On Windows this was not run.
+
+On a Mac it depends on what the command does next, because nothing but its closed output ends it. Codex was killed while a command ran, 10 runs each ([run 51593542704](https://github.com/zestfuldevelopment/zrig/actions/runs/51593542704)):
+
+| The command | It went on to its end |
+| --- | --- |
+| Prints nothing | 10 of 10 |
+| Prints once more after the kill | 0 of 10 |
+| Has printed everything before the kill | 10 of 10 |
+
+The comparison of the operations therefore uses a command that prints nothing. On a Mac it shows this row as a known gap, and fails if the gap is no longer there. Earlier results that show the row as expected on a Mac came from a command that printed at about the time of the kill.
+
+## Long command output
+
+Codex passes on a command's output in pieces while it runs (`outputDelta`), and once more when it ends (`aggregatedOutput`). Neither is always whole. Observed with codex-cli 0.179.0 and the stand-in on Linux ARM64, asking first with the command allowed, 4 runs per row:
+
+| The command prints | Pieces | `aggregatedOutput` |
+| --- | --- | --- |
+| 300 KiB at once | None | All of it |
+| 3 MiB at once, in lines or as one line | None | 1,048,607 bytes: the beginning and the end |
+| 3 MiB over 3 seconds | About 700, 3,039,232 bytes together | 1,048,607 bytes: the beginning and the end |
+| 40 short lines over 4 seconds | 38, without the first two lines | All 40 lines |
+
+- **The end is cut to 1 MiB.** The first and the last 512 KiB stay. Between them stands a line such as `... 2097174 bytes omitted ...`. A command can print such a line itself, so it doesn't prove a cut.
+- **The pieces are not cut, but they start late.** What a command prints in its first moment comes only at the end. So the pieces alone are not the whole output either.
+- **The model gets less:** about 40 KB, also of the 300 KiB (1 run).
+- **Nothing keeps the rest.** In Codex's session file the middle was missing too, already at 300 KiB.
+- The largest message had 1,070,437 bytes (1 run). The adapter reads up to 16 MiB.
 
 ## Going on with a session
 
@@ -221,7 +279,7 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a version and host where that was probed, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
-**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
+**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. A message that comes before the answer to `thread/start` or `thread/resume` waits for that answer and is then compared in the same way. Only synthetic messages test this. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
 **Known limit,** accepted for M0: Codex may change the sandbox without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
 
@@ -236,6 +294,29 @@ The adapter reports `expands` when a known marker is present. It reports `within
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
 An allowed file change through a symbolic link to a folder outside the workspace failed, and nothing was written outside (2 runs). [Other links are different](#which-file-an-edit-reaches).
+
+### Can commands use the network?
+
+**Not in zrig, for now.** The user's own Codex settings can let commands in the sandbox use the network, and Codex passes that on to a session that zrig opens. A command with the network can reach more than the sandbox shows, so an approval would promise too much. The adapter therefore sends `sandbox_workspace_write.network_access = false` with every session, new or resumed.
+
+This overrides something that the person may have chosen on purpose. So it holds only in zrig, their configuration file stays as it is, and zrig says so before a session starts. It stays until it's decided when a session may use the network.
+
+**The check behind it.** Codex reports `networkAccess` for the session. Unless that is `false`, the adapter treats the sandbox as unknown. No request then counts as inside it, so none can be allowed, and the person reads why. If the setting changes during a session, the adapter closes it.
+
+Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the network. `tests/sandbox/network.rs` repeats it, and passed on Linux x86-64 and Windows too, 5 runs each. On Windows no command tried to connect:
+
+| Session | Their settings | Codex reported | A command that tried to open a network connection |
+| --- | --- | --- | --- |
+| Without zrig's setting | `network_access = true` | `true` | Connected |
+| zrig, new and resumed, in both modes | The same | `false` | Did not connect. Tried with the policy left to Codex, because zrig refuses commands when it asks first |
+| zrig, asks first | A named permission profile with the network | `false` | Not tried in a session. With the reported sandbox it did not connect |
+| zrig, policy left to Codex | A named permission profile with the network | **`true`** | Not tried in a session. With the reported sandbox it connected |
+
+Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
+
+**What stays open:** a session that leaves the policy to Codex runs commands without asking. With a named permission profile, or with full access, they keep the network, and the adapter can only say that the sandbox is unknown. zrig doesn't start such sessions yet. A session that asks first replaces both.
+
+**Only the network changes.** Folders that the person has added as `writable_roots` stay writable for commands in the sandbox (observed with 0.179.0 on Linux ARM64). When zrig asks first, that opens nothing: it refuses commands, and an edit there counts as outside the workspace.
 
 ### Does the sandbox start?
 
@@ -286,6 +367,12 @@ The table shows what happened when the adapter still reported plain commands as 
 
 The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
 
+**Codex can't read text files when it asks first.** It has no tool of its own for text files and uses commands such as `cat` and `rg`. It asks before each of them, and zrig refuses commands. So the model sees only what the person writes, and pictures, unless their own rules allow such a command. Whether that should change is John's decision (ZRIG-44). Until then zrig says so before a session starts.
+
+**It can open pictures without asking, also outside the project.** Its tool `view_image` needs no command, and Codex sends no request for it. Both a picture in the workspace and one outside went to the model (3 of 3 runs with 0.179.0 and the stand-in on Linux ARM64, asking first). A text file did not. In the reviewer's runs, switching the tool off with `tools.view_image` or `features.view_image_tool` had no effect. zrig says this before a session starts.
+
+**The project's `AGENTS.md` is missing too.** zrig opens every project as untrusted, and Codex then leaves that file out. The one in the person's Codex folder still arrives. Observed with 0.179.0 on Linux ARM64, without a model: 5 sessions with an untrusted project, and 1 with a trusted one, which had it. zrig says this too before a session starts. It doesn't mark a project as trusted for it, because Codex then also loads the project's own settings, hooks and command rules (read in the source of 0.179.0, not tried).
+
 So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking.
 
 On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
@@ -294,7 +381,26 @@ On another version or host every request is unknown, so none can be allowed. The
 
 OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
 
-**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. Any other session reports who decides: the user for `user` on a probed version, the provider for `auto_review` or `guardian_subagent`, and otherwise unknown. `auto_review` was not probed.
+**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. So the adapter names `user` in every session, new or resumed, whatever else it leaves to Codex, and closes the session if Codex reports anyone else. This also overrides an `approvals_reviewer` in the user's own configuration, for this session only. It says that the user decides only on a probed version and host, and otherwise that it is unknown.
+
+**Since 0.180.0 it does this without being asked.** Its [release notes](https://github.com/openai/codex/releases/tag/rust-v0.180.0) say that eligible `workspace-write` sessions default to automatic review. What `thread/start` reported, signed out, with OpenAI as the provider and no message sent (Linux ARM64, 3 runs each):
+
+| Policy | Reviewer named | 0.179.0 | 0.180.0 |
+| --- | --- | --- | --- |
+| `on-request` | None | `user` | `auto_review` |
+| `untrusted` | None | `user` | `user` |
+| Either | `user` | `user` | `user` |
+
+This shows what Codex reports, not who then decides. Every request came to the host only with 0.179.0, with an account on Linux ARM64 and otherwise with the stand-in. Codex does not choose a subagent by itself when it talks to the stand-in, so those tests cannot notice such a change. `tests/sandbox/reviewer.rs` checks it separately.
+
+**The session is not the only place that names a reviewer.** The adapter knows only what Codex reports for the session. Two other places can name one:
+
+- **Apps.** The user's configuration can name a reviewer for all apps, one app or one tool. With `auto_review` for all apps, `thread/start` still answered `user` and did not mention the other setting (0.179.0). According to Codex's source, the app's own setting wins for that app's tools. That was read, not seen.
+- **An organisation's rules** can require a review for some models. This was not tried.
+
+So the adapter also closes the session, in every mode, on the first event that only such a reviewer causes: `item/autoApprovalReview/started`, `item/autoApprovalReview/completed`, `autoApprovalReview/strictReviewRequired` and `guardianWarning`. It does so for any conversation in the same Codex. The event can come after a decision, so the person reads that something may already have been allowed. Codex's source sends no event for a review that runs only for comparison and decides nothing. Only synthetic messages test this. Nobody has seen a real review through zrig.
+
+Codex calls two of these events unstable. For each new version, `tests/schema.rs` compares the list with every event that Codex describes with "review", "guardian" or "approv", and fails if one is missing or new.
 
 **Codex works without helper agents in zrig for now.** Codex can start agents that work beside the main conversation. Each one asks in a conversation of its own, which the adapter does not follow, so it refuses those requests. An agent that may not edit or run anything is no help, so a session that asks first sends `agents.enabled = false`, which OpenAI describes as the switch for its multi-agent tools ([subagents][subagents]). Codex then does the work itself, and each edit can be approved. This also switches agents off for someone who has switched them on in their own configuration, but only in zrig and only while a session asks first. The configuration itself is not changed. Otherwise that person would get agents that can do nothing. Observed on 2026-12-24 with 0.179.0 on Linux ARM64, with a stand-in for the model:
 
@@ -304,7 +410,7 @@ OpenAI has retired `approval_policy = "untrusted"` and says to mark the project 
 
 Not tried: an agent that starts another one, several at once, and how often a real model starts any.
 
-**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
+**Codex can save trust by itself.** Starting a session in a Git repository with a writable sandbox, and without a trust setting, wrote `trust_level = "trusted"` for that directory to the user's `config.toml`. This was seen once by accident with a raw request, and again in an isolated `CODEX_HOME`. A plain directory, a read-only sandbox and a request with no sandbox saved nothing (one run each). But if the user's own settings choose the writable sandbox, a request with no sandbox saves trust too (12 of 12 runs with 0.179.0, in a Git repository). So a session that leaves the policy to Codex can cause it. The adapter sends the untrusted setting whenever it asks for a writable sandbox, and then nothing was saved (3 isolated runs). Never send one without the other.
 
 ### Other systems
 
@@ -323,7 +429,7 @@ The [`codex` workflow](../ci.md#the-codex-workflow) ran the sandbox tests on 202
 
 **What this does not show:** the tests check where commands can write, not whether they can reach the network. The tests with links, with a rule of the user's own and with a write to `/tmp` are not built on Windows. The `elevated` and `mxc` sandboxes, other Linux distributions, other versions of macOS and other Codex versions were not tried.
 
-**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet.
+**Which of them count.** The adapter treats Linux ARM64 and macOS ARM64 as tested. The scenarios without an account passed on both, twice each ([run 51566809739](https://github.com/zestfuldevelopment/zrig/actions/runs/51566809739)). They passed on Linux x86-64 too, but it has not been added, so everything is still unknown there and no edit can be approved. The same holds for Windows, where the scenarios cannot run yet. The one exception on both is that a refused edit did nothing, see item 17 under [What the host must handle](#what-the-host-must-handle).
 
 ### Windows without a chosen sandbox
 
@@ -414,6 +520,8 @@ The `probe` example can play its scenarios with the same stand-in. Each one goes
 cargo run --locked -p zrig-provider-codex --example probe -- without-account <empty dir> [repeats]
 ```
 
+Choose a directory outside any Git repository. Inside one, Codex saves trust for the project in the scenario's own configuration, and `refuse-begun` then fails.
+
 It runs 21 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
 
 - **The server** listens on `127.0.0.1` only and ends with the command. With no other network the results were the same (1 run).
@@ -447,7 +555,7 @@ cargo run -p zrig-provider-codex --example probe -- <scenario> <empty dir> [trac
 | `unmarked-escalation` | An escalation with no marker, reported as unknown. Allowing it created the file (1 run) |
 | `refuse-begun` | With the stand-in only, because it needs `on-request` in `CODEX_HOME`: Codex had written the first file when it asked. Refused, the change was reported as ended (2 runs) |
 | `exit-pending` | Killed while waiting. Resumed, not asked again, no file |
-| `exit-running` | Killed while a command ran. The file never appeared |
+| `exit-running` | Killed while a command ran that prints nothing. On Linux the file never appeared. [On a Mac it did](#what-the-host-must-handle), 10 of 10 runs |
 | `shutdown-pending` | Request withdrawn before its input closed. Codex exited without confirming. No file, exit 0 |
 | `saved-trust` | Signed out, in its own `CODEX_HOME` and a Git repository. No trust was saved (2 runs). Leaves no trace |
 | `withdraw` | Request closed without an answer. The turn completed. No file (1 run) |

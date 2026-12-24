@@ -7,6 +7,7 @@ mod capabilities;
 mod connection;
 
 pub use capabilities::{TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
+pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
 use zrig_provider::{
@@ -31,8 +32,12 @@ impl Default for Codex {
 }
 
 impl Provider for Codex {
+    /// The version is the tested one until Codex has said its own.
     fn capabilities(&self) -> CapabilityRecord {
-        capabilities::record()
+        CapabilityRecord {
+            host: self.host.clone(),
+            ..capabilities::record()
+        }
     }
 
     // Codex applies its own trust list to a directory's hooks and settings, so
