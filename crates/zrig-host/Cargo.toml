@@ -10,7 +10,7 @@ publish.workspace = true
 
 [features]
 # A host with the scripted provider, for demonstrations. Not for a normal host.
-demo = ["dep:zrig-provider-fake", "tokio/signal"]
+demo = ["dep:zrig-provider-fake"]
 
 [dependencies]
 getrandom = "0.4"
@@ -18,7 +18,7 @@ hmac = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 zrig-bridge = { path = "../zrig-bridge" }
 zrig-client = { path = "../zrig-client" }
 zrig-core = { path = "../zrig-core" }
