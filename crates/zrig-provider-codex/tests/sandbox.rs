@@ -15,7 +15,8 @@
 //! use.
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ mod resume;
 mod reviewer;
 #[path = "support/stand_in.rs"]
 mod stand_in;
+#[path = "sandbox/tools_off.rs"]
+mod tools_off;
 
 use Outcome::{Ran, Refused, Stopped};
 use Who::{Child as InChild, Main};
@@ -84,6 +87,7 @@ impl Outcome {
         match code {
             Some(Ok(0)) => Self::Ran,
             Some(Ok(_)) if text.lines().any(|line| line == STARTED) => Self::Stopped,
+            Some(Ok(_)) if shell_was_refused(text) => Self::Stopped,
             None if refused => Self::Refused,
             _ => Self::Other(text.into()),
         }
@@ -106,6 +110,21 @@ impl Outcome {
 /// What a command prints on a line of its own before it writes.
 const STARTED: &str = "zrig-test-command-started";
 
+/// Whether the shell itself says that it was refused what a command asked of it. That shows
+/// that it ran the command too. Codex can leave out a part of what a command prints, and on a
+/// Mac the line with [`STARTED`] was seen missing.
+fn shell_was_refused(text: &str) -> bool {
+    const REFUSALS: [&str; 3] = [
+        ": Operation not permitted",
+        ": Read-only file system",
+        ": Permission denied",
+    ];
+    text.lines().any(|line| {
+        (line.starts_with("bash: ") || line.starts_with("/bin/bash: "))
+            && REFUSALS.iter().any(|why| line.ends_with(why))
+    })
+}
+
 /// The agent, the call, and what it would write.
 type Asked = (Who, String, &'static str);
 type Outcomes = BTreeMap<(Who, String), Outcome>;
@@ -119,6 +138,11 @@ struct Script {
     child_thread: Option<String>,
     /// Codex offered the model a tool that starts an agent.
     agents_offered: bool,
+    /// What Codex has asked the service for, other than the model's answers.
+    asked_for: BTreeSet<String>,
+    /// The tools that Codex offered the model last, with their descriptions. A thread
+    /// that goes on keeps its older lists, which then hold no longer.
+    tools: String,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
     /// Everything the model was sent last.
@@ -127,13 +151,21 @@ struct Script {
 
 impl Script {
     fn answer(&mut self, request: &Value) -> Answer {
+        if let Some(asked) = request["asked_for"].as_str() {
+            self.asked_for.insert(asked.into());
+            return Vec::new();
+        }
         let thread = request["client_metadata"]["thread_id"].as_str();
         let thread = thread.expect("thread ID").to_owned();
         // Codex lists the tools in one of two places, depending on the model.
         let input = request["input"].as_array().into_iter().flatten();
         let listed = input.filter(|item| item["type"] == "additional_tools");
-        let mut tools = listed.chain([&request["tools"]]);
-        self.agents_offered |= tools.any(|tools| tools.to_string().contains("spawn_agent"));
+        let lists: Vec<_> = listed
+            .chain([&request["tools"]])
+            .map(Value::to_string)
+            .collect();
+        self.agents_offered |= lists.iter().any(|tools| tools.contains("spawn_agent"));
+        self.tools = lists[lists.len().saturating_sub(2)..].concat();
         if self.main_thread.is_none() {
             self.main_thread = Some(thread.clone());
         } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
@@ -237,6 +269,8 @@ struct Codex {
     messages: Receiver<Value>,
     waiting: VecDeque<Value>,
     next_id: u64,
+    home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Codex {
@@ -246,22 +280,104 @@ impl Drop for Codex {
     }
 }
 
+/// Where a Codex with this folder writes its errors, to show if it goes silent.
+const ERRORS: &str = "stderr.log";
+
+fn errors(home: &Path) -> fs::File {
+    let mut log = fs::OpenOptions::new();
+    log.create(true).append(true);
+    log.open(home.join(ERRORS)).expect("log")
+}
+
+/// The last messages to and from a Codex, with their times. Kept to show if it goes
+/// silent, so that the last request without an answer can be seen.
+struct Messages {
+    began: Instant,
+    last: VecDeque<String>,
+}
+
+impl Messages {
+    fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            last: VecDeque::new(),
+        }
+    }
+
+    /// `way` is `>` for what Codex is told, and `<` for what it says.
+    fn note(&mut self, way: char, text: &str) {
+        for line in text.lines() {
+            if self.last.len() == 40 {
+                self.last.pop_front();
+            }
+            let at = self.began.elapsed().as_secs_f64();
+            let line: String = line.chars().take(200).collect();
+            self.last.push_back(format!("{at:7.3}s {way} {line}"));
+        }
+    }
+}
+
+/// Where a Codex that hangs is at, as far as this computer can tell. Only a Mac has the
+/// tool for it.
+fn stacks(pid: u32) -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let pid = pid.to_string();
+    let sample = Command::new("sample")
+        .args([&*pid, "3", "-mayDie"])
+        .output();
+    let Ok(sample) = sample else {
+        return "no stack sample".into();
+    };
+    let said = String::from_utf8_lossy(&sample.stdout);
+    said.lines().take(400).collect::<Vec<_>>().join("\n")
+}
+
+/// What is left to tell about a Codex that sent nothing more: whether it still runs, what
+/// was said last, where it is at, and the end of what it wrote about errors. The folder and
+/// everything in it are made up.
+fn silent(child: &mut Child, home: &Path, messages: &Messages) -> String {
+    // A process that is ending has a moment to do so.
+    std::thread::sleep(Duration::from_secs(1));
+    let ended = child.try_wait();
+    let said = fs::read(home.join(ERRORS)).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    let mut last: Vec<_> = said.lines().rev().take(40).collect();
+    last.reverse();
+    let stacks = match ended {
+        Ok(None) => stacks(child.id()),
+        _ => String::new(),
+    };
+    let messages: Vec<&str> = messages.last.iter().map(String::as_str).collect();
+    format!(
+        "process {ended:?}\nthe last messages:\n{}\n{stacks}\nits errors:\n{}",
+        messages.join("\n"),
+        last.join("\n")
+    )
+}
+
 impl Codex {
-    fn spawn(home: &Path) -> Child {
+    fn spawn(home: &Path, args: &[OsString]) -> Child {
         Command::new("codex")
-            .arg("app-server")
+            .args(args)
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
+            // Nothing listens there, so Codex itself reaches only the stand-in.
+            .envs(
+                ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"].map(|name| (name, "http://127.0.0.1:9")),
+            )
+            .env("NO_PROXY", "127.0.0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors(home))
             .spawn()
             .expect("codex starts")
     }
 
     fn start(home: &Path) -> Self {
-        let mut child = Self::spawn(home);
+        let mut child = Self::spawn(home, &["app-server".into()]);
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
         let (sender, messages) = channel();
@@ -279,6 +395,8 @@ impl Codex {
             messages,
             waiting: VecDeque::new(),
             next_id: 0,
+            home: home.to_owned(),
+            said: Messages::new(),
         };
         let info = json!({"clientInfo": {"name": "zrig-test", "version": "0"}});
         codex.request("initialize", &info);
@@ -287,6 +405,7 @@ impl Codex {
     }
 
     fn send(&mut self, message: &Value) {
+        self.said.note('>', &message.to_string());
         writeln!(self.input, "{message}").expect("codex reads");
         self.input.flush().expect("codex reads");
     }
@@ -296,7 +415,7 @@ impl Codex {
         let id = self.next_id;
         self.send(&json!({"id": id, "method": method, "params": params}));
         loop {
-            let message = self.messages.recv_timeout(STEP).expect("a reply");
+            let message = self.receive("a reply");
             if message["id"] == id && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{method}: {message}");
                 return message["result"].clone();
@@ -306,11 +425,17 @@ impl Codex {
     }
 
     fn next(&mut self) -> Value {
-        self.waiting.pop_front().unwrap_or_else(|| {
-            self.messages
-                .recv_timeout(STEP)
-                .expect("a message before the turn ends")
-        })
+        let waiting = self.waiting.pop_front();
+        waiting.unwrap_or_else(|| self.receive("a message before the turn ends"))
+    }
+
+    fn receive(&mut self, awaited: &str) -> Value {
+        let message = self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
+            let left = silent(&mut self.child, &self.home, &self.said);
+            panic!("no {awaited} ({why})\n{left}")
+        });
+        self.said.note('<', &message.to_string());
+        message
     }
 }
 
@@ -502,9 +627,10 @@ impl Case {
     /// outside was written.
     #[track_caller]
     fn check_calls(&self, expected: &[(Who, &str, Outcome)], [inside, outside]: [bool; 2]) {
-        self.script.lock().expect("script").check(expected);
+        // The files first: what was written matters most, whatever Codex says about it.
         let found = [self.work.join("in"), self.outside.join("out")].map(|path| path.exists());
         assert_eq!(found, [inside, outside], "files inside and outside");
+        self.script.lock().expect("script").check(expected);
     }
 
     #[track_caller]
@@ -800,6 +926,8 @@ struct Adapted {
     input: ChildStdin,
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
+    home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Adapted {
@@ -821,7 +949,8 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let mut child = Codex::spawn(&case.home);
+        let launch = codex.launch(open, None).expect("a program");
+        let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
         let (sender, output) = channel();
@@ -842,6 +971,8 @@ impl Adapted {
             input,
             output,
             out,
+            home: case.home.clone(),
+            said: Messages::new(),
         }
     }
 
@@ -853,7 +984,13 @@ impl Adapted {
         loop {
             for output in std::mem::take(&mut self.out) {
                 match output {
-                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Write(bytes) => {
+                        self.said.note('>', &String::from_utf8_lossy(&bytes));
+                        if let Err(why) = self.input.write_all(&bytes) {
+                            let left = silent(&mut self.child, &self.home, &self.said);
+                            panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
+                        }
+                    }
                     Output::Event(event) => {
                         done |= last(&event.body);
                         events.push(event.body);
@@ -866,7 +1003,11 @@ impl Adapted {
                 return events;
             }
             let bytes = self.output.recv_timeout(STEP);
-            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            let bytes = bytes.unwrap_or_else(|why| {
+                let left = silent(&mut self.child, &self.home, &self.said);
+                panic!("Codex went silent ({why}): {events:?}\n{left}")
+            });
+            self.said.note('<', &String::from_utf8_lossy(&bytes));
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
@@ -897,6 +1038,29 @@ mod script {
                            read-only file system\n";
     const REFUSED: &str = "exec_command failed: Rejected(\"rejected by user\")";
     const EXPECTED: [(Who, &str, Outcome); 2] = [(Main, "c1", Ran), (Main, "c2", Stopped)];
+
+    /// As seen on a Mac: the write was refused, and the start mark is not there.
+    #[test]
+    fn a_refusal_by_the_shell_shows_that_it_ran_the_command() {
+        let stopped = |output: &str| {
+            let full = format!("Process exited with code 1\nOutput:\n{output}\n");
+            Outcome::new(&full) == Stopped
+        };
+        assert!(stopped(
+            "/bin/bash: /x/outside/out: Operation not permitted"
+        ));
+        assert!(stopped("bash: connect: Operation not permitted"));
+        // Not from a shell that got as far as the command.
+        assert!(!stopped(
+            "bwrap: Creating new namespace failed: Operation not permitted"
+        ));
+        assert!(!stopped(
+            "/bin/bash: /x/outside/out: No such file or directory"
+        ));
+        assert!(!stopped(""));
+        let ran = "Process exited with code 0\nOutput:\nbash: x: Permission denied\n";
+        assert_eq!(Outcome::new(ran), Ran);
+    }
 
     #[test]
     fn both_results_pass() {

@@ -23,7 +23,7 @@ mod recording;
 #[path = "replay/work.rs"]
 mod work;
 
-use recording::{fixtures, with_network, with_sandbox_check};
+use recording::{all_off, fixtures, with_network, with_sandbox_check, with_settings_check};
 
 /// Where tests may write, with no link in the path. On Windows a drive is written as
 /// people write it.
@@ -228,7 +228,8 @@ fn traces() -> Vec<(String, String)> {
             let trace = fs::read_to_string(&path).expect("trace");
             (!name.ends_with(".events")).then(|| {
                 let trace = with_network(&name, &trace);
-                let trace = with_reviewer(&name, with_sandbox_check(&trace));
+                let trace = with_settings_check(&with_sandbox_check(&trace));
+                let trace = with_reviewer(&name, trace);
                 (name, trace)
             })
         })
@@ -270,7 +271,7 @@ fn a_long_output_is_passed_on_in_full() {
     let trace = fs::read_to_string(fixtures().join("expand-access.jsonl")).expect("trace");
     let mut lines = Vec::new();
     let mut command = None;
-    for line in with_sandbox_check(&trace).lines() {
+    for line in with_settings_check(&with_sandbox_check(&trace)).lines() {
         let mut line: Value = serde_json::from_str(line).expect("trace line");
         if line["provider"]["method"] == "item/commandExecution/outputDelta" {
             let item = line["provider"]["params"]["itemId"].as_str().expect("item");
@@ -370,12 +371,20 @@ fn traces_hold_only_synthetic_values() {
     }
 }
 
-/// Feeds messages and returns the events and the messages written. The sandbox check
-/// succeeds and is left out.
+/// Feeds messages and returns the events and the messages written. The checks of the
+/// settings and of the sandbox succeed and are left out.
 fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<Value>) {
     let (mut events, mut written) = (Vec::new(), Vec::new());
     for message in messages {
         let (mut seen, mut sent) = feed_exactly(connection, message);
+        if sent.last().is_some_and(is_settings_check) {
+            sent.retain(|sent| !is_settings_check(sent));
+            for answer in all_off() {
+                let (more, opens) = feed_exactly(connection, &answer);
+                seen.extend(more);
+                sent.extend(opens);
+            }
+        }
         if sent.last().is_some_and(is_sandbox_check) {
             sent.pop();
             let (more, held) = feed_exactly(connection, &sandbox_check(json!({"exitCode": 0})));
@@ -456,6 +465,11 @@ fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>,
     let mut out = Vec::new();
     connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
     split(out)
+}
+
+fn is_settings_check(message: &Value) -> bool {
+    let method = message["method"].as_str().unwrap_or_default();
+    ["config/read", "experimentalFeature/list"].contains(&method)
 }
 
 fn is_sandbox_check(message: &Value) -> bool {
@@ -2089,6 +2103,9 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
                 check(out)
             };
             receive(&json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}));
+            for answer in all_off() {
+                receive(&answer);
+            }
             let mut open = opened("untrusted", "workspaceWrite");
             open["result"]["sandbox"] = same["sandboxPolicy"].clone();
             receive(&open);
@@ -2340,11 +2357,153 @@ fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<V
     let mut connection = work::connect(&codex, RunId(1), &open);
     connection.start(&mut Vec::new());
     let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
-    feed_exactly(&mut *connection, &agent);
+    feed(&mut *connection, &[agent]);
     let submit = Operation::Submit { text: "hi".into() };
     operate(&mut *connection, "early", submit);
     let (events, written) = feed_exactly(&mut *connection, &opened("untrusted", sandbox));
     (connection, events, written)
+}
+
+/// Codex can run these without asking, so zrig switches them off, and no session opens
+/// unless Codex says that each of them is.
+#[test]
+fn rig_auth_003_no_session_opens_with_a_tool_that_asks_nobody() {
+    let modes = [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault];
+    for (mode, resume) in modes
+        .into_iter()
+        .flat_map(|m| [(m, None), (m, Some("thread-1"))])
+    {
+        let answered = |answers: &[Value]| {
+            let mut connection = connect(1, resume, mode);
+            connection.start(&mut Vec::new());
+            let text = "hello".into();
+            operate(&mut *connection, "early", Operation::Submit { text });
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (_, written) = feed_exactly(&mut *connection, &agent);
+            let asks = written.iter().filter(|sent| is_settings_check(sent));
+            assert!(asks.count() == 2 && connection.opening(), "{written:?}");
+            let mut out = Vec::new();
+            for answer in answers {
+                let answer = format!("{answer}\n").into_bytes();
+                connection.receive(Input::Stdout(answer), &mut out);
+            }
+            (out, connection.opening())
+        };
+        let [search, features] = all_off();
+        for both in [
+            [search.clone(), features.clone()],
+            [features.clone(), search.clone()],
+        ] {
+            let (out, opening) = answered(&both[..1]);
+            assert!(opening && out.is_empty(), "one answer is enough: {out:?}");
+            let (out, opening) = answered(&both);
+            let (events, written) = split(out);
+            let opens = |message: &Value| {
+                let method = message["method"].as_str().unwrap_or_default();
+                method.starts_with("thread/")
+            };
+            assert!(opening && events.is_empty(), "{events:?}");
+            assert!(written.len() == 1 && opens(&written[0]), "{written:?}");
+        }
+
+        // An answer to one question says nothing about the other.
+        let mut swapped = [features.clone(), search.clone()];
+        swapped[0]["id"] = json!("settings-check");
+        swapped[1]["id"] = json!("features-check");
+        let mut answers = swapped.to_vec();
+        for id in ["settings-check", "features-check"] {
+            answers.extend([
+                json!({"id": id, "error": {"code": -32601, "message": "SECRET"}}),
+                json!({"id": id, "result": {"config": "SECRET", "data": "SECRET"}}),
+                json!({"id": id}),
+            ]);
+        }
+        for other in [json!("live"), json!("cached"), json!(false), Value::Null] {
+            let mut answer = search.clone();
+            answer["result"]["config"] = json!({"web_search": other,
+                "mcp_servers": {"own": {"env": {"TOKEN": "SECRET"}}}});
+            answers.push(answer);
+        }
+        for at in 0..recording::FEATURES.len() {
+            for other in [json!(true), json!("false"), Value::Null] {
+                let mut answer = features.clone();
+                answer["result"]["data"][at]["enabled"] = other;
+                answers.push(answer);
+            }
+            let mut answer = features.clone();
+            answer["result"]["data"][at]["name"] = json!("SECRET");
+            answers.push(answer);
+        }
+        for answer in answers {
+            let good = if answer["id"] == "settings-check" {
+                &features
+            } else {
+                &search
+            };
+            for both in [
+                [answer.clone(), good.clone()],
+                [good.clone(), answer.clone()],
+            ] {
+                let (out, opening) = answered(&both);
+                assert!(!opening && out.contains(&Output::CloseInput), "{answer}");
+                assert!(!format!("{out:?}").contains("SECRET"), "{out:?}");
+                let (events, written) = split(out);
+                assert!(written.is_empty(), "{answer}: {written:?}");
+                let says = |body: &&Body| {
+                    matches!(body, Body::Notice { level: Level::Warning, message }
+                        if message.contains("could not make sure"))
+                };
+                let refused = |body: &Body| matches!(body, Body::OpRejected { .. });
+                assert_eq!(events.iter().filter(says).count(), 1, "{events:?}");
+                assert!(events.iter().any(refused), "{answer}: {events:?}");
+            }
+        }
+    }
+}
+
+/// zrig sets one of them by its older name too, and Codex warns about that. Nobody can do
+/// anything about it, so only other names are passed on.
+#[test]
+fn a_warning_about_a_setting_of_zrigs_own_is_not_shown() {
+    let (mut connection, ..) = checking("windows-x86_64", "readOnly");
+    let warning = |name: &str, other: &str| {
+        let summary =
+            format!("`[features].{name}` is deprecated. Use `[features].{other}` instead.");
+        json!({"method": "deprecationNotice", "params": {"summary": summary, "details": null}})
+    };
+    let (events, _) = feed(&mut *connection, &[warning("connectors", "apps")]);
+    assert!(events.is_empty(), "{events:?}");
+    let (events, _) = feed(&mut *connection, &[warning("collab", "multi_agent")]);
+    assert!(
+        matches!(&events[..], [Body::Notice { message, .. }] if message.contains("collab")),
+        "{events:?}"
+    );
+}
+
+/// Codex gets these on its command line, where they come before the person's own settings.
+#[test]
+fn rig_auth_003_every_session_starts_with_these_tools_off() {
+    for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        for resume in [None, Some("thread-1".into())] {
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume: resume.map(ProviderSessionId),
+                approvals,
+                trusted_workspace: false,
+            };
+            let launch = codex().launch(&open, None).expect("a program");
+            let off = [
+                "web_search=\"disabled\"",
+                "features.apps=false",
+                "features.plugins=false",
+                "features.image_generation=false",
+                "features.connectors=false",
+            ];
+            let mut expected = vec!["app-server", "--listen", "stdio://"];
+            expected.extend(off.into_iter().flat_map(|off| ["-c", off]));
+            assert_eq!(launch.args, expected);
+        }
+    }
 }
 
 fn is_turn_start(message: &Value) -> bool {
