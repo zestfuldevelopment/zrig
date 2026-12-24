@@ -400,7 +400,7 @@ What the hook depends on:
 
 ## What an interrupt leaves behind
 
-Claude Code 2.1.356 on Linux ARM64, probes `stopped-shapes` (what it reports) and `stopped` (what it reports, against what is on disk afterwards), both with a [stand-in for the model](#calls-the-probes-chose). Every command wrote a file if it was let run on.
+Claude Code 2.1.356 on Linux ARM64, a throwaway probe that is not kept (what it reports) and probe `stopped` (what it reports, against what is on disk afterwards), both with a [stand-in for the model](#calls-the-probes-chose). Every command wrote a file if it was let run on.
 
 | Case | What Claude Code said | Ran on | The adapter reports |
 | --- | --- | --- | --- |
