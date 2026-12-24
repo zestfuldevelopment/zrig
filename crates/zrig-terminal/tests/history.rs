@@ -693,12 +693,12 @@ fn rig_evt_005_an_old_lost_answer_is_not_placed_at_a_request_of_its_name() {
     let mut loaded = waiting();
     loaded
         .items
-        .push(item("t21", 21, ItemKind::Tool, "fresh step"));
+        .push(item("t21", 21, ItemKind::AgentMessage, "fresh step"));
     app.receive(on(2, snapshot(22, loaded.clone())));
     draw(&mut app, person.now);
     loaded
         .items
-        .push(item("t30", 30, ItemKind::Tool, "later step"));
+        .push(item("t30", 30, ItemKind::AgentMessage, "later step"));
     app.receive(on(2, snapshot(30, loaded)));
     // It has left the foot by the third look.
     for seconds in [1, 20] {
@@ -707,7 +707,11 @@ fn rig_evt_005_an_old_lost_answer_is_not_placed_at_a_request_of_its_name() {
     let screen = screen_text(&draw(&mut app, person.now + Duration::from_secs(21)));
     let row = |what: &str| screen.lines().position(|row| row.contains(what));
     assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
-    assert!(row("not applied") > row("fresh step"), "{screen}");
+    let loaded_at = row("fresh step");
+    assert!(
+        loaded_at.is_some() && row("not applied") > loaded_at,
+        "{screen}"
+    );
 }
 
 /// Plain mode only appends, so a line heard while loading says at once that it

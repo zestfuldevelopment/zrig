@@ -224,6 +224,9 @@ fn rig_cmd_003_while_the_view_catches_up_the_key_stays() {
         assert!(said.contains("Ctrl-Q leave"), "{turns}: {said}");
         assert!(!said.contains("Ctrl-C"), "{turns}: {said}");
         app.receive(event(21));
+        // Still behind, so what was said still holds.
+        let said = words(&mut app);
+        assert!(said.contains(said_then), "{turns}: {said}");
         app.receive(event(22));
         let said = words(&mut app);
         assert!(!said.contains(LOADING), "{turns}: {said}");
