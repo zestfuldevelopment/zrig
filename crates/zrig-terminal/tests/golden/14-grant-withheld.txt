@@ -6,8 +6,8 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-! The provider does not say whether this widens its access, so
-   it cannot be allowed. The host declines it.
+! zrig cannot tell whether this widens access, so it cannot be
+   allowed. The host declines it.
 
 
 

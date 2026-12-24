@@ -232,7 +232,7 @@ fn a_refusal_by_the_host_says_why_the_grant_was_not_offered() {
     state.requests[0].reason = Some(WithdrawReason::ExpandsAccess);
     let mut app = app(state, (80, 40));
     let screen = shown(&mut app, Instant::now());
-    assert!(screen.contains("does not say whether"), "{screen}");
+    assert!(screen.contains("cannot tell whether"), "{screen}");
     assert!(
         screen.contains("refused by the host: it might widen access"),
         "{screen}"

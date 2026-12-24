@@ -437,8 +437,7 @@ fn untested_rows(page: Page, out: &mut Vec<Row>, provider: Option<&RunProvider>)
         );
         return;
     };
-    let tested = |t: &Tested| t.version == *version && t.host == provider.host;
-    if !provider.tested.iter().any(tested) {
+    if !is_tested(provider) {
         page.line(
             out,
             Style::Alert,
@@ -590,7 +589,7 @@ pub(crate) fn identity(request: &Request) -> String {
 pub(crate) fn request_rows(
     page: Page,
     request: &Request,
-    run: Option<&Run>,
+    state: &State,
     refused: Option<&Reason>,
     known: &str,
     current: bool,
@@ -601,6 +600,7 @@ pub(crate) fn request_rows(
         (Ask::Approval { .. }, _) => "approval request",
         (Ask::Question { .. }, _) => "question",
     };
+    let run = state.run.as_ref();
     let changed = if request.revision > 1 {
         " (changed)"
     } else {
@@ -629,7 +629,16 @@ pub(crate) fn request_rows(
             }
             // The basis given may be one that the run's sandbox no longer bears out.
             let stale = refused == Some(&Reason::ExpandsAccess);
-            grant_rows(page, &mut out, &request.ask, access, stale, options.len());
+            let asked_by = asking_run(state, request);
+            grant_rows(
+                page,
+                &mut out,
+                &request.ask,
+                access,
+                stale,
+                options.len(),
+                asked_by,
+            );
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
@@ -657,6 +666,63 @@ pub(crate) fn request_rows(
     out
 }
 
+/// The run that asked, where the state can tell: it holds the current run only.
+fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
+    let run = state.run.as_ref()?;
+    // What still waits is the current run's.
+    let of_it = request.status == RequestStatus::Pending
+        || request
+            .turn
+            .as_ref()
+            .is_some_and(|id| state.turns.iter().any(|t| t.id == *id && t.run == run.id));
+    of_it.then_some(run)
+}
+
+/// Why nothing allows an approval that comes with no basis for its access. It
+/// may be that the adapter has not checked this provider version, so say that
+/// where `run`, the one that asked, shows it.
+fn unknown_access_rows(page: Page, out: &mut Vec<Row>, run: Option<&Run>) {
+    // Someone else's name for something: clipped, and kept on one row, so that
+    // no row of ours begins in the middle of it.
+    let name = |text: &str| {
+        let room = 24.min(page.width - 8);
+        text::quoted_in(text, room, page.measure).replace(' ', "\u{a0}")
+    };
+    let words = match run.and_then(|r| r.provider.as_ref()) {
+        Some(RunProvider { version: None, .. }) => "! zrig does not know the provider's \
+             version, and cannot tell whether this widens access. The host declines it."
+            .to_string(),
+        Some(
+            provider @ RunProvider {
+                version: Some(version),
+                ..
+            },
+        ) if !is_tested(provider) => {
+            format!(
+                "! zrig has not checked version {} on {}, and cannot tell whether this widens \
+                 access. The host declines it.",
+                name(version),
+                name(&provider.host)
+            )
+        }
+        _ => "! zrig cannot tell whether this widens access, so it cannot be allowed. The \
+              host declines it."
+            .to_string(),
+    };
+    let from = out.len();
+    page.say(out, Style::Alert, &words);
+    for row in &mut out[from..] {
+        row.text = row.text.replace('\u{a0}', " ");
+    }
+}
+
+/// Whether this version was tested on this host.
+fn is_tested(provider: &RunProvider) -> bool {
+    let tested =
+        |t: &Tested| Some(&t.version) == provider.version.as_ref() && t.host == provider.host;
+    provider.tested.iter().any(tested)
+}
+
 /// Why a grant the provider asked for is not on offer. What is on offer is
 /// core's decision; this only says why.
 fn grant_rows(
@@ -666,6 +732,7 @@ fn grant_rows(
     access: &Option<Access>,
     stale: bool,
     asked: usize,
+    asked_by: Option<&Run>,
 ) {
     let offered = offered(ask);
     match access {
@@ -675,12 +742,7 @@ fn grant_rows(
             "! It would give the provider MORE ACCESS than it has now, so it cannot be \
              allowed. The host declines it.",
         ),
-        None => page.say(
-            out,
-            Style::Alert,
-            "! The provider does not say whether this widens its access, so it cannot be \
-             allowed. The host declines it.",
-        ),
+        None => unknown_access_rows(page, out, asked_by),
         Some(Access::Other(_)) => page.say(
             out,
             Style::Alert,
@@ -1103,13 +1165,12 @@ pub(crate) fn transcript(
             Entry::Request(request) => {
                 let start = rows.len();
                 let refused = client.unanswerable(request);
-                let run = state.run.as_ref();
                 let mut known = place(state, &request.id);
                 if details {
                     known.push_str(&identity(request));
                 }
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, run, refused, &known, current));
+                rows.extend(request_rows(page, request, state, refused, &known, current));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }
