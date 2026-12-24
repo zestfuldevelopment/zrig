@@ -1438,6 +1438,68 @@ fn rig_cmd_003_a_command_ends_as_its_status_says() {
     }
 }
 
+/// That a declined change did nothing was seen on these systems with this version. What
+/// Codex says about a command is its own word, and passed on as it is.
+#[test]
+fn rig_cmd_003_a_declined_change_is_not_run_only_where_that_was_seen() {
+    for (host, version, expected) in [
+        ("linux-aarch64", TESTED_VERSION, ItemEnd::NotRun),
+        ("macos-aarch64", TESTED_VERSION, ItemEnd::NotRun),
+        ("linux-x86_64", TESTED_VERSION, ItemEnd::NotRun),
+        ("windows-x86_64", TESTED_VERSION, ItemEnd::NotRun),
+        ("windows-aarch64", TESTED_VERSION, ItemEnd::Ended),
+        ("macos-x86_64", TESTED_VERSION, ItemEnd::Ended),
+        (TESTED_HOST, "0.180.0", ItemEnd::Ended),
+        ("linux-x86_64", "0.180.0", ItemEnd::Ended),
+    ] {
+        let mut codex = codex();
+        codex.host = host.into();
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&codex, RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let change = json!({"id": "item-1", "type": "fileChange", "changes": []});
+        let command = json!({"id": "item-2", "type": "commandExecution", "command": "make"});
+        let item = |method: &str, item: &Value, status: &str| {
+            let mut item = item.clone();
+            item["status"] = json!(status);
+            json!({"method": method, "params": {"threadId": "thread-1", "turnId": "turn-1",
+                "item": item}})
+        };
+        let (events, _) = feed(
+            &mut *connection,
+            &[
+                json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
+                opened("untrusted", "workspaceWrite"),
+                json!({"method": "turn/started",
+                    "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+                item("item/started", &change, "inProgress"),
+                item("item/completed", &change, "declined"),
+                item("item/started", &command, "inProgress"),
+                item("item/completed", &command, "declined"),
+            ],
+        );
+        let ends = events.iter().filter_map(|event| match event {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        });
+        let ends: Vec<_> = ends.collect();
+        assert_eq!(ends, [expected, ItemEnd::NotRun], "{version} on {host}");
+        // Where only this was seen, nothing else follows from it.
+        if !TESTED_HOSTS.contains(&host) {
+            let record = connection.capabilities();
+            assert!(!record.is_fully_observed(), "{host}");
+            assert!(!record.fully_observed_on().contains(host), "{host}");
+            let mut support = record.support_by_capability().into_values();
+            assert!(support.all(|s| s == Support::Unknown), "{host}");
+        }
+    }
+}
+
 /// Only a policy with which Codex asks first says that a declined change did nothing.
 #[test]
 fn rig_cmd_003_a_declined_change_is_not_run_only_if_codex_asks_first() {
