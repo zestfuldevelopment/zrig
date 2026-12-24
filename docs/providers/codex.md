@@ -69,7 +69,14 @@ Not probed: Windows, Linux x86-64, macOS on Intel, WebSocket and Unix socket tra
 
     Commands differ. When a retry was refused, cancelled or interrupted, the command was `failed` with exit code 1 (32 runs with `untrusted`). With `on-request` Codex did not offer that retry (24 runs). But `failed` does not say that a command ran, see item 4. After a refused retry its output is only "Command denied by sandbox", without what it had printed before.
 
-Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
+**What happens to a running command if Codex goes away.** Observed with 0.179.0 and the stand-in, a command that Codex was waiting for, 3 rounds on each of GitHub's computers:
+
+| | Linux ARM64 and x86-64 | macOS ARM64 |
+| --- | --- | --- |
+| Codex is killed | The command ends within 13 ms | **The command goes on.** It was still writing after 7 s |
+| zrig's host is killed, which closes Codex's input | Codex and the command end within 69 ms | Both end within 294 ms |
+
+Each command has a process group of its own, so killing Codex's group does not reach it. A command that detached itself from Codex goes on in every case. On Windows this was not run.
 
 ## Going on with a session
 
