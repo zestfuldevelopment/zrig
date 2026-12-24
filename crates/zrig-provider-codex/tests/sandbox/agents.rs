@@ -29,7 +29,7 @@ fn turn(
         approvals,
         trusted_workspace: false,
     };
-    let codex = zrig_provider_codex::Codex::default();
+    let codex = examining();
     let mut adapted = Adapted::open(case, &codex, &open);
     let opened = adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let session = opened.iter().find_map(|body| match body {

@@ -21,6 +21,9 @@ pub struct Codex {
     pub program: OsString,
     /// Where it runs, as [`current_host`] writes it.
     pub host: String,
+    /// Opens a session even if Codex runs commands without asking and nothing shows that
+    /// its sandbox holds them. Only to find out what a version does, never for a person.
+    pub examines: bool,
 }
 
 /// Codex can run these without asking and outside its sandbox, so what it has read could
@@ -43,6 +46,7 @@ impl Default for Codex {
         Self {
             program: "codex".into(),
             host: current_host(),
+            examines: false,
         }
     }
 }
@@ -107,6 +111,7 @@ impl Provider for Codex {
             open.clone(),
             capabilities::record(),
             self.host.clone(),
+            self.examines,
         ))
     }
 }
