@@ -123,6 +123,8 @@ pub(crate) struct CodexConnection {
     /// The person knows that another conversation runs beside this one. Said once a turn.
     told_of_another: bool,
     closing: bool,
+    /// Settings that Codex reported before it said which conversation is this one.
+    early_settings: Vec<Value>,
     ended: bool,
 }
 
@@ -289,6 +291,7 @@ impl CodexConnection {
             held: Vec::new(),
             told_of_another: false,
             closing: false,
+            early_settings: Vec::new(),
             ended: false,
         }
     }
@@ -450,6 +453,12 @@ impl CodexConnection {
                         return self.close(sink);
                     }
                     self.thread = Some(thread.to_owned());
+                    for params in std::mem::take(&mut self.early_settings) {
+                        self.notification(sink, "thread/settings/updated", &params);
+                    }
+                    if self.closing {
+                        return;
+                    }
                     if self.can_check_sandbox() {
                         self.checking = Some(resumed);
                         sink.write(
@@ -1015,6 +1024,9 @@ impl CodexConnection {
         // Also for another conversation, and before this one is open.
         if REVIEW_EVENTS.contains(&method) {
             return self.reviewed(sink, text(params, "/message"));
+        }
+        if method == "thread/settings/updated" && self.thread.is_none() && !self.closing {
+            return self.early_settings.push(params.clone());
         }
         if self.is_from_another(params) {
             return self.tell_of_another(sink);
