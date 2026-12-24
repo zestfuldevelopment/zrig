@@ -2434,6 +2434,29 @@ fn rig_cost_001_nothing_odd_looks_whole_or_spoils_the_next_turn() {
         });
         table.push((name, result, (None, Some(7), None, true), own));
     }
+    // Cached input that cannot be read leaves the input unknown, and is never
+    // counted as none.
+    for key in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
+        for value in [json!(1u64 << 53), json!(HUGE), json!(-1), json!("5")] {
+            let result = odd(&|result| {
+                result["modelUsage"] = json!({});
+                result["usage"][key] = value.clone();
+            });
+            table.push(("cached", result, (None, Some(7), None, true), own));
+        }
+    }
+    table.push((
+        "a reason that is no text",
+        field("terminal_reason", json!(5)),
+        cut,
+        whole,
+    ));
+    table.push((
+        "no reason",
+        field("terminal_reason", Value::Null),
+        whole,
+        whole,
+    ));
     table.extend([
         ("fewer tokens", spent("success", 5, 0.02), own, own),
         ("a smaller cost", spent("success", 20, 0.001), own, own),

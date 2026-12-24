@@ -94,7 +94,7 @@ Each turn's tokens and Claude Code's own cost estimate are reported (RIG-COST-00
 
 - there is no earlier total to subtract: the first turn of a resumed run, or the turn after a result without totals, or with a smaller count or cost than before. The numbers are then the turn's own `usage`, which leaves out subagents, and there is no cost
 - the turn did not run to its end (it failed, was interrupted, or gives a `terminal_reason` other than `completed`), so a call that was cut off may be missing
-- a count or a cost is past what a number holds exactly (2^53), or a cost was given that nothing sound can be subtracted from. That number is then left out
+- a count or a cost is past what a number holds exactly (2^53), or a cost was given that nothing sound can be subtracted from. That number is then left out, and so is the input where a part of it, cached or not, cannot be read
 - an agent is still running in the background
 
 The cost is [computed by Claude Code on the machine](https://code.claude.com/docs/en/agent-sdk/cost-tracking) and is an estimate. On a subscription it isn't the bill. It can be priced from list prices, from an organisation's rates or by a guess (`costBasis`), so it is not "the API price".

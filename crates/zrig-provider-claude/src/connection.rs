@@ -1138,7 +1138,8 @@ impl ClaudeConnection {
             TurnEnd::Completed
         };
         // Only a turn that ran to its end has surely reported every call.
-        let whole = end == TurnEnd::Completed && matches!(terminal, "" | "completed");
+        let reason = &message["terminal_reason"];
+        let whole = end == TurnEnd::Completed && (reason.is_null() || terminal == "completed");
         self.usage(sink, message, whole, turn.clone());
         self.turn = None;
         self.interrupting = false;
@@ -1899,13 +1900,26 @@ impl Tokens {
         usage.as_object()?;
         let exact = |count: &u64| *count <= EXACT;
         let count = |key: &str| usage[key].as_u64().filter(exact);
-        let read = count("cache_read_input_tokens");
+        // Cached input that is not said adds nothing. Said in a form that cannot
+        // be read, it leaves the sum unknown.
+        let cached = |key: &str| {
+            if usage[key].is_null() {
+                Some(0)
+            } else {
+                count(key)
+            }
+        };
         // Three counts that are each exact cannot overflow.
-        let written = count("cache_creation_input_tokens").unwrap_or(0);
         let input = count("input_tokens")
-            .map(|fresh| fresh + read.unwrap_or(0) + written)
+            .zip(cached("cache_read_input_tokens"))
+            .zip(cached("cache_creation_input_tokens"))
+            .map(|((fresh, read), written)| fresh + read + written)
             .filter(exact);
-        Some((input, read, count("output_tokens")))
+        Some((
+            input,
+            count("cache_read_input_tokens"),
+            count("output_tokens"),
+        ))
     }
 }
 
