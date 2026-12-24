@@ -2,7 +2,7 @@
 //! sockets. The kernel stops a thread at every system call, so nothing is missed
 //! between two looks. This is how `strace` works.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::fmt;
 use std::io::Write;
@@ -53,54 +53,22 @@ pub struct Seen {
     pub uses: Vec<Use>,
 }
 
+/// Only what this thread follows. Another test may follow something else.
+const OURS: WaitPidFlag = WaitPidFlag::__WALL.union(WaitPidFlag::__WNOTHREAD);
+
 /// Follows `child` to its end. It has to wait for a byte on its input before it does
 /// anything, so that all of it is seen.
 pub fn follow(child: &mut Child) -> Seen {
     let leader = i32::try_from(child.id()).unwrap();
-    let options = Options::PTRACE_O_TRACESYSGOOD
-        | Options::PTRACE_O_TRACECLONE
-        | Options::PTRACE_O_TRACEFORK
-        | Options::PTRACE_O_TRACEVFORK
-        | Options::PTRACE_O_TRACEEXEC
-        | Options::PTRACE_O_EXITKILL;
-    // It may start a thread while the first ones are being taken. Threads that are
-    // started by one that is followed already are followed from their start.
-    let mut taken = BTreeSet::new();
-    loop {
-        let threads = std::fs::read_dir(format!("/proc/{leader}/task")).unwrap();
-        let names = threads.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-        let new: Vec<i32> = names
-            .map(|name| name.parse().unwrap())
-            .filter(|id| !taken.contains(id))
-            .collect();
-        if new.is_empty() {
-            break;
-        }
-        for id in new {
-            match ptrace::seize(Pid::from_raw(id), options) {
-                // Stops it, so that it can be told to stop at system calls.
-                Ok(()) => ptrace::interrupt(Pid::from_raw(id)).unwrap(),
-                // Followed since its start.
-                Err(Errno::EPERM) if !taken.is_empty() => {}
-                // It has ended.
-                Err(Errno::ESRCH) => continue,
-                Err(error) => panic!(
-                    "cannot trace {id}: {error}. A process has one tracer at most, so this \
-                     fails under strace and in a debugger"
-                ),
-            }
-            taken.insert(id);
-        }
-    }
-
     let mut seen = Seen::default();
     seen.processes.insert(leader);
-    let mut stopped = BTreeSet::new();
-    let mut input = child.stdin.take();
-    // Only what this thread follows. Another test may follow something else.
-    let flags = WaitPidFlag::__WALL | WaitPidFlag::__WNOTHREAD;
+    let held = take(leader);
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    for (id, signal) in held {
+        resume(id, signal);
+    }
     loop {
-        let status = match waitpid(Pid::from_raw(-1), Some(flags)) {
+        let status = match waitpid(Pid::from_raw(-1), Some(OURS)) {
             Ok(status) => status,
             Err(Errno::ECHILD) => return seen,
             Err(Errno::EINTR) => continue,
@@ -108,7 +76,6 @@ pub fn follow(child: &mut Child) -> Seen {
         };
         let pass_on = match status {
             WaitStatus::Exited(id, code) => {
-                stopped.insert(id.as_raw());
                 if id.as_raw() == leader {
                     seen.exit = Some(code);
                 }
@@ -132,13 +99,65 @@ pub fn follow(child: &mut Child) -> Seen {
             WaitStatus::Stopped(_, signal) => Some(signal),
             other => panic!("{other:?}"),
         };
-        let id = status.pid().unwrap();
-        resume(id, pass_on);
-        stopped.insert(id.as_raw());
-        if input.is_some() && taken.is_subset(&stopped) {
-            input.take().unwrap().write_all(b"\n").unwrap();
+        resume(status.pid().unwrap(), pass_on);
+    }
+}
+
+/// Takes every thread of `leader` and holds it, with the signal that it was about to get.
+///
+/// A thread can be on its way while the one that starts it is taken, and is then not
+/// followed by itself. And the list of threads can break off, without a sign, where one
+/// of them ends. So this looks again until the kernel counts as many threads as are held.
+/// Held threads start none, so then there is no other. What they start later is followed
+/// from its start.
+fn take(leader: i32) -> BTreeMap<Pid, Option<Signal>> {
+    let options = Options::PTRACE_O_TRACESYSGOOD
+        | Options::PTRACE_O_TRACECLONE
+        | Options::PTRACE_O_TRACEFORK
+        | Options::PTRACE_O_TRACEVFORK
+        | Options::PTRACE_O_TRACEEXEC
+        | Options::PTRACE_O_EXITKILL;
+    let mut held = BTreeMap::new();
+    while held.len() != count(leader) {
+        let threads = std::fs::read_dir(format!("/proc/{leader}/task")).unwrap();
+        let names = threads.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let new: Vec<Pid> = names
+            .map(|name| Pid::from_raw(name.parse().unwrap()))
+            .filter(|id| !held.contains_key(id))
+            .collect();
+        for id in new {
+            match ptrace::seize(id, options) {
+                Ok(()) => match ptrace::interrupt(id) {
+                    Ok(()) | Err(Errno::ESRCH) => {}
+                    Err(error) => panic!("{error}"),
+                },
+                // Followed since its start, or it is ending.
+                Err(Errno::EPERM) if !held.is_empty() => {}
+                // It has ended.
+                Err(Errno::ESRCH) => {}
+                Err(error) => panic!(
+                    "cannot trace {id}: {error}. A process has one tracer at most, so this \
+                     fails under strace and in a debugger"
+                ),
+            }
+            match waitpid(id, Some(OURS)) {
+                Ok(WaitStatus::PtraceEvent(..)) => held.insert(id, None),
+                Ok(WaitStatus::Stopped(_, signal)) => held.insert(id, Some(signal)),
+                // It has ended.
+                Ok(WaitStatus::Exited(..)) | Err(Errno::ECHILD) => None,
+                other => panic!("{other:?}"),
+            };
         }
     }
+    held
+}
+
+/// How many threads the process has.
+fn count(leader: i32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{leader}/status")).unwrap();
+    let mut lines = status.lines();
+    let threads = lines.find_map(|line| line.strip_prefix("Threads:"));
+    threads.unwrap().trim().parse().unwrap()
 }
 
 fn resume(id: Pid, signal: Option<Signal>) {

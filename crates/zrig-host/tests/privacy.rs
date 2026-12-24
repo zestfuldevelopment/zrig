@@ -72,6 +72,27 @@ fn the_provider() {
     std::process::exit(code);
 }
 
+/// Not a test of its own. Each of its threads starts the next one and ends, so there is
+/// always one on its way while they are taken. The last one makes a socket once it is
+/// watched.
+#[test]
+#[ignore = "helper process"]
+fn threads_that_keep_coming() {
+    fn start(left: usize, done: std::sync::mpsc::Sender<()>) {
+        std::thread::spawn(move || {
+            if left > 0 {
+                return start(left - 1, done);
+            }
+            std::io::stdin().read_exact(&mut [0]).unwrap();
+            drop(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+            done.send(()).unwrap();
+        });
+    }
+    let (done, is_done) = std::sync::mpsc::channel();
+    start(300, done);
+    is_done.recv().unwrap();
+}
+
 /// Not a test of its own. The others start it and look at what it does.
 #[tokio::test]
 #[ignore = "helper process"]
@@ -402,6 +423,29 @@ mod traced {
             forbidden: forbidden.iter().map(ToString::to_string).collect(),
             allowed: allowed.len(),
         }
+    }
+
+    /// A thread can be on its way while the one that starts it is taken. It must not be
+    /// left out: whatever it does and starts would go unseen.
+    #[test]
+    #[ignore = "traces, which a build that is traced itself does not allow"]
+    fn a_thread_that_starts_while_the_others_are_taken_is_followed() {
+        within(LIMIT, || {
+            for round in 0..40 {
+                let mut child = Program::new(std::env::current_exe().unwrap())
+                    .args(helper("threads_that_keep_coming"))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(1 + round % 5));
+                let seen = trace::follow(&mut child);
+                assert_eq!(seen.exit, Some(0));
+                let is_socket = |seen: &&trace::Use| matches!(seen, trace::Use::Socket { .. });
+                let sockets = seen.uses.iter().filter(is_socket).count();
+                assert_eq!(sockets, 1, "round {round}");
+            }
+        });
     }
 
     #[test]
