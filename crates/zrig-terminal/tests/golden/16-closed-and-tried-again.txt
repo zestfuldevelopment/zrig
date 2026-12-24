@@ -1,7 +1,7 @@
 zrig · connected · working · ‹Fake provider›
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.
 you:
 │ Clean the build directory.
 assistant:

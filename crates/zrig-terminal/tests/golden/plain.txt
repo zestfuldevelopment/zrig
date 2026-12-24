@@ -52,6 +52,9 @@ output:
 === 10-unresolved
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
+  `interrupt` tries again. If `zrig` started this host, you
+  can end it: leave, then run `zrig stop`. Commands that are
+  running may go on.
 ! Dispatches unresolved: 1. They are not sent again.
 request 1: unresolved whether the provider has it; it is not
   sent again
@@ -123,7 +126,7 @@ diff:
 === 16-closed-and-tried-again
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.
 request 1: the provider closed the request; that does not show
    it used the answer
 > you can now: nothing
@@ -132,4 +135,4 @@ request 1: the provider closed the request; that does not show
   sent. This is the last state received.
 ! Interrupt requested, not acknowledged; the turn had not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.

@@ -11,8 +11,8 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
-    option_rows, pending, place, reason_words, status_line, transcript,
+    Can, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
+    identity, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
 
@@ -1156,8 +1156,8 @@ impl App {
             self.details,
         )];
         if let Some(sync) = sync {
-            let can_send = self.client.offered().contains(&Action::Submit);
-            head.extend(banners(page, state, sync, can_send));
+            let can = Can::of(&self.client, "Ctrl-C tries again.");
+            head.extend(banners(page, state, sync, can));
         }
         let (mut controls, notes_at) = self.controls(page);
 

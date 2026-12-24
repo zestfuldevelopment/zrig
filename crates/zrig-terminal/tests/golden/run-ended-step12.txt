@@ -10,7 +10,7 @@ zrig · connected · waiting for an answer · ‹Fake provider›
 approval request:
 command:
 │ make install
-  withdrawn without an answer: the turn was interrupted
+  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install

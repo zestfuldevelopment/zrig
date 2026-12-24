@@ -3,7 +3,7 @@ zrig · revoked · was working · ‹Fake provider›
   sent. This is the last state received.
 ! Interrupt requested, not acknowledged; the turn had not
   ended.
-  Earlier attempts: 1 refused, 0 unresolved.
+  Earlier attempts: 1 refused.
 │ Clean the build directory.
 assistant:
 │ I will remove it.
