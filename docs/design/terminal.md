@@ -85,7 +85,7 @@ A note also leaves the foot by itself, so that it does not stay below the steps 
 Whenever the host does not confirm where the view was, after it has shown the session as current, the session is loaded again. Its history may be another one, so one rule holds, however the history came to be read again (RIG-EVT-005, RIG-AUTH-003): nothing from before counts, also where a name, a revision and the content are the same.
 
 - At the start of the reload the full screen closes an open request. If one was open or a message begun, typing is held back until `Esc`.
-- Until the state is current, or the host closes the session, lines about commands are not drawn and only the keys that leave are taken.
+- Until the state is current, or the host closes the session, lines about commands are not drawn and only `Ctrl-C`, `Ctrl-D` and `Ctrl-Q` are taken.
 - A line about a command from before names no request or step. A lost answer says that it was from before and quotes no answer. Its place is after everything that the loaded state holds: at the foot, and from there, like any such line, in the conversation.
 - Plain mode voids every number. A request that waits, or did before, is printed again once, under a new one; another is printed again when there is news of it.
 
@@ -127,7 +127,7 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
 
-A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
+A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 
 ## Connecting a host
 

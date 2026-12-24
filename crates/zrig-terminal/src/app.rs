@@ -32,6 +32,8 @@ const LOST: &str = "Your answer was not applied: another came first.";
 const LOST_EARLIER: &str = "Before the session was loaded again, your answer was not applied: \
                             another came first.";
 const ENDED: &str = "The request you were answering is no longer waiting.";
+const LOADING: &str = "The session is still loading, so it is not known whether a turn is running. \
+                       Ctrl-Q leaves; a running turn goes on.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -65,6 +67,8 @@ enum Notice {
     /// `Ctrl-C` did not leave because this turn runs. Said while it does, in the
     /// words that hold now.
     TurnRuns(TurnId),
+    /// `Ctrl-C` did not leave because the session is loading. Said while it is.
+    Loading,
 }
 
 /// Decides when a line at the foot goes without the person doing anything: it
@@ -315,7 +319,17 @@ impl App {
             matches!(sync, Sync::Closed { reason } if *reason != CloseReason::Disconnected);
         self.been_live |= live;
         self.reloading &= !(live || closed);
+        if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
+            self.notice = None;
+        }
         effect
+    }
+
+    /// Whether the session is being loaded, for the first time or again, over a
+    /// connection that is there. What is at hand then does not say whether a
+    /// turn runs.
+    fn loading(&self) -> bool {
+        (self.reloading || !self.been_live) && !matches!(self.client.sync(), Sync::Closed { .. })
     }
 
     /// The host did not confirm where this view was, so nothing from before
@@ -556,15 +570,18 @@ impl App {
                 if let Some(frame) = self.client.interrupt() {
                     return Self::sending(Some(frame));
                 }
-                // While a turn runs, this key never leaves: a view that closed
-                // would look like a turn that stopped.
-                let Some(turn) = self.client.running_turn() else {
+                // While a turn runs, or may, this key never leaves: a view that
+                // closed would look like a turn that stopped.
+                if self.loading() {
+                    self.notice = Some(Notice::Loading);
+                } else if let Some(turn) = self.client.running_turn() {
+                    self.notice = Some(Notice::TurnRuns(turn.id.clone()));
+                } else {
                     return Effect {
                         detach: true,
                         ..Effect::default()
                     };
-                };
-                self.notice = Some(Notice::TurnRuns(turn.id.clone()));
+                }
             }
             Key::Tab => self.next_request(),
             Key::Details => self.details = !self.details,
@@ -878,6 +895,11 @@ impl App {
                     page.say(out, Style::Alert, words);
                 }
             }
+            Some(Notice::Loading) => {
+                if self.loading() {
+                    page.say(out, Style::Alert, &format!("* {LOADING}"));
+                }
+            }
             Some(Notice::NotSent) => {
                 // While held, the line above has said it already.
                 let can = self.shut().is_none() && self.client.offered().contains(&Action::Submit);
@@ -1041,7 +1063,7 @@ impl App {
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
             "Ctrl-C interrupt · Ctrl-Q leave"
-        } else if self.client.running_turn().is_some() {
+        } else if self.loading() || self.client.running_turn().is_some() {
             "Ctrl-Q leave"
         } else {
             "Ctrl-C/Ctrl-Q leave"

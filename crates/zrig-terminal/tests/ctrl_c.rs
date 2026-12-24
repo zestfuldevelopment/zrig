@@ -12,6 +12,8 @@ use zrig_terminal::{App, Key};
 const STILL: &str = "* The turn is still running. Ctrl-Q leaves while it goes on.";
 const NONE_OFFERED: &str = "* Nothing was sent: no interrupt is offered. The turn is still \
                             running, and Ctrl-Q leaves while it goes on.";
+const LOADING: &str = "* The session is still loading, so it is not known whether a turn \
+                       is running. Ctrl-Q leaves; a running turn goes on.";
 const LAST_HEARD: &str = "* Nothing was sent. The turn was running when last heard. Ctrl-Q \
                           leaves this view.";
 
@@ -130,4 +132,78 @@ fn rig_ren_001_the_words_go_with_their_turn() {
     app.receive(snapshot(22, over));
     let said = words(&mut app);
     assert!(!said.contains("Ctrl-Q leaves"), "{said}");
+}
+
+/// `Ctrl-C` stays and says why, `Ctrl-Q` leaves, and the hint offers no more.
+fn stays_while_loading(app: &mut App, case: &str) {
+    assert!(!press(app), "{case}");
+    let said = words(app);
+    assert!(said.contains(LOADING), "{case}: {said}");
+    assert!(said.contains("Ctrl-Q leave"), "{case}: {said}");
+    assert!(!said.contains("Ctrl-C"), "{case}: {said}");
+    assert!(app.key(Key::Detach, Instant::now()).detach, "{case}");
+}
+
+fn load_again(app: &mut App, next: Next) {
+    app.unreadable();
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(20, next)));
+}
+
+/// What was shown before need not be true of what is loading, either way. No
+/// Stop goes out for a turn of it (RIG-EVT-005).
+#[test]
+fn rig_cmd_003_while_the_session_loads_again_the_key_stays_and_stops_nothing() {
+    for (before, next) in [
+        (ready(), Next::Diverged),
+        (running(), Next::Diverged),
+        (running(), Next::Events),
+    ] {
+        let case = format!("{} turns before, {next:?}", before.turns.len());
+        let mut app = app(before, (72, 24));
+        load_again(&mut app, next);
+        stays_while_loading(&mut app, &case);
+        if next != Next::Events {
+            app.receive(on(2, snapshot(20, running())));
+            let said = words(&mut app);
+            assert!(!said.contains("still loading"), "{case}: {said}");
+            // Current again, it interrupts as ever.
+            let effect = app.key(Key::Interrupt, Instant::now());
+            assert!(!effect.detach && effect.send.len() == 1, "{case}");
+        }
+    }
+}
+
+#[test]
+fn rig_cmd_003_while_the_session_first_loads_the_key_stays() {
+    for next in [Next::Events, Next::Snapshot] {
+        let case = format!("{next:?}");
+        let mut app = App::new(client(), (72, 24));
+        app.receive(welcome());
+        app.receive(attached(20, next));
+        stays_while_loading(&mut app, &case);
+    }
+    // The words go with the load, and do not come back with the next.
+    let mut app = App::new(client(), (72, 24));
+    app.receive(welcome());
+    app.receive(attached(20, Next::Snapshot));
+    press(&mut app);
+    app.receive(snapshot(20, ready()));
+    load_again(&mut app, Next::Diverged);
+    let said = words(&mut app);
+    assert!(!said.contains(LOADING), "{said}");
+}
+
+/// With the connection gone nothing is loading, and the last state heard counts.
+#[test]
+fn rig_cmd_003_a_load_cut_off_leaves_the_key_as_it_was() {
+    let mut app = app(ready(), (72, 24));
+    load_again(&mut app, Next::Diverged);
+    press(&mut app);
+    app.disconnected();
+    let said = words(&mut app);
+    assert!(!said.contains(LOADING), "{said}");
+    assert!(said.contains("Ctrl-C/Ctrl-Q leave"), "{said}");
+    assert!(press(&mut app));
 }
