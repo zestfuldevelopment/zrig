@@ -53,7 +53,7 @@ fn add(case: &Case, approvals: ApprovalPosture, path: &str, behavior: &str) -> V
         approvals,
         trusted_workspace: false,
     };
-    let mut adapted = Adapted::open(case, &examining(), &open);
+    let mut adapted = Adapted::open(case, &hiding(case, examining()), &open);
     adapted.until(|body| matches!(body, Body::SessionReady { .. }));
     let submit = Operation::Submit { text: "go".into() };
     (adapted.connection).operate(OpId("submit".into()), submit, &mut adapted.out);

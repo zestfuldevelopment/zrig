@@ -10,6 +10,7 @@ pub use capabilities::{READING_HOSTS, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION}
 pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
     RunId, current_host,
@@ -24,6 +25,36 @@ pub struct Codex {
     /// Opens a session even if Codex runs commands without asking and nothing shows that
     /// its sandbox holds them. Only to find out what a version does, never for a person.
     pub examines: bool,
+    /// Files and folders that Codex must not read where it reads by itself: zrig's own, with
+    /// the logs of other sessions, and the person's keys. Each has to exist and be given by
+    /// its real path. Without any, or if a command can open one, such a session closes
+    /// before its first turn.
+    pub private: Vec<PathBuf>,
+}
+
+/// The name of the settings that hide [`Codex::private`].
+const READS: &str = "zrig-reads";
+
+impl Codex {
+    /// Codex's read-only sandbox, without these places. On the command line it holds for
+    /// the test command at the start too, and only for this process.
+    fn hides(&self) -> [String; 4] {
+        // A TOML string can hold whatever a JSON string can.
+        let hidden = self.private.iter().map(|place| {
+            let place = serde_json::Value::from(place.to_string_lossy());
+            format!("{place}=\"deny\"")
+        });
+        let hidden = hidden.collect::<Vec<_>>().join(",");
+        [
+            "-c".into(),
+            format!("default_permissions=\"{READS}\""),
+            "-c".into(),
+            format!(
+                "permissions.{READS}={{extends=\":read-only\",network={{enabled=false}},\
+                 filesystem={{{hidden}}}}}"
+            ),
+        ]
+    }
 }
 
 impl Default for Codex {
@@ -32,6 +63,7 @@ impl Default for Codex {
             program: "codex".into(),
             host: current_host(),
             examines: false,
+            private: Vec::new(),
         }
     }
 }
@@ -58,11 +90,15 @@ impl Provider for Codex {
     // Codex applies its own trust list to a directory's hooks and settings, so
     // `trusted_workspace` needs nothing here.
     fn launch(&self, open: &OpenSession, _callback: Option<&Callback>) -> Option<LaunchSpec> {
+        let mut args = ["app-server", "--listen", "stdio://"]
+            .map(OsString::from)
+            .to_vec();
+        if open.approvals == ApprovalPosture::AskToEdit {
+            args.extend(self.hides().map(OsString::from));
+        }
         Some(LaunchSpec {
             program: self.program.clone(),
-            args: ["app-server", "--listen", "stdio://"]
-                .map(OsString::from)
-                .to_vec(),
+            args,
             cwd: open.cwd.clone(),
             // The last six are for Windows, which has not been probed.
             pass_env: [
@@ -93,6 +129,7 @@ impl Provider for Codex {
             capabilities::record(),
             self.host.clone(),
             self.examines,
+            self.private.clone(),
         ))
     }
 }

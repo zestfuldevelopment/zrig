@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+use crate::READS;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -86,6 +88,8 @@ pub(crate) struct CodexConnection {
     run: RunId,
     /// See [`Codex::examines`](crate::Codex::examines).
     examines: bool,
+    /// See [`Codex::private`](crate::Codex::private).
+    private: Vec<PathBuf>,
     open: OpenSession,
     capabilities: CapabilityRecord,
     host: String,
@@ -100,11 +104,15 @@ pub(crate) struct CodexConnection {
     sandbox: Option<String>,
     /// Whether commands in that sandbox can use the network, if Codex said so.
     network: Option<bool>,
+    /// The name of the settings that Codex made that sandbox from, if they have one.
+    profile: Option<String>,
     /// The sandbox check has been sent, and whether the session was resumed. The
     /// session is not ready until the check is answered.
     checking: Option<bool>,
     /// A command started in the sandbox when the session opened.
     sandbox_starts: bool,
+    /// That command could open something private.
+    reads_private: bool,
     /// Everything Codex reported that decides what is asked and what is allowed.
     settings: [Value; 4],
     turns: Vec<TurnId>,
@@ -274,10 +282,12 @@ impl CodexConnection {
         capabilities: CapabilityRecord,
         host: String,
         examines: bool,
+        private: Vec<PathBuf>,
     ) -> Self {
         Self {
             run,
             examines,
+            private,
             stored: open.resume.is_some(),
             open,
             // Nothing counts as observed before Codex has said its version.
@@ -292,8 +302,10 @@ impl CodexConnection {
             policy: None,
             sandbox: None,
             network: None,
+            profile: None,
             checking: None,
             sandbox_starts: false,
+            reads_private: false,
             settings: Default::default(),
             turns: Vec::new(),
             started: BTreeSet::new(),
@@ -467,6 +479,7 @@ impl CodexConnection {
                     self.network = result
                         .pointer("/sandbox/networkAccess")
                         .and_then(Value::as_bool);
+                    self.profile = profile(result);
                     let agreed = limits(self.open.approvals).is_none() || self.keeps_limits();
                     if self.settings[2] != "user" || !agreed {
                         sink.emit(Body::Notice {
@@ -484,14 +497,7 @@ impl CodexConnection {
                     }
                     if self.can_check_sandbox() {
                         self.checking = Some(resumed);
-                        sink.write(
-                            &json!({"id": SANDBOX_CHECK, "method": "command/exec", "params": {
-                                "command": ["true"],
-                                "cwd": self.open.cwd.to_string_lossy(),
-                                "sandboxPolicy": result["sandbox"],
-                                "timeoutMs": 3_000,
-                            }}),
-                        );
+                        sink.write(&self.sandbox_check(&result["sandbox"]));
                     } else {
                         self.ready(sink, resumed);
                     }
@@ -554,11 +560,42 @@ impl CodexConnection {
         self.host.starts_with("macos")
     }
 
+    /// Where Codex reads by itself, the command has to read the workspace and none of the
+    /// private places. Without a sandbox named here, Codex uses the one that the process
+    /// was started with, which is the only one that can leave them out.
+    fn sandbox_check(&self, sandbox: &Value) -> Value {
+        // Opens each and enters it if it is a folder. It never reads or prints what is there.
+        const OPENS: &str = "(: <\"$0\") && cd \"$0\" || exit 1; \
+                             for p; do (: <\"$p\") && exit 3; (cd \"$p\") && exit 3; done; exit 0";
+        let cwd = self.open.cwd.to_string_lossy();
+        let mut params = json!({"command": ["true"], "cwd": cwd, "timeoutMs": 3_000});
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            let private = self.private.iter().map(|place| place.to_string_lossy());
+            let command = ["sh".into(), "-c".into(), OPENS.into(), cwd.clone()];
+            params["command"] = command.into_iter().chain(private).collect();
+        } else {
+            params["sandboxPolicy"] = sandbox.clone();
+        }
+        json!({"id": SANDBOX_CHECK, "method": "command/exec", "params": params})
+    }
+
+    /// Codex can only leave out what is there, under its real path. With a link in it, no
+    /// command starts. And what is not there would pass the check.
+    fn can_hide_private(&self) -> bool {
+        let can = |place: &PathBuf| {
+            place.to_str().is_some()
+                && !self.open.cwd.starts_with(place)
+                && (place.canonicalize()).is_ok_and(|real| is_itself(place, &real))
+        };
+        !self.private.is_empty() && self.private.iter().all(can)
+    }
+
     /// Codex reports a sandbox even where it cannot start. Its own warning only says
     /// that `bwrap` is missing, whether or not commands run.
     fn checked(&mut self, sink: &mut Sink, resumed: bool, message: &Value) {
         let exit = message.pointer("/result/exitCode").and_then(Value::as_i64);
         self.sandbox_starts = exit == Some(0);
+        self.reads_private = exit == Some(3);
         if !self.ready(sink, resumed) {
             return;
         }
@@ -604,11 +641,24 @@ impl CodexConnection {
     /// that its sandbox holds them. It depends on what Codex reports, and not on what the
     /// host asked for, so that no way to open a session can miss it.
     fn unheld(&self) -> Option<String> {
-        if self.examines || self.asks_first() || self.sandbox_state() == Sandbox::Active {
+        if self.examines || self.asks_first() {
+            return None;
+        }
+        if self.open.approvals == ApprovalPosture::AskToEdit && !self.can_hide_private() {
+            return Some(
+                "Codex would read files here without asking, and zrig could not keep it away from \
+                 zrig's own files and your keys. So the session was closed before the first turn."
+                    .into(),
+            );
+        }
+        if self.sandbox_state() == Sandbox::Active {
             return None;
         }
         let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
-        let why = if !limited {
+        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        let why = if reads && self.reads_private {
+            "a test command could open zrig's own files or your keys".into()
+        } else if !limited {
             "Codex is set to work without a sandbox that zrig knows".into()
         } else if self.network == Some(true) {
             "its sandbox lets commands use the network".into()
@@ -777,7 +827,7 @@ impl CodexConnection {
         let mut params = json!({
             "cwd": self.open.cwd.to_string_lossy(),
             "approvalsReviewer": "user",
-            "config": {"sandbox_workspace_write": {"network_access": false}},
+            "config": {},
         });
         // Without the trust setting, a writable sandbox in a Git repository makes
         // Codex save the project as trusted in the user's configuration.
@@ -794,11 +844,17 @@ impl CodexConnection {
             // follow. All its requests would be refused, so Codex works without agents.
             params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
             params["config"]["agents"] = json!({"enabled": false});
+        }
+        if self.open.approvals == ApprovalPosture::AskFirst {
             params["sandbox"] = json!("workspace-write");
         }
         if self.open.approvals == ApprovalPosture::AskToEdit {
             params["approvalPolicy"] = json!("on-request");
-            params["sandbox"] = json!("read-only");
+            // This names a read-only sandbox without the private places, see
+            // `Codex::hides`. Codex takes either this or the older settings.
+            params["config"]["default_permissions"] = json!(READS);
+        } else {
+            params["config"]["sandbox_workspace_write"] = json!({"network_access": false});
         }
         match self.open.resume.clone() {
             Some(session) => {
@@ -943,7 +999,9 @@ impl CodexConnection {
 
     /// Codex reports exactly what the posture of this session needs.
     fn keeps_limits(&self) -> bool {
-        limits(self.open.approvals) == Some(self.reported())
+        let hides = self.open.approvals != ApprovalPosture::AskToEdit
+            || self.profile.as_deref() == Some(READS);
+        hides && limits(self.open.approvals) == Some(self.reported())
     }
 
     /// Within the limits only where probes showed that an allowed operation stayed in
@@ -1279,8 +1337,10 @@ impl CodexConnection {
                 // The host has been told what holds for this run, and may have shown
                 // requests on that basis.
                 let now = settings(&params["threadSettings"], "sandboxPolicy");
-                if now != self.settings && !self.closing {
-                    let message = if now[..3] == self.settings[..3] {
+                let same = profile(&params["threadSettings"]) == self.profile
+                    || self.open.approvals != ApprovalPosture::AskToEdit;
+                if !(same && now == self.settings) && !self.closing {
+                    let message = if same && now[..3] == self.settings[..3] {
                         "Codex changed the folder it works in, so the session was closed."
                     } else {
                         "Codex changed its approval or sandbox settings, so the session was closed."
@@ -1716,6 +1776,12 @@ fn item_kind(item: &Value) -> ItemKind {
     }
 }
 
+/// The name of the settings that the sandbox comes from. OpenAI may still change this
+/// field. Without it, no session opens that reads by itself.
+fn profile(from: &Value) -> Option<String> {
+    text(from, "/activePermissionProfile/id").map(str::to_owned)
+}
+
 /// `null` for a part that is missing.
 fn settings(from: &Value, sandbox: &str) -> [Value; 4] {
     ["approvalPolicy", sandbox, "approvalsReviewer", "cwd"].map(|name| from[name].clone())
@@ -1849,7 +1915,8 @@ mod tests {
                 .limits
                 .retain(|limit| Some(*limit) != without);
             let (version, host) = (record.provider_version.clone(), record.host.clone());
-            let mut run = CodexConnection::new(RunId(1), open.clone(), record, host, false);
+            let mut run =
+                CodexConnection::new(RunId(1), open.clone(), record, host, false, Vec::new());
             let mut out = Vec::new();
             let mut sink = Sink {
                 run: RunId(1),

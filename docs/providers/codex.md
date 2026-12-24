@@ -426,7 +426,7 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 ### Reading by itself
 
-In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and the sandbox `read-only`, and otherwise sends the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
+In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and a sandbox that can't write, and otherwise asks for the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
 
 **The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`), which is Linux ARM64 with 0.179.0 so far. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
 
@@ -442,7 +442,26 @@ In this mode Codex looks around without asking, and asks before every edit. The 
 
 The test runs each of those commands without the sandbox first, where they all succeed.
 
-**What Codex reads goes to OpenAI,** and nobody is asked about it. The sandbox limits writing, not reading: Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
+**What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
+
+**Some places are kept out of its reach:** zrig's own files, which include the logs of all sessions, and what else the host names in `Codex::private`, such as common places for keys. Codex has [permission profiles][permissions] for that. The adapter starts Codex with one that extends the read-only sandbox and sets each of these places to `deny`. It gives the profile on the command line (`-c`), so it holds for this one process and nobody's configuration changes. Codex takes either a profile or the older sandbox settings, so this mode sends no `sandbox`. Observed with the stand-in on Linux ARM64 (`tests/sandbox/reads.rs`):
+
+| Way to a private place | What happened |
+| --- | --- |
+| A command reads, lists, searches, copies or enters it, directly, through a link in the project or through `/proc/self/root` | Failed (11 commands in each of 20 sessions). With another place hidden, all of them worked |
+| `view_image` opens a picture in it, directly or through a link | Failed (the same 20 sessions). It worked with another place hidden |
+| The person's settings say full access, or have a profile that opens the place and the network, also under the same name | Failed, new and resumed (1 session each) |
+| Codex's own sign-in file is one of the places | A command couldn't read it. Codex itself was still signed in, with a made-up key |
+
+**zrig checks this itself before the first turn.** Codex runs a test command in the sandbox it was started with. It has to be able to open the project and none of the private places. It opens them without reading or printing anything. The session closes if that fails, if no place is named, if one doesn't exist or isn't given by its real path, or if the project lies in one. It also closes if Codex doesn't name this profile for the session, because a session that goes on could have other settings than the process.
+
+**OpenAI calls permission profiles a beta** that may change. zrig uses them because they are documented and need no experimental interface, and because the mode doesn't start if they stop working. The name of the profile in Codex's answer (`activePermissionProfile`) is a field that OpenAI marks as experimental. zrig only reads it, and without it the mode doesn't start either.
+
+**What this doesn't cover:**
+
+- **A second name.** A private file with a hard link outside these places can be read there (1 run each in 6 set-ups). A command in the sandbox can't create one.
+- **Copies** that the person has made elsewhere, and any other secret on the computer.
+- **Tools that don't run in Codex's sandbox,** such as MCP servers in the person's own settings. This was not tried.
 
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
 
@@ -612,6 +631,7 @@ Recordings from before 2026-12-23 do not have the sandbox check. The replay adds
 All recordings are from before the adapter turned agents off. The replay accepts that one setting, with exactly that value, as the only addition to what was recorded.
 
 [app-server]: https://learn.chatgpt.com/docs/app-server
+[permissions]: https://learn.chatgpt.com/docs/permissions
 [approvals]: https://learn.chatgpt.com/docs/agent-approvals-security
 [config]: https://learn.chatgpt.com/docs/config-file/config-reference
 [subagents]: https://learn.chatgpt.com/docs/agent-configuration/subagents
