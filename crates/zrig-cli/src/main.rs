@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use zrig_core::proto::{CommandId, SessionId};
 use zrig_terminal::Session;
 
-const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--plain]
-       zrig [--program <path>] [--phone] [--plain]
+const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--yes] [--plain]
+       zrig [--program <path>] [--phone] [--yes] [--plain]
        zrig stop [<folder>]
        zrig phone [<folder>]
        zrig list
@@ -40,6 +40,8 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
   --program  the whole path of the provider's program, if it is not on PATH
              or is inside the project. The session keeps it
   --phone    let a phone on this computer connect, until the host stops
+  --yes      start the provider without the question that waits for Enter, for a
+             script. It answers no other question
   --plain    append-only output, answered with typed commands; used by itself
              when input or output is not a terminal";
 
@@ -48,6 +50,8 @@ struct Go {
     provider: Option<String>,
     program: Option<PathBuf>,
     phone: bool,
+    /// Start the provider without waiting for Enter.
+    yes: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +85,10 @@ fn parse(mut args: Vec<OsString>) -> Option<(Command, bool)> {
     if let Some(command) = shows {
         return Some((command, plain));
     }
+    // An option is never the name of a folder. `./--name` is one.
+    if words.get(1).is_some_and(|word| word.starts_with("--")) {
+        return None;
+    }
     let folder = |at: usize| args.get(at).map(PathBuf::from);
     let command = match *words.as_slice() {
         ["stop"] | ["stop", _] => Command::Stop(folder(1)),
@@ -102,6 +110,7 @@ fn go(args: &[OsString]) -> Option<Go> {
     while let Some(option) = args.next() {
         match option.to_str()? {
             "--phone" if !go.phone => go.phone = true,
+            "--yes" if !go.yes => go.yes = true,
             "--provider" if go.provider.is_none() => {
                 go.provider = Some(args.next()?.to_str()?.to_owned());
             }
@@ -275,13 +284,19 @@ mod tests {
                 provider: provider.map(str::to_owned),
                 program: program.map(PathBuf::from),
                 phone,
+                yes: false,
             })
         };
+        let yes = Command::Go(Go {
+            yes: true,
+            ..Go::default()
+        });
         let a = || PathBuf::from("a");
         for (line, command, plain) in [
             ("", go(None, None, false), false),
             ("--plain", go(None, None, false), true),
             ("--phone", go(None, None, true), false),
+            ("--yes", yes, false),
             ("--provider codex", go(Some("codex"), None, false), false),
             (
                 "--phone --program /p --provider codex --plain",
@@ -309,6 +324,8 @@ mod tests {
             "--provider codex --provider codex",
             "--program",
             "--phone --phone",
+            "--yes --yes",
+            "stop --yes",
             "--provider codex stop",
             "stop --plain",
             "stop a b",

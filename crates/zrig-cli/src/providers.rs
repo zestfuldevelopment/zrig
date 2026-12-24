@@ -8,8 +8,8 @@ use zrig_host::find::Folders;
 use zrig_host::process::Setup;
 use zrig_host::run::Limits;
 use zrig_host::service::{Error, Started, serve_until};
-use zrig_provider::{ApprovalPosture, OpenSession};
-use zrig_provider_codex::Codex;
+use zrig_provider::{ApprovalPosture, OpenSession, current_host};
+use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
 use crate::sessions::{Mode, Session};
 
@@ -31,16 +31,27 @@ pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<
 }
 
 /// What a person has to know about what the provider may do.
-pub fn rules(session: &Session) -> String {
-    let provider = match session.about.provider.as_str() {
-        CODEX => "Codex",
-        other => other,
+pub fn rules(provider: &str, mode: Mode) -> String {
+    let here = current_host();
+    // Only the provider itself can say which version it is, and it has not started yet.
+    let (provider, tested) = match provider {
+        CODEX => ("Codex", (here == TESTED_HOST).then_some(TESTED_VERSION)),
+        other => (other, None),
     };
-    match session.about.mode {
+    let edits = match tested {
+        Some(version) => format!(
+            "You approve each edit that {provider} asks for, if zrig has checked your version \
+             of {provider}: that is {version}. With another one, zrig refuses"
+        ),
+        None => format!(
+            "zrig refuses each edit that {provider} asks for, because its approvals have not \
+             been checked on {here}"
+        ),
+    };
+    match mode {
         Mode::Edits => format!(
-            "the mode is \"approve edits\". You approve each edit that {provider} asks for. If it \
-             asks to run a command, zrig refuses. Your own rules and hooks in {provider} can \
-             still let commands run"
+            "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses. \
+             Your own rules and hooks in {provider} can still let commands run"
         ),
     }
 }

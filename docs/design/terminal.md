@@ -19,9 +19,10 @@
 | `zrig demo`, `zrig demo stop`, `zrig demo phone` | The same for one scripted session, which belongs to no folder |
 | `zrig attach <session directory>` | Attaches to a host that something else runs |
 
-Two options go with `zrig` and `zrig --provider`:
+Three options go with `zrig` and `zrig --provider`:
 
 - `--program <path>` names the provider's program by its whole path. It also counts inside the project, because somebody chose that very file (RIG-AUTH-003). The session keeps it. No environment variable and no file in the project can set it.
+- `--yes` replaces pressing Enter before the provider starts, for a script. It answers no other question.
 - `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does.
 
 ### One session for each folder (RIG-SES-003)
@@ -33,7 +34,8 @@ A folder has one session, and a session has one provider for good. `src/sessions
 - **A renamed folder** has no session until `zrig move`. It is refused while the old folder exists, while the host runs, or if the new folder has a session.
 - **Another folder under the old name** is noticed by its file number and the time it was made. zrig then asks before it goes on. On Windows only the time counts, and Windows gives a folder made within about 15 seconds of the old one's removal the old time.
 - **A folder with more than one project in it**, which is the home folder, everything around it and the top of a drive, needs a typed `yes` in a terminal, once.
-- **One mode so far, "approve edits"** (RIG-AUTH-003): the provider is told to ask before it changes files. The person approves each edit that it asks for, and commands that it asks about are refused. The person's own rules for the provider can still let something run unasked, which zrig can't see. zrig names the folder and says all this whenever it starts a host. Before the full-screen view covers it, a person has to press Enter, and nothing of the provider runs until then.
+- **One mode so far, "approve edits"** (RIG-AUTH-003): the provider is told to ask before it changes files. The person approves each edit that it asks for, and commands that it asks about are refused. The person's own rules for the provider can still let something run unasked, which zrig can't see. Where approvals have not been checked, zrig refuses every edit, and says so before the start.
+- **Before a host starts,** zrig names the folder and says what the provider may do. Somebody at a terminal has to press Enter, also with `--plain`. Until then nothing of the provider runs, and nothing is written. Any word but `yes` is a no. Without a terminal, or if the words go elsewhere, no provider starts. Whoever returns to a running session is not asked.
 - **An unknown version** of `session.json`, and an unknown member or mode in it, is refused and not changed (RIG-CFG-002). A session that cannot be read could be any folder's. So before a folder gets a new one, zrig names the file and asks in a terminal whether the folder is another one. `zrig list` shows the file.
 
 If the provider's program is not found, nothing is made, and the message says where zrig looked and names `--program`. An existing session can still be opened and read then.

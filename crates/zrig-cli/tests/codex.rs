@@ -187,6 +187,13 @@ impl Place {
     fn zrig(&self, folder: &Path, arguments: &[&str]) {
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)
+            // There is no terminal here to press Enter in.
+            .args(
+                arguments
+                    .first()
+                    .is_some_and(|it| it.starts_with("--"))
+                    .then_some("--yes"),
+            )
             .current_dir(folder)
             .env("CODEX_HOME", self.root.join("codex"))
             .env("XDG_STATE_HOME", self.state.path())

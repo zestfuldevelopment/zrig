@@ -45,8 +45,9 @@ fn main() {
         child.wait().unwrap().success()
     };
     let started = project.join("started");
-    let left_out = !zrig(&["--provider", "codex"]) && !started.exists();
+    let left_out = !zrig(&["--yes", "--provider", "codex"]) && !started.exists();
     let went = zrig(&[
+        "--yes",
         "--provider",
         "codex",
         "--program",

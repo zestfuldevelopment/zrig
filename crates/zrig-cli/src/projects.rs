@@ -4,7 +4,7 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use crate::sessions::{Found, Session, is_wide, shown};
+use crate::sessions::{Found, Mode, Session, is_wide, shown};
 use crate::{Go, attach, background, providers, say_stopped};
 
 fn refused(words: impl Into<String>) -> io::Error {
@@ -40,10 +40,11 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     }
     let folder = env::current_dir()?;
     let sessions = background::sessions()?;
-    let session = match (sessions.find(&folder)?, &go.provider) {
+    // First what has to be asked, and only then anything is written.
+    let next = match (sessions.find(&folder)?, &go.provider) {
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
-            session
+            Next::Open(session)
         }
         (Found::Replaced(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
@@ -53,10 +54,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
                 name(&folder)
             );
             agreed(&question)?;
-            if background::running(&session.directory) {
-                return Err(must_stop(&session));
-            }
-            sessions.move_to(&session, &folder)?
+            not_by_accident(&folder)?;
+            Next::Take(session)
         }
         (
             Found::Nothing {
@@ -73,42 +72,46 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             return Err(refused(words));
         }
         (Found::Nothing { unreadable, .. }, Some(provider)) => {
-            // Before anything is made.
             if let Some(why) = providers::missing(provider, go.program.as_deref(), &folder) {
                 return Err(refused(why));
             }
             is_of_another_folder(&folder, &unreadable)?;
             not_by_accident(&folder)?;
-            let session = sessions.make(&folder, provider, go.program.clone())?;
+            Next::Make(provider.clone())
+        }
+    };
+    let runs = next.fits(&go)?;
+    let (provider, mode) = match &next {
+        Next::Open(session) | Next::Take(session) => (provider_of(session), session.about.mode),
+        Next::Make(provider) => (provider.as_str(), Mode::Edits),
+    };
+    let (place, rules) = (name(&folder), providers::rules(provider, mode));
+    eprintln!("zrig: the folder is {place}, and {rules}.");
+    // Nobody has to read this again when they come back.
+    if !runs && !go.yes {
+        has_read()?;
+    }
+    // Another window may have started the host while this one waited.
+    next.fits(&go)?;
+    let mut session = match next {
+        Next::Open(session) => session,
+        Next::Take(session) => sessions.move_to(&session, &folder)?,
+        Next::Make(provider) => {
+            let session = sessions.make(&folder, &provider, go.program.clone())?;
             // Somebody else may have been faster.
-            keeps_its_provider(&session, Some(provider))?;
+            keeps_its_provider(&session, Some(&provider))?;
+            Next::Open(session.clone()).fits(&go)?;
             session
         }
     };
     let runs = background::running(&session.directory);
-    if runs && go.phone && background::phone(&session.directory).is_none() {
-        return Err(refused(
-            "the host of this session runs, and no phone may connect to it. Use `zrig stop`, \
-             and then `zrig --phone`",
-        ));
-    }
-    let mut session = session;
     if let Some(program) = go.program
         && session.about.program.as_ref() != Some(&program)
     {
-        if runs {
-            return Err(must_stop(&session));
-        }
         session = sessions.use_program(&session, program)?;
     }
     let about = &session.about;
     let missing = providers::missing(&about.provider, about.program.as_deref(), &about.folder);
-    let (place, rules) = (name(&about.folder), providers::rules(&session));
-    eprintln!("zrig: the folder is {place}, and {rules}.");
-    // The view covers these lines. Nobody has to read them again when they come back.
-    if !runs && !plain && zrig_terminal::can_be_interactive() {
-        has_read()?;
-    }
     background::start_session(&session.directory, go.phone)?;
     attach(&session.directory, plain, left)?;
     // Without it, the session can still be read. The view has said why nothing runs.
@@ -122,6 +125,39 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
 
 fn left(_: &Path) -> String {
     "zrig: the session goes on. Here, `zrig` returns to it and `zrig stop` ends its host.".into()
+}
+
+/// What `zrig` does once everything is asked.
+enum Next {
+    Open(Session),
+    /// This folder has the path of the one that the session was for.
+    Take(Session),
+    /// With this provider.
+    Make(String),
+}
+
+impl Next {
+    /// Whether a host runs. It keeps the folder, the phone and the program that it was
+    /// started with, so this fails if somebody asks for another.
+    fn fits(&self, go: &Go) -> io::Result<bool> {
+        let (Self::Open(session) | Self::Take(session)) = self else {
+            return Ok(false);
+        };
+        if !background::running(&session.directory) {
+            return Ok(false);
+        }
+        if go.phone && background::phone(&session.directory).is_none() {
+            return Err(refused(
+                "the host of this session runs, and no phone may connect to it. Use `zrig \
+                 stop`, and then `zrig --phone`",
+            ));
+        }
+        let other_program = go.program.is_some() && session.about.program != go.program;
+        if other_program || matches!(self, Self::Take(_)) {
+            return Err(must_stop(session));
+        }
+        Ok(true)
+    }
 }
 
 fn keeps_its_provider(session: &Session, asked: Option<&str>) -> io::Result<()> {
@@ -191,12 +227,21 @@ fn not_by_accident(folder: &Path) -> io::Result<()> {
     agreed(&question)
 }
 
-/// Waits for Enter, before anything of the provider runs.
+/// Waits until somebody at a terminal has read what the provider may do. Until then
+/// nothing of it runs, and nothing is written.
 fn has_read() -> io::Result<()> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(refused(
+            "a provider starts only after somebody has read this at a terminal and pressed \
+             Enter. In a script, --yes replaces that",
+        ));
+    }
     eprint!("zrig: Press Enter to go on, or Ctrl-C to leave: ");
     io::stderr().flush()?;
-    if io::stdin().lock().read_line(&mut String::new())? == 0 {
-        return Err(refused("nothing was started"));
+    let mut answer = String::new();
+    let read = io::stdin().lock().read_line(&mut answer)?;
+    if read == 0 || !matches!(answer.trim(), "" | "yes") {
+        return Err(refused("nothing was started or changed"));
     }
     Ok(())
 }

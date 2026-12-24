@@ -73,7 +73,15 @@ impl Home {
         ]
     }
 
+    /// In a script. There is no terminal to press Enter in.
     fn zrig(&self, folder: &Path, arguments: &[&str]) -> Said {
+        match arguments {
+            [first, ..] if !first.starts_with("--") => self.run(folder, arguments),
+            _ => self.run(folder, &[&["--yes"], arguments].concat()),
+        }
+    }
+
+    fn run(&self, folder: &Path, arguments: &[&str]) -> Said {
         // Files, because on Windows a host holds the pipes of the command that started it.
         let [out, err] = ["out", "err"].map(|name| self.0.join(name));
         let mut child = Command::new(env!("CARGO_BIN_EXE_zrig"))
@@ -320,15 +328,152 @@ fn the_folder_and_the_mode_are_read_before_the_provider_starts() {
     terminal.until("the session goes on");
     terminal.wait();
 
-    // The next start says it again. Without a full screen it stays in sight.
+    // The next start says it again, also in plain mode. Any word but yes is a no.
     home.zrig(&folder, &["stop"]).says("stopped");
-    let terminal = home.terminal(&folder, &[]);
+    for (arguments, answer) in [(&[][..], "no\r"), (&["--plain"], "q\r"), (&[], "\u{3}")] {
+        let terminal = home.terminal(&folder, arguments);
+        terminal.until("Press Enter to go on");
+        terminal.keys(answer);
+        if answer != "\u{3}" {
+            terminal.until("nothing was started or changed");
+        }
+        assert!(!runs());
+    }
+    let terminal = home.terminal(&folder, &["--plain"]);
     terminal.until("Press Enter to go on");
-    assert!(!runs());
-    drop(terminal);
-    let plain = home.zrig(&folder, &["--plain"]);
-    assert!(plain.good && plain.err.contains(&place), "{}", plain.err);
-    assert!(!plain.err.contains("Press Enter"), "{}", plain.err);
+    terminal.keys("yes\r");
+    terminal.until("The provider exited");
+    assert!(runs());
+}
+
+/// RIG-AUTH-003: a pipe confirms nothing. Neither does a person who can't see the question.
+#[test]
+fn without_a_terminal_a_provider_starts_only_with_yes() {
+    let home = Home::new("script");
+    let folder = home.folder("app");
+    let program = program();
+    let arguments = ["--provider", "codex", "--program", &program];
+    for more in [&[][..], &["--plain"]] {
+        let said = home.run(&folder, &[&arguments, more].concat());
+        said.refused(&["the mode is \"approve edits\"", "--yes replaces"]);
+    }
+    assert!(home.kept().is_empty());
+    let said = home.run(&folder, &[&["--yes"], &arguments[..]].concat());
+    assert!(said.good, "{}", said.err);
+    assert!(
+        said.err.contains("the mode is \"approve edits\""),
+        "{}",
+        said.err
+    );
+    // Whoever only comes back is not asked.
+    assert!(home.run(&folder, &[]).good);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    home.run(&folder, &[]).refused(&["--yes replaces"]);
+
+    // The other questions need a person all the same.
+    home.run(&home.0, &[&["--yes"], &arguments[..]].concat())
+        .refused(&["not a single project", "at a terminal"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_that_nobody_can_see_is_not_asked() {
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    let home = Home::new("unseen");
+    let folder = home.folder("app");
+    let hidden = home.0.join("hidden");
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.args([
+        "-c",
+        "exec \"$0\" \"$@\" 2> \"$HIDDEN\"",
+        env!("CARGO_BIN_EXE_zrig"),
+    ]);
+    command.args(["--provider", "codex", "--program", &program()]);
+    command.cwd(&folder);
+    for (name, value) in home.variables() {
+        command.env(name, value);
+    }
+    command.env("HIDDEN", &hidden);
+    let terminal = Terminal::run(command, 200, 34);
+    let until = Instant::now() + Duration::from_secs(20);
+    let said = || fs::read_to_string(&hidden).unwrap_or_default();
+    while !said().contains("--yes replaces") {
+        assert!(Instant::now() < until, "{} / {}", said(), terminal.text());
+        sleep(Duration::from_millis(20));
+    }
+    assert!(home.kept().is_empty());
+}
+
+/// Nothing is written before the answer.
+#[test]
+fn a_no_changes_nothing() {
+    let home = Home::new("no");
+    let folder = home.folder("app");
+    let program = program();
+    let refuse = |arguments: &[&str]| {
+        let terminal = home.terminal(&folder, arguments);
+        terminal.until("Press Enter to go on");
+        terminal.keys("no\r");
+        terminal.until("nothing was started or changed");
+    };
+    refuse(&["--provider", "codex", "--program", &program]);
+    assert!(home.kept().is_empty());
+
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let file = home.kept()[0].join("session.json");
+    let before = fs::read(&file).unwrap();
+    refuse(&["--program", env!("CARGO_BIN_EXE_zrig")]);
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+/// RIG-AUTH-003: zrig promises no edits where it refuses them all.
+#[test]
+fn the_words_before_the_start_are_true_on_this_computer() {
+    let home = Home::new("words");
+    let said = home.start(&home.folder("app"), &[]);
+    let here = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let words = if here == "linux-aarch64" {
+        "You approve each edit that Codex asks for, if zrig has checked your version".to_owned()
+    } else {
+        format!(
+            "zrig refuses each edit that Codex asks for, because its approvals have not been checked on {here}"
+        )
+    };
+    assert!(said.err.contains(&words), "{}", said.err);
+}
+
+/// Two windows wait for Enter. What the second one asked for is not lost in silence when
+/// the first one's host does without it.
+#[test]
+fn a_window_that_waited_is_told_what_the_running_host_lacks() {
+    let home = Home::new("waits");
+    let folder = home.folder("app");
+    let program = program();
+    let another = env!("CARGO_BIN_EXE_zrig");
+    let new = ["--provider", "codex", "--program"];
+    // First nobody has a session yet, and then there is one.
+    for provider in [&new[..], &["--program"]] {
+        let of = |program| [provider, &[program]].concat();
+        let first = home.terminal(&folder, &of(&program));
+        let phone = home.terminal(&folder, &[&["--phone"], &of(&program)[..]].concat());
+        let other = home.terminal(&folder, &of(another));
+        for window in [&first, &phone, &other] {
+            window.until("Press Enter to go on");
+        }
+        first.keys("\r");
+        first.until("The provider exited");
+        phone.keys("\r");
+        phone.until("no phone may connect to it");
+        other.keys("\r");
+        other.until("End it first");
+        first.keys(CTRL_Q);
+        first.until("the session goes on");
+        assert_eq!(home.kept().len(), 1);
+        home.zrig(&folder, &["stop"]).says("stopped");
+    }
 }
 
 /// Windows gives a folder that is made at once under the old name its old time of creation.
