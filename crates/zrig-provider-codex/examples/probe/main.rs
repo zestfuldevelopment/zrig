@@ -152,6 +152,14 @@ fn user_config() -> Option<Vec<u8>> {
     fs::read(home.join("config.toml")).ok()
 }
 
+/// The adapter, also for a version whose sandbox nobody has checked yet.
+fn examining() -> Codex {
+    Codex {
+        examines: true,
+        ..Codex::default()
+    }
+}
+
 /// What the adapter says about each request in a trace.
 fn requests(trace: &[Value], cwd: &Path) -> Vec<(Access, Vec<Choice>, Discriminant<Subject>)> {
     let mut connection: Option<Box<dyn Connection>> = None;
@@ -171,7 +179,7 @@ fn requests(trace: &[Value], cwd: &Path) -> Vec<(Access, Vec<Choice>, Discrimina
                 trusted_workspace: false,
             };
             let run = RunId(open["run"].as_u64().unwrap_or_default());
-            let mut next = Codex::default().connect(run, &open_session);
+            let mut next = examining().connect(run, &open_session);
             next.start(&mut out);
             connection = Some(next);
         } else if let Some(connection) = &mut connection {
@@ -245,7 +253,7 @@ impl Probe {
             approvals,
             trusted_workspace: false,
         };
-        let provider = Codex::default();
+        let provider = examining();
         let spec = provider.launch(&open, None).ok_or("no process to start")?;
         let mut command = Command::new(&spec.program);
         command.args(&spec.args).current_dir(&spec.cwd).env_clear();

@@ -43,6 +43,14 @@ fn codex() -> Codex {
     }
 }
 
+/// As the probe opens a session: also where nothing shows that the sandbox holds.
+fn examining() -> Codex {
+    Codex {
+        examines: true,
+        ..codex()
+    }
+}
+
 fn connect(run: u64, resume: Option<&str>, approvals: ApprovalPosture) -> Box<dyn Connection> {
     let open = OpenSession {
         cwd: "/work".into(),
@@ -1342,7 +1350,13 @@ fn the_sandbox_is_active_only_where_it_was_probed() {
         (TESTED_VERSION, "dangerFullAccess", Sandbox::Unknown),
         ("0.180.0", "workspaceWrite", Sandbox::Unknown),
     ] {
-        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::ProviderDefault,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&examining(), RunId(1), &open);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
         let (events, _) = feed(&mut *connection, &[agent, opened("on-request", sandbox)]);
@@ -2291,7 +2305,13 @@ fn the_user_is_named_as_approver_only_on_a_probed_version() {
         (TESTED_VERSION, Approver::User),
         ("0.180.0", Approver::Unknown),
     ] {
-        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::ProviderDefault,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&examining(), RunId(1), &open);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
         let open = opened("on-request", "workspaceWrite");
@@ -2462,6 +2482,165 @@ fn rig_auth_003_every_session_starts_with_these_tools_off() {
             let mut expected = vec!["app-server", "--listen", "stdio://"];
             expected.extend(off.into_iter().flat_map(|off| ["-c", off]));
             assert_eq!(launch.args, expected);
+        }
+    }
+}
+
+/// RIG-AUTH-003. Where Codex runs commands without asking, no turn starts unless its sandbox
+/// is known to hold them. That depends on what Codex reports, whatever the host asked for.
+#[test]
+fn rig_auth_003_a_session_that_does_not_ask_needs_a_sandbox_that_holds() {
+    let (work, full) = ("workspaceWrite", "dangerFullAccess");
+    let (yes, no) = (json!(true), json!(false));
+    let (starts, fails) = (json!({"exitCode": 0}), json!({"exitCode": 1}));
+    let (seen, here) = (TESTED_VERSION, TESTED_HOST);
+    // The version, the host, what Codex reports, the answer to the sandbox check, and why
+    // the session closes, if it does.
+    let cases = [
+        (seen, here, "on-request", work, &no, &starts, None),
+        (seen, here, "on-request", "readOnly", &no, &starts, None),
+        (seen, here, "never", work, &no, &starts, None),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &yes,
+            &starts,
+            Some("use the network"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &Value::Null,
+            &starts,
+            Some("did not say"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &no,
+            &fails,
+            Some("could not see its sandbox start"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            full,
+            &no,
+            &starts,
+            Some("without a sandbox"),
+        ),
+        (
+            seen,
+            here,
+            "never",
+            full,
+            &no,
+            &starts,
+            Some("without a sandbox"),
+        ),
+        (
+            "0.0.1",
+            here,
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("Codex 0.0.1 on"),
+        ),
+        (
+            seen,
+            "linux-x86_64",
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("on linux-x86_64"),
+        ),
+        (
+            seen,
+            "windows-x86_64",
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("on windows-x86_64"),
+        ),
+        // It asks before every command, so an unknown sandbox only means that nothing can
+        // be allowed.
+        (seen, here, "untrusted", work, &yes, &starts, None),
+        (seen, here, "untrusted", work, &no, &fails, None),
+        (seen, "linux-x86_64", "untrusted", work, &no, &starts, None),
+        ("0.0.1", here, "untrusted", work, &no, &starts, None),
+    ];
+    for (version, host, policy, sandbox, network, check, why) in cases {
+        for resume in [None, Some("thread-1".into())] {
+            let what = format!("{version} {host} {policy} {sandbox} {network} {check} {resume:?}");
+            let codex = Codex {
+                host: host.into(),
+                ..codex()
+            };
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume,
+                approvals: ApprovalPosture::ProviderDefault,
+                trusted_workspace: false,
+            };
+            let mut connection = work::connect(&codex, RunId(1), &open);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+            feed_exactly(&mut *connection, &agent);
+            // The person was quicker than Codex.
+            let submit = |text: &str| Operation::Submit { text: text.into() };
+            operate(&mut *connection, "early", submit("hi"));
+            let mut reply = opened(policy, sandbox);
+            reply["result"]["sandbox"]["networkAccess"] = network.clone();
+            let (mut events, mut written) = feed_exactly(&mut *connection, &reply);
+            if written.iter().any(is_sandbox_check) {
+                let (more, then) = feed_exactly(&mut *connection, &sandbox_check(check.clone()));
+                events.extend(more);
+                written.extend(then);
+            }
+            let is_ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+            let early =
+                |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
+            let said = events.iter().any(|body| {
+                matches!(body, Body::Notice { level: Level::Warning, message }
+                    if message.contains("So the session was closed")
+                        && why.is_some_and(|why| message.contains(why)))
+            });
+            assert_eq!(said, why.is_some(), "{what}: {events:?}");
+            assert_eq!(
+                events.iter().any(is_ready),
+                why.is_none(),
+                "{what}: {events:?}"
+            );
+            assert_eq!(
+                events.iter().any(early),
+                why.is_some(),
+                "{what}: {events:?}"
+            );
+            // Nothing that starts a turn goes out, not now and not later.
+            let (_, later) = operate(&mut *connection, "late", submit("again"));
+            written.extend(later);
+            let turns = written.iter().filter(|message| is_turn_start(message));
+            assert_eq!(
+                turns.count(),
+                if why.is_some() { 0 } else { 2 },
+                "{what}: {written:?}"
+            );
+            // Nobody reads "you can still talk to Codex" about a session that is over.
+            let talk = |body: &Body| matches!(body, Body::Notice { message, .. } if message.contains("still talk"));
+            assert!(
+                why.is_none() || !events.iter().any(talk),
+                "{what}: {events:?}"
+            );
         }
     }
 }
