@@ -1985,6 +1985,46 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
     }
 }
 
+/// Codex may report settings before it has answered which conversation this is.
+#[test]
+fn rig_auth_003_settings_reported_before_the_session_opens_count_too() {
+    let update = |thread: Value, reviewer: &str| {
+        json!({"method": "thread/settings/updated", "params": {"threadId": thread,
+            "threadSettings": {"approvalPolicy": "untrusted", "approvalsReviewer": reviewer,
+                "cwd": "/work",
+                "sandboxPolicy": {"type": "workspaceWrite", "networkAccess": false}}}})
+    };
+    let (ours, other) = (json!("thread-1"), json!("thread-2"));
+    for approvals in every_mode() {
+        for (early, opens) in [
+            (update(ours.clone(), "user"), true),
+            (update(ours.clone(), "auto_review"), false),
+            (update(Value::Null, "auto_review"), false),
+            (update(other.clone(), "auto_review"), true),
+        ] {
+            let mut connection = connect(1, None, approvals);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (events, _) = feed(&mut *connection, &[agent, early.clone()]);
+            assert!(events.is_empty(), "{early}: {events:?}");
+
+            let mut out = Vec::new();
+            let reply = format!("{}\n", opened("untrusted", "workspaceWrite"));
+            connection.receive(Input::Stdout(reply.into_bytes()), &mut out);
+            assert_eq!(!out.contains(&Output::CloseInput), opens, "{early}");
+            let (events, written) = split(out);
+            if !opens {
+                assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+                assert!(written.is_empty(), "{written:?}");
+            }
+            let checked = sandbox_check(json!({"exitCode": 0}));
+            let (events, _) = feed(&mut *connection, &[checked]);
+            let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+            assert_eq!(events.iter().any(ready), opens, "{early}: {events:?}");
+        }
+    }
+}
+
 #[test]
 fn rig_auth_003_access_is_not_called_safe_after_the_sandbox_was_reported_unknown() {
     let mut connection = running_as(

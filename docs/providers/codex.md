@@ -258,7 +258,7 @@ App Server also accepts `granular` only with the experimental opt-in. The adapte
 
 The adapter reports the sandbox as active when Codex names a read-only or writable-workspace sandbox on a version and host where that was probed, and [a test command started in it](#does-the-sandbox-start). Otherwise it is unknown. Running Codex without a sandbox was not probed, so the adapter never reports that there is none.
 
-**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. Only synthetic messages test it. In eight earlier raw probes the message repeated what Codex had reported at the start.
+**A change during a run.** Codex can report new settings with `thread/settings/updated`. If the approval policy, the sandbox, the approvals reviewer or the working directory differs from what it reported when the session opened, the adapter cancels open requests and closes the session. This applies whether or not the session asks first. A message that comes before the answer to `thread/start` or `thread/resume` waits for that answer and is then compared in the same way. Only synthetic messages test this. In eight earlier raw probes the message repeated what Codex had reported at the start.
 
 **Known limit,** accepted for M0: Codex may change the sandbox without a message: a raw turn that asked for a read-only sandbox produced none (one run). The adapter never asks for that.
 
