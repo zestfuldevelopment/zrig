@@ -22,6 +22,6 @@
 | Expected | Unsupported (Observed), as the capability record says; unsupported and unknown stated |
 | Observed | Times are from the approval, when the probe received each line. 0.00 s: the end of the model's message and a `rate_limit_event`. 3.30 s: `system` `task_started`. 5.32 s: `system` `task_notification`. 5.33 s: one `user` message holding all five lines, and the call ended `completed` with all five in its text. No line from Claude Code before that one held any of the output. The adapter emitted no output event for the call |
 | Met | yes |
-| Outcome | Pending |
-| Reviewer |  |
+| Outcome | Unsupported |
+| Reviewer | rig-review |
 | Limits | One run of one foreground command of about five seconds, with the small model, no settings files loaded and no session saved. Longer commands, background commands, other hosts and other versions were not probed. The probe allowed the request itself: in M0 no command can be approved through zrig with this adapter. Shows what Claude Code 2.1.356 sent to this launch, not what another option might make it send |
