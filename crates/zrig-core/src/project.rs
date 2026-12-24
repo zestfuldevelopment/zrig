@@ -1,5 +1,6 @@
 //! The canonical projection and the rules for available actions.
 
+use serde::Serialize;
 use std::collections::BTreeSet;
 use zrig_proto::*;
 
@@ -50,7 +51,10 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
             state.title = e.title;
         }
         EventBody::SessionRestarted(_) => {}
-        EventBody::HistoryLost(_) => state.actors.clear(),
+        EventBody::HistoryLost(_) => {
+            state.actors.clear();
+            state.history_lost = Some(sequence);
+        }
         EventBody::CommandRecorded(e) => {
             let cause = cause(state, &e.command);
             ensure(match e.outcome {
@@ -87,8 +91,9 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 None => true,
             })?;
             let since = event.cursor.sequence;
-            // Notices are no part of the conversation that a provider keeps.
-            let said = state.items.iter().any(|i| i.kind != ItemKind::Notice);
+            // These are no part of the conversation that a provider keeps.
+            let aside = [ItemKind::Notice, ItemKind::Limit];
+            let said = state.items.iter().any(|i| !aside.contains(&i.kind));
             if !e.continues && (said || !state.requests.is_empty()) {
                 state.fresh_start = Some(since);
             }
@@ -149,6 +154,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 outcome: None,
                 detail: None,
                 interrupts: Vec::new(),
+                usage: None,
             });
         }
         EventBody::TurnEnded(e) => {
@@ -159,6 +165,9 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
             turn.outcome = Some(e.outcome);
             turn.detail = e.detail;
             withdraw_requests(state, &e.turn, &WithdrawReason::TurnEnded);
+        }
+        EventBody::UsageReported(e) => {
+            turn_mut(state, &e.turn).ok_or(Inapplicable)?.usage = Some(e.usage);
         }
         EventBody::InterruptRequested(e) => {
             let turn = turn_mut(state, &e.turn).filter(|turn| turn.outcome.is_none());
@@ -193,6 +202,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 outcome: e.outcome,
                 stopped_by: None,
                 exit_code: None,
+                resets_at: e.resets_at,
                 by: e.by,
                 command: e.command,
                 dispatch: None,
@@ -712,6 +722,59 @@ pub fn offered(ask: &Ask) -> Vec<&ApprovalOption> {
             Effect::Allow => may_allow && option.scope != Scope::Persistent,
         })
         .collect()
+}
+
+/// What all turns of a session have used together. `None` for a number means that no turn
+/// has reported it. A view says so, and never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TotalUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<Sum>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<Sum>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<Sum>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd_micros: Option<Sum>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Sum {
+    pub value: u64,
+    /// Otherwise something is or may be missing, and it is at least this much.
+    pub whole: bool,
+}
+
+/// Adds up the turns. `None` before one has ended, because what it lacks may still come:
+/// a view then says nothing about usage.
+///
+/// The sum is no part of the state, so it cannot contradict the turns.
+pub fn total_usage(state: &State) -> Option<TotalUsage> {
+    if state.turns.iter().all(|turn| turn.outcome.is_none()) {
+        return None;
+    }
+    let sum = |number: fn(&Usage) -> Option<u64>| {
+        let mut sum = None;
+        let mut whole = state.history_lost.is_none();
+        for turn in &state.turns {
+            let usage = turn.usage.unwrap_or_default();
+            if let Some(number) = number(&usage) {
+                let value = number.saturating_add(sum.unwrap_or(0));
+                whole &= value <= MAX_INTEGER;
+                sum = Some(value.min(MAX_INTEGER));
+            } else if turn.outcome.is_some() {
+                whole = false;
+            }
+            whole &= !usage.partial && turn.outcome != Some(TurnOutcome::Lost);
+        }
+        sum.map(|value| Sum { value, whole })
+    };
+    Some(TotalUsage {
+        input_tokens: sum(|usage| usage.input_tokens),
+        cached_input_tokens: sum(|usage| usage.cached_input_tokens),
+        output_tokens: sum(|usage| usage.output_tokens),
+        estimated_cost_usd_micros: sum(|usage| usage.estimated_cost_usd_micros),
+    })
 }
 
 /// Whether a tool of this turn may still be running: one has not ended, or nobody knows

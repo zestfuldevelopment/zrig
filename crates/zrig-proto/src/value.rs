@@ -202,6 +202,28 @@ open_enum! {
     }
 }
 
+/// What a turn has used so far, as far as the provider says so. A number that is left out
+/// was not reported. That is not zero, and 0 is a measured zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    /// All input, with what came from a cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    /// The part of `input_tokens` that came from a cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// All output, with the reasoning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// The provider's own estimate, in millionths of a US dollar. It is not a bill, and a
+    /// view says so. Nobody but the provider estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd_micros: Option<u64>,
+    /// Something is or may be missing from the numbers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+}
+
 open_enum! {
     /// An unknown kind is shown as plain text.
     ItemKind {
@@ -212,6 +234,10 @@ open_enum! {
         Tool = "tool",
         /// Something the host or provider says about the session.
         Notice = "notice",
+        /// The provider says that a limit of the account is reached. Work may still go on,
+        /// and nobody says when the limit is over. `text` says the same for a view that
+        /// does not know this kind.
+        Limit = "limit",
     }
 }
 

@@ -82,6 +82,7 @@ fn begin(turn: u64, dispatch: DispatchId, target: Target) -> Vec<Vec<EventBody>>
         text: String::new(),
         operation: Some(operation("make")),
         outcome: None,
+        resets_at: None,
         by: None,
         command: None,
     };
@@ -147,6 +148,7 @@ fn finish(
         .into(),
         operation: None,
         outcome: Some(ItemOutcome::Completed),
+        resets_at: None,
         by: None,
         command: None,
     };

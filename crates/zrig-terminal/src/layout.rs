@@ -1070,7 +1070,7 @@ pub(crate) fn item_heading(state: &State, me: Option<&ActorId>, item: &Item) -> 
             .map_or_else(|| "user".to_string(), |by| actor_name(state, me, by)),
         ItemKind::AgentMessage => "assistant".to_string(),
         ItemKind::Reasoning => "reasoning".to_string(),
-        ItemKind::Notice => "notice".to_string(),
+        ItemKind::Notice | ItemKind::Limit => "notice".to_string(),
         ItemKind::Tool => format!("tool {}", tool_name(item)),
         ItemKind::Other(kind) => format!("item {}", text::quoted(kind, 24)),
     }

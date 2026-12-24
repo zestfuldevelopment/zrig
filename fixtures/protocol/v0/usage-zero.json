@@ -1,0 +1,116 @@
+{
+  "name": "usage-zero",
+  "requirements": ["RIG-COST-001", "RIG-REN-001"],
+  "about": "A measured zero, and numbers that nobody reported. The first provider has measured zero for everything. The second one reports nothing at all, the third one only its output, and the fourth one only that something is missing. What no turn has reported has no sum, and a view says that it was not reported and never shows 0.",
+  "events": [
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"a1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"a2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"a3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"a4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"a5","at":1005,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"a6","at":1006,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"estimated_cost_usd_micros":0}}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"a7","at":1007,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":1},"id":"b1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":2},"id":"b2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":3},"id":"b3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":4},"id":"b4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":5},"id":"b5","at":1005,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_2","cursor":{"incarnation":"inc_1","sequence":6},"id":"b6","at":1006,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":1},"id":"c1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":2},"id":"c2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":3},"id":"c3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":4},"id":"c4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":5},"id":"c5","at":1005,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":6},"id":"c6","at":1006,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"output_tokens":25}}},
+    {"schema":0,"session":"ses_3","cursor":{"incarnation":"inc_1","sequence":7},"id":"c7","at":1007,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":1},"id":"d1","at":1001,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":2},"id":"d2","at":1002,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"act_phone","label":"Phone","can":["submit","interrupt"]}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":3},"id":"d3","at":1003,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Fake provider"}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":4},"id":"d4","at":1004,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":5},"id":"d5","at":1005,"kind":"turn.started","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","run":1}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":6},"id":"d6","at":1006,"kind":"usage.reported","skippable":true,"ends_commit":true,"body":{"turn":"trn_1","usage":{"partial":true}}},
+    {"schema":0,"session":"ses_4","cursor":{"incarnation":"inc_1","sequence":7},"id":"d7","at":1007,"kind":"turn.ended","skippable":false,"ends_commit":true,"body":{"turn":"trn_1","outcome":"completed"}}
+  ],
+  "steps": [
+    {"attach": {"session":"ses_1","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_1","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["a1","a2","a3","a4","a5","a6","a7"]},
+    {"attach": {"session":"ses_2","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_2","attach":1,"incarnation":"inc_1","head":6,"next":"events"}}},
+    {"deliver": ["b1","b2","b3","b4","b5","b6"]},
+    {"attach": {"session":"ses_3","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_3","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["c1","c2","c3","c4","c5","c6","c7"]},
+    {"attach": {"session":"ses_4","attach":1}},
+    {"frame": {"kind":"attached","body":{"session":"ses_4","attach":1,"incarnation":"inc_1","head":7,"next":"events"}}},
+    {"deliver": ["d1","d2","d3","d4","d5","d6","d7"]},
+    {"total_usage": {"session":"ses_1","total":{"input_tokens":{"value":0,"whole":true},"cached_input_tokens":{"value":0,"whole":true},"output_tokens":{"value":0,"whole":true},"estimated_cost_usd_micros":{"value":0,"whole":true}}}},
+    {"expect": {
+      "session": "ses_1",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":7},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"a2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[],"usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"estimated_cost_usd_micros":0}}],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }},
+    {"total_usage": {"session":"ses_2","total":{}}},
+    {"expect": {
+      "session": "ses_2",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":6},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"b2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[]}],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }},
+    {"total_usage": {"session":"ses_3","total":{"output_tokens":{"value":25,"whole":true}}}},
+    {"expect": {
+      "session": "ses_3",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":7},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"c2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[],"usage":{"output_tokens":25}}],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }},
+    {"total_usage": {"session":"ses_4","total":{}}},
+    {"expect": {
+      "session": "ses_4",
+      "viewer": "act_phone",
+      "cursor": {"incarnation":"inc_1","sequence":7},
+      "sync": {"status":"live"},
+      "state": {
+        "actors": [{"id":"act_phone","label":"Phone","can":["submit","interrupt"],"revoked":false,"fence":"d2"}],
+        "run": {"id":1,"label":"Fake provider","status":"ready","capabilities":{"interrupt":"supported"},"sandbox":"active","approver":"user"},
+        "turns": [{"id":"trn_1","run":1,"outcome":"completed","interrupts":[],"usage":{"partial":true}}],
+        "items": [],
+        "requests": [],
+        "unsupported": []
+      },
+      "actions": [{"kind":"submit"}],
+      "blocked": []
+    }}
+  ]
+}

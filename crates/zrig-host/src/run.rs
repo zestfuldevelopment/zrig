@@ -610,12 +610,14 @@ fn size(signal: &Signal) -> usize {
         // It replaces what the item has, but the log keeps both.
         Signal::ItemEnded { text, .. } => text.as_ref().map_or(0, json),
         Signal::RequestOpened { ask, .. } => REST + json(ask),
-        Signal::Notice { text } => REST + json(text),
+        Signal::Notice { text } | Signal::Limit { text, .. } => REST + json(text),
         Signal::TurnEnded { detail, .. } => json(detail),
         Signal::Ready { capabilities, .. } => REST + json(capabilities),
         Signal::Delayed
         | Signal::InterruptDelayed { .. }
         | Signal::TurnStarted { .. }
+        // It replaces what the turn has, but the log keeps both.
+        | Signal::Usage { .. }
         | Signal::RequestClosed { .. }
         | Signal::Dispatch { .. }
         | Signal::Ended { .. } => REST,

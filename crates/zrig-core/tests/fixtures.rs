@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use zrig_core::proto::*;
 use zrig_core::{
     Delivery, Replica, Sync, apply, check_decide, check_interrupt, digest, offered, tools_may_run,
+    total_usage,
 };
 
 #[derive(Deserialize)]
@@ -38,6 +39,7 @@ enum Step {
     Settled(Value),
     Reconnect(Value),
     ToolsMayRun(Value),
+    TotalUsage(Value),
     Expect(Value),
 }
 
@@ -186,6 +188,10 @@ fn every_checkpoint_matches() {
                     let turns = state.turns.iter().map(|turn| &turn.id);
                     let turns: Vec<_> = turns.filter(|turn| tools_may_run(state, turn)).collect();
                     (expected["turns"].take(), json!(turns))
+                }
+                Step::TotalUsage(mut expected) => {
+                    let state = replicas[&session(&expected["session"])].state();
+                    (expected["total"].take(), json!(total_usage(state)))
                 }
                 Step::Expect(expected) => {
                     let actual = checkpoint(&replicas, &expected, &[]);

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use zrig_core::proto::*;
-use zrig_core::{apply, check_fence, controls};
+use zrig_core::{Sum, apply, check_fence, controls, total_usage};
 
 fn actor(id: &str) -> ActorId {
     ActorId::new(id).unwrap()
@@ -60,6 +60,62 @@ fn lost_history_takes_access_from_everyone() {
     );
     assert_eq!(state.unsupported, []);
     assert_eq!(state.run.unwrap().status, RunStatus::Starting);
+}
+
+/// RIG-COST-001, RIG-EVT-005: whole turns can be among the lost events. So no sum over the
+/// session is whole after that, whatever the later turns report.
+#[test]
+fn a_lost_history_leaves_no_sum_whole() {
+    let turn = |number: u64| TurnId::new(format!("trn_{number}")).unwrap();
+    let started = |number| TurnStarted {
+        turn: turn(number),
+        run: 1,
+    };
+    let reported = |number, input| UsageReported {
+        turn: turn(number),
+        usage: Usage {
+            input_tokens: Some(input),
+            ..Usage::default()
+        },
+    };
+    let ended = |number| TurnEnded {
+        turn: turn(number),
+        outcome: TurnOutcome::Completed,
+        detail: None,
+    };
+    let bodies: [EventBody; 10] = [
+        SessionCreated { title: None }.into(),
+        RunStarting {
+            run: 1,
+            label: "Fake provider".to_owned(),
+            directory: None,
+            mode: None,
+            continues: false,
+        }
+        .into(),
+        started(1).into(),
+        reported(1, 10).into(),
+        ended(1).into(),
+        HistoryLost {}.into(),
+        started(2).into(),
+        reported(2, 5).into(),
+        ended(2).into(),
+        HistoryLost {}.into(),
+    ];
+    let mut state = State::default();
+    let mut shown = Vec::new();
+    for (sequence, body) in (1..).zip(&bodies) {
+        apply(&mut state, &event("inc_1", sequence, body));
+        let sum = total_usage(&state).map(|total| total.input_tokens.unwrap());
+        shown.push((state.history_lost, sum));
+    }
+    let sum = |value, whole| Some(Sum { value, whole });
+    let lost = [Some(6), Some(6), Some(6), Some(6), Some(10)];
+    let sums = [10, 10, 15, 15, 15].map(|value| sum(value, false));
+    assert_eq!(shown[..4], [(None, None); 4]);
+    assert_eq!(shown[4], (None, sum(10, true)));
+    assert!(shown[5..].iter().copied().eq(lost.into_iter().zip(sums)));
+    assert_eq!(state.unsupported, []);
 }
 
 /// RIG-SES-003, RIG-EVT-003: a log in which a provider goes on with a session that nobody

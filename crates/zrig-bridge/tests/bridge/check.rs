@@ -54,6 +54,10 @@ struct Told<'a> {
     /// What the provider says a person wrote, unless the host has sent it.
     messages: Vec<String>,
     notices: Vec<String>,
+    /// Each limit that the provider has reached, with the time at which it lifts it.
+    reached: Vec<Option<u64>>,
+    /// Every report about a turn. Whether it is partial, then its numbers.
+    used: Vec<(&'a TurnId, bool, [Option<u64>; 4])>,
     versions: Vec<Version<'a>>,
     asked: BTreeMap<&'a OpId, Asked<'a>>,
     limits: Option<(Sandbox, Approver)>,
@@ -160,15 +164,29 @@ impl<'a> Told<'a> {
                 self.limits = Some((*sandbox, *approver));
             }
             // `single` has the details.
-            Body::CapabilitiesChanged { .. } | Body::Usage { .. } | Body::Resumable { .. } => {}
+            Body::CapabilitiesChanged { .. } | Body::Resumable { .. } => {}
+            Body::Usage {
+                turn,
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                estimated_cost_usd_micros,
+                partial,
+            } => {
+                let numbers = [
+                    *input_tokens,
+                    *cached_input_tokens,
+                    *output_tokens,
+                    *estimated_cost_usd_micros,
+                ];
+                self.used.push((turn, *partial, numbers));
+            }
             Body::SignIn { state } => {
                 if *state == SignIn::SignedOut {
                     self.notices.push("signed out".to_owned());
                 }
             }
-            Body::LimitReached { .. } => self
-                .notices
-                .push("The provider reports that a limit is reached.".to_owned()),
+            Body::LimitReached { resets_at } => self.reached.push(*resets_at),
             Body::Notice { message, .. } => self.notices.push(message.clone()),
             Body::Unrecognized { label } => self.notices.push(label.clone()),
             Body::Malformed { detail } => self.notices.push(detail.clone()),
@@ -265,6 +283,27 @@ impl<'a> Told<'a> {
         ended.is_some_and(|end| *end != TurnEnd::Lost)
     }
 
+    /// RIG-COST-001: what a turn has used, from all of its reports at once. A number that
+    /// some of them lack is not the whole number.
+    fn used(&self, turn: &TurnId) -> Option<proto::Usage> {
+        let reports = self.used.iter().filter(|(of, ..)| *of == turn);
+        let reports: Vec<_> = reports.collect();
+        let mut partial = reports.iter().any(|(_, partial, _)| *partial);
+        let [input, cached, output, cost] = [0, 1, 2, 3].map(|index| {
+            let known = reports.iter().filter_map(|(.., numbers)| numbers[index]);
+            let known: Vec<_> = known.collect();
+            partial |= !known.is_empty() && known.len() < reports.len();
+            (!known.is_empty()).then(|| known.iter().sum())
+        });
+        (!reports.is_empty()).then_some(proto::Usage {
+            input_tokens: input,
+            cached_input_tokens: cached,
+            output_tokens: output,
+            estimated_cost_usd_micros: cost,
+            partial,
+        })
+    }
+
     fn news(&mut self, op: &OpId, body: &'a Body) {
         let asked = self.asked.get_mut(op).expect("it was asked to do that");
         // What comes after the end of a run is not news to anyone.
@@ -344,6 +383,9 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
         None => (None, None),
     });
     assert_eq!(outcomes.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+    let used: Vec<_> = turns.iter().map(|turn| turn.usage).collect();
+    let expected = told.turns.iter().map(|(turn, _)| told.used(turn));
+    assert_eq!(used, expected.collect::<Vec<_>>());
     let turn = |id: &TurnId| {
         let index = told.turns.iter().position(|(turn, _)| *turn == id);
         turns[index.expect("it was mentioned")].id.clone()
@@ -365,15 +407,12 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
     for (notice, told) in notices.iter().zip(&told.notices) {
         assert!(notice.ends_with(told.as_str()) || notice.contains("signed out"));
     }
-
-    let shown: Vec<_> = items()
-        .filter(|item| {
-            !matches!(
-                item.kind,
-                proto::ItemKind::UserMessage | proto::ItemKind::Notice
-            )
-        })
+    let reached: Vec<_> = kind(proto::ItemKind::Limit)
+        .map(|item| item.resets_at)
         .collect();
+    assert_eq!(reached, told.reached);
+
+    let shown: Vec<_> = items().filter(|item| is_of_provider(item)).collect();
     let mut reported = told.items.iter();
     let of_provider: Vec<_> = reported
         .by_ref()
@@ -449,13 +488,14 @@ pub fn check(host: &Host, run: u64, passed: &[Passed]) {
     run_state(host, run, &told);
 }
 
+/// Whether the provider has said or done this in a turn, not a person and not zrig.
+fn is_of_provider(item: &proto::Item) -> bool {
+    use proto::ItemKind::{Limit, Notice, UserMessage};
+    !matches!(item.kind, UserMessage | Notice | Limit)
+}
+
 fn shown_id(items: &[&proto::Item], index: usize) -> proto::ItemId {
-    let mut items = items.iter().filter(|item| {
-        !matches!(
-            item.kind,
-            proto::ItemKind::UserMessage | proto::ItemKind::Notice
-        )
-    });
+    let mut items = items.iter().filter(|item| is_of_provider(item));
     items.nth(index).unwrap().id.clone()
 }
 

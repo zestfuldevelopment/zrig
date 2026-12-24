@@ -193,6 +193,7 @@ impl StandIn {
                             text: submit.text.clone(),
                             operation: None,
                             outcome: Some(ItemOutcome::Completed),
+                            resets_at: None,
                             by: Some(actor.clone()),
                             command: Some(id.clone()),
                         };
@@ -269,6 +270,7 @@ pub fn turn_with_tool() -> Vec<EventBody> {
             text: String::new(),
             operation: Some(operation),
             outcome: None,
+            resets_at: None,
             by: None,
             command: None,
         }
