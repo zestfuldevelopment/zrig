@@ -92,6 +92,9 @@ public struct RunMode: OpenValue {
     public init(rawValue: String) { self.rawValue = rawValue }
     /// To ask before it changes files.
     public static let edits = Self(rawValue: "edits")
+    /// The same, but its commands run without asking, in a sandbox that cannot write and has no
+    /// network. So it reads by itself, also outside the project.
+    public static let readsAndEdits = Self(rawValue: "reads_and_edits")
     /// To change files and run commands in its sandbox without asking.
     public static let sandbox = Self(rawValue: "sandbox")
 }
