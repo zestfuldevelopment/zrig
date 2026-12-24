@@ -81,14 +81,22 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 | Provider events waiting for the host | 1,024 | The provider's reader blocks |
 | New fences for one actor | 8 in a minute | The connection is closed with `protocol_error`, and nothing is written |
 | Time to take one frame | 45 seconds | The connection is dropped |
-| Text of one item from the provider | 256 KiB | The rest is left out, and the item says so |
-| What one run adds to the session | 8 MiB of JSON | The provider is stopped, and a notice says why |
+| Text of one item from the provider | 256 KiB | While the item goes on, people see its beginning. Once it has ended, they see 64 KiB of its beginning and 192 KiB of its end, and between them how many bytes are left out. |
+| What one run has in the session | 8 MiB of JSON | The provider is stopped, and a notice says why |
 | Time without news about a dispatch | 30 seconds | It is `unresolved`. What the provider says later still counts. |
 | Time for a turn to end after an interrupt | 10 seconds | The session says that the turn goes on, and a person can try again. The provider is told nothing. |
 | Time for a provider to exit after it was asked to | 5 seconds | It is killed |
 | Time that a stop of the host waits for the provider's thread | 11 seconds | The host stops without it. The next start records the run as `lost`. |
 
-A state larger than 64 MiB is not compacted and the log grows. Not handled yet: a snapshot over the 16 MiB frame limit, which makes a client disconnect each time it gets there. One run cannot cause it, but several long ones in the same session can.
+**A provider can send an output in pieces, as a whole or both.** It counts once, with what the session shows of it in the end. The errors of a build are at the end of its log, so more of the end stays than of the beginning. No character is cut in two, and no line if one ends near the cut.
+
+A state larger than 64 MiB is not compacted and the log grows. Not handled yet:
+
+- A snapshot over the 16 MiB frame limit makes a client disconnect each time it gets there. One run cannot cause it, but several long ones in the same session can.
+- What zrig leaves out of an output is not kept anywhere.
+- An output can contain the same words as zrig's remark about what is left out. Views can't tell them apart.
+- A provider can leave out a part of an output before zrig gets it. zrig doesn't know how much that was, so its remark says "at least".
+- If the host dies while a command runs, or stops the provider at 8 MiB, only the beginning of that command's output stays.
 
 ## The provider
 
