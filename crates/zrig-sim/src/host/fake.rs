@@ -22,6 +22,8 @@ pub(super) struct Fake {
     pub start: u64,
     pub run: u64,
     ready: bool,
+    /// It has said why it cannot start, and ends next.
+    fails: bool,
     /// It has said that it goes on with its session, also if nobody has asked it to.
     goes_on: bool,
     pub ended: bool,
@@ -41,6 +43,7 @@ impl Fake {
             start,
             run,
             ready: false,
+            fails: false,
             goes_on: false,
             ended: false,
             turns: 0,
@@ -78,6 +81,12 @@ impl Fake {
         };
         (request.open, request.answered) = (false, answered);
         true
+    }
+
+    /// Whether this is the answer to something that it asked.
+    pub fn has_answer(&self, dispatch: &DispatchId) -> bool {
+        let mut requests = self.requests.values();
+        requests.any(|r| r.answered.as_ref() == Some(dispatch))
     }
 
     /// It did not take this answer, so it goes on waiting for one to the same version.
@@ -121,7 +130,17 @@ impl Fake {
         let (kind, more) = (roll % 24, roll / 24);
         let run = self.run;
         let say = |signal| Some((run, signal));
+        if self.fails {
+            self.ended = true;
+            return say(exited());
+        }
         if !self.ready {
+            // Some cannot start, and say why.
+            self.fails = more.is_multiple_of(32);
+            if self.fails {
+                let text = "cannot start".into();
+                return say(Signal::Notice { text });
+            }
             self.ready = true;
             return say(self.says_ready(more));
         }
@@ -243,11 +262,7 @@ impl Fake {
             21 => say(self.says_ready(more)),
             22 if more.is_multiple_of(3) => {
                 self.ended = true;
-                say(Signal::Ended {
-                    reason: RunEnd::Exited,
-                    exit_code: Some(1),
-                    detail: None,
-                })
+                say(exited())
             }
             // Something that an earlier run said too late.
             _ if more.is_multiple_of(4) => {
@@ -290,6 +305,14 @@ fn used(roll: u64) -> Usage {
         output_tokens: number(32 * 32),
         estimated_cost_usd_micros: number(32 * 32 * 32),
         partial: (roll / (32 * 32 * 32 * 32)).is_multiple_of(8),
+    }
+}
+
+fn exited() -> Signal {
+    Signal::Ended {
+        reason: RunEnd::Exited,
+        exit_code: Some(1),
+        detail: None,
     }
 }
 
