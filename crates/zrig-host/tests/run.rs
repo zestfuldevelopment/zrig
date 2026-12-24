@@ -317,10 +317,10 @@ fn an_item_that_says_too_much_keeps_its_beginning_and_its_end() {
             format!("{exact}{NO_MORE}"),
             "01234\n[At least 1 byte is left out here.]\n6789abcdefghijk".into(),
         ),
-        // Never in the middle of a character, on neither side.
+        // Never in the middle of a character, on neither side and not before the end.
         (
-            "0123\u{e9}5678901234567890123\u{1f980}4567890123456",
-            format!("0123\u{e9}56789012345678{NO_MORE}"),
+            "0123\u{e9}5678901234567\u{e9}0123\u{1f980}4567890123456",
+            format!("0123\u{e9}5678901234567{NO_MORE}"),
             "0123\n[At least 25 bytes are left out here.]\n4567890123456".into(),
         ),
         // A line that ends there is followed by no empty one.
@@ -420,12 +420,13 @@ fn what_is_left_out_begins_and_ends_with_a_line_if_one_is_near() {
     let wide: String = (0..9)
         .map(|n| format!("{n}{}\n", "x".repeat(398)))
         .collect();
+    let wide = format!("first\n{wide}");
     let (_, after) = said(limits, &[], Some(&wide));
     let (start, end) = after
-        .split_once("\n[At least 2,800 bytes are left out here.]\n")
+        .split_once("\n[At least 2,806 bytes are left out here.]\n")
         .unwrap();
     assert_eq!(start, &wide[..200]);
-    assert_eq!(end, &wide[3_000..]);
+    assert_eq!(end, &wide[3_006..]);
 }
 
 /// Otherwise the session would become too large to attach to.
