@@ -85,8 +85,9 @@ A note also leaves the foot by itself, so that it does not stay below the steps 
 Whenever the host does not confirm where the view was, after it has shown the session as current, the session is loaded again. Its history may be another one, so one rule holds, however the history came to be read again (RIG-EVT-005, RIG-AUTH-003): nothing from before counts, also where a name, a revision and the content are the same.
 
 - At the start of the reload the full screen closes an open request. If one was open or a message begun, typing is held back until `Esc`.
-- Until the state is current, or the host closes the session, lines about commands are not drawn and only `Ctrl-C`, `Ctrl-D` and `Ctrl-Q` are taken.
-- A line about a command from before names no request or step. A lost answer says that it was from before and quotes no answer. Its place is after everything that the loaded state holds: at the foot, and from there, like any such line, in the conversation.
+- Until the state is current, or the host closes the session for good, lines about commands are not drawn and only `Ctrl-C`, `Ctrl-D` and `Ctrl-Q` are taken.
+- A close after which the host is reached again ends nothing: the reload goes on.
+- Once the new state is there, a line about a command from before names no request or step. A lost answer says that it was from before and quotes no answer. Its place is after everything that the loaded state holds: at the foot, and from there, like any such line, in the conversation. A reload cut off before what was shown is gone leaves the line as it was.
 - Plain mode voids every number. A request that waits, or did before, is printed again once, under a new one; another is printed again when there is news of it.
 
 A reconnect that the host confirms keeps all of it, unless a request's revision or digest changed meanwhile: then it is read and chosen again. The first load takes nothing back, and keys typed during it count.

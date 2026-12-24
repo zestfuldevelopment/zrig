@@ -29,9 +29,8 @@ pub struct Reaction {
     /// Text of the messages the host turned down, to give back to their author.
     pub returned: Vec<String>,
     /// The host did not confirm where this client was, so the session is loaded
-    /// again. Its history may be another one: nothing said or chosen against
-    /// what was shown holds for it. The number is where it ends now.
-    pub reloaded: Option<u64>,
+    /// again, and nothing from before holds for what comes.
+    pub unconfirmed: bool,
 }
 
 /// The sequence of the newest tool, request or message.
@@ -192,10 +191,6 @@ impl Client {
             self.cursor().cloned(),
             matches!(frame, HostFrame::Snapshot(_)),
         );
-        let head = match &frame {
-            HostFrame::Attached(attached) => Some(attached.head),
-            _ => None,
-        };
         let delivery = self.replica.receive(frame);
         #[cfg(feature = "dump")]
         if let Some(viewer) = &self.actor
@@ -205,8 +200,8 @@ impl Client {
         }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
+            out.unconfirmed = !confirmed;
             if !confirmed {
-                out.reloaded = head;
                 // Where a command was sent has no meaning from here on.
                 self.sent.clear();
             }

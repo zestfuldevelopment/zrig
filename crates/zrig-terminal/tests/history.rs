@@ -214,6 +214,8 @@ fn rig_auth_003_nor_do_typed_words() {
 /// What comes between the state that was read and the next current one.
 enum Step {
     Unreadable,
+    /// The same connection asks again.
+    Recover,
     Drop,
     Frame(Box<HostFrame>),
 }
@@ -238,6 +240,65 @@ fn current(n: u64, incarnation: &str, head: u64, state: &State) -> Step {
     Step::Frame(frame.into())
 }
 
+/// The steps that rebuild `state`, as a host that still has its log sends them.
+fn replay(state: &State) -> Vec<HostFrame> {
+    let admitted = |actor: &str| {
+        ActorAdmitted {
+            actor: id(actor),
+            label: "Terminal".into(),
+            can: vec![CommandKind::Submit, CommandKind::Decide],
+        }
+        .into()
+    };
+    let starting = RunStarting {
+        run: 1,
+        label: "Fake provider".into(),
+    };
+    let started = RunReady {
+        run: 1,
+        capabilities: Default::default(),
+        sandbox: None,
+        approver: Some(Approver::User),
+        provider: None,
+    };
+    let mut bodies: Vec<EventBody> = vec![admitted("me"), starting.into(), started.into()];
+    bodies.extend(state.requests.iter().map(|request| {
+        let opened = RequestOpened {
+            request: request.id.clone(),
+            revision: request.revision,
+            turn: None,
+            item: None,
+            ask: request.ask.clone(),
+            digest: request.digest.clone(),
+        };
+        opened.into()
+    }));
+    bodies.push(admitted("phone"));
+    let steps = bodies.into_iter().zip(1..);
+    steps.map(|(body, at)| happened(at, body)).collect()
+}
+
+/// A reload that no state ends, and whether what was shown is gone by then.
+fn cut_off() -> Vec<(&'static str, Vec<Step>, bool)> {
+    let after = |next, last: Step| {
+        // Only an attach that names no position replays from the start.
+        let mut steps = Vec::from_iter((next == Next::Events).then_some(Step::Unreadable));
+        steps.extend(reattach(2, "inc-1", 12, next));
+        steps.push(last);
+        steps
+    };
+    let closed = || {
+        let reason = CloseReason::Revoked;
+        Step::Frame(HostFrame::Closed(Closed { reason }).into())
+    };
+    vec![
+        ("closed for good", after(Next::Diverged, closed()), false),
+        ("closed in a replay", after(Next::Events, closed()), true),
+        ("connection lost", after(Next::Diverged, Step::Drop), false),
+        ("lost in a replay", after(Next::Events, Step::Drop), true),
+    ]
+}
+
 /// Every way to an attach that the host does not confirm, when 22 is the newest
 /// that was seen. Each ends with `state`.
 fn reloads(state: &State) -> Vec<(&'static str, Vec<Step>)> {
@@ -250,7 +311,45 @@ fn reloads(state: &State) -> Vec<(&'static str, Vec<Step>)> {
     let mut twice = Vec::from(reattach(2, "inc-1", 12, Next::Diverged));
     twice.extend(reattach(3, "inc-1", 30, Next::Snapshot));
     twice.push(current(3, "inc-1", 30, state));
+    // The connection stays, and the view asks again on it.
+    let mut same = vec![Step::Unreadable, Step::Recover];
+    same.push(
+        reattach(2, "inc-1", 12, Next::Snapshot)
+            .into_iter()
+            .last()
+            .unwrap(),
+    );
+    same.push(current(2, "inc-1", 12, state));
+    // The host closes for a while in the middle of it, and is reached again.
+    let passing = |reason| {
+        let mut steps = Vec::from(reattach(2, "inc-1", 12, Next::Diverged));
+        steps.push(Step::Frame(HostFrame::Closed(Closed { reason }).into()));
+        steps.extend(reattach(3, "inc-1", 30, Next::Snapshot));
+        steps.push(current(3, "inc-1", 30, state));
+        steps
+    };
+    // Read again event by event, and with nothing left to read.
+    let events = replay(state);
+    let head = events.len() as u64;
+    // Only an attach that names no position replays from the start.
+    let unasked = |incarnation, head| {
+        let mut steps = vec![Step::Unreadable];
+        steps.extend(reattach(2, incarnation, head, Next::Events));
+        steps
+    };
+    let mut again = unasked("inc-1", head);
+    again.extend(events.into_iter().map(|frame| Step::Frame(frame.into())));
     vec![
+        ("replayed by events", again),
+        ("an empty history", unasked("inc-2", 0)),
+        ("on the same connection", same),
+        ("the host stops", passing(CloseReason::HostStopping)),
+        ("the view is too slow", passing(CloseReason::TooSlow)),
+        ("a protocol error", passing(CloseReason::ProtocolError)),
+        (
+            "another incarnation, unasked",
+            once(true, "inc-2", 30, Next::Snapshot),
+        ),
         ("diverged", once(false, "inc-1", 12, Next::Diverged)),
         (
             "another incarnation",
@@ -287,11 +386,18 @@ fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
     for begun in [Begun::Card, Begun::Message, Begun::Nothing] {
         // With nothing begun, the new state is without the request that waited
         // on screen. Otherwise it holds one of the same name and digest.
-        let after = match begun {
+        let mut after = match begun {
             Begun::Nothing => ready(),
             _ => waiting(),
         };
-        for (way, steps) in reloads(&after) {
+        after.items.push(item("t11", 11, ItemKind::Tool, "loaded"));
+        let loaded = reloads(&after)
+            .into_iter()
+            .map(|(way, steps)| (way, steps, None));
+        let cut = cut_off()
+            .into_iter()
+            .map(|(way, steps, gone)| (way, steps, Some(gone)));
+        for (way, steps, cut) in loaded.chain(cut) {
             let case = format!("{way}, {begun:?}");
             // An answer of ours lost to the phone, and the note is on screen.
             let mut app = app(waiting(), (100, 40));
@@ -308,6 +414,7 @@ fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
                 won.requests
                     .push(request("req-2", 8, approval_of(command("ls"))));
             }
+            won.items.push(item("t21", 21, ItemKind::Tool, "gone"));
             app.receive(snapshot(22, won));
             draw(&mut app, now);
             match begun {
@@ -328,6 +435,7 @@ fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
             for (i, step) in steps.into_iter().enumerate() {
                 match step {
                     Step::Unreadable => app.unreadable(),
+                    Step::Recover => drop(app.recover()),
                     Step::Drop => app.disconnected(),
                     Step::Frame(frame) => {
                         loading |= matches!(*frame, HostFrame::Attached(_));
@@ -356,6 +464,29 @@ fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
                 assert!(app.key(Key::Detach, person.now).detach, "{case}");
             }
 
+            if let Some(gone) = cut {
+                // Nothing was loaded. The line says so only if what it was
+                // said of is gone, and nobody loses it unread.
+                let before = "Before the session was loaded again";
+                for seconds in [1, 20, 21] {
+                    let then = person.now + Duration::from_secs(seconds);
+                    let screen = screen_text(&draw(&mut app, then));
+                    assert_eq!(
+                        screen.contains(before),
+                        gone && screen.contains("not applied")
+                    );
+                    // Read, it is on the screen once.
+                    if way.starts_with("closed") && seconds == 21 {
+                        let lines = screen.matches("not applied").count();
+                        assert_eq!(lines, 1, "{case}: {screen}");
+                    }
+                }
+                let left = app.leaving().join("\n");
+                assert_eq!(left.matches("not applied").count(), 1, "{case}: {left}");
+                assert_eq!(left.contains(before), gone, "{case}: {left}");
+                continue;
+            }
+
             // One line, tied to nothing that is there now.
             let then = person.now + Duration::from_secs(1);
             draw(&mut app, then);
@@ -373,7 +504,9 @@ fn rig_auth_003_every_unconfirmed_attach_is_treated_alike() {
             let then = then + Duration::from_secs(20);
             draw(&mut app, then);
             let screen = screen_text(&draw(&mut app, then));
-            assert!(screen.contains(EARLIER), "{case}: {screen}");
+            let row = screen.lines().position(|row| row.contains(EARLIER));
+            assert!(row.is_some_and(|row| row > 30), "{case}: {screen}");
+            assert_eq!(screen.matches("not applied").count(), 1, "{case}: {screen}");
             let left = app.leaving().join("\n");
             assert!(
                 left.contains("Before the session was loaded again"),
@@ -403,15 +536,21 @@ fn rig_auth_003_plain_mode_treats_every_unconfirmed_attach_alike() {
     let now = Instant::now();
     let read = now + REQUEST_DWELL;
     for (way, steps) in reloads(&both) {
+        // It holds no request to print.
+        if way == "an empty history" {
+            continue;
+        }
         let mut printer = Plain::new(client(), 80);
         for frame in join(both.clone()) {
             print(&mut printer, frame, now);
         }
+        print(&mut printer, snapshot(22, both.clone()), now);
         let (mut rows, mut loading) = (Vec::new(), false);
         let last = steps.len() - 1;
         for (i, step) in steps.into_iter().enumerate() {
             match step {
                 Step::Unreadable => rows.extend(printer.unreadable()),
+                Step::Recover => drop(printer.recover()),
                 Step::Drop => rows.extend(printer.disconnected()),
                 Step::Frame(frame) => {
                     loading |= matches!(*frame, HostFrame::Attached(_));
@@ -482,6 +621,40 @@ fn rig_evt_005_a_key_right_after_the_reload_does_not_take_the_line() {
     // Still at the foot, not yet moved on from.
     let row = screen.lines().position(|row| row.contains("not applied"));
     assert!(row.is_some_and(|row| row > 30), "{screen}");
+}
+
+/// An answer of ours to `waiting`, turned down in the commit at `sequence`.
+fn turned_down(command: &ClientFrame, sequence: u64) -> HostFrame {
+    let reason = Reason::AlreadyDecided;
+    let mut frame = result(command, Outcome::Rejected { reason });
+    if let HostFrame::Result(result) = &mut frame {
+        result.sequence = Some(sequence);
+    }
+    frame
+}
+
+/// A result comes between the events of a replay, before the steps that the
+/// history has after it. Its line stands after all of them, once.
+#[test]
+fn rig_evt_005_a_result_in_a_replay_is_placed_after_all_that_is_loaded() {
+    let mut app = app(waiting(), (80, 40));
+    let mut person = Person::new(&mut app);
+    let out = person.press(&mut app, &[Key::Tab, Key::Char('1'), Key::Enter]);
+    app.unreadable();
+    app.recover();
+    app.receive(on(2, attached(5, Next::Events)));
+    for (n, frame) in replayed("digest-req-1-1").into_iter().enumerate() {
+        app.receive(frame);
+        if n == 2 {
+            app.receive(turned_down(&out[0], 3));
+        }
+    }
+    for seconds in [1, 20, 21] {
+        let screen = screen_text(&draw(&mut app, person.now + Duration::from_secs(seconds)));
+        assert_eq!(screen.matches("not applied").count(), 1, "{screen}");
+        let row = screen.lines().position(|row| row.contains("not applied"));
+        assert!(row.is_some_and(|row| row > 30), "{screen}");
+    }
 }
 
 /// Also the number of a request that has ended: news of it must not go by it.

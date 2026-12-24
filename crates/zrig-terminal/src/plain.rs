@@ -121,7 +121,7 @@ impl Plain {
     /// Takes a frame from the host: rows to append and frames to send.
     pub fn receive(&mut self, frame: HostFrame) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
-        self.reloading |= reaction.reloaded.is_some() && !self.requests.is_empty();
+        self.reloading |= reaction.unconfirmed && !self.requests.is_empty();
         self.react(reaction)
     }
 

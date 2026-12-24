@@ -219,6 +219,9 @@ pub struct App {
     held: bool,
     /// The session is being loaded again, and the state is not current yet.
     reloading: bool,
+    /// What was shown when that began is no longer at hand: it was emptied for
+    /// a replay, or replaced.
+    old_gone: bool,
     /// The state has been current at least once. Before that, nothing has been
     /// shown that a reload could take back.
     been_live: bool,
@@ -265,6 +268,7 @@ impl App {
             on_screen: Vec::new(),
             held: false,
             reloading: false,
+            old_gone: false,
             been_live: false,
             reloaded: false,
         }
@@ -298,11 +302,14 @@ impl App {
             .filter(|id| !self.client.awaiting_decision(id))
             .cloned()
             .collect();
+        let at = self.client.cursor().cloned();
         let reaction = self.client.receive(frame);
-        let began = reaction.reloaded.is_some() && !self.reloading;
+        let began = reaction.unconfirmed && !self.reloading;
         if began && (self.been_live || self.focus.is_some()) {
             self.begin_reload();
         }
+        // The state is another one once it stands elsewhere.
+        self.old_gone |= self.reloading && self.client.cursor() != at.as_ref();
         let waiting = self.answerable();
         // A reload has decided about typing at its beginning.
         if !self.reloading && others.iter().any(|id| !waiting.contains(id)) {
@@ -313,12 +320,13 @@ impl App {
         self.check_focus(shown);
         let sync = self.client.sync();
         let live = *sync == Sync::Live;
-        // Once the host has closed the session no state is to come, so what is
-        // still to be said is said now.
-        let closed =
-            matches!(sync, Sync::Closed { reason } if *reason != CloseReason::Disconnected);
+        // After any other close the host is reached again, and the reload goes
+        // on. After a final one no state is to come.
+        let over = matches!(sync, Sync::Closed { reason } if reason.is_final());
         self.been_live |= live;
-        self.reloading &= !(live || closed);
+        if self.reloading && (live || over) {
+            self.end_reload(live);
+        }
         if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
             self.notice = None;
         }
@@ -348,9 +356,26 @@ impl App {
             self.notice = None;
         }
         self.leave_request();
-        // As a line from before, none has been read yet.
+    }
+
+    /// The state is current, or none is to come. What was said before is from
+    /// before only if what it was said of is gone (RIG-EVT-005).
+    fn end_reload(&mut self, live: bool) {
+        let gone = live || self.old_gone;
+        (self.reloading, self.old_gone) = (false, false);
+        // Nothing can be sent once the session is closed for good.
+        if !live {
+            (self.held, self.reloaded) = (false, false);
+        }
+        let newest = newest(self.client.state());
         for told in &mut self.told {
+            // It comes back to the screen, so it has not been read yet.
             (told.painted, told.stay.since) = (None, None);
+            if gone {
+                told.earlier = true;
+                // After all that the state holds, naming none of it.
+                told.stay.after = newest;
+            }
         }
     }
 
@@ -394,25 +419,14 @@ impl App {
         for text in reaction.returned {
             self.give_back(text);
         }
-        let changed = reaction.reloaded;
-        // What was said before takes its place after all that the loaded state
-        // holds.
-        if let Some(head) = changed {
-            for told in &mut self.told {
-                told.earlier = true;
-                told.stay.after = head;
-            }
-        }
         if !reaction.notes.is_empty() {
             self.notice = None;
             for (note, sent) in reaction.notes {
                 // The news of a command is older than whatever came after it was
                 // sent, also if it arrives later than those steps.
-                let after = sent
-                    .or(changed)
-                    .unwrap_or_else(|| newest(self.client.state()));
+                let after = sent.unwrap_or_else(|| newest(self.client.state()));
                 self.told.push(Told {
-                    earlier: self.reloading,
+                    earlier: false,
                     note,
                     painted: None,
                     stay: Stay::after(after),
@@ -814,8 +828,9 @@ impl App {
         let page = Page::new(self.size.0, Measure::Normal);
         let mut rows = Vec::new();
         let told = self.told.iter().filter(|t| t.foot != Foot::Dismissed);
-        let told = told.map(|t| (&t.note, t.earlier));
-        for (note, earlier) in told.chain(still.iter().map(|note| (note, self.reloading))) {
+        // Left in the middle of a reload, the old state may be gone already.
+        let told = told.map(|t| (&t.note, t.earlier || self.old_gone));
+        for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
             note_rows(page, &self.client, note, earlier, &mut rows);
         }
         rows.into_iter()
