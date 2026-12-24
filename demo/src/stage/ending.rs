@@ -28,7 +28,7 @@ pub(super) enum Provider {
     /// Waits for the answer, and takes an interrupt.
     Waits,
     /// The same, but once answered it does not end the turn by itself. So the interrupt
-    /// comes first however slow the machine is.
+    /// or the exit comes first however slow the machine is.
     Holds,
     /// Ends the turn a while after it asked, with the request still open.
     EndsTurn,
@@ -92,7 +92,7 @@ impl Stage {
             let provider = match (first, second) {
                 (Happens::TurnEnd, _) => Provider::EndsTurn,
                 (Happens::Interrupt, Happens::TurnEnd) => Provider::Deaf,
-                (Happens::Answer, Happens::Interrupt) => Provider::Holds,
+                (Happens::Answer, Happens::Interrupt | Happens::Exit) => Provider::Holds,
                 _ => Provider::Waits,
             };
             let mut stage =
