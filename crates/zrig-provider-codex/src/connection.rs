@@ -115,6 +115,8 @@ pub(crate) struct CodexConnection {
     stored: bool,
     /// Open items and the turn each belongs to.
     items: BTreeMap<ItemId, (TurnId, ItemKind)>,
+    /// The edits that Codex has asked about, and whether an answer that allows was sent.
+    asked: BTreeMap<ItemId, bool>,
     /// Ended turns, items and requests. One that is announced again stays ended.
     over: BTreeSet<String>,
     pending: Vec<Pending>,
@@ -286,6 +288,7 @@ impl CodexConnection {
             started: BTreeSet::new(),
             tokens: None,
             items: BTreeMap::new(),
+            asked: BTreeMap::new(),
             over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
@@ -343,6 +346,15 @@ impl CodexConnection {
             return sink.reject(op, Rejection::InvalidAnswer, message);
         }
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
+        if decision != "decline"
+            && decision != "cancel"
+            && let Some(allowed) = pending
+                .item
+                .as_ref()
+                .and_then(|item| self.asked.get_mut(item))
+        {
+            *allowed = true;
+        }
         pending.state = Reply::Sent {
             op: Some(op),
             close,
@@ -783,6 +795,9 @@ impl CodexConnection {
             Subject::FileChange { changes } => files(changes).cloned().collect(),
             _ => Vec::new(),
         };
+        if let (Subject::FileChange { .. }, Some(item)) = (&subject, &item) {
+            self.asked.entry(item.clone()).or_insert(false);
+        }
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
@@ -1075,6 +1090,9 @@ impl CodexConnection {
                             .map_or_else(|| format!("turn status {status:?}"), str::to_owned),
                     },
                 };
+                if end == TurnEnd::Interrupted {
+                    self.edits_stopped(sink, &turn);
+                }
                 sink.emit(Body::TurnEnded { turn, end });
             }
             ("item/started", Some(turn), Some(item))
@@ -1221,6 +1239,34 @@ impl CodexConnection {
             if matches!(pending.state, Reply::Awaited) {
                 pending.state = Reply::TooLate;
             }
+        }
+    }
+
+    /// Codex does not say how an edit ended that was open when its turn was interrupted.
+    /// Probes showed that it writes nothing more then, and that one it had asked about
+    /// first had not begun unless it was allowed. A command goes on, so it stays open.
+    fn edits_stopped(&mut self, sink: &mut Sink, turn: &TurnId) {
+        if !self.holds(Limit::RefusedFileChange) {
+            return;
+        }
+        let edits = self
+            .items
+            .iter()
+            .filter(|(_, (of, kind))| of == turn && matches!(kind, ItemKind::FileChange { .. }));
+        let edits: Vec<ItemId> = edits.map(|(item, _)| item.clone()).collect();
+        for item in edits {
+            self.items.remove(&item);
+            let refused = self.asks_first() && self.asked.get(&item) == Some(&false);
+            sink.emit(Body::ItemEnded {
+                item,
+                end: if refused {
+                    ItemEnd::NotRun
+                } else {
+                    ItemEnd::Ended
+                },
+                exit_code: None,
+                text: None,
+            });
         }
     }
 
