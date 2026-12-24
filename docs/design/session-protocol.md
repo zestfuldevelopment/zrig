@@ -320,9 +320,11 @@ For something that was said, `completed` means that all of it is there. If a mes
 
 `not_run` alone does not say that a person said no, because an interrupt can do the same. The request says who ended it, and why.
 
-**A provider may send no end for a tool that it never started.** Its adapter can report `not_run` then, but only if all of this is true:
+**`not_run` says that nothing happened, so an adapter has to know that.** A provider can ask about a tool that has already done a part of its work, for example to try again with more access. If the answer is no, it may call the tool declined, although a file was written. Where tests have shown this for the settings of a session, the adapter reports `ended`.
 
-1. Tests on this version and host show that the provider asks before it starts a tool of this kind. If it can also ask for a second try, this does not count, because the tool has run by then.
+**A provider may also send no end for a tool that it never started.** Its adapter can report `not_run` then, if all of this is true:
+
+1. Tests on this version and host, with the settings of this session, show that the provider asks before it starts a tool of this kind.
 2. It asked this time, and no answer that allows it was sent.
 3. The provider has closed the request, and the turn is over.
 
