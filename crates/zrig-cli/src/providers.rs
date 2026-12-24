@@ -151,7 +151,7 @@ pub fn holds_keys(folder: &Path) -> bool {
 struct Keys(Vec<PathBuf>);
 
 impl Keys {
-    const IN_HOME: [&str; 21] = [
+    const IN_HOME: [&str; 22] = [
         ".ssh",
         ".gnupg",
         ".aws",
@@ -174,10 +174,12 @@ impl Keys {
         ".codex/config.toml",
         ".claude.json",
         ".claude/.credentials.json",
+        // Its `env` block can hold API keys.
+        ".claude/settings.json",
     ];
 
     /// Variables that name a folder in the place of one of those, and what is in it.
-    const MOVED: [(&str, &str); 9] = [
+    const MOVED: [(&str, &str); 10] = [
         ("XDG_CONFIG_HOME", "gh"),
         ("XDG_CONFIG_HOME", "git/credentials"),
         ("CARGO_HOME", "credentials"),
@@ -187,6 +189,7 @@ impl Keys {
         ("CODEX_HOME", "config.toml"),
         ("CLAUDE_CONFIG_DIR", ".claude.json"),
         ("CLAUDE_CONFIG_DIR", ".credentials.json"),
+        ("CLAUDE_CONFIG_DIR", "settings.json"),
     ];
 
     /// Variables that name the place itself. npm reads both of its own.
@@ -425,6 +428,7 @@ mod tests {
             "home/.codex/config.toml",
             "home/.claude.json",
             "home/.claude/.credentials.json",
+            "home/.claude/settings.json",
             "XDG_CONFIG_HOME/gh",
             "XDG_CONFIG_HOME/git/credentials",
             "GH_CONFIG_DIR",
@@ -438,6 +442,7 @@ mod tests {
             "CODEX_HOME/config.toml",
             "CLAUDE_CONFIG_DIR/.claude.json",
             "CLAUDE_CONFIG_DIR/.credentials.json",
+            "CLAUDE_CONFIG_DIR/settings.json",
             "PGPASSFILE",
             "one",
             "two",
