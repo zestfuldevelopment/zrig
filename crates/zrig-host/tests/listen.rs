@@ -342,7 +342,13 @@ async fn an_earlier_zrig_is_told_that_it_is_one() {
         schemas: vec![SCHEMA],
         client: "zrig 0.0.1".into(),
     });
-    for first in [frame(&hello), encode(b"{}", 100).unwrap()] {
+    // The last one is known, but nothing that a client begins with.
+    let firsts = [
+        frame(&hello),
+        encode(b"{}", 100).unwrap(),
+        frame(&FromClient::Shown {}),
+    ];
+    for first in firsts {
         let mut stream = tokio::net::UnixStream::connect(root.path().join("sock"))
             .await
             .unwrap();
