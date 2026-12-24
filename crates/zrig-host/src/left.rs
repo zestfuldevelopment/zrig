@@ -12,7 +12,7 @@
 //! can keep a [`Guard`] beside it, which is a process of its own. The host tells it what
 //! its looks have found.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -184,15 +184,18 @@ fn end(leader: i32, record: &mut Record, gently: bool) -> Option<Vec<String>> {
     }
     let asked_at = Instant::now();
     let mut asked = HashSet::new();
-    let mut apart = None;
+    // What was told to end outside the provider's session, with the names.
+    let mut apart = Vec::new();
+    let mut names = HashMap::new();
     until_gone(ASKED_APART + LONGEST, &mut |still| {
         let new = still.iter().filter(|one| !asked.contains(&one.key()));
         let new = new.filter(|one| one.session != leader);
-        let new: Vec<i32> = new.map(|one| one.id).collect();
+        let new: Vec<_> = new.map(|one| one.key()).collect();
         if !new.is_empty() {
             // Before they are told to end: afterwards nobody can say what they were.
-            let names: &mut Vec<String> = apart.get_or_insert_default();
-            names.extend(system::names(&new));
+            let ids: Vec<i32> = new.iter().map(|(id, _)| *id).collect();
+            names.extend(system::names(&ids));
+            apart.extend(new);
         }
         for one in still {
             let has_to = if one.session == leader {
@@ -208,7 +211,24 @@ fn end(leader: i32, record: &mut Record, gently: bool) -> Option<Vec<String>> {
             }
         }
     });
-    apart.map(shown)
+    ended_of(&system::look().ok()?, &apart, names)
+}
+
+/// The names of those that are gone, if any is. One that may not be signalled, or that the
+/// system holds, has not ended.
+fn ended_of(
+    look: &Look,
+    told: &[(i32, u64)],
+    mut names: HashMap<i32, String>,
+) -> Option<Vec<String>> {
+    let is_gone = |id, start| look.get(id).is_none_or(|now| now.start != start);
+    let gone = told.iter().filter(|(id, start)| is_gone(*id, *start));
+    let gone: Vec<i32> = gone.map(|(id, _)| *id).collect();
+    if gone.is_empty() {
+        return None;
+    }
+    let names = gone.iter().filter_map(|id| names.remove(id));
+    Some(shown(names.collect()))
 }
 
 /// What may still be running of a run, or of all runs if only their names are known. `Ok`
@@ -233,7 +253,8 @@ fn left(run: Option<(i32, u64, &Record)>, variable: &Variable) -> Result<(), Vec
             return Ok(());
         }
         if Instant::now() > until {
-            return Err(shown(system::names(&left)));
+            let names = system::names(&left).into_iter().map(|(_, name)| name);
+            return Err(shown(names.collect()));
         }
         std::thread::sleep(PAUSE);
     }
@@ -516,10 +537,10 @@ mod system {
             && group(&one.id.to_string()) == group("self")
     }
 
-    pub fn names(ids: &[i32]) -> Vec<String> {
+    pub fn names(ids: &[i32]) -> Vec<(i32, String)> {
         let name = |id: &i32| {
             let name = read(*id, "comm").ok()?;
-            Some(String::from_utf8_lossy(&name).trim_end().to_owned())
+            Some((*id, String::from_utf8_lossy(&name).trim_end().to_owned()))
         };
         ids.iter().filter_map(name).collect()
     }
@@ -596,11 +617,15 @@ mod system {
         false
     }
 
-    pub fn names(ids: &[i32]) -> Vec<String> {
+    pub fn names(ids: &[i32]) -> Vec<(i32, String)> {
         let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
-        let listed = ps(&["-p", &ids.join(","), "-o", "comm="]).unwrap_or_default();
-        let name = |path: &str| path.rsplit('/').next().unwrap_or(path).trim().to_owned();
-        listed.lines().map(name).collect()
+        let listed = ps(&["-p", &ids.join(","), "-o", "pid=,comm="]).unwrap_or_default();
+        let name = |line: &str| {
+            let (id, path) = line.trim_start().split_once(' ')?;
+            let name = path.rsplit('/').next().unwrap_or(path).trim().to_owned();
+            Some((id.parse().ok()?, name))
+        };
+        listed.lines().filter_map(name).collect()
     }
 
     /// Sends a signal, but only if it is still the process that was seen. macOS has no
@@ -756,6 +781,26 @@ mod tests {
     fn a_few_names_are_shown_and_nothing_else_of_them() {
         let names = ["b\u{1b}[2Jsh", "node", "node", "\n", "a", "z"].map(String::from);
         assert_eq!(shown(names.to_vec()), ["a", "b[2Jsh", "node"]);
+    }
+
+    /// RIG-AUTH-003: what zrig may not signal, such as a program of another user, goes on.
+    #[test]
+    fn only_what_is_gone_is_said_to_have_been_ended() {
+        let running = Process {
+            id: 7,
+            parent: 1,
+            session: 7,
+            start: 70,
+            terminal: false,
+        };
+        let look: Look = [running].into_iter().collect();
+        let names = || HashMap::from([(7, "sudo".to_owned()), (8, "sh".to_owned())]);
+        assert_eq!(ended_of(&look, &[(7, 70)], names()), None);
+        let some = ended_of(&look, &[(7, 70), (8, 80)], names());
+        assert_eq!(some, Some(vec!["sh".to_owned()]));
+        // Another process has the number by now.
+        let reused = ended_of(&look, &[(7, 60)], names());
+        assert_eq!(reused, Some(vec!["sudo".to_owned()]));
     }
 
     fn sleeper(mark: Option<&str>) -> Child {

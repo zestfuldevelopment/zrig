@@ -85,8 +85,12 @@ fn unconfirmed(directory: &Path) -> PathBuf {
 
 /// Call this before a provider starts.
 fn may_leave_something(directory: &Path) {
+    let note = unconfirmed(directory);
+    // One that is there is about an earlier run. No later run can tell about that one, so
+    // from then on the note stays.
+    let words = if note.exists() { "earlier\n" } else { "" };
     if cfg!(unix)
-        && let Err(error) = fs::write(unconfirmed(directory), "")
+        && let Err(error) = fs::write(note, words)
     {
         eprintln!("zrig could forget that something may still be running: {error}");
     }
@@ -94,7 +98,8 @@ fn may_leave_something(directory: &Path) {
 
 /// Call this once nothing of a run is left. On macOS, nobody can tell that.
 fn nothing_is_left(directory: &Path) {
-    if !cfg!(target_os = "macos") {
+    let is_of_that_run = fs::read(unconfirmed(directory)).is_ok_and(|note| note.is_empty());
+    if is_of_that_run && !cfg!(target_os = "macos") {
         let _ = fs::remove_file(unconfirmed(directory));
     }
 }
@@ -678,12 +683,7 @@ fn one_run_after_another(
     may: &impl Fn() -> bool,
     said: &mut Option<Over>,
 ) -> io::Result<()> {
-    if let Some(again) = hold.is_asked_for_a_run()?
-        && may()
-    {
-        may_leave_something(directory);
-        runs.start_after(again.run, again.program);
-    }
+    // First what is over, so that its note has gone before the next run writes one.
     let over = runs.over();
     if over != *said {
         if over.as_ref().is_some_and(|over| !over.left) {
@@ -691,6 +691,12 @@ fn one_run_after_another(
         }
         hold.has_run(over.as_ref().map(in_words))?;
         *said = over;
+    }
+    if let Some(again) = hold.is_asked_for_a_run()?
+        && may()
+    {
+        may_leave_something(directory);
+        runs.start_after(again.run, again.program);
     }
     Ok(())
 }
@@ -793,6 +799,23 @@ fn until_ended(directory: &Path, id: &str, patience: Duration) -> io::Result<()>
 mod tests {
     use super::*;
     use crate::hold::tests::{directory, take};
+
+    /// RIG-LIFE-001: a later run can't tell what is left of an earlier one.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_about_an_earlier_run_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session");
+        may_leave_something(&session);
+        nothing_is_left(&session);
+        // On macOS, nobody can tell.
+        assert_eq!(may_be_left(&session), cfg!(target_os = "macos"));
+        // This run is not seen to leave nothing, and the next one is.
+        may_leave_something(&session);
+        may_leave_something(&session);
+        nothing_is_left(&session);
+        assert!(may_be_left(&session));
+    }
 
     #[test]
     fn a_note_is_one_line_of_limited_length() {

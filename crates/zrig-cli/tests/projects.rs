@@ -1825,9 +1825,15 @@ fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
     assert_eq!(said.err.contains(EARLIER), mac, "{}", said.err);
     // As if somebody had ended every zrig at once.
     let place = home.0.to_str().unwrap();
-    for word in ["--guard", "--serve"] {
+    // The host is held first, or it would start a new guard, which would end the run.
+    use rustix::process::Signal;
+    for (word, signal) in [
+        ("--serve", Signal::STOP),
+        ("--guard", Signal::KILL),
+        ("--serve", Signal::KILL),
+    ] {
         for process in processes(&[word, place]) {
-            let _ = rustix::process::kill_process(process, rustix::process::Signal::KILL);
+            let _ = rustix::process::kill_process(process, signal);
         }
     }
     let until = Instant::now() + Duration::from_secs(20);
@@ -1835,6 +1841,10 @@ fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
         assert!(Instant::now() < until, "the host has not ended");
         sleep(Duration::from_millis(20));
     }
+    let said = home.zrig(&folder, &[]);
+    assert!(said.err.contains(EARLIER), "{}", said.err);
+    // A later run that ends cleanly can't tell about that one.
+    home.zrig(&folder, &["stop"]).says("stopped");
     let said = home.zrig(&folder, &[]);
     assert!(said.err.contains(EARLIER), "{}", said.err);
 }

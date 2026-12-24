@@ -670,18 +670,21 @@ async fn no_command_goes_on_after_codex_was_killed() {
         "include_only = [\"PATH\"]",
     ]
     .map(policy);
-    let (plain, core, none, only, at_once) = tokio::join!(
+    let (plain, core, none, only, at_once, at_once_only) = tokio::join!(
         codex_is_killed("plain", "", SEEN),
         codex_is_killed("core", &core, SEEN),
         codex_is_killed("none", &none, SEEN),
         codex_is_killed("only", &only, SEEN),
         codex_is_killed("at-once", "", Duration::ZERO),
+        codex_is_killed("at-once-only", &only, Duration::ZERO),
     );
-    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}, {at_once:?}");
+    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
+    println!("killed at once: {at_once:?} {at_once_only:?}");
     assert_eq!([plain, core, none, only], [(false, false); 4]);
     // It never goes on without a word.
-    let (got_to_its_end, says_so) = at_once;
-    assert!(!got_to_its_end || says_so);
+    for (got_to_its_end, says_so) in [at_once, at_once_only] {
+        assert!(!got_to_its_end || says_so);
+    }
 }
 
 /// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.

@@ -208,8 +208,7 @@ impl<B: Bridge> Run<B> {
         self.session.as_ref()
     }
 
-    /// Call this before the exit is seen if what the provider has started may not all have
-    /// ended. `names` are those of their programs, as far as the host has them.
+    /// The names are of programs that zrig has ended outside the provider's session.
     pub fn has_ended_apart(&mut self, names: &[String]) {
         self.says(
             "zrig has ended programs that were still running apart from the provider.",
@@ -217,6 +216,8 @@ impl<B: Bridge> Run<B> {
         );
     }
 
+    /// Call this before the exit is seen if what the provider has started may not all have
+    /// ended. `names` are those of their programs, as far as the host has them.
     pub fn leaves_something(&mut self, names: &[String]) {
         let text =
             "Something that the provider has started may still be running. zrig did not end it.";
