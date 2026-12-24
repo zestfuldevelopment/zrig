@@ -29,7 +29,7 @@ command:
   [2] (deny) ‹Deny›
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"decide","request":"req_1","revision":1}
 {"kind":"decide","request":"req_2","revision":1}

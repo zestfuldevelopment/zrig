@@ -112,8 +112,10 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position and the session ID |
-| `Ctrl-C` | Interrupt the turn; leave if there is nothing to interrupt |
+| `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
+
+A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 
 ## Connecting a host
 

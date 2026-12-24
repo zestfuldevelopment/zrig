@@ -21,7 +21,7 @@ in directory:
   Answering is off: not connected.
 * Events were lost on the way, so they were asked for again.
 > (not connected)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"closed"}

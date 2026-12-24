@@ -21,7 +21,7 @@ tool [running] command
 
 * Events were lost on the way, so they were asked for again.
 > (wait until this has finished)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

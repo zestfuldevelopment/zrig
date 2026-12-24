@@ -62,7 +62,7 @@ fn main() -> ExitCode {
         Command::Go => go(force_plain),
         Command::Stop => stop(),
         Command::Phone => phone(),
-        Command::Attach(directory) => attach(&directory, force_plain),
+        Command::Attach(directory) => attach(&directory, force_plain, "zrig: the session goes on."),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,14 +75,16 @@ fn main() -> ExitCode {
     }
 }
 
+const GOES_ON: &str = "zrig: the session goes on. `zrig` returns to it; `zrig stop` ends its host.";
+
 fn go(force_plain: bool) -> io::Result<()> {
     let directory = background::directory()?;
     background::start(&directory)?;
     // Said in words, because what the script shows looks like real work.
     eprintln!("zrig: the provider is scripted. No AI takes part, and nothing is run.");
-    attach(&directory, force_plain)?;
+    attach(&directory, force_plain, GOES_ON)?;
     // To standard error, so that redirected output holds only the session.
-    eprintln!("zrig: the session goes on. `zrig` returns to it; `zrig stop` ends its host.");
+    eprintln!("{GOES_ON}");
     Ok(())
 }
 
@@ -102,9 +104,10 @@ fn phone() -> io::Result<()> {
     writeln!(io::stdout(), "{}", file.display())
 }
 
-fn attach(directory: &Path, force_plain: bool) -> io::Result<()> {
+/// `goes_on` is what is said if the view is ended from outside.
+fn attach(directory: &Path, force_plain: bool, goes_on: &'static str) -> io::Result<()> {
     let (mut session, id) = attach::Attached::find(directory)?;
-    run(&mut session, id, force_plain)
+    run(&mut session, id, force_plain, goes_on)
 }
 
 fn command_id() -> CommandId {
@@ -112,10 +115,16 @@ fn command_id() -> CommandId {
     id.parse().expect("a hyphenated UUID is a valid ID")
 }
 
-fn run(session: &mut dyn Session, id: SessionId, force_plain: bool) -> io::Result<()> {
+fn run(
+    session: &mut dyn Session,
+    id: SessionId,
+    force_plain: bool,
+    goes_on: &'static str,
+) -> io::Result<()> {
     if !force_plain && zrig_terminal::can_be_interactive() {
         return zrig_terminal::interactive(session, id, command_id);
     }
+    say_on_interrupt(goes_on)?;
     let width = width(io::stdout().is_terminal(), crossterm::terminal::size);
     zrig_terminal::plain(
         session,
@@ -127,6 +136,32 @@ fn run(session: &mut dyn Session, id: SessionId, force_plain: bool) -> io::Resul
         None,
         command_id,
     )
+}
+
+/// Plain mode leaves the terminal as it is, so `Ctrl-C` reaches the process and
+/// would end it without a word. From now on it says `words` first, and ends as an
+/// interrupted program does.
+fn say_on_interrupt(words: &'static str) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    // Listening before this returns, so that no interrupt falls between.
+    let mut interrupted = {
+        let _inside = runtime.enter();
+        #[cfg(unix)]
+        let listener = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+        #[cfg(windows)]
+        let listener = tokio::signal::windows::ctrl_c()?;
+        listener
+    };
+    std::thread::spawn(move || {
+        if runtime.block_on(interrupted.recv()).is_some() {
+            // Nothing to do if nobody reads it.
+            let _ = writeln!(io::stderr(), "\n{words}");
+            std::process::exit(130);
+        }
+    });
+    Ok(())
 }
 
 /// The width that redirected output wraps to: the window's if there is one, and

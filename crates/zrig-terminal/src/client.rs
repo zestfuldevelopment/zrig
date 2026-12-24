@@ -273,6 +273,14 @@ impl Client {
         }))
     }
 
+    /// The turn that runs, as far as the last state says. None once the host has
+    /// closed for good: nothing more is coming, and leaving is all there is.
+    pub fn running_turn(&self) -> Option<&Turn> {
+        let over = matches!(self.sync(), Sync::Closed { reason } if reason.is_final());
+        let latest = self.state().turns.last().filter(|_| !over);
+        latest.filter(|turn| turn.outcome.is_none())
+    }
+
     /// Interrupts the latest turn that can be interrupted.
     pub fn interrupt(&mut self) -> Option<ClientFrame> {
         let turn = self
