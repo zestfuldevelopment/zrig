@@ -5,7 +5,7 @@
 //! ```
 
 use super::*;
-use zrig_provider::{Answer as Reply, ItemEnd, OpId, Operation, Request, Subject};
+use zrig_provider::{Answer as Reply, ItemEnd, OpId, Operation, Request, Subject, TurnEnd};
 
 /// Each kind of change, all inside.
 const INSIDE: &str = "*** Begin Patch\n*** Add File: new\n+new\n*** Update File: a\n@@\n-old\n+new\n\
@@ -242,4 +242,44 @@ fn rig_cmd_003_an_interrupted_edit_stops_where_it_is() {
 fn rig_cmd_003_an_interrupted_edit_from_a_script_stops_where_it_is() {
     stops_where_it_is(true, true);
     stops_where_it_is(true, false);
+}
+
+/// Codex answers a message before its turn begins, and refuses an interrupt until then. The
+/// adapter waits for that. Several tries, because the turn can begin at once.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_cmd_003_an_interrupt_right_after_a_message_ends_its_turn() {
+    let begins = |body: &Body| matches!(body, Body::TurnStarted { .. });
+    let mut waited = 0;
+    for _ in 0..5 {
+        let case = Case::new(Settings::AskFirst);
+        let codex = zrig_provider_codex::Codex::default();
+        case.main([vec![command("c1", "echo x > late.txt")]]);
+        let mut adapted = Adapted::start(&case, &codex, &case.work);
+        adapted.until(|body| matches!(body, Body::SessionReady { .. }));
+        let submit = Operation::Submit { text: "go".into() };
+        (adapted.connection).operate(OpId("submit".into()), submit, &mut adapted.out);
+        let events = adapted.until(|body| matches!(body, Body::OpAcknowledged { .. }));
+        let Some(Body::OpAcknowledged {
+            turn: Some(turn), ..
+        }) = events.last()
+        else {
+            panic!("no turn: {events:?}");
+        };
+        waited += u32::from(!events.iter().any(begins));
+        let stop = Operation::Interrupt { turn: turn.clone() };
+        (adapted.connection).operate(OpId("stop".into()), stop, &mut adapted.out);
+        let events = adapted.until(turn_ended);
+        let end = Some(&Body::TurnEnded {
+            turn: turn.clone(),
+            end: TurnEnd::Interrupted,
+        });
+        assert_eq!(events.last(), end, "{events:?}");
+        let taken = |body: &Body| matches!(body, Body::OpAcknowledged { op, .. } if op.0 == "stop");
+        assert!(events.iter().any(taken), "{events:?}");
+        drop(adapted);
+        assert!(!case.work.join("late.txt").exists(), "{events:?}");
+    }
+    println!("{waited} of 5 came before the turn began");
+    assert!(waited > 0, "NOT CHECKED");
 }
