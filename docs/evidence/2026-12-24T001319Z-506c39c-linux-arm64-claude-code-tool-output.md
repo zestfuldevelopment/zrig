@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Revision | The adapter is that of 506c39cd319a3f5aa71fb34f621da2546b8cb04f. The probe is newer: the run was made at b091f963ade2f27c2045bba1dbe5873b08189b9f, which differs from 506c39c in `crates/`, `Cargo.toml` and `Cargo.lock` only by the probe example. The working tree had no changes |
+| Revision | The adapter is that of 506c39cd319a3f5aa71fb34f621da2546b8cb04f. The probe is newer: the run was made at b091f963ade2f27c2045bba1dbe5873b08189b9f (in PR 99), which differs from 506c39c in `crates/`, `Cargo.toml` and `Cargo.lock` only by the probe example. The working tree had no changes |
 | Date | 2026-12-24 00:13:19 UTC to 00:13:32 UTC |
 | Host | Ubuntu 24.04.5 LTS, Linux 7.0.0-1027-nvidia, aarch64 (Cortex-X925 and Cortex-A725, 20 cores) |
 | Toolchain | rustc 1.100.1 (20ddd0171 2026-11-25), debug build |
