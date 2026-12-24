@@ -925,19 +925,21 @@ fn one_of_two_windows_that_take_a_session_starts() {
         until_asked(&home);
         a_moment();
         drop(host);
-        let has = |window: &Terminal, words: &str| window.text().contains(words);
         let ends = [
             "The provider exited",
             "has changed since somebody was asked",
         ];
+        // One reading of both for everything: a window that redraws can lack a line for a
+        // moment.
+        let mut said = [String::new(), String::new()];
         until("both have an answer", || {
-            let done = |window| ends.iter().any(|words| has(window, words));
-            windows.iter().all(done)
+            said = [windows[0].text(), windows[1].text()];
+            said.iter()
+                .all(|text| ends.iter().any(|words| text.contains(words)))
         });
         for words in ends {
-            let count = windows.iter().filter(|window| has(window, words)).count();
-            let [first, second] = &windows;
-            assert_eq!(count, 1, "{words}: {} {}", first.text(), second.text());
+            let count = said.iter().filter(|text| text.contains(words)).count();
+            assert_eq!(count, 1, "{words}: {said:?}");
         }
         assert!(home.list()[0].starts_with("running"));
         assert_eq!(stops(&home), 0);
