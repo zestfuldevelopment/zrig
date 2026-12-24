@@ -36,6 +36,10 @@ zrig-provider-codex = { path = "../zrig-provider-codex" }
 zrig-store = { path = "../zrig-store" }
 zrig-terminal = { path = "../zrig-terminal" }
 
+[target.'cfg(windows)'.dependencies]
+# The number of a folder. The standard library has it, but not in a stable form.
+winapi-util = "0.1.11"
+
 [lints]
 workspace = true
 

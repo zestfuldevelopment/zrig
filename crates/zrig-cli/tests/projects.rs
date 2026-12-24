@@ -1520,8 +1520,7 @@ fn leaving_a_view_says_whether_the_session_goes_on() {
     terminal.wait();
 }
 
-/// Windows gives a folder that is made at once under the old name its old time of creation.
-#[cfg(unix)]
+/// RIG-SES-003: also if it is made at once, and has the old one's time.
 #[test]
 fn rig_ses_003_another_folder_under_the_old_name_needs_a_yes() {
     let home = Home::new("again");
