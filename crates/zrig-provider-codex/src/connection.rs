@@ -110,6 +110,10 @@ pub(crate) struct CodexConnection {
     turns: Vec<TurnId>,
     /// Every turn started in this run.
     started: BTreeSet<TurnId>,
+    /// Turns that Codex has named in its answer to a message and that have not begun, with
+    /// the interrupts for them. Codex refuses an interrupt until it says that the turn has
+    /// begun.
+    coming: BTreeMap<TurnId, Vec<OpId>>,
     /// The thread's running token total at the last update.
     tokens: Option<u64>,
     /// Codex has saved the first message, so it can go on with this thread. It opens the
@@ -216,8 +220,9 @@ impl Connection for CodexConnection {
             Operation::Submit { text } => self.submit(&mut sink, &thread, op, &text),
             Operation::Interrupt { turn } => {
                 if self.turns.contains(&turn) {
-                    let params = json!({"threadId": thread, "turnId": turn});
-                    self.request(&mut sink, "turn/interrupt", params, Sent::Interrupt(op));
+                    self.interrupt(&mut sink, &thread, op, &turn);
+                } else if let Some(waiting) = self.coming.get_mut(&turn) {
+                    waiting.push(op);
                 } else {
                     sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
                 }
@@ -292,6 +297,7 @@ impl CodexConnection {
             settings: Default::default(),
             turns: Vec::new(),
             started: BTreeSet::new(),
+            coming: BTreeMap::new(),
             tokens: None,
             items: BTreeMap::new(),
             asked: BTreeMap::new(),
@@ -494,10 +500,16 @@ impl CodexConnection {
                 }
                 None => sink.malformed("thread reply without an ID"),
             },
-            Sent::Submit(op) => sink.emit(Body::OpAcknowledged {
-                op,
-                turn: text(result, "/turn/id").map(TurnId::from),
-            }),
+            Sent::Submit(op) => {
+                let turn = text(result, "/turn/id").map(TurnId::from);
+                if let Some(turn) = &turn
+                    && !self.started.contains(turn)
+                    && !self.over.contains(&format!("turn {}", turn.0))
+                {
+                    self.coming.entry(turn.clone()).or_default();
+                }
+                sink.emit(Body::OpAcknowledged { op, turn });
+            }
             Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
         }
     }
@@ -711,6 +723,22 @@ impl CodexConnection {
         self.request(sink, "turn/start", params, Sent::Submit(op));
     }
 
+    fn interrupt(&mut self, sink: &mut Sink, thread: &str, op: OpId, turn: &TurnId) {
+        let params = json!({"threadId": thread, "turnId": turn});
+        self.request(sink, "turn/interrupt", params, Sent::Interrupt(op));
+    }
+
+    /// Interrupts that were never sent, so they had no effect.
+    fn never_began(sink: &mut Sink, waiting: impl IntoIterator<Item = OpId>) {
+        for op in waiting {
+            sink.reject(
+                op,
+                Rejection::TurnNotActive,
+                "not sent: that turn had not begun",
+            );
+        }
+    }
+
     fn close(&mut self, sink: &mut Sink) {
         if std::mem::replace(&mut self.closing, true) {
             return;
@@ -718,6 +746,8 @@ impl CodexConnection {
         for (op, _) in std::mem::take(&mut self.held) {
             sink.reject(op, Rejection::NotReady, "closed before the session opened");
         }
+        let coming = std::mem::take(&mut self.coming);
+        Self::never_began(sink, coming.into_values().flatten());
         // `cancel` also interrupts the turn, so the model does not carry on.
         for pending in &mut self.pending {
             if !matches!(pending.state, Reply::Sent { .. }) {
@@ -1123,13 +1153,24 @@ impl CodexConnection {
             if method.ends_with("/completed") {
                 self.over.insert(ended);
             }
+            if method == "turn/completed"
+                && let Some(waiting) = turn.as_ref().and_then(|turn| self.coming.remove(turn))
+            {
+                Self::never_began(sink, waiting);
+            }
         }
         match (method, turn, item) {
             ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
                 self.turns.push(turn.clone());
                 self.started.insert(turn.clone());
                 self.told_of_another = false;
-                sink.emit(Body::TurnStarted { turn });
+                let waiting = self.coming.remove(&turn).unwrap_or_default();
+                sink.emit(Body::TurnStarted { turn: turn.clone() });
+                if let Some(thread) = self.thread.clone() {
+                    for op in waiting {
+                        self.interrupt(sink, &thread, op, &turn);
+                    }
+                }
             }
             ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
                 self.turns.retain(|open| *open != turn);
@@ -1424,6 +1465,8 @@ impl CodexConnection {
                 "the provider exited before the session opened",
             );
         }
+        let coming = std::mem::take(&mut self.coming);
+        Self::never_began(sink, coming.into_values().flatten());
         for sent in std::mem::take(&mut self.sent).into_values() {
             if let Sent::Submit(op) | Sent::Interrupt(op) = sent {
                 sink.emit(Body::OpUnresolved { op });
