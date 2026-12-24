@@ -186,13 +186,31 @@ fn open(path: &Path, make: bool) -> io::Result<Option<File>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
 
-    fn directory() -> (tempfile::TempDir, PathBuf) {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("s");
-        (root, directory)
+    static TURN: Mutex<()> = Mutex::new(());
+
+    /// For a test that gives a lock back or starts a program. A program that another test
+    /// starts has a copy of every open file for a moment, and so keeps its lock.
+    pub(crate) fn alone() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) struct Root {
+        _files: tempfile::TempDir,
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    /// A host's directory in a folder of its own.
+    pub(crate) fn directory() -> (Root, PathBuf) {
+        let _alone = alone();
+        let files = tempfile::tempdir().unwrap();
+        let directory = files.path().join("s");
+        let _files = files;
+        (Root { _files, _alone }, directory)
     }
 
     /// RIG-SES-003. Everything here can happen within one tick of any clock.

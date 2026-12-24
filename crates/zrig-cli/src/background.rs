@@ -330,18 +330,12 @@ fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hold::tests::directory;
 
     #[test]
     fn rig_ses_002_the_script_leaves_a_person_time_to_leave() {
         // Nothing sets the test's pace here.
         assert_eq!(pace(), Duration::from_secs(3));
-    }
-
-    /// A host's directory in a folder of its own.
-    fn directory() -> (tempfile::TempDir, PathBuf) {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("s");
-        (root, directory)
     }
 
     fn wait_until(what: &str, mut is_so: impl FnMut() -> bool) {

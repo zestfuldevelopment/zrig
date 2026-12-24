@@ -659,6 +659,7 @@ mod tests {
     /// Whoever asked before Enter whether a host runs has an old answer by now.
     #[test]
     fn rig_ses_003_nobody_changes_the_session_of_a_running_host() {
+        let _alone = crate::hold::tests::alone();
         let computer = Computer::new();
         let (folder, other) = (computer.folder("app"), computer.folder("other"));
         let session = computer.make(&folder);
