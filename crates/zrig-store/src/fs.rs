@@ -389,6 +389,26 @@ mod tests {
             let stored = read(&mut FsDisk::open(&dir).unwrap()).unwrap();
             assert_eq!(recovery.records, stored.records);
         }
+        // A host also cuts off a last record that was not written whole.
+        let log = dir.join("log-00000000000000000001");
+        let torn = |bytes: &[u8]| {
+            let mut log = File::options().append(true).open(&log).unwrap();
+            log.write_all(bytes).unwrap();
+        };
+        for length in 1..40 {
+            torn(&vec![b'x'; length]);
+            let mut left = 1;
+            let copied = Copied::after_each(&dir, || {
+                if left > 0 {
+                    left -= 1;
+                    host("another").unwrap();
+                }
+            });
+            let recovery = read(&mut copied.unwrap().unwrap()).unwrap();
+            let stored = read(&mut FsDisk::open(&dir).unwrap()).unwrap();
+            assert_eq!(recovery.status, Status::Clean, "{length}");
+            assert_eq!(recovery.records, stored.records, "{length}");
+        }
         // Nobody waits for ever for a session that never comes to rest.
         let restless = Copied::after_each(&dir, || {
             host("another").unwrap();
