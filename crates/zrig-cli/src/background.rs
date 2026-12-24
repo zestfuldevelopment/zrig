@@ -12,11 +12,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
-use zrig_core::proto::RunEnd;
-use zrig_host::demo;
+use zrig_core::Session;
+use zrig_core::proto::{RunEnd, State};
 use zrig_host::process::{Over, Runs};
 use zrig_host::program::Exactly;
 use zrig_host::service::{self, Error};
+use zrig_host::{demo, host};
+use zrig_store::FsDisk;
 
 use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
@@ -37,6 +39,9 @@ const LOOK: Duration = Duration::from_millis(50);
 /// How long a running host may take to see that it is asked for another run.
 const NOTICE: Duration = Duration::from_secs(2);
 const STOPPED: &str = "the host was asked to stop while it started, so none was started again";
+/// For a session that is about to change or to be left behind.
+pub const STOPPED_SINCE: &str = "somebody has stopped this session in the meantime, so nothing \
+                                 was started or changed. Try again";
 /// How a host ends if another one has the directory.
 const IN_USE: u8 = 3;
 
@@ -81,6 +86,16 @@ fn phone_file(directory: &Path) -> PathBuf {
 /// Whether a host has `directory`.
 pub fn running(directory: &Path) -> io::Result<bool> {
     Ok(hold::current(directory)?.is_some())
+}
+
+/// What the session in `directory` has stored, if anything. It has no host, and nothing is
+/// changed.
+pub fn look(directory: &Path) -> Result<Option<State>, Box<dyn std::error::Error>> {
+    // Without a lock no host has ever been here, and opening makes one.
+    if !directory.join("lock").exists() {
+        return Ok(None);
+    }
+    Ok(host::look::<Session, _>(&mut FsDisk::open(directory)?)?)
 }
 
 /// The run of a host that goes on without a provider.
@@ -628,9 +643,7 @@ pub fn make_way(
         return Ok(());
     };
     if !hold::make_way(directory, &host.id, since)? {
-        let words = "somebody has stopped this session in the meantime, so nothing was \
-                     started or changed. Try again";
-        return Err(io::Error::other(words));
+        return Err(io::Error::other(STOPPED_SINCE));
     }
     until_ended(directory, &host.id, PATIENCE)
 }
