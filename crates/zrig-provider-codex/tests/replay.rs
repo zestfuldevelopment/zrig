@@ -686,6 +686,106 @@ fn an_unexpected_exit_closes_everything_and_names_the_cut_line() {
     ));
 }
 
+/// Codex answers a message a moment before its turn begins, and refuses an interrupt until
+/// then. The session offers one as soon as it knows the turn.
+#[test]
+fn rig_cmd_003_an_interrupt_waits_until_its_turn_has_begun() {
+    let stop = |turn: &str| Operation::Interrupt { turn: turn.into() };
+    let about = |method: &str, status: &str| {
+        json!({"method": method, "params": {"threadId": "thread-1",
+            "turn": {"id": "turn-2", "status": status}}})
+    };
+    let refused = |events: &[Body], ops: &[&str]| {
+        let not_active = |body: &Body| match body {
+            Body::OpRejected { op, reason, .. } => {
+                assert_eq!(*reason, Rejection::TurnNotActive);
+                Some(op.0.clone())
+            }
+            _ => None,
+        };
+        let found: Vec<_> = events.iter().filter_map(not_active).collect();
+        assert_eq!(found, ops, "{events:?}");
+    };
+    // Codex has named the turn, and it has not begun. Two people want to stop it.
+    let named = || {
+        let mut connection = running(1, TESTED_VERSION);
+        feed(
+            &mut *connection,
+            &[json!({"method": "turn/completed",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}})],
+        );
+        let text = "hello".into();
+        let (_, written) = operate(&mut *connection, "say", Operation::Submit { text });
+        let (early, _) = operate(&mut *connection, "too early", stop("turn-2"));
+        refused(&early, &["too early"]);
+        let answer = json!({"id": written[0]["id"], "result": {"turn": {"id": "turn-2"}}});
+        feed(&mut *connection, &[answer]);
+        for op in ["one", "two"] {
+            let nothing = operate(&mut *connection, op, stop("turn-2"));
+            assert_eq!(nothing, (vec![], vec![]));
+        }
+        let (other, _) = operate(&mut *connection, "other", stop("turn-1"));
+        refused(&other, &["other"]);
+        connection
+    };
+
+    let mut connection = named();
+    let (events, written) = feed(&mut *connection, &[about("turn/started", "inProgress")]);
+    let turn = "turn-2".into();
+    assert_eq!(events, [Body::TurnStarted { turn }]);
+    let sent: Vec<_> = written
+        .iter()
+        .map(|m| (&m["method"], &m["params"]))
+        .collect();
+    let interrupt = (
+        &json!("turn/interrupt"),
+        &json!({"threadId": "thread-1", "turnId": "turn-2"}),
+    );
+    assert_eq!(sent, [interrupt, interrupt]);
+    let replies: Vec<_> = written
+        .iter()
+        .map(|m| json!({"id": m["id"], "result": {}}))
+        .collect();
+    let (events, _) = feed(&mut *connection, &replies);
+    let taken = |op: &str| Body::OpAcknowledged {
+        op: op.into(),
+        turn: None,
+    };
+    assert_eq!(events, [taken("one"), taken("two")]);
+
+    // The turn ends without a beginning, the session closes, or Codex exits.
+    let mut connection = named();
+    let (events, written) = feed(&mut *connection, &[about("turn/completed", "failed")]);
+    refused(&events, &["one", "two"]);
+    assert!(written.is_empty(), "{written:?}");
+    let (events, _) = operate(&mut *connection, "late", stop("turn-2"));
+    refused(&events, &["late"]);
+
+    // Codex's answer comes only after that end. Nothing is left to wait for.
+    let mut connection = running(1, TESTED_VERSION);
+    let text = "hello".into();
+    let (_, written) = operate(&mut *connection, "say", Operation::Submit { text });
+    let answer = json!({"id": written[0]["id"], "result": {"turn": {"id": "turn-2"}}});
+    feed(
+        &mut *connection,
+        &[about("turn/completed", "failed"), answer],
+    );
+    let (events, _) = operate(&mut *connection, "late", stop("turn-2"));
+    refused(&events, &["late"]);
+
+    let mut connection = named();
+    let (events, _) = operate(&mut *connection, "close", Operation::Shutdown);
+    refused(&events, &["one", "two"]);
+    let (events, written) = feed(&mut *connection, &[about("turn/started", "inProgress")]);
+    refused(&events, &[]);
+    assert!(written.is_empty(), "{written:?}");
+
+    let mut connection = named();
+    let mut out = Vec::new();
+    connection.receive(Input::Exited(Exit { code: None }), &mut out);
+    refused(&split(out).0, &["one", "two"]);
+}
+
 #[test]
 fn input_before_the_session_opens_is_held_then_sent_once() {
     let mut connection = connect(1, None, ApprovalPosture::AskFirst);
