@@ -43,6 +43,10 @@ mod file_changes;
 mod hooks;
 #[path = "sandbox/network.rs"]
 mod network;
+// Uses `sh` and links. The mode is not offered on Windows.
+#[cfg(unix)]
+#[path = "sandbox/reads.rs"]
+mod reads;
 #[path = "sandbox/refused.rs"]
 mod refused;
 #[path = "sandbox/resume.rs"]
