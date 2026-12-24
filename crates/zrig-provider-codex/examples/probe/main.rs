@@ -30,9 +30,15 @@ use zrig_provider::{
 };
 use zrig_provider_codex::Codex;
 
+// Only the test needs all of it.
+#[cfg_attr(not(test), allow(dead_code))]
+#[path = "../../tests/support/recording.rs"]
+mod recording;
 #[path = "../../tests/support/stand_in.rs"]
 mod stand_in;
 mod without_account;
+
+use recording::renamed;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -70,23 +76,59 @@ fn main() -> Result<()> {
     }
     ran?;
     if let Some(path) = trace.first() {
-        let mut reducer = Reducer {
-            dir: probe.dir.display().to_string(),
-            ids: BTreeMap::new(),
-            approval: false,
-        };
-        let reduced: Vec<Value> = probe
-            .trace
-            .iter()
-            .filter_map(|line| reducer.line(line.clone()))
-            .collect();
-        if requests(&probe.trace, &probe.dir) != requests(&reduced, Path::new("/work")) {
-            return Err("reducing the trace changed how a request is classified".into());
-        }
+        let reduced = shortened(&probe.trace, &probe.dir)?;
         let lines: Vec<String> = reduced.iter().map(Value::to_string).collect();
         fs::write(path, lines.join("\n") + "\n")?;
     }
     Ok(())
+}
+
+/// The trace without what varies or is private. `dir`, where it was recorded, becomes
+/// `/work`.
+fn shortened(trace: &[Value], dir: &Path) -> Result<Vec<Value>> {
+    let name = dir.display().to_string();
+    let mut reducer = Reducer {
+        dir: name.clone(),
+        ids: BTreeMap::new(),
+        approval: false,
+    };
+    let reduced: Vec<Value> = trace
+        .iter()
+        .filter_map(|line| reducer.line(line.clone()))
+        .collect();
+    // The adapter looks at the real folder, so both are judged there.
+    let located: Vec<_> = (reduced.iter())
+        .map(|line| renamed(line.clone(), "/work", &name))
+        .collect();
+    if requests(trace, dir) != requests(&located, dir) {
+        return Err("reducing the trace changed how a request is classified".into());
+    }
+    Ok(reduced)
+}
+
+/// Needs no Codex, so that CI notices when the check above no longer fits the adapter.
+#[test]
+fn rig_auth_003_a_recording_is_judged_the_same_when_it_is_shortened() {
+    let dir = std::env::temp_dir().join(format!("zrig-probe-{}", std::process::id()));
+    fs::create_dir(&dir).expect("a new folder");
+    let dir = dir.canonicalize().expect("folder");
+    for name in ["file-change", "file-move", "approve"] {
+        let trace = recording::fixtures().join(format!("{name}.jsonl"));
+        let trace = recording::with_sandbox_check(&fs::read_to_string(trace).expect("recording"));
+        let trace: Vec<Value> = (trace.lines())
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .map(|line| renamed(line, "/work", &dir.display().to_string()))
+            .collect();
+        let judged = requests(&trace, &dir);
+        assert_eq!(judged.len(), 1, "{name}");
+        // Elsewhere every request is unknown, which would hide a difference.
+        if zrig_provider::current_host() == zrig_provider_codex::TESTED_HOST {
+            let within = matches!(judged[0].0, Access::Within(_));
+            assert_eq!(within, name != "approve", "{name}");
+        }
+        shortened(&trace, &dir).expect(name);
+    }
+    fs::remove_dir(&dir).expect("still empty");
 }
 
 /// The adapter reports nothing else yet.
