@@ -42,6 +42,8 @@ final class HostTests: XCTestCase {
             let composer = app.descendants(matching: .any)["composer"].firstMatch
             composer.tap()
             composer.typeText(message)
+            // All of it, before Send: a tap overtakes letters still on their way.
+            expect(composer, "value == 'install'")
             app.buttons["send"].tap()
         }
 
@@ -123,6 +125,7 @@ final class HostTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         composer.tap()
         composer.typeText("stop this")
+        expect(composer, "value == 'stop this'")
         app.buttons["send"].tap()
         XCTAssertTrue(app.staticTexts["stop this"].waitForExistence(timeout: 15))
         let stop = app.buttons["interrupt"]
@@ -145,6 +148,7 @@ final class HostTests: XCTestCase {
         let composer = app.descendants(matching: .any)["composer"].firstMatch
         composer.tap()
         composer.typeText("ask, then stop")
+        expect(composer, "value == 'ask, then stop'")
         app.buttons["send"].tap()
         let allow = app.buttons.matching(
             NSPredicate(format: "identifier BEGINSWITH 'option-' AND label BEGINSWITH[c] 'allow'")

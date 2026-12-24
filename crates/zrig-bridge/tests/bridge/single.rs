@@ -44,7 +44,15 @@ struct Test {
 }
 
 impl Test {
+    /// A run that takes messages at once.
     fn new() -> Self {
+        let mut test = Self::opening();
+        assert_eq!(test.bridge.started().len(), 1);
+        test
+    }
+
+    /// The provider still owes an answer, so the host has not called `started`.
+    fn opening() -> Self {
         let record = record(&[]);
         let bridge = Bridge::new(RUN, &record);
         Self { bridge, record }
@@ -693,6 +701,92 @@ fn what_the_provider_says_about_itself_arrives() {
     }));
     assert_eq!(version, None);
     assert_eq!(test.bridge.session(), None);
+}
+
+/// RIG-PRV-004: a run that opens late is ready once its session is open, or else before the
+/// first thing that someone can act on. What the provider has said about itself by then
+/// arrives with that.
+#[test]
+fn a_run_that_opens_late_is_ready_before_anyone_has_to_act() {
+    let limits = Body::LimitsChanged {
+        sandbox: Sandbox::Inactive,
+        approver: Approver::Provider,
+    };
+    let is_ready = |signal: &Signal| matches!(signal, Signal::Ready { .. });
+    for body in every_event() {
+        println!("{body:?}");
+        // The two differ in nothing else.
+        let mut expected = Test::new().event(body.clone());
+        let names_work = match body {
+            Body::OpAcknowledged { .. }
+            | Body::TurnStarted { .. }
+            | Body::TurnEnded { .. }
+            | Body::ItemStarted { .. }
+            | Body::RequestOpened(_) => true,
+            Body::LimitsChanged { .. } | Body::CapabilitiesChanged { .. } => {
+                assert!(is_ready(&expected.remove(0)));
+                false
+            }
+            _ => false,
+        };
+        let opens = matches!(body, Body::SessionReady { .. });
+        let mut test = Test::opening();
+        let mut signals = test.event(body);
+        if names_work {
+            assert!(is_ready(&signals.remove(0)));
+        }
+        assert_eq!(signals, expected);
+        assert_eq!(signals.iter().any(is_ready), opens);
+        // Once it is ready, each change is news.
+        let changed = test.event(limits.clone());
+        assert_eq!(changed.len(), usize::from(names_work || opens));
+    }
+
+    // The reason of a question does not come first either.
+    let mut test = Test::opening();
+    let support = BTreeMap::from([(Capability::Question, Support::Supported)]);
+    assert_eq!(test.event(limits), []);
+    assert_eq!(test.event(Body::CapabilitiesChanged { support }), []);
+    let reason = Some("because".into());
+    let asked = Request {
+        reason,
+        ..question()
+    };
+    let signals = test.event(Body::RequestOpened(asked));
+    let [
+        Signal::Ready {
+            capabilities,
+            sandbox,
+            approver,
+            ..
+        },
+        Signal::Notice { .. },
+        Signal::RequestOpened { .. },
+    ] = &signals[..]
+    else {
+        panic!("{signals:?}");
+    };
+    assert_eq!(capabilities["question"], proto::Support::Supported);
+    assert_eq!(*sandbox, Some(proto::Sandbox::Inactive));
+    assert_eq!(*approver, Some(proto::Approver::Provider));
+
+    // Someone else wrote to the provider. Only the whole message counts, and it has a turn.
+    let mut test = Test::opening();
+    let item: ItemId = "i".into();
+    let started = Body::ItemStarted {
+        turn: "t".into(),
+        item: item.clone(),
+        kind: ItemKind::UserMessage,
+    };
+    assert_eq!(test.event(started), []);
+    let signals = test.event(Body::ItemEnded {
+        item,
+        end: ItemEnd::Completed,
+        exit_code: None,
+        text: Some("Hello".into()),
+    });
+    assert_eq!(signals.len(), 3);
+    assert!(is_ready(&signals[0]));
 }
 
 /// The session logic looks for some of these names, and views show the others.

@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, VecDeque};
 use zrig_core::{Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
-    CallbackReply, CapabilityRecord, Connection, Event, Exit, Input, OpId, Operation, Output,
+    Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
+    OpId, Operation, Output, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -36,6 +37,9 @@ impl Bridge for zrig_bridge::Bridge {
         zrig_bridge::Bridge::shutdown(self)
     }
 }
+
+const PROGRAM_CHANGED: &str = "The provider's program file has changed or can no longer be \
+    read, so zrig can't tell what its sandbox still limits until the provider is started again.";
 
 /// Times are in milliseconds.
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +113,13 @@ pub struct Run<B> {
     broken: bool,
     /// When to give up waiting for news.
     waiting: BTreeMap<DispatchId, u64>,
+    /// Its program was replaced. What the adapter says about the sandbox is about the
+    /// old one.
+    doubted: bool,
+    /// Who decides approvals, as the adapter said last.
+    approver: Option<Approver>,
+    /// Approvals that the provider waits for and the session has not ended.
+    approvals: BTreeMap<RequestId, Request>,
     stopping: bool,
     kill_at: Option<u64>,
     /// How much text each open item has.
@@ -133,6 +144,9 @@ impl<B: Bridge> Run<B> {
             unsent: VecDeque::new(),
             broken: false,
             waiting: BTreeMap::new(),
+            doubted: false,
+            approver: None,
+            approvals: BTreeMap::new(),
             stopping: false,
             kill_at: None,
             items: BTreeMap::new(),
@@ -204,6 +218,34 @@ impl<B: Bridge> Run<B> {
         }
     }
 
+    /// The file of the provider's program is not the one that was started. From now on the
+    /// sandbox is unknown, and so is the access that any request gives. A new run starts
+    /// afresh. RIG-AUTH-003.
+    pub fn program_changed(&mut self, now: u64) {
+        self.now = now;
+        if self.ended || std::mem::replace(&mut self.doubted, true) {
+            return;
+        }
+        let text = PROGRAM_CHANGED.into();
+        let mut signals = vec![Signal::Notice { text }];
+        let sandbox = Sandbox::Unknown;
+        // Before the session is ready there is nothing to take back.
+        let limits = self
+            .approver
+            .map(|approver| Body::LimitsChanged { sandbox, approver });
+        // A new version of each request, so an answer to the old one fits nothing.
+        let approvals = std::mem::take(&mut self.approvals).into_values();
+        let run = self.connection.run();
+        for mut body in limits.into_iter().chain(approvals.map(Body::RequestOpened)) {
+            self.judge(&mut body);
+            let event = Event { run, body };
+            signals.extend(self.bridge.event(event, self.connection.capabilities()));
+        }
+        // The host says all this, so the limits for what a provider says don't count. The
+        // session grows by the notice only: the rest takes the place of what it has.
+        self.acts.extend(signals.into_iter().map(Act::Report));
+    }
+
     /// Asks the provider to exit. [`has_ended`](Self::has_ended) says when it has.
     pub fn stop(&mut self, now: u64) {
         self.now = now;
@@ -254,6 +296,11 @@ impl<B: Bridge> Run<B> {
     }
 
     fn operate(&mut self, op: OpId, operation: Operation) {
+        // The session is done with it, also if the provider rejects the answer. The
+        // provider may take a while to close it.
+        if let Operation::Answer { request, .. } | Operation::Withdraw { request } = &operation {
+            self.approvals.remove(request);
+        }
         let mut out = Vec::new();
         self.connection.operate(op, operation, &mut out);
         self.perform(out);
@@ -275,11 +322,53 @@ impl<B: Bridge> Run<B> {
                 Output::CallbackReply { id, reply } => {
                     self.acts.push_back(Act::Reply { id, reply });
                 }
-                Output::Event(event) => {
-                    let signals = self.bridge.event(event, self.connection.capabilities());
-                    self.report(signals);
+                Output::Event(event) => self.event(event),
+            }
+        }
+    }
+
+    fn event(&mut self, mut event: Event) {
+        if event.run == self.connection.run() {
+            self.judge(&mut event.body);
+        }
+        let signals = self.bridge.event(event, self.connection.capabilities());
+        self.report(signals);
+    }
+
+    /// Takes back what the adapter can't know once the program was replaced.
+    fn judge(&mut self, body: &mut Body) {
+        match body {
+            Body::SessionReady {
+                sandbox, approver, ..
+            }
+            | Body::LimitsChanged { sandbox, approver } => {
+                self.approver = Some(*approver);
+                if self.doubted {
+                    *sandbox = Sandbox::Unknown;
                 }
             }
+            Body::RequestOpened(request) => {
+                let Ask::Approval(approval) = &mut request.ask else {
+                    // An answer to a question gives no access. It may have replaced an
+                    // approval.
+                    self.approvals.remove(&request.id);
+                    return;
+                };
+                if self.doubted {
+                    approval.access = Access::Unknown;
+                } else {
+                    self.approvals.insert(request.id.clone(), request.clone());
+                }
+            }
+            Body::RequestClosed { request, .. } => {
+                self.approvals.remove(request);
+            }
+            // That ends its requests for the session.
+            Body::TurnEnded { turn, .. } => {
+                let ended = Some(&*turn);
+                self.approvals.retain(|_, it| it.turn.as_ref() != ended);
+            }
+            _ => {}
         }
     }
 
@@ -426,7 +515,8 @@ fn size(signal: &Signal) -> usize {
         Signal::Notice { text } => REST + json(text),
         Signal::TurnEnded { detail, .. } => json(detail),
         Signal::Ready { capabilities, .. } => REST + json(capabilities),
-        Signal::TurnStarted { .. }
+        Signal::Delayed
+        | Signal::TurnStarted { .. }
         | Signal::RequestClosed { .. }
         | Signal::Dispatch { .. }
         | Signal::Ended { .. } => REST,
