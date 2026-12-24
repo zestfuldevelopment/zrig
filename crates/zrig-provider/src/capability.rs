@@ -84,7 +84,8 @@ pub struct Probed {
     pub host: String,
 }
 
-/// What an adapter relies on when it says where an operation stays.
+/// What an adapter relies on when it says where an operation stays, or that it did
+/// nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Limit {
@@ -94,6 +95,9 @@ pub enum Limit {
     Approver,
     /// An approved edit changes only what was shown.
     FileChange,
+    /// An edit that was refused has changed nothing. One that was still open when its turn
+    /// was interrupted does nothing more.
+    RefusedFileChange,
 }
 
 /// What was observed with one provider version on one host. It says nothing about

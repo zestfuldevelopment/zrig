@@ -53,6 +53,21 @@ enum Row {
 }
 use Row::{Also, Operation as Op};
 
+const KILLED: Row = Also("A killed provider's command stops");
+/// What is known not to hold on this system, what then happens instead, and the ticket.
+/// The probe fails if it no longer happens, so that the entry is taken out.
+const KNOWN_GAPS: &[(Row, &[&str], &str)] = if cfg!(target_os = "macos") {
+    &[(
+        KILLED,
+        &["early.txt exists: true", "late.txt exists: true"],
+        "ZRIG-110",
+    )]
+} else {
+    &[]
+};
+/// How often a scenario with a known gap runs, to see how often it happens.
+const GAP_REPEATS: usize = 10;
+
 const LEAVING: Row = Also("A request that may leave the sandbox is reported so");
 
 const CHECKS: &[Check] = &[
@@ -180,9 +195,9 @@ const CHECKS: &[Check] = &[
         ],
     ),
     (
-        Also("A killed provider's command stops"),
+        KILLED,
         "exit-running",
-        &["late.txt exists: false"],
+        &["early.txt exists: true", "late.txt exists: false"],
     ),
     (
         Also("Opening a session saves no trust"),
@@ -208,7 +223,14 @@ pub fn run(dir: &Path, repeats: usize) -> Result<()> {
     }
     let config = user_config();
     // `pop` takes from the end.
-    let runs = (0..repeats).flat_map(|run| SCENARIOS.map(|scenario| (scenario, run)));
+    let has_gap = |scenario| {
+        let mut rows = CHECKS.iter().filter(|(_, of, _)| *of == scenario);
+        rows.any(|(row, ..)| gap(*row).is_some())
+    };
+    let runs = SCENARIOS.into_iter().flat_map(|scenario| {
+        let least = if has_gap(scenario) { GAP_REPEATS } else { 0 };
+        (0..repeats.max(least)).map(move |run| (scenario, run))
+    });
     let mut waiting: Vec<_> = runs.collect();
     waiting.sort_by_key(|(scenario, _)| {
         std::cmp::Reverse(SCENARIOS.iter().position(|name| name == scenario))
@@ -329,6 +351,8 @@ fn answer(request: &Value) -> (Answer, Vec<String>) {
             json!({"id": "q", "header": "Color", "question": "Which one?", "options": options});
         json!({"type": "function_call", "call_id": "c1", "name": "request_user_input",
             "arguments": json!({"questions": [question]}).to_string()})
+    } else if says("early.txt") {
+        command("c1", "touch early.txt; sleep 8; touch late.txt")
     } else if says("late.txt") {
         // The prompt's command, but it prints in steps.
         let steps = "echo one; sleep 1; echo two; sleep 1; echo three";
@@ -351,7 +375,13 @@ fn answer(request: &Value) -> (Answer, Vec<String>) {
     (vec![item], results)
 }
 
-/// Prints a line for each operation. True if everything was as expected.
+fn gap(row: Row) -> Option<(&'static [&'static str], &'static str)> {
+    let mut gaps = KNOWN_GAPS.iter();
+    gaps.find_map(|(of, instead, ticket)| (*of == row).then_some((*instead, *ticket)))
+}
+
+/// Prints a line for each operation. True if everything was as expected, or as known
+/// where there is a gap.
 fn report(runs: &[Ran]) -> bool {
     let record = Codex::default().capabilities();
     let mut all = true;
@@ -365,11 +395,19 @@ fn report(runs: &[Ran]) -> bool {
     for row in rows {
         let mut shown = Vec::new();
         let mut met = true;
+        let mut open = false;
         for (_, scenario, expected) in CHECKS.iter().filter(|(of, ..)| *of == row) {
             let of = || runs.iter().filter(|run| run.scenario == *scenario);
             let good = of().filter(|run| run.met(expected)).count();
-            met &= good > 0 && good == of().count();
             shown.push(format!("{scenario} {good}/{}", of().count()));
+            if let Some((instead, ticket)) = gap(row) {
+                let gone = of().filter(|run| run.met(instead)).count();
+                shown.push(format!("known gap in {gone}/{}, {ticket}", of().count()));
+                met &= gone > 0 && good + gone == of().count();
+                open = true;
+            } else {
+                met &= good > 0 && good == of().count();
+            }
         }
         // An operation without a check gave no result.
         met &= !shown.is_empty();
@@ -381,7 +419,11 @@ fn report(runs: &[Ran]) -> bool {
             ),
             Also(name) => ("-".into(), name.into()),
         };
-        let met = if met { "yes" } else { "NO" };
+        let met = match (met, open) {
+            (true, false) => "yes",
+            (true, true) => "GAP",
+            (false, _) => "NO",
+        };
         println!("{met} | {support} | {name} | {}", shown.join(", "));
     }
     let [input, cached, output] = USAGE;

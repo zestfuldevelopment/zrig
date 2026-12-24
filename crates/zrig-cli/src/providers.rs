@@ -56,8 +56,22 @@ pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<
 pub fn rules(provider: &str, mode: Mode) -> String {
     let here = current_host();
     // Only the provider itself can say which version it is, and it has not started yet.
-    let tested =
-        (provider == CODEX && TESTED_HOSTS.contains(&here.as_str())).then_some(TESTED_VERSION);
+    // What is true only of this provider comes with its name.
+    let (tested, reading, network) = match provider {
+        CODEX => (
+            TESTED_HOSTS
+                .contains(&here.as_str())
+                .then_some(TESTED_VERSION),
+            // It has no other tool for that, and a refusal reaches the model without a reason.
+            // It leaves AGENTS.md out because zrig opens every project as untrusted. Whether
+            // there is one depends on the person's settings, so this is always said.
+            " Codex can't read your files here, because it needs commands for that, and it \
+             doesn't get the project's AGENTS.md. Put what it needs to see into your message.",
+            // What zrig does, not what comes of it: that was checked with one version.
+            ". zrig tells Codex to give commands in its sandbox no network access, for now",
+        ),
+        _ => (None, "", ""),
+    };
     let provider = name(provider);
     let edits = match tested {
         Some(version) => format!(
@@ -71,8 +85,8 @@ pub fn rules(provider: &str, mode: Mode) -> String {
     };
     match mode {
         Mode::Edits => format!(
-            "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses. \
-             Your own rules and hooks in {provider} can still let commands run"
+            "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses.\
+             {reading} Your own rules and hooks in {provider} can still let commands run{network}"
         ),
     }
 }

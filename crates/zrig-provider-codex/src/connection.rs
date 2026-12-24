@@ -34,6 +34,15 @@ const IGNORED: &[&str] = &[
     "turn/moderationMetadata",
 ];
 
+/// Codex sends these only if somebody other than the user reviews a request, whatever the
+/// session's own settings say. An app's settings and an organisation's rules can cause it.
+pub const REVIEW_EVENTS: [&str; 4] = [
+    "item/autoApprovalReview/started",
+    "item/autoApprovalReview/completed",
+    "autoApprovalReview/strictReviewRequired",
+    "guardianWarning",
+];
+
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
@@ -87,6 +96,8 @@ pub(crate) struct CodexConnection {
     /// The approval policy and sandbox Codex says are in force.
     policy: Option<String>,
     sandbox: Option<String>,
+    /// Whether commands in that sandbox can use the network, if Codex said so.
+    network: Option<bool>,
     /// The sandbox check has been sent, and whether the session was resumed. The
     /// session is not ready until the check is answered.
     checking: Option<bool>,
@@ -104,6 +115,8 @@ pub(crate) struct CodexConnection {
     stored: bool,
     /// Open items and the turn each belongs to.
     items: BTreeMap<ItemId, (TurnId, ItemKind)>,
+    /// The edits that Codex has asked about, and whether an answer that allows was sent.
+    asked: BTreeMap<ItemId, bool>,
     /// Ended turns, items and requests. One that is announced again stays ended.
     over: BTreeSet<String>,
     pending: Vec<Pending>,
@@ -112,6 +125,8 @@ pub(crate) struct CodexConnection {
     /// The person knows that another conversation runs beside this one. Said once a turn.
     told_of_another: bool,
     closing: bool,
+    /// Settings that Codex reported before it said which conversation is this one.
+    early_settings: Vec<Value>,
     ended: bool,
 }
 
@@ -254,7 +269,8 @@ impl CodexConnection {
             run,
             stored: open.resume.is_some(),
             open,
-            capabilities,
+            // Nothing counts as observed before Codex has said its version.
+            capabilities: capabilities.narrowed("unknown", &host),
             host,
             framer: LineFramer::new(LINE_LIMIT),
             next_rpc_id: 1,
@@ -264,6 +280,7 @@ impl CodexConnection {
             thread: None,
             policy: None,
             sandbox: None,
+            network: None,
             checking: None,
             sandbox_starts: false,
             settings: Default::default(),
@@ -271,11 +288,13 @@ impl CodexConnection {
             started: BTreeSet::new(),
             tokens: None,
             items: BTreeMap::new(),
+            asked: BTreeMap::new(),
             over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
             told_of_another: false,
             closing: false,
+            early_settings: Vec::new(),
             ended: false,
         }
     }
@@ -327,6 +346,15 @@ impl CodexConnection {
             return sink.reject(op, Rejection::InvalidAnswer, message);
         }
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
+        if decision != "decline"
+            && decision != "cancel"
+            && let Some(allowed) = pending
+                .item
+                .as_ref()
+                .and_then(|item| self.asked.get_mut(item))
+        {
+            *allowed = true;
+        }
         pending.state = Reply::Sent {
             op: Some(op),
             close,
@@ -423,12 +451,13 @@ impl CodexConnection {
                     self.settings = settings(result, "sandbox");
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
-                    let agreed = [
-                        &self.settings[0],
-                        &self.settings[1]["type"],
-                        &self.settings[2],
-                    ] == ["untrusted", "workspaceWrite", "user"];
-                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
+                    self.network = result
+                        .pointer("/sandbox/networkAccess")
+                        .and_then(Value::as_bool);
+                    let limits = [&self.settings[0], &self.settings[1]["type"]];
+                    let agreed = limits == ["untrusted", "workspaceWrite"];
+                    let asks_first = self.open.approvals == ApprovalPosture::AskFirst;
+                    if self.settings[2] != "user" || asks_first && !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: self.refusal().into(),
@@ -436,6 +465,12 @@ impl CodexConnection {
                         return self.close(sink);
                     }
                     self.thread = Some(thread.to_owned());
+                    for params in std::mem::take(&mut self.early_settings) {
+                        self.notification(sink, "thread/settings/updated", &params);
+                    }
+                    if self.closing {
+                        return;
+                    }
                     if self.can_check_sandbox() {
                         self.checking = Some(resumed);
                         sink.write(
@@ -460,11 +495,18 @@ impl CodexConnection {
         }
     }
 
-    /// Why a session that should ask first cannot open with what Codex reported.
+    /// Why a session cannot open with what Codex reported.
     fn refusal(&self) -> &'static str {
-        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
-        if !asks || self.sandbox.as_deref() != Some("readOnly") {
+        if self.settings[2] != "user" {
+            return "Codex did not agree that you decide about its requests, so the session was \
+                    closed.";
+        }
+        if self.settings[0] != "untrusted" {
             return "Codex did not agree to ask before running commands, so the session was closed.";
+        }
+        if self.sandbox.as_deref() != Some("readOnly") {
+            return "Codex did not agree to the sandbox that zrig asked for, so the session was \
+                    closed.";
         }
         // Codex does this on Windows until a sandbox is chosen in its settings.
         if self.host.starts_with("windows") {
@@ -547,6 +589,20 @@ impl CodexConnection {
         if self.stored {
             self.tell_resumable(sink);
         }
+        let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
+        if limited && self.network != Some(false) {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: if self.network == Some(true) {
+                    "Codex lets commands use the network, so zrig cannot tell what they reach, and \
+                     you cannot approve anything in this session."
+                } else {
+                    "Codex did not say whether commands can use the network, so you cannot approve \
+                     anything in this session."
+                }
+                .into(),
+            });
+        }
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
                 level: Level::Info,
@@ -627,7 +683,19 @@ impl CodexConnection {
     }
 
     fn open_thread(&mut self, sink: &mut Sink) {
-        let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // Otherwise Codex can have a subagent decide, by a setting of the user's own or by
+        // itself: since 0.180.0 that is its default for some sessions. So every session
+        // names the user, whatever else it leaves to Codex.
+        //
+        // With the network a command in the sandbox can reach more than the workspace. The
+        // user's own configuration can allow it, so zrig switches it off, for its own
+        // sessions only. A named permission profile is not affected, but a session that
+        // asks first uses none. `sandbox_state` looks at what Codex then reports.
+        let mut params = json!({
+            "cwd": self.open.cwd.to_string_lossy(),
+            "approvalsReviewer": "user",
+            "config": {"sandbox_workspace_write": {"network_access": false}},
+        });
         // Without the trust setting, a writable sandbox in a Git repository makes
         // Codex save the project as trusted in the user's configuration.
         //
@@ -638,13 +706,9 @@ impl CodexConnection {
             let cwd = self.open.cwd.to_string_lossy();
             // An agent asks in a conversation of its own, which the adapter does not
             // follow. All its requests would be refused, so Codex works without agents.
-            params["config"] = json!({
-                "projects": {cwd: {"trust_level": "untrusted"}},
-                "agents": {"enabled": false},
-            });
+            params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
+            params["config"]["agents"] = json!({"enabled": false});
             params["sandbox"] = json!("workspace-write");
-            // Codex documents that some accounts have a subagent approve by default.
-            params["approvalsReviewer"] = json!("user");
         }
         match self.open.resume.clone() {
             Some(session) => {
@@ -731,6 +795,9 @@ impl CodexConnection {
             Subject::FileChange { changes } => files(changes).cloned().collect(),
             _ => Vec::new(),
         };
+        if let (Subject::FileChange { .. }, Some(item)) = (&subject, &item) {
+            self.asked.entry(item.clone()).or_insert(false);
+        }
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
@@ -833,11 +900,14 @@ impl CodexConnection {
     }
 
     /// Codex names the sandbox, probes showed that these two hold, and a command
-    /// started in it. The setting without one was never probed, so it is unknown.
+    /// started in it. The setting without one was never probed, so it is unknown. So is
+    /// one that lets commands use the network, or does not say.
     fn sandbox_state(&self) -> Sandbox {
         match self.sandbox.as_deref() {
             Some("workspaceWrite" | "readOnly")
-                if self.holds(Limit::Sandbox) && self.sandbox_starts =>
+                if self.holds(Limit::Sandbox)
+                    && self.sandbox_starts
+                    && self.network == Some(false) =>
             {
                 Sandbox::Active
             }
@@ -845,12 +915,13 @@ impl CodexConnection {
         }
     }
 
-    /// Codex documents the setting. Probes saw only `user`, and then every request
-    /// came to the host.
+    /// Whom Codex names for the session. Probes saw only `user`, and then every request
+    /// came to the host. No session opens or stays open if Codex names anyone else for it.
+    /// An app can have a reviewer of its own, and Codex's answer does not show that. The
+    /// first of the [`REVIEW_EVENTS`] then closes the session, maybe after a decision.
     fn approver(&self) -> Approver {
         match self.settings[2].as_str() {
             Some("user") if self.holds(Limit::Approver) => Approver::User,
-            Some("auto_review" | "guardian_subagent") => Approver::Provider,
             _ => Approver::Unknown,
         }
     }
@@ -946,9 +1017,35 @@ impl CodexConnection {
         }
     }
 
+    /// Somebody other than the user reviews what Codex asks for.
+    fn reviewed(&mut self, sink: &mut Sink, message: Option<&str>) {
+        if let Some(message) = message {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: message.to_owned(),
+            });
+        }
+        if !self.closing {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Codex let a reviewer of its own decide instead of you, so the session \
+                          was closed. It may already have allowed something."
+                    .into(),
+            });
+            self.close(sink);
+        }
+    }
+
     fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
         if IGNORED.contains(&method) {
             return;
+        }
+        // Also for another conversation, and before this one is open.
+        if REVIEW_EVENTS.contains(&method) {
+            return self.reviewed(sink, text(params, "/message"));
+        }
+        if method == "thread/settings/updated" && self.thread.is_none() && !self.closing {
+            return self.early_settings.push(params.clone());
         }
         if self.is_from_another(params) {
             return self.tell_of_another(sink);
@@ -993,6 +1090,9 @@ impl CodexConnection {
                             .map_or_else(|| format!("turn status {status:?}"), str::to_owned),
                     },
                 };
+                if end == TurnEnd::Interrupted {
+                    self.edits_stopped(sink, &turn);
+                }
                 sink.emit(Body::TurnEnded { turn, end });
             }
             ("item/started", Some(turn), Some(item))
@@ -1007,7 +1107,13 @@ impl CodexConnection {
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
-                sink.emit(item_ended(item, &params["item"], self.asks_first()));
+                let refused_is_nothing = self.asks_first() && self.holds(Limit::RefusedFileChange);
+                sink.emit(item_ended(
+                    item,
+                    &params["item"],
+                    self.version.is_some(),
+                    refused_is_nothing,
+                ));
                 let said = matches!(ended, Some((_, ItemKind::UserMessage)));
                 if said && !std::mem::replace(&mut self.stored, true) {
                     self.tell_resumable(sink);
@@ -1034,11 +1140,14 @@ impl CodexConnection {
                 // requests on that basis.
                 let now = settings(&params["threadSettings"], "sandboxPolicy");
                 if now != self.settings && !self.closing {
+                    let message = if now[..3] == self.settings[..3] {
+                        "Codex changed the folder it works in, so the session was closed."
+                    } else {
+                        "Codex changed its approval or sandbox settings, so the session was closed."
+                    };
                     sink.emit(Body::Notice {
                         level: Level::Warning,
-                        message: "Codex changed its approval or sandbox settings, so the session \
-                                  was closed."
-                            .into(),
+                        message: message.into(),
                     });
                     self.close(sink);
                 }
@@ -1102,7 +1211,7 @@ impl CodexConnection {
                         .to_owned(),
                 });
             }
-            ("warning" | "configWarning" | "guardianWarning" | "deprecationNotice", ..) => {
+            ("warning" | "configWarning" | "deprecationNotice", ..) => {
                 let message = text(params, "/message").or_else(|| text(params, "/summary"));
                 sink.emit(Body::Notice {
                     level: Level::Warning,
@@ -1130,6 +1239,34 @@ impl CodexConnection {
             if matches!(pending.state, Reply::Awaited) {
                 pending.state = Reply::TooLate;
             }
+        }
+    }
+
+    /// Codex does not say how an edit ended that was open when its turn was interrupted.
+    /// Probes showed that it writes nothing more then, and that one it had asked about
+    /// first had not begun unless it was allowed. A command goes on, so it stays open.
+    fn edits_stopped(&mut self, sink: &mut Sink, turn: &TurnId) {
+        if !self.holds(Limit::RefusedFileChange) {
+            return;
+        }
+        let edits = self
+            .items
+            .iter()
+            .filter(|(_, (of, kind))| of == turn && matches!(kind, ItemKind::FileChange { .. }));
+        let edits: Vec<ItemId> = edits.map(|(item, _)| item.clone()).collect();
+        for item in edits {
+            self.items.remove(&item);
+            let refused = self.asks_first() && self.asked.get(&item) == Some(&false);
+            sink.emit(Body::ItemEnded {
+                item,
+                end: if refused {
+                    ItemEnd::NotRun
+                } else {
+                    ItemEnd::Ended
+                },
+                exit_code: None,
+                text: None,
+            });
         }
     }
 
@@ -1352,7 +1489,10 @@ fn file_change(changes: &Value) -> ItemKind {
     }
 }
 
-fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
+/// `has_version`: Codex has said its version, which it does before it does anything.
+/// `refused_is_nothing`: it was seen with this version, on this system and with this policy
+/// that a refused edit had changed nothing.
+fn item_ended(id: ItemId, item: &Value, has_version: bool, refused_is_nothing: bool) -> Body {
     let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
     Body::ItemEnded {
         item: id,
@@ -1362,10 +1502,12 @@ fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
             Some("failed") => ItemEnd::Failed,
             // Otherwise Codex can start a change and ask only when the sandbox stops it.
             // Refused then, it is `declined` too, with a part of it done.
-            Some("declined") if !asks_first && item["type"] == "fileChange" => ItemEnd::Ended,
+            Some("declined") if !refused_is_nothing && item["type"] == "fileChange" => {
+                ItemEnd::Ended
+            }
             // The answer or an interrupt came before it ran. A command that failed in the
             // sandbox and was not allowed a second try is `failed`.
-            Some("declined") => ItemEnd::NotRun,
+            Some("declined") if has_version => ItemEnd::NotRun,
             Some(_) => ItemEnd::Ended,
         },
         exit_code: item["exitCode"].as_i64(),
@@ -1449,6 +1591,7 @@ mod tests {
             });
             run.policy = Some("untrusted".into());
             run.sandbox = Some("workspaceWrite".into());
+            run.network = Some(false);
             run.sandbox_starts = true;
             run.settings[2] = json!("user");
             let change = FileChange {
@@ -1462,11 +1605,33 @@ mod tests {
             };
             let within = matches!(run.access(&subject, &json!({})), Access::Within(_));
             let sandbox = run.sandbox_state() == Sandbox::Active;
-            (warned, sandbox, run.approver() == Approver::User, within)
+            let user = run.approver() == Approver::User;
+            let mut out = Vec::new();
+            let mut sink = Sink {
+                run: RunId(1),
+                out: &mut out,
+            };
+            run.thread = Some("thread-1".into());
+            let refused = json!({"threadId": "thread-1", "turnId": "turn-1",
+                "item": {"id": "item-1", "type": "fileChange", "changes": [], "status": "declined"}});
+            run.items.insert(
+                "item-1".into(),
+                ("turn-1".into(), ItemKind::FileChange { changes: vec![] }),
+            );
+            run.notification(&mut sink, "item/completed", &refused);
+            let not_run = out.iter().any(|output| {
+                matches!(output, Output::Event(event)
+                    if matches!(event.body, Body::ItemEnded { end: ItemEnd::NotRun, .. }))
+            });
+            (warned, sandbox, user, within, not_run)
         };
-        assert_eq!(seen(None), (false, true, true, true));
-        assert_eq!(seen(Some(Limit::Sandbox)), (true, false, true, false));
-        assert_eq!(seen(Some(Limit::Approver)), (true, true, false, true));
-        assert_eq!(seen(Some(Limit::FileChange)), (true, true, true, false));
+        assert_eq!(seen(None), (false, true, true, true, true));
+        let without = |limit| seen(Some(limit));
+        assert_eq!(without(Limit::Sandbox), (true, false, true, false, true));
+        assert_eq!(without(Limit::Approver), (true, true, false, true, true));
+        assert_eq!(without(Limit::FileChange), (true, true, true, false, true));
+        // Nobody is warned about this one. The end of the edit says that it is unknown.
+        let refused = Limit::RefusedFileChange;
+        assert_eq!(without(refused), (false, true, true, true, false));
     }
 }
