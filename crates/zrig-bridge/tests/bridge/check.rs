@@ -160,7 +160,7 @@ impl<'a> Told<'a> {
                 self.limits = Some((*sandbox, *approver));
             }
             // `single` has the details.
-            Body::CapabilitiesChanged { .. } | Body::Usage { .. } => {}
+            Body::CapabilitiesChanged { .. } | Body::Usage { .. } | Body::Resumable { .. } => {}
             Body::SignIn { state } => {
                 if *state == SignIn::SignedOut {
                     self.notices.push("signed out".to_owned());

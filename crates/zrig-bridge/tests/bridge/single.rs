@@ -571,6 +571,9 @@ fn every_event() -> Vec<Body> {
             turn,
             end: TurnEnd::Completed,
         },
+        Body::Resumable {
+            session: "s".into(),
+        },
         Body::RunEnded {
             exit: Exit { code: Some(0) },
             resumable: Some("s".into()),
@@ -599,9 +602,10 @@ fn every_event() -> Vec<Body> {
             Body::Unrecognized { .. } => 17,
             Body::Malformed { .. } => 18,
             Body::RunEnded { .. } => 19,
+            Body::Resumable { .. } => 20,
         });
     }
-    assert_eq!(kinds.len(), 20);
+    assert_eq!(kinds.len(), 21);
     events
 }
 
@@ -701,6 +705,32 @@ fn what_the_provider_says_about_itself_arrives() {
     }));
     assert_eq!(version, None);
     assert_eq!(test.bridge.session(), None);
+}
+
+/// RIG-SES-003: the host learns what it can continue while the run goes on, because the end
+/// never comes if the host dies first. It means nothing to the session.
+#[test]
+fn what_can_be_continued_is_known_before_the_end() {
+    let mut test = Test::new();
+    let ended = |session: Option<&str>| Body::RunEnded {
+        exit: Exit { code: None },
+        resumable: session.map(Into::into),
+    };
+    assert_eq!(test.bridge.resumable(), None);
+    for session in ["s1", "s2"] {
+        let said = Body::Resumable {
+            session: session.into(),
+        };
+        assert_eq!(test.event(said), []);
+        assert_eq!(test.bridge.resumable(), Some(&session.into()));
+    }
+    test.event(ended(None));
+    assert_eq!(test.bridge.resumable(), Some(&"s2".into()), "it stays");
+
+    // An adapter that says it only at the end.
+    let mut test = Test::new();
+    test.event(ended(Some("s3")));
+    assert_eq!(test.bridge.resumable(), Some(&"s3".into()));
 }
 
 /// RIG-PRV-004: a run that opens late is ready once its session is open, or else before the

@@ -31,6 +31,8 @@
 //!   ends, whatever is still open closes as lost, unresolved or run-ended.
 //! - Events describe this run only. History that a provider replays on resume is
 //!   not emitted, because the host already has it in its own log.
+//! - An adapter that can resume sends [`Body::Resumable`] as soon as there is
+//!   something to continue. [`Body::RunEnded`] never comes if the host dies first.
 //! - An approval that gives no more access says how the adapter knows, and the
 //!   [`Basis`] fits the sandbox that was last reported. A question grants
 //!   nothing, so it has no such field.

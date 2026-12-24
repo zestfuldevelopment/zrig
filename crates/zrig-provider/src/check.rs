@@ -1,4 +1,7 @@
-use crate::{Access, Ask, Basis, Body, Event, ItemId, OpId, RequestId, RunId, Sandbox, TurnId};
+use crate::{
+    Access, Ask, Basis, Body, Event, ItemId, OpId, ProviderSessionId, RequestId, RunId, Sandbox,
+    TurnId,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
@@ -23,6 +26,8 @@ pub struct Checker {
     /// Set once the session is ready.
     sandbox: Option<Sandbox>,
     version: Option<String>,
+    /// The session that a later run can continue.
+    resumable: Option<ProviderSessionId>,
     /// Open approvals that were judged by limits that have changed.
     stale: BTreeSet<RequestId>,
 }
@@ -158,8 +163,19 @@ impl Checker {
                 Some(false) => fail(format!("operation settled twice: {op}")),
                 None => fail(format!("settled an operation that was never sent: {op}")),
             },
-            Body::RunEnded { .. } => {
+            Body::Resumable { session } => {
+                if self.resumable.replace(session.clone()).as_ref() == Some(session) {
+                    return fail(format!("said twice that it can be resumed: {session}"));
+                }
+                Ok(())
+            }
+            Body::RunEnded { resumable, .. } => {
                 self.ended = true;
+                if let (Some(last), Some(said)) = (resumable, &self.resumable)
+                    && last != said
+                {
+                    return fail(format!("ends with {last} to resume, and said {said}"));
+                }
                 still_open("operation", &self.operations)?;
                 still_open("turn", &self.turns)?;
                 still_open("item", &self.items)?;
@@ -290,6 +306,32 @@ mod tests {
         ] {
             let mut events = started();
             events.extend(extra);
+            let violation = check(events).expect_err(expected);
+            assert!(violation.0.contains(expected), "{violation:?}");
+        }
+    }
+
+    #[test]
+    fn what_can_be_resumed_is_said_once_and_does_not_change_at_the_end() {
+        let says = |session: &str| Body::Resumable {
+            session: session.into(),
+        };
+        let ends = |session: Option<&str>| Body::RunEnded {
+            exit: Exit { code: None },
+            resumable: session.map(Into::into),
+        };
+        for events in [
+            vec![ends(Some("s"))],
+            vec![says("s"), ends(Some("s"))],
+            vec![says("s"), ends(None)],
+            vec![says("s"), says("t"), says("s"), ends(Some("s"))],
+        ] {
+            assert_eq!(check(events), Ok(()));
+        }
+        for (events, expected) in [
+            (vec![says("s"), says("s")], "said twice"),
+            (vec![says("s"), says("t"), ends(Some("s"))], "and said t"),
+        ] {
             let violation = check(events).expect_err(expected);
             assert!(violation.0.contains(expected), "{violation:?}");
         }

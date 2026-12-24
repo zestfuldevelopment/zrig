@@ -116,7 +116,11 @@ impl Bridge {
         self.session.as_ref()
     }
 
-    /// What a later run can continue. Known once this run has ended.
+    /// What a later run can continue, from the moment at which the adapter says so. Look
+    /// again after every event and keep it, because a host that dies hears of no end.
+    ///
+    /// `None` does not mean that there is nothing. A run that was asked to resume and
+    /// fails before it is ready names no session. The one it was asked for stays.
     pub fn resumable(&self) -> Option<&ProviderSessionId> {
         self.resumable.as_ref()
     }
@@ -291,9 +295,15 @@ impl Bridge {
                 "The provider sent something that zrig cannot read: {detail}"
             )),
 
+            // The host keeps it, not the log.
+            Body::Resumable { session } => {
+                self.resumable = Some(session);
+                return Vec::new();
+            }
             Body::RunEnded { exit, resumable } => {
                 let Exit { code } = exit;
-                self.resumable = resumable;
+                // The end need not repeat what was said before.
+                self.resumable = resumable.or(self.resumable.take());
                 for request in self.requests.values_mut() {
                     request.answers = None;
                 }
