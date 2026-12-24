@@ -293,7 +293,7 @@ client  {"kind":"shown","body":{}}
 - The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
 - If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in a folder that holds the session directories, and none among its own files. If a project holds only the folder that clients show themselves in, a session is made, and the run says why nothing started.
 - A host can also refuse at the first step. The view then hears the reason, like any other.
-- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result.
+- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result. If that path is too long for a socket, `zrig` says so before it starts a host, and what to do: another `XDG_STATE_HOME` for a new session, and a shorter path for zrig's folder for one that is there already.
 - A `zrig` in a container needs that folder too, not only the session directory, and both at the same path as outside. If one of them doesn't fit, the view says that it was refused.
 - An earlier zrig, on either side, is recognised, and the view says that the versions differ.
 

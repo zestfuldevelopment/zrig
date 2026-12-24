@@ -22,7 +22,7 @@ use zrig_host::service::{self, Error};
 
 use crate::hold::{self, Again, Hold, Taken};
 use crate::providers;
-use crate::sessions::{About, Place, Sessions, has_changed, private_directory};
+use crate::sessions::{About, Place, Sessions, has_changed, has_room, private_directory};
 
 /// The arguments that make `zrig` the host itself.
 pub const SERVE_DEMO: &str = "--serve-scripted";
@@ -250,6 +250,8 @@ pub fn start_session(directory: &Path, Yes(offer): &Yes) -> io::Result<Started> 
         hold::this_zrig().as_str().into(),
     ];
     arguments.extend(wanted.phone.then(|| WITH_PHONE.into()));
+    // The host would only say that it can't listen there.
+    has_room(directory)?;
     let started = start(directory, &wanted, Some(&arguments))?;
     if started == Started::Ready
         && let Some(ended) = &offer.after

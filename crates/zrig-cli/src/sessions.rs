@@ -287,7 +287,8 @@ impl Sessions {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         // The host listens at the path without links.
-        room_for_a_socket(&self.root.canonicalize()?.join(&name))?;
+        let way_out = "Set XDG_STATE_HOME to a folder with a shorter path";
+        room_for_a_socket(&self.root.canonicalize()?.join(&name), way_out)?;
         let directory = self.root.join(name);
         private_directory(&directory)?;
         let session = Session { directory, about };
@@ -435,18 +436,29 @@ pub fn has_changed(folder: &Path) -> io::Error {
 
 /// Unix takes only about a hundred bytes for the path of a socket, and the host puts one
 /// into the session's directory.
-fn room_for_a_socket(directory: &Path) -> io::Result<()> {
+fn room_for_a_socket(directory: &Path, way_out: &str) -> io::Result<()> {
     #[cfg(unix)]
     if std::os::unix::net::SocketAddr::from_pathname(directory.join("sock")).is_err() {
         let words = format!(
-            "the path of {} is too long for a host. Set XDG_STATE_HOME to a folder with a \
-             shorter path",
+            "the path of {} is too long for a host. {way_out}",
             directory.display()
         );
         return Err(io::Error::new(io::ErrorKind::InvalidFilename, words));
     }
-    let _ = directory;
+    let _ = (directory, way_out);
     Ok(())
+}
+
+/// The same for a session that is there already. An earlier zrig listened at the path with its
+/// links, which can be shorter, and the folder may have been moved.
+pub fn has_room(session: &Path) -> io::Result<()> {
+    const WAY_OUT: &str = "To go on with this session, move the folder `zrig` in it to a \
+                           folder with a shorter path, and set XDG_STATE_HOME to that one";
+    match session.canonicalize() {
+        Ok(session) => room_for_a_socket(&session, WAY_OUT),
+        // The host says what is wrong with it.
+        Err(_) => Ok(()),
+    }
 }
 
 /// Asked under the lock, which a host that has taken its directory waits for before it

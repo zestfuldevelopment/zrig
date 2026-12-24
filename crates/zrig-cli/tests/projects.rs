@@ -1689,6 +1689,40 @@ fn a_state_folder_with_a_long_path_is_refused_with_a_way_out() {
     let _ = fs::remove_dir_all(short);
 }
 
+/// RIG-SES-003: an earlier zrig could have a session there, because it used the path with its
+/// links. Moving the folder is enough to go on.
+#[cfg(unix)]
+#[test]
+fn a_session_with_a_long_path_behind_a_link_says_how_it_goes_on() {
+    let mut home = Home::new("behind");
+    let folder = home.folder("app");
+    let short = home.0.clone();
+    home.0 = short.join("a");
+    fs::create_dir_all(home.0.join("empty")).unwrap();
+    home.start(&folder, &[]);
+    let session = home.kept().remove(0);
+    home.until_ended(&session, 1);
+    home.zrig(&folder, &["stop"]).says("stopped");
+
+    let long = short.join("x".repeat(100));
+    fs::rename(&home.0, &long).unwrap();
+    std::os::unix::fs::symlink(&long, &home.0).unwrap();
+    home.zrig(&folder, &[]).refused(&[
+        "too long for a host",
+        "move the folder `zrig`",
+        "XDG_STATE_HOME",
+    ]);
+    assert_eq!(home.runs(&session, "run.starting"), 1);
+
+    fs::remove_file(&home.0).unwrap();
+    fs::rename(&long, &home.0).unwrap();
+    home.start(&folder, &[]);
+    home.until_ended(&session, 2);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    drop(home);
+    let _ = fs::remove_dir_all(short);
+}
+
 /// RIG-LIFE-001, RIG-AUTH-003: the view of a folder's session names that folder's command,
 /// and it starts the provider over in the same host, after a yes. Who started an attached
 /// host is not known, so no command is named there.
