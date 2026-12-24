@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(ids(&record.found(&alone, PROVIDER).ended), [] as [i32; 0]);
     }
 
+    /// RIG-AUTH-003: also nothing in a session whose number another process leads by now.
     #[test]
     fn a_number_that_another_process_has_by_now_is_left_alone() {
         let mut record = Record::default();
