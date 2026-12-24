@@ -21,6 +21,7 @@ Each `.json` file has the committed events in `events` and a delivery script in 
 | `sends_again` | Take the commands that the client sends again now, and compare their IDs, in this order |
 | `settled` | Take what the client now says about commands that it made in a `command` step. Compare the ID, and the `status` and `reason` as in a result, in this order. The status `unknown` means that nobody knows. Nothing is said twice. |
 | `reconnect` | Compare whether the client connects again by itself. The replica is closed. |
+| `tools_may_run` | Compare the turns in which a tool may still be running, as a view warns after an interrupt, in the order of the state |
 | `expect` | Compare everything: cursor, sync status, state, actions and blocked actions |
 
 A frame that names no session goes to every replica. `cursor` is left out until the host has answered the first attach.

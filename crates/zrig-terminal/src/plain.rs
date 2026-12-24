@@ -13,7 +13,7 @@ use crate::client::{Client, Note, Reaction};
 use crate::layout::{
     Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
     option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
-    state_banners, timeline, tool_name, tool_status, unsupported_rows,
+    state_banners, text_status, timeline, tool_name, tool_status, unsupported_rows,
 };
 use crate::text::{self, Measure};
 
@@ -294,14 +294,14 @@ impl Plain {
         } else {
             page.line(&mut rows, Style::Chrome, &format!("{heading}:"));
             rows.extend(body);
-            let cut = match item.outcome {
-                Some(ItemOutcome::Failed) => Some("(failed)"),
-                Some(ItemOutcome::Declined) => Some("(declined)"),
-                Some(ItemOutcome::Unresolved) => Some("(cut off)"),
-                _ => None,
-            };
-            if let Some(words) = cut {
-                page.say(&mut rows, Style::Chrome, words);
+            if let Some(words) = text_status(item) {
+                let words = format!("({words})");
+                // Someone else's word is clipped to one row, never wrapped.
+                if matches!(item.outcome, Some(ItemOutcome::Other(_))) {
+                    page.line(&mut rows, Style::Chrome, &words);
+                } else {
+                    page.say(&mut rows, Style::Chrome, &words);
+                }
             }
         }
         rows
@@ -310,7 +310,7 @@ impl Plain {
     // What is written here is a record made as things arrive, and cannot be taken
     // back, so it is in the present tense. The banners say when that ends.
     fn item(&mut self, state: &State, item: &Item, out: &mut Vec<String>) {
-        let built_from = Some((item.text.len(), item.outcome));
+        let built_from = Some((item.text.len(), item.outcome.clone()));
         let changed = self
             .items
             .get(&item.id)

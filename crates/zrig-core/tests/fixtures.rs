@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use zrig_core::proto::*;
-use zrig_core::{Delivery, Replica, Sync, apply, check_decide, check_interrupt, digest, offered};
+use zrig_core::{
+    Delivery, Replica, Sync, apply, check_decide, check_interrupt, digest, offered, tools_may_run,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +37,7 @@ enum Step {
     SendsAgain(Value),
     Settled(Value),
     Reconnect(Value),
+    ToolsMayRun(Value),
     Expect(Value),
 }
 
@@ -177,6 +180,12 @@ fn every_checkpoint_matches() {
                         panic!("{at}: still connected");
                     };
                     (expected["allowed"].take(), json!(!reason.is_final()))
+                }
+                Step::ToolsMayRun(mut expected) => {
+                    let state = replicas[&session(&expected["session"])].state();
+                    let turns = state.turns.iter().map(|turn| &turn.id);
+                    let turns: Vec<_> = turns.filter(|turn| tools_may_run(state, turn)).collect();
+                    (expected["turns"].take(), json!(turns))
                 }
                 Step::Expect(expected) => {
                     let actual = checkpoint(&replicas, &expected, &[]);

@@ -116,6 +116,12 @@ fn hostile(s: &str) -> State {
         tool.operation = Some(operation.clone());
         state.items.push(tool);
     }
+    for (name, kind) in [("e1", ItemKind::Tool), ("e2", ItemKind::AgentMessage)] {
+        let mut ended = item(name, 10, kind, s);
+        ended.outcome = Some(ItemOutcome::Other(s.into()));
+        ended.stopped_by = Some(StoppedBy::Other(s.into()));
+        state.items.push(ended);
+    }
 
     let ask = |operation: Operation| Ask::Approval {
         operation,

@@ -6,8 +6,10 @@
 //! indent), or is our own wording with the text quoted in ‹ › and clipped so it
 //! cannot wrap. We wrap it ourselves and never leave that to the terminal.
 
+use std::borrow::Cow;
+
 use zrig_core::proto::*;
-use zrig_core::{ResyncReason, Sync, offered};
+use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
 
 use crate::client::Client;
 use crate::text::{self, Measure, clip, width, wrap};
@@ -371,7 +373,7 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
     };
     let after = match turn.outcome {
         None => tense(current, "the turn has not ended", "the turn had not ended"),
-        Some(TurnOutcome::Interrupted) if may_run(state, &turn.id) => tense(
+        Some(TurnOutcome::Interrupted) if tools_may_run(state, &turn.id) => tense(
             current,
             "the turn was interrupted; tools may still be running",
             "the turn was interrupted; tools might still have been running",
@@ -409,15 +411,6 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
             ),
         );
     }
-}
-
-/// Whether a tool of this turn started and has not been reported as ended.
-fn may_run(state: &State, turn: &TurnId) -> bool {
-    state.items.iter().any(|item| {
-        item.kind == ItemKind::Tool
-            && item.turn.as_ref() == Some(turn)
-            && matches!(item.outcome, None | Some(ItemOutcome::Unresolved))
-    })
 }
 
 /// Said wherever something could be allowed while nothing confines it.
@@ -872,8 +865,9 @@ pub(crate) fn resolution_rows(
 }
 
 /// Whether a tool is running, in our words.
-pub(crate) fn tool_status(state: &State, item: &Item, current: bool) -> &'static str {
-    match item.outcome {
+pub(crate) fn tool_status(state: &State, item: &Item, current: bool) -> Cow<'static, str> {
+    let words = match &item.outcome {
+        Some(outcome) => return ending(outcome, item.stopped_by.as_ref()),
         None => {
             let turn_over = item.turn.as_ref().is_some_and(|id| {
                 state
@@ -903,11 +897,39 @@ pub(crate) fn tool_status(state: &State, item: &Item, current: bool) -> &'static
                 None => tense(current, "running", "was running"),
             }
         }
-        Some(ItemOutcome::Completed) => "completed",
-        Some(ItemOutcome::Failed) => "failed",
-        // It was refused before it ran. The request says by whom, if anyone.
-        Some(ItemOutcome::Declined) => "not run",
-        Some(ItemOutcome::Unresolved) => "outcome unresolved",
+    };
+    words.into()
+}
+
+/// How a tool ended. It never says "you", because a person who stopped something need not
+/// be the one who reads this.
+fn ending(outcome: &ItemOutcome, stopped_by: Option<&StoppedBy>) -> Cow<'static, str> {
+    let words = match outcome {
+        ItemOutcome::Completed => "completed",
+        ItemOutcome::Failed => "failed",
+        ItemOutcome::Cancelled => match stopped_by {
+            Some(StoppedBy::Person) => "stopped by a person",
+            Some(StoppedBy::TimeLimit) => "stopped at its time limit",
+            None | Some(StoppedBy::Unknown | StoppedBy::Other(_)) => "stopped, cause unknown",
+        },
+        ItemOutcome::NotRun if stopped_by.is_some() => "not run, cancelled before it started",
+        // If it was refused, the request says by whom.
+        ItemOutcome::NotRun => "not run",
+        ItemOutcome::Ended => "ended, result unknown",
+        ItemOutcome::Unresolved => "outcome unresolved",
+        ItemOutcome::Other(word) => {
+            return format!("unknown outcome {}", text::quoted(word, NAME_WIDTH)).into();
+        }
+    };
+    words.into()
+}
+
+/// The same for what somebody said. Nothing means that this is all of it.
+pub(crate) fn text_status(item: &Item) -> Option<Cow<'static, str>> {
+    match item.outcome.as_ref()? {
+        ItemOutcome::Completed => None,
+        ItemOutcome::Unresolved => Some("cut off".into()),
+        outcome => Some(ending(outcome, item.stopped_by.as_ref())),
     }
 }
 
@@ -1014,12 +1036,10 @@ fn item_rows(
         return out;
     }
 
-    let more = match item.outcome {
-        None => tense(current, " (streaming)", " (was streaming)"),
-        Some(ItemOutcome::Completed) => "",
-        Some(ItemOutcome::Failed) => " (failed)",
-        Some(ItemOutcome::Declined) => " (declined)",
-        Some(ItemOutcome::Unresolved) => " (cut off)",
+    let more = if item.outcome.is_none() {
+        tense(current, " (streaming)", " (was streaming)").to_string()
+    } else {
+        text_status(item).map_or_else(String::new, |words| format!(" ({words})"))
     };
     page.line(
         &mut out,

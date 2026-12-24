@@ -353,8 +353,38 @@ public enum Answer: Hashable, Sendable, Codable {
     }
 }
 
+/// How an item ended. Only the provider says so.
+public struct ItemOutcome: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let completed = Self(rawValue: "completed")
+    /// It may have run, in part or in full.
+    public static let failed = Self(rawValue: "failed")
+    /// Something from outside stopped it before it was done. What it did stays done.
+    public static let cancelled = Self(rawValue: "cancelled")
+    public static let notRun = Self(rawValue: "not_run")
+    /// It has ended, and nobody knows how.
+    public static let ended = Self(rawValue: "ended")
+    /// Nobody knows whether it has ended.
+    public static let unresolved = Self(rawValue: "unresolved")
+
+    /// Whether it may still be running. So it may with a value that this version
+    /// does not know.
+    public var mayStillRun: Bool {
+        ![.completed, .failed, .cancelled, .notRun, .ended].contains(self)
+    }
+}
+
+/// What stopped an item from outside, if the provider says so.
+public struct StoppedBy: OpenValue {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let person = Self(rawValue: "person")
+    public static let timeLimit = Self(rawValue: "time_limit")
+    public static let unknown = Self(rawValue: "unknown")
+}
+
 public enum TurnOutcome: String, Sendable, Codable { case completed, interrupted, failed, lost }
-public enum ItemOutcome: String, Sendable, Codable { case completed, failed, declined, unresolved }
 public enum RunStatus: String, Sendable, Codable { case starting, ready, ended }
 public enum DispatchStatus: String, Sendable, Codable {
     /// `sent` means handed over with no receipt. `closed` means the provider

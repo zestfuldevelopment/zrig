@@ -223,6 +223,37 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(refused.exists)
     }
 
+    /// RIG-REN-001, RIG-CMD-003: a card says how its tool ended, and no more than
+    /// the event did. The sample has these in the same order.
+    @MainActor
+    func testAToolSaysHowItEnded() {
+        let app = launch("--sample-ended")
+        let ends = [
+            "Done, exit 0", "Failed, exit 2", "Stopped by a person", "Stopped at its time limit",
+            // No cause, one that nobody knows, and a word that the app does not know.
+            "Stopped, cause unknown", "Stopped, cause unknown", "Stopped, cause unknown",
+            "Not run", "Not run, cancelled before it started",
+            "Ended, result unknown", "Unresolved", "Unknown outcome ‹paused›",
+        ]
+        XCTAssertTrue(app.staticTexts["Cut off"].waitForExistence(timeout: 10), app.debugDescription)
+        // Two of them may still be running.
+        XCTAssertEqual(
+            app.staticTexts["interrupt-status"].label, "Interrupt acknowledged. Tools may still be running.")
+        attach(app, named: "sample-ended")
+        // The last one is at the bottom, where the screen starts.
+        for (index, words) in ends.enumerated().reversed() {
+            let card = app.descendants(matching: .any).matching(identifier: "tool-t\(index)")
+            for _ in 0..<5 where !card.firstMatch.exists { app.swipeDown() }
+            // What VoiceOver reads, in one element or in several. It says these words
+            // and no longer ones.
+            let read = card.allElementsBoundByIndex.map { $0.label }.joined(separator: ", ")
+            XCTAssertTrue(read.contains("make step\(index)"), read)
+            let said = ends.filter { read.contains($0) }.max { $0.count < $1.count }
+            XCTAssertEqual(said, words, read)
+        }
+        attach(app, named: "sample-ended-top")
+    }
+
     @MainActor
     func testRevokedViewOffersNoActions() {
         let app = launch("--sample-revoked")

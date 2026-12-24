@@ -237,7 +237,7 @@ A model that always sends a well-formed call proves little, so `forced-shell` an
 
 So on this version, a command that asks to leave reaches the adapter with the flag, however the model writes it. A command also leaves, with no flag, when the settings in force exclude it. The vendor [describes the flag](https://code.claude.com/docs/en/agent-sdk/typescript#permissions-fallback-for-unsandboxed-commands) as how the model asks; that nothing else in a call does is observed, holds only for the version and host probed, and is [not enough to approve on](#why-a-missing-mark-does-not-count).
 
-Claude Code rewrites `file_path` before it asks: it expands `~`, makes a relative path absolute, folds `.` and `..`, and trims spaces. The stream keeps what the model sent, so **the adapter refuses such a request as not matching its call**. No request is opened. The user gets a warning giving both paths, the call ends as declined, and the model is told the same so that it can send the plain path. A write through a linked folder was reported unknown; Claude Code itself refused one to a linked file.
+Claude Code rewrites `file_path` before it asks: it expands `~`, makes a relative path absolute, folds `.` and `..`, and trims spaces. The stream keeps what the model sent, so **the adapter refuses such a request as not matching its call**. No request is opened. The user gets a warning giving both paths, the call ends as not run, and the model is told the same so that it can send the plain path. A write through a linked folder was reported unknown; Claude Code itself refused one to a linked file.
 
 #### Known limits
 

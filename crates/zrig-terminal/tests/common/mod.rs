@@ -159,6 +159,7 @@ pub fn item(name: &str, sequence: u64, kind: ItemKind, text: &str) -> Item {
         text: text.into(),
         operation: None,
         outcome: Some(ItemOutcome::Completed),
+        stopped_by: None,
         exit_code: None,
         by: None,
         command: None,

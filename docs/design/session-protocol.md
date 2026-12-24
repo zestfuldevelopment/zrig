@@ -120,7 +120,7 @@ This is part of what the events mean (RIG-CMD-006). A host that had to write a w
 - A provider may still ask something for a turn that was interrupted or is over. The host withdraws it in the commit that opens it. Should it forget, the decision is blocked anyway.
 - The host tells the provider about an interrupt first and then withdraws the turn's requests. Otherwise the provider could go on in between, with a refused tool.
 - The end of an item withdraws nothing, because item events are skippable. When a provider drops a request together with its item, the host writes `request.withdrawn`.
-- Closing something again in the same way changes nothing. Ending a turn with two different outcomes is a contradiction.
+- Closing something again in the same way changes nothing. Ending a turn or an item with two different outcomes is a contradiction, and the first one stays.
 
 ## State and actions
 
@@ -185,7 +185,7 @@ Readers check a receipt against the log. An accepted command must have had an ef
 
 ### Fences
 
-A log can go back without showing it, for example when someone replaces it with an older copy. The receipt that would stop a second dispatch is then gone. A client that has seen more reveals this: it attaches at an event that the log does not have (RIG-EVT-005).
+A log can go back without showing it, for example when someone replaces it with an older copy. The receipt that would stop a second dispatch is then gone. A client that has seen more reveals this: it attaches at an event that the log does not have (RIG-EVT-005). As long as none does, nobody can notice, and a command can run twice. The host [covers that only in part](host.md#store).
 
 1. An actor's *fence* is the ID of the event that first admitted it, or of its latest `actor.fenced`. It is part of the state. New rights do not change it.
 2. Every command names the fence that its actor had in the state that the person acted on. A retry keeps it.
@@ -288,13 +288,51 @@ A dispatch hands the effect of one command to the provider. The intent is commit
 | `refused` | The provider said no. It had no effect. | Nothing. It is final. |
 | `unresolved` | It may or may not have arrived. | `closed`, `acknowledged`, `refused` |
 
-**Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the outcome of the item. There, `declined` means that the tool never ran. It does not mean that a person said no, because an interrupt can do the same. The request says who ended it, and why. A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
+**Three facts stay separate:** what was decided, whether the provider took it, and what then happened to the operation. The last one is the [outcome of the item](#how-an-item-ends). A view shows `sent` as sent and not confirmed, also when the capability is `unknown`.
 
 **What still waits in the host stays `pending`.** An adapter may have to hold a message until the provider has opened its session. The provider cannot have it then, so the host does not call it `unresolved`, however long that takes. While it is `pending`, nobody can send another message. Otherwise the person would send it again, and the provider would get both (RIG-CMD-001).
 
 **An interrupt** is *requested* while its dispatch is `pending` or `sent`, then *acknowledged*, *refused* or *unresolved*. Acknowledged means that the turn is ending, not that its tools have stopped. The turn can still complete normally.
 
 Every attempt keeps its own state. News about a dispatch names it, so late news cannot touch a newer attempt. Another attempt is possible once every earlier one was refused or is unresolved.
+
+## How an item ends
+
+**Only the provider says how an item ended.** The host concludes it from nothing else. An interrupt, the end of a turn or a denied approval gives no item an outcome (RIG-CMD-003). When the run ends, what is still open becomes `unresolved`.
+
+| `outcome` | Meaning | May it still be running? |
+| --- | --- | --- |
+| `completed` | It ran to its end and worked. | No |
+| `failed` | It failed. It may have run, in part or in full. | No |
+| `cancelled` | Something from outside stopped it before it was done. What it did until then stays done. | No |
+| `not_run` | It never ran. | No |
+| `ended` | It has ended, and nobody knows how. | No |
+| `unresolved` | Nobody knows whether it has ended. | Yes |
+| A word that the reader does not know | Not known. The view shows the word. | Yes |
+
+For something that was said, `completed` means that all of it is there. If a message ended in any other way, a view says so.
+
+**`stopped_by` says what stopped it,** if the provider tells: `person`, `time_limit` or `unknown`.
+
+- With `cancelled`, a view names the cause only if it knows the word. Without the member, or with another word, the cause is unknown. A view never says "you stopped it", because the event does not say which person it was.
+- With `not_run`, it means that the item was cancelled before it started. Then its value makes no difference.
+- With any other outcome it says nothing.
+
+`not_run` alone does not say that a person said no, because an interrupt can do the same. The request says who ended it, and why.
+
+**`not_run` says that nothing happened, so an adapter has to know that.** A provider can ask about a tool that has already done a part of its work, for example to try again with more access. If the answer is no, it may call the tool declined, although a file was written. Where tests have shown this for the settings of a session, the adapter reports `ended`.
+
+**A provider may also send no end for a tool that it never started.** Its adapter can report `not_run` then, if all of this is true:
+
+1. Tests on this version and host, with the settings of this session, show that the provider asks before it starts a tool of this kind.
+2. It asked this time, and no answer that allows it was sent.
+3. The provider has closed the request, and the turn is over.
+
+If an end with another outcome comes after all, the first one stays, so the adapter reports a notice.
+
+**When a turn was interrupted, a view warns as long as one of its tools may still be running.** That is a tool without an outcome, or with one that has a "Yes" in the table. In Rust `tools_may_run` in `zrig-core` is this rule. Swift has its own, and the fixtures keep them equal.
+
+A second end with the same outcome changes nothing, whatever cause or exit code it gives.
 
 ## Races
 
@@ -468,10 +506,10 @@ A frame is one JSON object in UTF-8. These rules hold for all of it, also for me
 | A new event kind | Nothing more. Its `skippable` flag tells old readers what to do. |
 | A new member that a reader may ignore | Nothing more |
 | A new kind of command, item or host frame, a new reason, a new capability | Nothing more. Old readers keep the text and show it, or ignore the frame. The host refuses a command that it does not know as `unknown_command`. |
-| A new value for `access`, or a new reason in `closed` | Nothing more. Old readers take the first for unknown access and the second for final. |
+| A new value for `access`, for the outcome of an item or for `stopped_by`, or a new reason in `closed` | Nothing more. Old readers take the first three for unknown and the last for final. |
 | Another meaning for something that exists | A new kind or a new schema |
 | A new kind of client frame | A new schema, because an old host closes the connection on it |
-| A new kind of `ask` or `answer`, or a new value for an outcome, effect, scope or status | A new schema, because an old reader could not read a snapshot that has it |
+| A new kind of `ask` or `answer`, or a new value for the outcome of a turn or command, an effect, a scope or a status | A new schema, because an old reader could not read a snapshot that has it |
 
 ## Limits
 
@@ -501,6 +539,7 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | Events that a reader cannot use (RIG-EVT-003) | Projection | `unknown-events`, `impossible-events`, `command-records` |
 | The same state and actions in every view (RIG-REN-001) | Projection, in Rust and in Swift | Every fixture. Each expectation names a viewer, because actions depend on the actor. |
 | What an event closes, and what a dispatch can become (RIG-CMD-003, RIG-CMD-006, RIG-REC-003) | Projection | `interrupt`, `run-ended`, `dispatch-status` |
+| A tool ends as its provider says and never because of an interrupt, and a view warns as long as one may still be running (RIG-CMD-003, RIG-REN-001) | Adapter, session logic and projection | `how-tools-end`, every short order in `tests/session.rs`, and two recorded interrupts up to the screen in `crates/zrig-cli/tests/interrupted.rs` |
 | A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |

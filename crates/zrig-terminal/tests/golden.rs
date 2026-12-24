@@ -171,9 +171,10 @@ fn run(fixture: &Value, session: &str, viewer: &str) -> Vec<(usize, String)> {
             }
             "attach" | "disconnect" | "unreadable" | "resend" | "reconnect" | "expect"
             | "status" | "controls" => {}
-            // Which options core offers, how it builds a command and what became
-            // of it are checked in core. The client takes all of them from there.
-            "offered" | "command" | "settled" | "sends_again" => {}
+            // Which options core offers, how it builds a command, what became of it
+            // and whether a tool may still be running are checked in core. The client
+            // takes all of them from there.
+            "offered" | "command" | "settled" | "sends_again" | "tools_may_run" => {}
             other => panic!("{at}: unknown step {other}"),
         }
     }

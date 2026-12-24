@@ -473,7 +473,7 @@ impl Stage {
         if decided.map(|decision| decision.by.as_str()) != Some(by) {
             return Err(format!("decided by {decided:?}"));
         }
-        let outcome = command(state, "make install").and_then(|item| item.outcome);
+        let outcome = command(state, "make install").and_then(|item| item.outcome.clone());
         if outcome != Some(ItemOutcome::Completed) {
             return Err(format!("`make install` ended as {outcome:?}"));
         }

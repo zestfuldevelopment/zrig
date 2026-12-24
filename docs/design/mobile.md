@@ -116,9 +116,14 @@ release build has no way to reach a host.
   its own.
 - A withdrawn request says why. Typing into its answer field stops with it, and
   nothing typed moves to the message box.
-- A declined tool reads "Not run": it was refused before it ran, and the request
-  says by whom, if by anyone. An acknowledged interrupt warns that tools may
-  still be running until the turn has ended with none open or unresolved.
+- A finished tool says [how it ended](session-protocol.md#how-an-item-ends), such as
+  "Stopped by a person", "Not run, cancelled before it started" or "Ended, result
+  unknown". What stopped it is named only if the provider said so. An outcome that
+  this version does not know is shown with its word. A status that does not fit
+  beside the title stands under it.
+- An acknowledged interrupt warns that tools may still be running, until the turn
+  has ended and none of its tools may be. One may if it has no outcome, if nobody
+  knows whether it has ended, or if this version does not know the word.
 
 ## Build and test
 

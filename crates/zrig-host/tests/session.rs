@@ -215,6 +215,7 @@ fn rig_ses_002_the_other_view_completes_what_a_detached_one_started() {
     let ended = Signal::ItemEnded {
         item: TOOL,
         outcome: ItemOutcome::Completed,
+        stopped_by: None,
         text: None,
         exit_code: Some(0),
     };
@@ -1211,6 +1212,7 @@ fn reach_a_default_limit(by_size: bool) {
             let ended = Signal::ItemEnded {
                 item,
                 outcome: ItemOutcome::Completed,
+                stopped_by: None,
                 text: Some("done".into()),
                 exit_code: None,
             };

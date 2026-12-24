@@ -1623,9 +1623,73 @@ fn rig_cmd_002_what_was_written_before_a_request_stays_a_draft() {
     assert_eq!(app.draft(), "hi");
 }
 
+/// How a step can end, what a view says about it, and whether it may still be running.
+fn ends() -> Vec<(ItemOutcome, Option<StoppedBy>, &'static str, bool)> {
+    let later = |word: &str| StoppedBy::Other(word.into());
+    let cancelled = "not run, cancelled before it started";
+    vec![
+        (ItemOutcome::Completed, None, "completed", false),
+        (ItemOutcome::Failed, None, "failed", false),
+        (
+            ItemOutcome::Cancelled,
+            Some(StoppedBy::Person),
+            "stopped by a person",
+            false,
+        ),
+        (
+            ItemOutcome::Cancelled,
+            Some(StoppedBy::TimeLimit),
+            "stopped at its time limit",
+            false,
+        ),
+        (
+            ItemOutcome::Cancelled,
+            None,
+            "stopped, cause unknown",
+            false,
+        ),
+        (
+            ItemOutcome::Cancelled,
+            Some(StoppedBy::Unknown),
+            "stopped, cause unknown",
+            false,
+        ),
+        (
+            ItemOutcome::Cancelled,
+            Some(later("quota")),
+            "stopped, cause unknown",
+            false,
+        ),
+        (ItemOutcome::NotRun, None, "not run", false),
+        (
+            ItemOutcome::NotRun,
+            Some(StoppedBy::TimeLimit),
+            cancelled,
+            false,
+        ),
+        (
+            ItemOutcome::NotRun,
+            Some(StoppedBy::Unknown),
+            cancelled,
+            false,
+        ),
+        (ItemOutcome::NotRun, Some(later("quota")), cancelled, false),
+        (ItemOutcome::Ended, None, "ended, result unknown", false),
+        (ItemOutcome::Unresolved, None, "outcome unresolved", true),
+        (
+            ItemOutcome::Other("paused".into()),
+            None,
+            "unknown outcome ‹paused›",
+            true,
+        ),
+    ]
+}
+
+/// RIG-CMD-003: an interrupt ends the turn, and only the provider says what became of its
+/// tools.
 #[test]
-fn rig_ren_001_only_a_tool_that_may_have_started_may_still_be_running() {
-    let interrupted = |outcome| {
+fn rig_ren_001_a_tool_shows_how_it_ended_and_whether_it_may_still_be_running() {
+    let interrupted = |outcome, stopped_by| {
         let mut state = waiting();
         state.turns[0].outcome = Some(TurnOutcome::Interrupted);
         state.turns[0].interrupts = vec![InterruptState {
@@ -1635,22 +1699,52 @@ fn rig_ren_001_only_a_tool_that_may_have_started_may_still_be_running() {
         }];
         let mut tool = item("t1", 7, ItemKind::Tool, "");
         tool.turn = Some(id("turn-1"));
-        tool.outcome = outcome;
+        (tool.outcome, tool.stopped_by) = (outcome, stopped_by);
         state.items.push(tool);
         state.requests[0].status = RequestStatus::Withdrawn;
-        shown(&mut app(state, (100, 40)), Instant::now())
+        state
     };
-    let may = "tools may still be running";
-    for ended in [ItemOutcome::Declined, ItemOutcome::Completed] {
-        let screen = interrupted(Some(ended));
-        assert!(screen.contains("the turn was interrupted"), "{screen}");
-        assert!(!screen.contains(may), "{screen}");
+    let going_on = (None, None, "still running, turn ended", true);
+    let ended = ends()
+        .into_iter()
+        .map(|(outcome, by, words, may_run)| (Some(outcome), by, words, may_run));
+    for (outcome, stopped_by, words, may_run) in ended.chain([going_on]) {
+        let is_over = outcome.is_some();
+        let state = interrupted(outcome, stopped_by);
+        let status = format!("tool [{words}]");
+        let screen = shown(&mut app(state.clone(), (100, 40)), Instant::now());
+        let printed = plain_after(state, &[]).0;
+        assert!(screen.contains(&status), "no {status:?} in {screen}");
+        // Printed output gets this row once the tool is over.
+        assert_eq!(printed.contains(&status), is_over, "{status:?}: {printed}");
+        for text in [screen, printed] {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains("the turn was interrupted"), "{text}");
+            let warns = text.contains("tools may still be running");
+            assert_eq!(warns, may_run, "{words}: {text}");
+        }
     }
-    // "declined" means refused before it ran, by whoever, or by nobody.
-    let stopped = interrupted(Some(ItemOutcome::Declined));
-    assert!(stopped.contains("tool [not run]"), "{stopped}");
-    for open in [None, Some(ItemOutcome::Unresolved)] {
-        let screen = interrupted(open);
-        assert!(screen.contains(may), "{screen}");
+}
+
+/// What somebody said reads as all of it, unless the view says otherwise.
+#[test]
+fn rig_ren_001_a_message_that_is_not_whole_says_so() {
+    for (outcome, stopped_by, words, _) in ends() {
+        let words = match outcome {
+            ItemOutcome::Completed => None,
+            ItemOutcome::Unresolved => Some("(cut off)".to_string()),
+            _ => Some(format!("({words})")),
+        };
+        let mut state = ready();
+        let mut said = said("m1", 5, "I will remove the build directory.");
+        (said.outcome, said.stopped_by) = (Some(outcome), stopped_by);
+        state.items = vec![said];
+        let screen = shown(&mut app(state.clone(), (100, 40)), Instant::now());
+        for text in [screen, plain_after(state, &[]).0] {
+            match &words {
+                Some(words) => assert!(text.contains(words), "no {words:?} in {text}"),
+                None => assert!(!text.contains("(completed)"), "{text}"),
+            }
+        }
     }
 }

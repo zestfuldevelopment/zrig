@@ -862,10 +862,31 @@ fn turns_and_items_arrive_one_to_one() {
         ),
     ];
     let ends = [
-        (ItemEnd::Completed, ItemOutcome::Completed),
-        (ItemEnd::Failed, ItemOutcome::Failed),
-        (ItemEnd::Declined, ItemOutcome::Declined),
-        (ItemEnd::Unresolved, ItemOutcome::Unresolved),
+        (ItemEnd::Completed, ItemOutcome::Completed, None),
+        (ItemEnd::Failed, ItemOutcome::Failed, None),
+        (
+            ItemEnd::Cancelled(StoppedBy::Person),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::Person),
+        ),
+        (
+            ItemEnd::Cancelled(StoppedBy::TimeLimit),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::TimeLimit),
+        ),
+        (
+            ItemEnd::Cancelled(StoppedBy::Unknown),
+            ItemOutcome::Cancelled,
+            Some(proto::StoppedBy::Unknown),
+        ),
+        (ItemEnd::NotRun, ItemOutcome::NotRun, None),
+        (
+            ItemEnd::CancelledBeforeStart(StoppedBy::Person),
+            ItemOutcome::NotRun,
+            Some(proto::StoppedBy::Person),
+        ),
+        (ItemEnd::Ended, ItemOutcome::Ended, None),
+        (ItemEnd::Unresolved, ItemOutcome::Unresolved, None),
     ];
     for (index, (from, (kind, operation))) in kinds.into_iter().enumerate() {
         let id = ItemId(format!("i{index}"));
@@ -894,7 +915,7 @@ fn turns_and_items_arrive_one_to_one() {
                 text: " two\n".into()
             }
         );
-        for (end, outcome) in ends {
+        for (end, outcome, stopped_by) in ends.clone() {
             let (exit_code, text) = (Some(i64::from(i32::MAX) + 1), Some("all".to_owned()));
             let ended = Body::ItemEnded {
                 item: id.clone(),
@@ -907,6 +928,7 @@ fn turns_and_items_arrive_one_to_one() {
                 Signal::ItemEnded {
                     item,
                     outcome,
+                    stopped_by,
                     text,
                     exit_code
                 }
@@ -1220,6 +1242,32 @@ fn a_message_that_the_provider_repeats_is_not_shown_twice() {
         says(&mut test, "Test it", ItemEnd::Completed),
         ["Test it", "Test it"]
     );
+}
+
+/// What a person sent from elsewhere ends as the provider says, like any other item.
+#[test]
+fn a_message_from_elsewhere_keeps_what_stopped_it() {
+    let mut test = Test::new();
+    let item: ItemId = "u".into();
+    test.event(Body::ItemStarted {
+        turn: "t".into(),
+        item: item.clone(),
+        kind: ItemKind::UserMessage,
+    });
+    let signals = test.event(Body::ItemEnded {
+        item,
+        end: ItemEnd::Cancelled(StoppedBy::Person),
+        exit_code: None,
+        text: Some("Go on".into()),
+    });
+    let ended = Signal::ItemEnded {
+        item: Name(0),
+        outcome: ItemOutcome::Cancelled,
+        stopped_by: Some(proto::StoppedBy::Person),
+        text: None,
+        exit_code: None,
+    };
+    assert_eq!(signals.last(), Some(&ended));
 }
 
 #[test]

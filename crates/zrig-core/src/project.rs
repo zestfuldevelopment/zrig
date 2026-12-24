@@ -165,6 +165,7 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 text: e.text,
                 operation: e.operation,
                 outcome: e.outcome,
+                stopped_by: None,
                 exit_code: None,
                 by: e.by,
                 command: e.command,
@@ -174,10 +175,11 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
         EventBody::ItemDelta(e) => open_item_mut(state, &e.item)?.text.push_str(&e.text),
         EventBody::ItemEnded(e) => {
             let item = item_mut(state, &e.item).ok_or(Inapplicable)?;
-            if let Some(outcome) = item.outcome {
-                return ensure(outcome == e.outcome);
+            if let Some(outcome) = &item.outcome {
+                return ensure(*outcome == e.outcome);
             }
             item.outcome = Some(e.outcome);
+            item.stopped_by = e.stopped_by;
             item.exit_code = e.exit_code;
             if let Some(text) = e.text {
                 item.text = text;
@@ -676,4 +678,14 @@ pub fn offered(ask: &Ask) -> Vec<&ApprovalOption> {
             Effect::Allow => may_allow && option.scope != Scope::Persistent,
         })
         .collect()
+}
+
+/// Whether a tool of this turn may still be running: one has not ended, or nobody knows
+/// whether it has. An interrupt ends a turn and not its tools, so a view says so then.
+pub fn tools_may_run(state: &State, turn: &TurnId) -> bool {
+    state.items.iter().any(|item| {
+        item.kind == ItemKind::Tool
+            && item.turn.as_ref() == Some(turn)
+            && item.outcome.as_ref().is_none_or(ItemOutcome::may_still_run)
+    })
 }

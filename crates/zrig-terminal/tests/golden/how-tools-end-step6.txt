@@ -1,0 +1,35 @@
+zrig · connected · idle · ‹Fake provider›
+tool [completed · exit 0] command
+  │ make
+tool [failed · exit 2] command
+  │ make test
+tool [stopped by a person · exit 0] command
+  │ make docs
+tool [stopped at its time limit] command
+  │ make bench
+tool [stopped, cause unknown] command
+  │ make watch
+tool [stopped, cause unknown] command
+  │ make lint
+tool [stopped, cause unknown] command
+  │ make fuzz
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+> _
+Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+--- offered ---
+{"kind":"submit"}
+--- blocked ---
