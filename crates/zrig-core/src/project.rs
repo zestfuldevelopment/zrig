@@ -86,10 +86,22 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
                 Some(run) => run.status == RunStatus::Ended && e.run > run.id,
                 None => true,
             })?;
+            let since = event.cursor.sequence;
+            // Notices are no part of the conversation that a provider keeps.
+            let said = state.items.iter().any(|i| i.kind != ItemKind::Notice);
+            if !e.continues && (said || !state.requests.is_empty()) {
+                state.fresh_start = Some(since);
+            }
             state.run = Some(Run {
                 id: e.run,
                 label: e.label,
                 status: RunStatus::Starting,
+                directory: e.directory,
+                mode: e.mode,
+                continues: e.continues.then_some(Continues {
+                    since,
+                    confirmed: false,
+                }),
                 delayed: false,
                 capabilities: Default::default(),
                 sandbox: None,
@@ -107,6 +119,10 @@ fn apply_body(state: &mut State, event: &Event, body: EventBody) -> Applied {
         }
         EventBody::RunReady(e) => {
             let run = live_run_mut(state, e.run)?;
+            ensure(run.continues.is_some() || !e.continues)?;
+            if let Some(continues) = &mut run.continues {
+                continues.confirmed = e.continues;
+            }
             run.status = RunStatus::Ready;
             run.delayed = false;
             run.capabilities = e.capabilities;

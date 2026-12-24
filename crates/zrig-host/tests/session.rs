@@ -12,7 +12,7 @@ use common::{MemDisk, Rng};
 use support::stand_in::StandIn;
 use support::{Client, World, actor, ask, made_from, submit};
 use zrig_client::auth::{Bytes32, Key};
-use zrig_core::{Asked, Call, Name, Session, Signal, Task};
+use zrig_core::{Asked, Call, Name, Session, Signal, Start, Task};
 use zrig_host::host::{ConnId, HostError, Input, Limits, stored_events};
 use zrig_host::logic::Run;
 use zrig_proto::*;
@@ -39,7 +39,10 @@ fn open(disk: &MemDisk, seed: u64, limits: Limits) -> Real {
 
 fn start(world: &mut Real) -> Result<(), HostError> {
     let label = "Fake provider".to_owned();
-    world.input(Input::Provider(Run::Start { label }))
+    world.input(Input::Provider(Run::Start(Start {
+        label,
+        ..Start::default()
+    })))
 }
 
 fn signal(world: &mut Real, run: u64, signal: Signal) -> Result<(), HostError> {
@@ -54,6 +57,7 @@ fn ready() -> Signal {
         sandbox: Some(Sandbox::Active),
         approver: Some(Approver::User),
         provider: None,
+        continues: false,
     }
 }
 
@@ -171,7 +175,13 @@ fn rig_ses_001_two_views_share_one_session_and_one_provider_start() {
     world.connect("tablet").unwrap();
     world.pump().unwrap();
     world.assert_converged(&["terminal", "phone", "tablet"]);
-    assert_eq!(world.effects, [Task::StartRun { run: 1 }]);
+    assert_eq!(
+        world.effects,
+        [Task::StartRun {
+            run: 1,
+            continues: false
+        }]
+    );
     let session = world.host.session().clone();
     for client in world.clients.values() {
         assert_eq!(*client.replica.session(), session);
@@ -190,7 +200,13 @@ fn rig_ses_001_two_views_share_one_session_and_one_provider_start() {
     assert_eq!(world.effects, []);
     start(&mut world).unwrap();
     world.pump().unwrap();
-    assert_eq!(world.effects, [Task::StartRun { run: 2 }]);
+    assert_eq!(
+        world.effects,
+        [Task::StartRun {
+            run: 2,
+            continues: false
+        }]
+    );
 }
 
 #[test]

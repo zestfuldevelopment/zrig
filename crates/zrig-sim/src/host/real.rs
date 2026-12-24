@@ -4,7 +4,7 @@
 //! The model is written from `docs/design/session-protocol.md`, not from the code.
 //! It reads nothing but the stored events and what the clients sent.
 
-use zrig_core::{Call, Session, Task};
+use zrig_core::{Call, Session, Start, Task};
 use zrig_host::logic::Run;
 
 use super::*;
@@ -72,7 +72,10 @@ impl Scripted {
             Cause::Tick => Cause::Tick,
             Cause::Provider(Provider::StartRun) => {
                 let label = "fake".into();
-                Cause::Provider(Run::Start { label })
+                Cause::Provider(Run::Start(Start {
+                    label,
+                    ..Start::default()
+                }))
             }
             Cause::Provider(Provider::Says(run, signal)) => {
                 Cause::Provider(Run::Signal { run, signal })
@@ -115,7 +118,7 @@ impl Scripted {
             }
         });
         let effects = effects.into_iter().map(|task| match task {
-            Task::StartRun { run } => Effect::Start(run),
+            Task::StartRun { run, .. } => Effect::Start(run),
             Task::Dispatch {
                 run,
                 dispatch,

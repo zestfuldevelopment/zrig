@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use zrig_bridge::Bridge;
-use zrig_core::proto::{self, DispatchId, DispatchStatus, ItemOutcome, TurnOutcome};
-use zrig_core::{Asked, Call, Name, Signal, Task};
+use zrig_core::proto::{self, DispatchId, DispatchStatus, ItemOutcome, RunStatus, TurnOutcome};
+use zrig_core::{Asked, Call, Input, Name, Signal, Task};
 use zrig_provider::*;
+
+use crate::link::Host;
 
 const RUN: RunId = RunId(3);
 
@@ -474,7 +476,10 @@ fn another_run_has_no_effect() {
             hands_over(Call::Interrupt { turn: Name(0) }),
             declines(asked, option),
             withdraws(asked),
-            Task::StartRun { run },
+            Task::StartRun {
+                run,
+                continues: false,
+            },
         ] {
             let task = match task {
                 Task::Dispatch { dispatch, call, .. } => Task::Dispatch {
@@ -619,6 +624,7 @@ fn what_the_provider_says_about_itself_arrives() {
             sandbox,
             approver,
             provider,
+            continues: false,
         } => {
             let version = provider.as_ref().and_then(|p| p.version.clone());
             let provider = provider.unwrap();
@@ -707,6 +713,42 @@ fn what_the_provider_says_about_itself_arrives() {
     assert_eq!(test.bridge.session(), None);
 }
 
+/// RIG-SES-003: whether the provider goes on with its own session is for the adapter to say.
+/// Each later report says it again, because it replaces the one before.
+#[test]
+fn a_session_that_goes_on_is_confirmed_once_and_for_all() {
+    let continues = |signals: Vec<Signal>| match &signals[..] {
+        [Signal::Ready { continues, .. }] => *continues,
+        other => panic!("{other:?}"),
+    };
+    for resumed in [false, true] {
+        let mut test = Test::new();
+        // Some say nothing before their first message.
+        assert!(!continues(test.bridge.started()));
+        assert_eq!(
+            continues(test.event(Body::SessionReady {
+                session: Some("s".into()),
+                resumed,
+                provider_version: None,
+                sandbox: Sandbox::Unknown,
+                approver: Approver::Unknown,
+            })),
+            resumed
+        );
+        for change in [
+            Body::LimitsChanged {
+                sandbox: Sandbox::Inactive,
+                approver: Approver::User,
+            },
+            Body::CapabilitiesChanged {
+                support: BTreeMap::new(),
+            },
+        ] {
+            assert_eq!(continues(test.event(change)), resumed);
+        }
+    }
+}
+
 /// RIG-SES-003: the host learns what it can continue while the run goes on, because the end
 /// never comes if the host dies first. It means nothing to the session.
 #[test]
@@ -731,6 +773,52 @@ fn what_can_be_continued_is_known_before_the_end() {
     let mut test = Test::new();
     test.event(ended(Some("s3")));
     assert_eq!(test.bridge.resumable(), Some(&"s3".into()));
+}
+
+/// RIG-SES-003, RIG-REN-001: from the adapter to the view. Without the adapter's word, a view
+/// never says that the provider knows what is above.
+#[test]
+fn a_view_hears_from_the_adapter_that_a_session_goes_on() {
+    let mut host = Host::new();
+    for (asked, resumed, shown) in [
+        (false, false, None),
+        (true, false, Some(false)),
+        (true, true, Some(true)),
+        (false, true, None),
+    ] {
+        let number = host.start(asked);
+        let (run, record) = (RunId(number), record(&[]));
+        let mut bridge = Bridge::new(run, &record);
+        let mut signals = bridge.started();
+        for body in [
+            Body::SessionReady {
+                session: Some("s".into()),
+                resumed,
+                provider_version: None,
+                sandbox: Sandbox::Unknown,
+                approver: Approver::Unknown,
+            },
+            Body::LimitsChanged {
+                sandbox: Sandbox::Active,
+                approver: Approver::Unknown,
+            },
+            Body::RunEnded {
+                exit: Exit { code: None },
+                resumable: None,
+            },
+        ] {
+            signals.extend(bridge.event(Event { run, body }, &record));
+        }
+        for signal in signals {
+            host.step(Input::Signal {
+                run: number,
+                signal,
+            });
+        }
+        let run = host.view.run.as_ref().unwrap();
+        assert_eq!(run.status, RunStatus::Ended);
+        assert_eq!(run.continues.map(|c| c.confirmed), shown);
+    }
 }
 
 /// RIG-PRV-004: a run that opens late is ready once its session is open, or else before the

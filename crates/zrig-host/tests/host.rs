@@ -85,7 +85,13 @@ fn nothing_is_sent_after_a_failed_compaction() {
     let mut world = World::open(disk.clone(), 1, small()).unwrap();
     world.start_run(1).unwrap();
     world.host.commit().unwrap();
-    assert_eq!(world.host.next_effect(), Some(Task::StartRun { run: 1 }));
+    assert_eq!(
+        world.host.next_effect(),
+        Some(Task::StartRun {
+            run: 1,
+            continues: false
+        })
+    );
     two_views(&mut world);
     let conn = world.clients["phone"].conn;
     // Leaves a dispatch, a result and events that nobody has taken yet.

@@ -11,7 +11,7 @@ use tokio::time::timeout;
 use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, HostAuth, Key};
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
-use zrig_core::{Replica, Session, Signal, Sync, Task};
+use zrig_core::{Replica, Session, Signal, Start, Sync, Task};
 use zrig_host::host::{Host, Ids, Input, Limits, stored_events};
 use zrig_host::listen::LOCAL_DEVICE;
 use zrig_host::logic::Run;
@@ -248,8 +248,14 @@ pub async fn start_limited(
         host.commit().unwrap();
     }
     let label = "Fake provider".to_owned();
-    host.input(1000, Input::Provider(Run::Start { label }))
-        .unwrap();
+    host.input(
+        1000,
+        Input::Provider(Run::Start(Start {
+            label,
+            ..Start::default()
+        })),
+    )
+    .unwrap();
     host.commit().unwrap();
     let session = host.session().clone();
     let server = Server::start(host, directory, loopback, on_effect)

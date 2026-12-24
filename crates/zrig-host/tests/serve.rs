@@ -21,7 +21,7 @@ use zrig_client::auth::{Bytes32, FromClient, FromHost};
 use zrig_client::connect::{Connection, Incoming, Target};
 #[cfg(windows)]
 use zrig_client::frame::{Decoder, MAX_UNAUTHENTICATED, encode};
-use zrig_core::{Replica, Session, Signal, Sync, Task, check_submit};
+use zrig_core::{Replica, Session, Signal, Start, Sync, Task, check_submit};
 use zrig_host::host::{Host, Input, Limits};
 use zrig_host::logic::Run;
 use zrig_host::serve::Server;
@@ -68,7 +68,13 @@ async fn two_clients_share_a_session_over_different_transports() {
     let effects: Vec<_> = running.effects.try_iter().collect();
     assert!(matches!(
         effects[..],
-        [Task::StartRun { run: 1 }, Task::Dispatch { .. }]
+        [
+            Task::StartRun {
+                run: 1,
+                continues: false
+            },
+            Task::Dispatch { .. }
+        ]
     ));
     running.server.stop().await.unwrap();
 }
@@ -713,7 +719,10 @@ async fn the_endpoint_is_gone_before_the_session_is_released() {
         let started = started.await;
         let starts = || {
             let label = "Fake provider".to_owned();
-            Input::Provider(Run::Start { label })
+            Input::Provider(Run::Start(Start {
+                label,
+                ..Start::default()
+            }))
         };
         if end == "failed start" {
             assert!(started.is_err());

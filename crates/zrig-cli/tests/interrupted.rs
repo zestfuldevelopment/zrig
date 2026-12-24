@@ -11,7 +11,7 @@ use std::path::Path;
 
 use zrig_bridge::Bridge;
 use zrig_core::proto::*;
-use zrig_core::{Input, Session, Task};
+use zrig_core::{Input, Session, Start, Task};
 use zrig_provider::{self as provider, Body, CapabilityRecord, OpId, RunId};
 use zrig_terminal::{App, Client};
 
@@ -102,7 +102,10 @@ impl Chain {
             can: can.map(CommandKind::from).into(),
         });
         let label = "Provider".into();
-        chain.step(Input::StartRun { label });
+        chain.step(Input::StartRun(Start {
+            label,
+            ..Start::default()
+        }));
         for signal in chain.bridge.started() {
             chain.step(Input::Signal { run: RUN, signal });
         }

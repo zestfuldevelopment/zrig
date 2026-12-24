@@ -70,9 +70,9 @@ Every position that a frame names is the end of a commit: the cursor of a snapsh
 | `actor.admitted` | no | The actor may see the session and send the commands in `can`. Sent again, it replaces both label and rights. |
 | `actor.revoked` | no | The actor lost its access. This is final for the actor ID. |
 | `actor.fenced` | no | The actor has seen events that the log does not have. Its earlier commands no longer count. |
-| `run.starting` | no | The host is about to start the provider. Runs count up from 1. |
+| `run.starting` | no | The host is about to start the provider. Runs count up from 1. It can name the [folder and the mode](#where-a-run-works-and-what-it-may-do-without-asking), and it says whether the provider is to [go on with its own session](#what-the-provider-knows). |
 | `run.delayed` | yes | The run is still starting, and the time that the host allows for that is over. The provider may still get there. |
-| `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, who decides approvals, and which provider versions were tested on which systems. The host writes it again when any of this changes. Each one replaces all that the one before said. |
+| `run.ready` | no | The run takes input. It says what is supported, whether the sandbox is active, who decides approvals, which provider versions were tested on which systems, and whether the provider has confirmed that it goes on with its own session. The host writes it again when any of this changes. Each one replaces all that the one before said. |
 | `run.ended` | no | The run is over: `not_started`, `exited` or `lost` |
 | `turn.started`, `turn.ended` | no | A turn ends as `completed`, `interrupted`, `failed` or `lost` |
 | `item.added`, `item.delta`, `item.ended` | yes | An entry in the timeline, text to append to it, and its end. An item can outlive its turn, because a tool can. |
@@ -96,6 +96,42 @@ An event is skippable only when it cannot change what anyone can do.
 **When a start takes long, the host says so once,** with `run.delayed`. The run in the state then has `delayed`, until it is ready or has ended. This changes nothing that anyone can do. The same event again changes nothing either. For a run that is ready, has ended or is not the latest, it contradicts the log.
 
 What a provider says after its run has ended is dropped, because the next run may use the same names. Output that belongs to no open item is kept as a `notice`.
+
+### What the provider knows
+
+The log keeps the conversation over every start. The provider keeps its own, in a session of its own. If a later run begins a new one, everything above is still on the screen, and the provider has never heard of it. A person who refers to it gets a wrong answer, and nothing explains why. So the log says which it is (RIG-SES-003, RIG-REN-001).
+
+| In the log | In the state | What is known about everything above it |
+| --- | --- | --- |
+| `run.starting` | `fresh_start` is the sequence of this event | The provider doesn't know it |
+| `run.starting` with `continues` | `continues` of the run: `since` is the sequence of this event, `confirmed` is false | Nobody can say yet whether the provider knows it, and a view doesn't claim either |
+| `run.ready` with `continues` | `confirmed` is true | The provider goes on with the same session. It knows what is below `fresh_start`, or all of it if there is none. |
+
+- **The same session doesn't mean every step.** After a crash, the provider can lack the last command, or the whole last turn. What happened is what the log says.
+- **`fresh_start` stays when a later run goes on.** The state has only the latest run, but the provider still knows nothing from before the last new start.
+- **It is set only if there is a conversation above:** an entry that is no notice, or a request. After a first start that failed, nobody can miss anything.
+- **Only the provider can confirm.** Some say nothing until they get a message, so the confirmation can come with a later `run.ready`. In a run that wasn't asked to go on, it contradicts the log.
+- **A run that was asked to go on and can't has failed.** The adapter ends it and never begins a new session instead. The host may then start another run without `continues`.
+- **A run without `continues` can only be a new start.** The host forgets the provider's old session before it writes one. Otherwise a later run could go on with a session from above `fresh_start`.
+
+The provider's own session ID isn't in the log, because it means nothing to a view.
+
+### Where a run works, and what it may do without asking
+
+`run.starting` can name the folder that the provider works in and the mode that it is started in. Both are settled at the host's computer before the start. They belong to that run, and no command changes them (RIG-SES-003, RIG-AUTH-003).
+
+**The folder is text.** Two sessions can have the same title, and the folder tells them apart. Whoever starts the run may shorten it, for example with `~`. A view shows it like all text from outside, and nobody opens it, compares it or runs anything in it.
+
+**The mode is what the host told the provider.**
+
+| `mode` | The provider is told |
+| --- | --- |
+| `edits` | To ask before it changes files |
+| `sandbox` | To change files and run commands in its sandbox without asking |
+| Another word, or none | Not known. A view says so, also shows the word, and never takes it for one of the two. |
+
+- **It doesn't prove what the provider does.** If the provider doesn't agree to its mode, the adapter ends the run. The user's own rules and hooks can still let something run unasked, and the host can't see whether they do. What is known beyond that is in `run.ready`. The adapter says in a `notice` what the mode leaves open, such as which files the provider can read.
+- **It decides nothing.** Whether a person can allow something depends on `access` alone, in every mode.
 
 ### Events a reader cannot use
 
@@ -125,7 +161,7 @@ This is part of what the events mean (RIG-CMD-006). A host that had to write a w
 
 ## State and actions
 
-The state is what every view shows after the same events: the title, the actors, the latest run, the turns, the items, the requests and the events it could not use. Lists are in the order in which their entries were committed. Items and requests have the sequence of the event that added them, so a view can merge them into one timeline.
+The state is what every view shows after the same events: the title, the actors, the latest run, the place of [the last new start](#what-the-provider-knows), the turns, the items, the requests and the events it could not use. Lists are in the order in which their entries were committed. Items and requests have the sequence of the event that added them, so a view can merge them into one timeline.
 
 Every action that could apply is either available or blocked with a reason: `submit`, then `interrupt` for each active turn, then `decide` for each pending request.
 
@@ -512,7 +548,7 @@ A frame is one JSON object in UTF-8. These rules hold for all of it, also for me
 | A new event kind | Nothing more. Its `skippable` flag tells old readers what to do. |
 | A new member that a reader may ignore | Nothing more |
 | A new kind of command, item or host frame, a new reason, a new capability | Nothing more. Old readers keep the text and show it, or ignore the frame. The host refuses a command that it does not know as `unknown_command`. |
-| A new value for `access`, for the outcome of an item or for `stopped_by`, or a new reason in `closed` | Nothing more. Old readers take the first three for unknown and the last for final. |
+| A new value for `access`, for `mode`, for the outcome of an item or for `stopped_by`, or a new reason in `closed` | Nothing more. Old readers take the first four for unknown and the last for final. |
 | Another meaning for something that exists | A new kind or a new schema |
 | A new kind of client frame | A new schema, because an old host closes the connection on it |
 | A new kind of `ask` or `answer`, or a new value for the outcome of a turn or command, an effect, a scope or a status | A new schema, because an old reader could not read a snapshot that has it |
@@ -548,6 +584,8 @@ The session logic is `Session` in `crates/zrig-core`, and its tests are in `test
 | A tool ends as its provider says and never because of an interrupt, and a view warns as long as one may still be running (RIG-CMD-003, RIG-REN-001) | Adapter, session logic and projection | `how-tools-end`, every short order in `tests/session.rs`, and two recorded interrupts up to the screen in `crates/zrig-cli/tests/interrupted.rs` |
 | A turn that goes on after an interrupt shows, and a person can try again (RIG-CMD-003) | Session logic and projection. The host keeps the time. | `slow-stop`, every short order in `tests/session.rs`, and host tests with a provider that obeys, ignores, refuses or only confirms an interrupt, in `crates/zrig-host/tests/stopping.rs` |
 | A run takes messages only once its provider can have them, and a start that takes long shows (RIG-PRV-004, RIG-OBS-001) | [The bridge](bridge.md#when-a-run-is-ready) says when a run is ready. The session logic and the projection do the rest. | `slow-start`, a slow start in `tests/session.rs`, and every recorded session with a provider that opens late |
+| A view can tell what the provider knows of the conversation (RIG-SES-003, RIG-REN-001) | The adapter compares the provider's session with the one asked for. The host says which it asked for. The session logic and the projection do the rest. | `fresh-start`, several starts in `tests/session.rs`, and the random runs in `crates/zrig-sim` |
+| The folder and the mode of a run show as it began, and decide nothing (RIG-SES-003, RIG-AUTH-003) | The host takes the mode from what it tells the adapter. The session logic passes both on. | `fresh-start`, `tests/session.rs`, the host's `tests/process.rs`, and the random runs in `crates/zrig-sim` |
 | No approval that may add access, and no control from text (RIG-AUTH-003, RIG-REN-002) | Projection | `refused-approvals`, `sandbox-changes`, `file-moves`, `capabilities` |
 | One answer for each command ID, one decision for each request (RIG-CMD-001, RIG-CMD-002) | Session logic | Retries, reused IDs and two clients that decide differently |
 | Interrupts, revocations and changed requests that race with commands (RIG-CMD-006, RIG-AUTH-002) | Session logic | The table [Races](#races), and every short order |

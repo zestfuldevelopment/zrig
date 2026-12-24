@@ -243,6 +243,7 @@ fn ready(more: u64) -> Signal {
         } else {
             Sandbox::Active
         }),
+        continues: false,
         approver: Some(Approver::User),
         provider: None,
     }

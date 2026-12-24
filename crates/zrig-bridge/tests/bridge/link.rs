@@ -2,7 +2,7 @@
 
 use zrig_bridge::Bridge;
 use zrig_core::proto::*;
-use zrig_core::{Input, Session, Signal, Step, Task, apply};
+use zrig_core::{Input, Session, Signal, Start, Step, Task, apply};
 use zrig_provider::{Body, CapabilityRecord, OpId, Operation as ProviderOperation, RunId};
 
 use crate::check::{Passed, check};
@@ -70,9 +70,18 @@ impl Host {
 
     /// Asks for a run and returns its number.
     pub fn start_run(&mut self) -> u64 {
+        self.start(false)
+    }
+
+    /// The same, and whether the provider is to go on with its own session.
+    pub fn start(&mut self, continues: bool) -> u64 {
         let label = "Provider".to_owned();
-        let step = self.step(Input::StartRun { label });
-        let [Task::StartRun { run }] = step.tasks[..] else {
+        let step = self.step(Input::StartRun(Start {
+            label,
+            continues,
+            ..Start::default()
+        }));
+        let [Task::StartRun { run, .. }] = step.tasks[..] else {
             panic!("{:?}", step.tasks);
         };
         run

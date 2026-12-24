@@ -84,6 +84,7 @@
           {"id":"act_terminal","label":"Terminal","can":["decide"],"revoked":true,"fence":"e3"}
         ],
         "run": {"id":2,"label":"Fake provider","status":"ready","capabilities":{}},
+        "fresh_start": 55,
         "turns": [
           {"id":"trn_1","run":1,"outcome":"completed","interrupts":[]}
         ],

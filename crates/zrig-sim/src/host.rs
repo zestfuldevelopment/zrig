@@ -617,7 +617,16 @@ impl StandIn {
 
     fn start_run(&self, run: u64, out: &mut Decision<Effect>) {
         let label = "fake".into();
-        out.events.push(RunStarting { run, label }.into());
+        out.events.push(
+            RunStarting {
+                run,
+                label,
+                directory: None,
+                mode: None,
+                continues: false,
+            }
+            .into(),
+        );
         out.effects.push(Effect::Start(run));
     }
 
@@ -676,6 +685,7 @@ impl StandIn {
                 sandbox: None,
                 approver: None,
                 provider: None,
+                continues: false,
             };
             return out.events.push(ready.into());
         }

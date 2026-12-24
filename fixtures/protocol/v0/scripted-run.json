@@ -6,7 +6,7 @@
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":1},"id":"e1","at":1000,"kind":"session.created","skippable":false,"ends_commit":true,"body":{}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":2},"id":"e2","at":2000,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"phone","label":"Phone","can":["submit","decide","interrupt"]}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":3},"id":"e3","at":3000,"kind":"actor.admitted","skippable":false,"ends_commit":true,"body":{"actor":"local","label":"This computer","can":["submit","decide","interrupt"]}},
-    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":4000,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Scripted provider"}},
+    {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":4},"id":"e4","at":4000,"kind":"run.starting","skippable":false,"ends_commit":true,"body":{"run":1,"label":"Scripted provider","mode":"edits"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":5},"id":"e5","at":5000,"kind":"run.ready","skippable":false,"ends_commit":true,"body":{"run":1,"capabilities":{"command_approval":"supported","file_change_approval":"supported","input_during_turn":"unsupported","interrupt":"supported","interrupt_stops_tools":"unsupported","question":"supported","resume":"supported","resume_pending_request":"unsupported","sign_in_state":"unsupported","stream_text":"supported","stream_tool_output":"unsupported","usage":"supported"},"sandbox":"active","approver":"user","provider":{"version":"0","host":"simulated","tested":[{"version":"0","host":"simulated"}]}}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":6},"id":"e6","at":6000,"kind":"item.added","skippable":true,"ends_commit":false,"body":{"item":"itm_1","kind":"user_message","text":"run the tests","outcome":"completed","by":"local","command":"cmd_1"}},
     {"schema":0,"session":"ses_1","cursor":{"incarnation":"inc_1","sequence":7},"id":"e7","at":7000,"kind":"dispatch.intended","skippable":false,"ends_commit":false,"body":{"dispatch":"dsp_1","command":"cmd_1","run":1,"target":{"item":"itm_1"}}},
@@ -275,6 +275,7 @@
             },
             "id": 1,
             "label": "Scripted provider",
+            "mode": "edits",
             "provider": {
               "host": "simulated",
               "tested": [

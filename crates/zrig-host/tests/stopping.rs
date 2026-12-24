@@ -428,7 +428,13 @@ fn a_restart_during_an_attempt_sends_nothing() {
         world.pump().unwrap();
         world.input(Input::Tick).unwrap();
         world.pump().unwrap();
-        assert_eq!(world.effects, [Task::StartRun { run: 2 }]);
+        assert_eq!(
+            world.effects,
+            [Task::StartRun {
+                run: 2,
+                continues: false
+            }]
+        );
 
         let client = &world.clients["terminal"];
         assert_eq!(client.results()[0].outcome, Outcome::Accepted);

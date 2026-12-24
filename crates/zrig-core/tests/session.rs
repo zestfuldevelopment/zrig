@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use zrig_core::proto::*;
 use zrig_core::{
-    Asked, Call, Input, Name, Session, Signal, Step, Task, apply, controls, digest, tools_may_run,
+    Asked, Call, Input, Name, Session, Signal, Start, Step, Task, apply, controls, digest,
+    tools_may_run,
 };
 
 // What the provider calls things. The driver has numbered the names.
@@ -109,8 +110,26 @@ impl Host {
 
     fn start_run(&mut self) {
         let label = "Fake provider".to_owned();
-        self.step(Input::StartRun { label });
+        self.step(Input::StartRun(Start {
+            label,
+            ..Start::default()
+        }));
         self.ready(&["interrupt", "command_approval"]);
+    }
+
+    /// Another run in place of the last one. Returns where it begins.
+    fn start_again(&mut self, start: Start) -> u64 {
+        let run = self.state().run.as_ref().unwrap().id + 1;
+        self.signal(Signal::Ended {
+            reason: RunEnd::Exited,
+            exit_code: None,
+            detail: None,
+        });
+        let continues = start.continues;
+        let step = self.step(Input::StartRun(start));
+        assert_eq!(step.tasks, [Task::StartRun { run, continues }]);
+        assert_eq!(step.events.len(), 1);
+        self.log.len() as u64
     }
 
     fn ready(&mut self, supported: &[&str]) -> Step {
@@ -248,6 +267,7 @@ fn supports(capabilities: BTreeMap<String, Support>) -> Signal {
         sandbox: Some(Sandbox::Active),
         approver: Some(Approver::User),
         provider: None,
+        continues: false,
     }
 }
 
@@ -753,9 +773,10 @@ fn a_log_with_an_unusable_event_takes_only_revocations() {
     for input in [
         Input::Created,
         Input::Restarted,
-        Input::StartRun {
+        Input::StartRun(Start {
             label: label.clone(),
-        },
+            ..Start::default()
+        }),
         Input::Admit {
             actor: actor("tablet"),
             label,
@@ -843,7 +864,10 @@ fn a_report_about_the_run_is_written_when_it_is_news() {
     let mut host = Host::new();
     host.restart();
     let label = "Fake provider".to_owned();
-    host.step(Input::StartRun { label });
+    host.step(Input::StartRun(Start {
+        label,
+        ..Start::default()
+    }));
 
     let provider = RunProvider {
         version: Some("1.2".to_owned()),
@@ -865,6 +889,7 @@ fn a_report_about_the_run_is_written_when_it_is_news() {
             sandbox: sandbox.clone(),
             approver: approver.clone(),
             provider: provider.clone(),
+            continues: false,
         };
         assert_eq!(host.signal(report.clone()).events.len(), 1);
         assert_eq!(host.signal(report).events, []);
@@ -872,6 +897,178 @@ fn a_report_about_the_run_is_written_when_it_is_news() {
         assert_eq!(run.status, RunStatus::Ready);
         assert_eq!((&run.sandbox, &run.approver), (&sandbox, &approver));
         assert_eq!(run.provider, provider);
+    }
+}
+
+/// RIG-SES-003, RIG-REN-001: the log keeps the conversation over every run, and a provider
+/// that begins anew knows none of it. So a view can tell from where on it does.
+#[test]
+fn a_view_can_tell_what_the_provider_knows() {
+    let mut host = Host::new();
+    let goes_on = |confirmed| Signal::Ready {
+        capabilities: BTreeMap::new(),
+        sandbox: None,
+        approver: None,
+        provider: None,
+        continues: confirmed,
+    };
+    let shown = |host: &Host| {
+        let run = host.view.run.as_ref().unwrap();
+        (host.view.fresh_start, run.continues)
+    };
+    let asked = |since, confirmed| Some(Continues { since, confirmed });
+    let goes_on_with_it = || Start {
+        continues: true,
+        ..Start::default()
+    };
+
+    // As long as there is only a notice above, nobody can miss anything.
+    assert_eq!(shown(&host), (None, None));
+    let text = "The provider is signed out.".to_owned();
+    host.signal(Signal::Notice { text });
+    host.start_again(Start::default());
+    assert_eq!(shown(&host), (None, None));
+    host.signal(goes_on(false));
+    host.send("phone", &host.message("phone", "cmd_1", "Call it Kiwi"));
+
+    // The host asks for the same session. That it goes on is for the provider to say.
+    let second = host.start_again(goes_on_with_it());
+    assert_eq!(shown(&host), (None, asked(second, false)));
+    // Each report replaces the one before.
+    for confirmed in [false, true, false, true] {
+        let step = host.signal(goes_on(confirmed));
+        let [EventBody::RunReady(ready)] = &step.events[..] else {
+            panic!("{:?}", step.events);
+        };
+        assert_eq!(ready.continues, confirmed);
+        assert_eq!(host.signal(goes_on(confirmed)), Step::default());
+        assert_eq!(shown(&host), (None, asked(second, confirmed)));
+    }
+    host.send(
+        "phone",
+        &host.message("phone", "cmd_2", "What is its name?"),
+    );
+
+    // Then somebody starts it anew, and after that it goes on again. What was above the
+    // new start stays unknown, also for a view that comes later.
+    let anew = host.start_again(Start::default());
+    assert_eq!(shown(&host), (Some(anew), None));
+    let last = host.start_again(goes_on_with_it());
+    assert_eq!(shown(&host), (Some(anew), asked(last, false)));
+    host.signal(goes_on(true));
+    assert_eq!(shown(&host), (Some(anew), asked(last, true)));
+    host.restart();
+    assert_eq!(shown(&host), (Some(anew), asked(last, true)));
+
+    // Two new starts in a row, with nothing in between.
+    let again = host.start_again(Start::default());
+    assert_eq!(shown(&host), (Some(again), None));
+    let again = host.start_again(Start::default());
+    assert_eq!(shown(&host), (Some(again), None));
+}
+
+/// RIG-SES-003: a session that was saved before its state had the place opens. The place
+/// is not known then until the next start, which a host asks for as soon as it is open.
+#[test]
+fn a_session_saved_without_the_place_opens_and_learns_it_at_the_next_start() {
+    let mut host = Host::new();
+    host.send("phone", &host.message("phone", "cmd_1", "Call it Kiwi"));
+    let anew = host.start_again(Start::default());
+    assert_eq!(host.view.fresh_start, Some(anew));
+
+    let mut saved = serde_json::to_value(&host.session).unwrap();
+    let state = saved["state"].as_object_mut().unwrap();
+    assert_eq!(state.remove("fresh_start"), Some(anew.into()));
+    host.session = serde_json::from_value(saved).unwrap();
+    host.view.fresh_start = None;
+    assert_eq!(&host.view, host.state());
+
+    let anew = host.start_again(Start::default());
+    assert_eq!(host.view.fresh_start, Some(anew));
+}
+
+/// RIG-SES-003: a request can be all that there is above, and people have seen it.
+#[test]
+fn a_question_without_a_message_counts_as_conversation() {
+    let mut host = Host::new();
+    host.signal(Signal::RequestOpened {
+        request: version(1),
+        turn: None,
+        item: None,
+        ask: approval(Some(Access::NoMarker)),
+    });
+    assert_eq!(host.view.items, []);
+    let anew = host.start_again(Start::default());
+    assert_eq!(host.view.fresh_start, Some(anew));
+}
+
+/// RIG-SES-003: the host asked for a new session. An adapter that calls it the old one is
+/// wrong, and the log would contradict itself.
+#[test]
+fn a_provider_cannot_confirm_what_nobody_asked_for() {
+    let mut host = Host::new();
+    let mut claims = supports(BTreeMap::new());
+    if let Signal::Ready { continues, .. } = &mut claims {
+        *continues = true;
+    }
+    let step = host.signal(claims.clone());
+    let [EventBody::RunReady(ready)] = &step.events[..] else {
+        panic!("{:?}", step.events);
+    };
+    assert!(!ready.continues);
+    assert_eq!(host.signal(claims), Step::default());
+    assert_eq!(host.view.run.as_ref().unwrap().continues, None);
+}
+
+/// RIG-SES-003, RIG-AUTH-003, RIG-REN-002: the folder and the mode are there to be read.
+/// They show as they were given, whatever is in them, until another run begins. No
+/// command and no report changes them, and nothing is judged by them.
+#[test]
+fn a_folder_and_a_mode_are_only_shown() {
+    let long = "~/".to_owned() + &"x".repeat(10_000);
+    let odd = "~/a b/\"c\" 'd'/\u{202e}\u{627}\u{644}\u{7}\n\u{1b}[31m; rm -rf /".to_owned();
+    let story: [fn(&mut Host) -> Step; 9] = [
+        |host| host.ready(&["interrupt", "command_approval"]),
+        |host| host.send("phone", &host.message("phone", "cmd_1", "go")),
+        |host| host.signal(Signal::TurnStarted { turn: TURN }),
+        |host| host.ask(approval(Some(Access::NoMarker))),
+        |host| host.send("phone", &host.choice("phone", "cmd_2", "allow")),
+        |host| host.ask(approval(Some(Access::Expands))),
+        |host| host.ask(approval(None)),
+        |host| {
+            let turn = host.view.turns[0].id.clone();
+            let stop = CommandBody::Interrupt(Interrupt { turn });
+            host.send("phone", &host.command("phone", "cmd_3", stop))
+        },
+        |host| host.signal(turn_ended(TurnOutcome::Interrupted)),
+    ];
+    let mut without = None;
+    for (directory, mode) in [
+        (None, None),
+        (Some(String::new()), Some("edits")),
+        (Some(odd), Some("sandbox")),
+        (Some(long), Some("something new")),
+    ] {
+        let mode = mode.map(RunMode::from);
+        let mut host = Host::new();
+        host.start_again(Start {
+            directory: directory.clone(),
+            mode: mode.clone(),
+            ..Start::default()
+        });
+        let told = story.map(|next| {
+            let step = next(&mut host);
+            let mut view = host.view.clone();
+            let run = view.run.as_mut().unwrap();
+            assert_eq!(run.directory.take(), directory);
+            assert_eq!(run.mode.take(), mode);
+            (step, view)
+        });
+        assert_eq!(*without.get_or_insert(told.clone()), told);
+
+        host.start_again(Start::default());
+        let run = host.view.run.unwrap();
+        assert_eq!((run.directory, run.mode), (None, None));
     }
 }
 
@@ -895,7 +1092,10 @@ fn a_slow_start_shows_until_the_run_is_ready_or_has_ended() {
         assert!(!shown(&host));
 
         let label = "Fake provider".to_owned();
-        host.step(Input::StartRun { label });
+        host.step(Input::StartRun(Start {
+            label,
+            ..Start::default()
+        }));
         assert!(!shown(&host));
         let run = host.state().run.as_ref().unwrap().id;
         let step = host.signal(Signal::Delayed);
@@ -1377,7 +1577,11 @@ fn a_run_that_has_ended_says_nothing_more() {
     let allow = host.choice("phone", "cmd_1", "allow");
     let starting = |host: &mut Host| {
         let label = "Another".to_owned();
-        host.step(Input::StartRun { label }).tasks
+        host.step(Input::StartRun(Start {
+            label,
+            ..Start::default()
+        }))
+        .tasks
     };
     assert_eq!(starting(&mut host), []);
     host.signal(Signal::Ended {
@@ -1387,7 +1591,13 @@ fn a_run_that_has_ended_says_nothing_more() {
     });
     let ends = turn_ended(TurnOutcome::Completed);
     assert_eq!(host.signal(ends.clone()), Step::default());
-    assert_eq!(starting(&mut host), [Task::StartRun { run: 2 }]);
+    assert_eq!(
+        starting(&mut host),
+        [Task::StartRun {
+            run: 2,
+            continues: false
+        }]
+    );
     host.signal(Signal::TurnStarted { turn: TURN });
     let late = Input::Signal {
         run: 1,

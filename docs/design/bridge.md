@@ -19,7 +19,7 @@ An adapter in `crates/zrig-provider-…` reports what its provider does, in the 
 
 `session` and `resumable` give the provider's own session IDs. They aren't in the log, because they mean nothing to a view.
 
-**A host that wants to go on after a crash reads `resumable` after every event** and stores what it gets, because it hears of no end when it dies first. If a run that was asked to resume fails before it is ready, `resumable` is empty. That doesn't mean that there is nothing to continue. The host keeps the session that it asked for, until it starts a run without one.
+**A host that wants to go on after a crash reads `resumable` after every event** and stores what it gets, because it hears of no end when it dies first. If a run that was asked to resume fails before it is ready, `resumable` is empty. That doesn't mean that there is nothing to continue. The host keeps the session that it asked for, until it starts a run [without one](session-protocol.md#what-the-provider-knows).
 
 The host itself reports what no adapter can say: that the provider didn't start, that it takes long to, that a turn goes on after an interrupt, or that the host gave the provider up.
 
@@ -39,7 +39,7 @@ What a provider says about its limits and capabilities doesn't make its run read
 
 | Event | What the session logic gets |
 | --- | --- |
-| `SessionReady` | `Ready` with everything that is known now. An unknown sandbox or approver is left out. |
+| `SessionReady` | `Ready` with everything that is known now. An unknown sandbox or approver is left out. `resumed` becomes `continues`, and every later `Ready` of the run repeats it. |
 | `LimitsChanged`, `CapabilitiesChanged` | The same, if the run is ready already. Otherwise nothing [yet](#when-a-run-is-ready). |
 | `SignIn` | A notice if the provider is signed out, otherwise nothing |
 | `OpAcknowledged`, `OpSent`, `OpRejected`, `OpUnresolved` | `Dispatch` as `acknowledged`, `sent`, `refused` or `unresolved`. For an operation of the host itself, see [below](#what-the-host-does-by-itself). |

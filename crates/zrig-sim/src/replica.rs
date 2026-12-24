@@ -317,6 +317,9 @@ impl History {
             return self.push(RunStarting {
                 run,
                 label: "fake".into(),
+                directory: None,
+                mode: None,
+                continues: false,
             });
         };
         if !ready {
@@ -404,6 +407,7 @@ impl History {
             sandbox: self.now.sandbox.clone(),
             approver: approvers[rng.range(0, 3) as usize].clone(),
             provider: None,
+            continues: false,
         });
     }
 

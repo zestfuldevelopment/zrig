@@ -1371,6 +1371,7 @@ fn a_draft_typed_while_the_provider_starts_is_kept_and_sent_once() {
             sandbox: None,
             approver: Some(Approver::User),
             provider: None,
+            continues: false,
         };
         let opened = Event::new(session(), cursor(21), id("e-21"), 0, &opened.into(), true);
         app.receive(HostFrame::Event(opened));

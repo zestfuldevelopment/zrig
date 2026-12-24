@@ -47,6 +47,8 @@ pub struct Bridge {
     sandbox: Option<proto::Sandbox>,
     approver: Option<proto::Approver>,
     provider: RunProvider,
+    /// The provider has said that it goes on with the session it was asked for.
+    continues: bool,
     session: Option<ProviderSessionId>,
     resumable: Option<ProviderSessionId>,
 }
@@ -96,6 +98,7 @@ impl Bridge {
             sandbox: None,
             approver: None,
             provider: provider(None, record),
+            continues: false,
             session: None,
             resumable: None,
         }
@@ -143,13 +146,12 @@ impl Bridge {
         let signal = match body {
             Body::SessionReady {
                 session,
-                // The host has asked for that itself.
-                resumed: _,
+                resumed,
                 provider_version,
                 sandbox: is,
                 approver: by,
             } => {
-                self.session = session;
+                (self.session, self.continues) = (session, resumed);
                 self.provider = provider(provider_version, record);
                 self.capabilities = supports(record.support_by_capability());
                 (self.sandbox, self.approver) = (sandbox(is), approver(by));
@@ -321,7 +323,7 @@ impl Bridge {
     /// do, and the signals say what the session has to hear about that.
     pub fn task(&mut self, task: Task) -> (Option<(OpId, Operation)>, Vec<Signal>) {
         let run = match &task {
-            Task::StartRun { run }
+            Task::StartRun { run, .. }
             | Task::Dispatch { run, .. }
             | Task::Decline { run, .. }
             | Task::Withdraw { run, .. } => *run,
@@ -577,6 +579,7 @@ impl Bridge {
             sandbox: self.sandbox.clone(),
             approver: self.approver.clone(),
             provider: Some(self.provider.clone()),
+            continues: self.continues,
         }
     }
 }
