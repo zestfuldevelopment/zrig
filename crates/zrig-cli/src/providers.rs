@@ -88,8 +88,8 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     match mode {
         // Offered only where all of this was checked, see `new_mode`.
         Mode::ReadsAndEdits => vec![
-            "  Reading: without asking, also outside the project. All of it goes to OpenAI.".into(),
-            "  Only zrig's own files and common places for keys are closed to it.".into(),
+            "  Reading, pictures too: without asking, also outside the project.".into(),
+            "  All of it goes to OpenAI. Closed: zrig's own files, common places for keys.".into(),
             format!(
                 "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
