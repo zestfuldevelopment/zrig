@@ -551,13 +551,15 @@ impl Sessions {
         if old.folder == about.folder || !old.identity.may_be(&about.identity) {
             return Ok(());
         }
-        let (all, _) = self.all()?;
-        for mut it in all {
-            if it.about.folder == old.folder {
-                nothing_runs(&it)?;
-                it.about.folder.clone_from(&about.folder);
-                write(&it)?;
-            }
+        let (mut its, _) = self.all()?;
+        its.retain(|it| it.about.folder == old.folder);
+        // The current one first, as in a move: if this is cut off, no older one is current
+        // under the new name.
+        its.sort_by_key(|it| std::cmp::Reverse(it.about.chosen()));
+        for mut it in its {
+            nothing_runs(&it)?;
+            it.about.folder.clone_from(&about.folder);
+            write(&it)?;
         }
         Ok(())
     }
@@ -1506,6 +1508,28 @@ mod tests {
         assert_eq!((its.about.number, its.about.chosen), (4, Some(4)));
         fs::write(&file, content).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(three));
+    }
+
+    /// RIG-SES-001: if noting a new name is cut off, no older session is current under it.
+    #[test]
+    fn a_new_name_that_is_noted_halfway_makes_no_older_session_current() {
+        for current_fails in [true, false] {
+            let computer = Computer::new();
+            let folder = computer.folder("app");
+            let one = computer.make(&folder);
+            let two = computer.another(&folder, &one).unwrap();
+            let moved = computer.root.path().join("moved");
+            fs::rename(&folder, &moved).unwrap();
+            let fails = if current_fails { &two } else { &one };
+            fs::create_dir(fails.directory.join("session.new")).unwrap();
+            let about = computer.sessions.next(&two, &moved, "one", Mode::Edits);
+            let about = about.unwrap();
+            computer.sessions.make_another(&about, &two, 0).unwrap_err();
+            let found = computer.found(&moved);
+            let is = |it: &Found, of: &Session| matches!(it, Found::Session(it) if it.directory == of.directory);
+            assert!(!is(&found, &one), "{found:?}");
+            assert_eq!(is(&found, &two), !current_fails, "{found:?}");
+        }
     }
 
     #[test]
