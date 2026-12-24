@@ -17,6 +17,7 @@ use crate::client::Client;
 use crate::paths;
 use crate::restart;
 use crate::text::{self, Measure, clip, width, wrap};
+use crate::unknown;
 use crate::usage;
 
 pub const GUTTER: &str = "│ ";
@@ -1488,6 +1489,8 @@ pub(crate) fn transcript(
         }
     };
     let mut passed = 0;
+    // What zrig could not take in is said once, and in full in the details.
+    let mut not_known_said = false;
     for entry in timeline(state) {
         let sequence = match &entry {
             Entry::Item(item) => item.sequence,
@@ -1498,6 +1501,12 @@ pub(crate) fn transcript(
         passed = sequence;
         match entry {
             Entry::FreshStart(_) => fresh_start_rows(page, &mut rows, state),
+            Entry::Item(item) if !details && unknown::is_notice(item) => {
+                if !std::mem::replace(&mut not_known_said, true) {
+                    let words = format!("{} Details: Ctrl-O", unknown::words(state));
+                    page.say(&mut rows, Style::Chrome, &words);
+                }
+            }
             Entry::Item(item) => {
                 rows.extend(item_rows(page, state, me, item, details, current, folder));
                 if !details {

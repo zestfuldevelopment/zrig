@@ -14,6 +14,7 @@ mod plain;
 mod restart;
 mod run;
 mod text;
+mod unknown;
 mod usage;
 
 pub use app::{App, Effect, Key, REQUEST_DWELL, SELECTION_DWELL, Screen};

@@ -159,6 +159,10 @@ Requests are numbered as printed, and a new revision gets a new number. An answe
 
 Input is read once the state is current, so a `say` or `interrupt` written in advance is not turned down merely for being early.
 
+## What zrig does not know
+
+Where the provider sends something that zrig cannot take in, the host writes a notice for each, with names that only its makers can use. The full screen says once in a session that the provider sent something that zrig doesn't know, and shows every notice in full in the details (`fixtures/text/unknown.json`, for the phone too). Plain mode has no details and prints each. Nothing is dropped: one may be the only trace of a request that zrig refused.
+
 ## Paths
 
 A path inside the session's folder is shown from there on, as `./src/main.rs`, and a command's directory that is the folder itself as "in the session's folder". That holds only where it leaves no doubt which file is meant: the path starts with the folder as it is written, has no `..` in it, and no part of it below the folder is a link. Everything else is shown whole, and so is every path in the details. A view that does not know the folder on its own machine shows every path whole.

@@ -1,0 +1,9 @@
+{
+ "about": "What a view says of the notices that the host writes when the provider sent something that zrig could not take in (RIG-REN-001, RIG-EVT-005). A notice item whose text starts with one of `starts` is such a notice. Outside the details, a view says `words` once in a session, where the first of them stands, and leaves the others out; the details show every one in full. `{provider}` is the run's label, drawn as `inline` in untrusted.json, or `The provider` before there is a run. The terminal adds `after_in_terminal`.",
+ "starts": [
+  "The provider sent something that zrig does not know: ",
+  "The provider sent something that zrig cannot read: "
+ ],
+ "words": "{provider} sent something that zrig doesn't know.",
+ "after_in_terminal": " Details: Ctrl-O"
+}
