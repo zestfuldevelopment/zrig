@@ -73,7 +73,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     let sessions = background::sessions()?;
     // First what has to be asked, and only then anything is written.
     let next = match (sessions.find(&folder)?, &go.provider) {
-        (Found::Unreadable(why), _) => return Err(refused(why)),
+        (Found::Unreadable(why), _) => {
+            no_unreadable_host(&folder, &sessions)?;
+            return Err(refused(why));
+        }
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
             let joins = background::goes_on(&session.directory)?;
@@ -110,12 +113,12 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             }
             return Err(refused(words));
         }
-        (Found::Nothing { unreadable, .. }, Some(provider)) => {
+        (Found::Nothing { .. }, Some(provider)) => {
             not_among_our_files(&folder, &sessions)?;
             if let Some(why) = providers::missing(provider, go.program.as_deref(), &folder) {
                 return Err(refused(why));
             }
-            is_of_another_folder(&folder, &unreadable)?;
+            is_of_another_folder(&folder, &sessions)?;
             not_by_accident(&folder)?;
             Next::Make(provider.clone())
         }
@@ -135,6 +138,8 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
     let folder = checked(&go)?;
     let sessions = background::sessions()?;
     not_among_our_files(&folder, &sessions)?;
+    // Before anything is asked.
+    no_unreadable_host(&folder, &sessions)?;
     let found = sessions.find(&folder)?;
     let is_another_folder = matches!(found, Found::Replaced(_));
     let before = match found {
@@ -164,9 +169,7 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
         ))?;
         not_by_accident(&folder)?;
     }
-    let unreadable = sessions.of_no_known_folder()?;
-    let unreadable: Vec<String> = unreadable.into_iter().map(|it| it.why).collect();
-    is_of_another_folder(&folder, &unreadable)?;
+    is_of_another_folder(&folder, &sessions)?;
     background::let_it_end(&before.directory)?;
     // A faster window may have started another one.
     has_no_host(&before)?;
@@ -268,12 +271,9 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     let mut about = match &next {
         Next::Open(session) => session.about.clone(),
         Next::Take(session) => session.about.moved_to(folder)?,
-        Next::Make(provider) => About::new(
-            folder,
-            provider,
-            None,
-            mode_of_a_new_one(&go, provider, folder)?,
-        )?,
+        Next::Make(provider) => {
+            sessions.first(folder, provider, mode_of_a_new_one(&go, provider, folder)?)?
+        }
         Next::Another(_, about) => about.clone(),
     };
     about.program = go.program.clone().or(about.program);
@@ -649,23 +649,47 @@ fn nothing_here(folder: &Path, around: Option<&Session>, gone: &[Session]) -> St
 }
 
 /// A session that can't be read and names no folder could be a newer one of `folder`. Then
-/// the one that was found is an older one, so that is said before zrig goes on with it. Only
-/// if a host runs in such a session, a person has to say that it is of another folder: two
-/// providers must never work in one. Nobody is asked who `joins` a host that runs already.
+/// the one that was found is an older one, so that is said before zrig goes on with it.
+/// Whoever `joins` a host that runs already starts nothing.
 fn is_the_newest(joins: bool, folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    if !joins {
+        no_unreadable_host(folder, sessions)?;
+    }
     for it in sessions.of_no_known_folder()? {
-        if !joins && background::running(&it.directory)? {
-            agreed(&format!(
-                "a host runs for a session that can't be read. {}\nIf that is a session of {}, \
-                 use `zrig stop` first. Is it one of another folder?",
-                it.why,
-                name(folder)
-            ))?;
+        eprintln!(
+            "zrig: a session can't be read. It could be a newer one of this folder. {}",
+            it.why
+        );
+    }
+    Ok(())
+}
+
+/// If a host runs for a session that can't be read and may be of `folder`, no provider
+/// starts there, whatever anybody answers: it could be the second one.
+fn no_unreadable_host(folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    for it in sessions.of_folder(folder)?.unreadable {
+        if !background::running(&it.directory)? {
+            continue;
+        }
+        let (which, stop) = if it.is_not_of(folder) {
+            ("the folder that had this name", stop_anyway(None))
         } else {
-            eprintln!(
-                "zrig: a session can't be read. It could be a newer one of this folder. {}",
+            ("this folder", "zrig stop".into())
+        };
+        return Err(refused(format!(
+            "a host still runs for {which}, for a session that can't be read. {}\nEnd it first: \
+             `{stop}`",
+            it.why
+        )));
+    }
+    for it in sessions.of_no_known_folder()? {
+        if background::running(&it.directory)? {
+            return Err(refused(format!(
+                "a host still runs for a session that can't be read and may be one of {}. {}\n\
+                 End it first: `zrig stop`, which asks before it ends that one",
+                name(folder),
                 it.why
-            );
+            )));
         }
     }
     Ok(())
@@ -692,22 +716,24 @@ fn no_other_host(own: Option<&Session>, folder: &Path, sessions: &Sessions) -> i
             name(&it.about.folder)
         )));
     }
-    Ok(())
+    no_unreadable_host(folder, sessions)
 }
 
 /// There must not be a second session for one folder, and only a person knows whose the
 /// unreadable ones are. Once the folder has a session, nobody is asked again.
-fn is_of_another_folder(folder: &Path, unreadable: &[String]) -> io::Result<()> {
+fn is_of_another_folder(folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    no_unreadable_host(folder, sessions)?;
+    let unreadable = sessions.of_no_known_folder()?;
     if unreadable.is_empty() {
         return Ok(());
     }
-    let question = format!(
+    let why: Vec<&str> = unreadable.iter().map(|it| it.why.as_str()).collect();
+    agreed(&format!(
         "a session cannot be read, so it is not known whether it belongs to this folder.\n  \
          {}\nIs {} another folder, which needs a session of its own?",
-        unreadable.join("\n  "),
+        why.join("\n  "),
         name(folder)
-    );
-    agreed(&question)
+    ))
 }
 
 /// If zrig's own files are in the folder, a command of a provider could pass for the person
@@ -1089,6 +1115,7 @@ pub fn move_here(old: &Path) -> io::Result<()> {
     let sessions = background::sessions()?;
     let folder: PathBuf = env::current_dir()?;
     not_among_our_files(&folder, &sessions)?;
+    no_unreadable_host(&folder, &sessions)?;
     // This is the session's own folder, under another name.
     let is_its_own = |session: &Session| -> io::Result<bool> {
         let here = sessions.named(&folder)?;
@@ -1133,7 +1160,7 @@ pub fn move_here(old: &Path) -> io::Result<()> {
         ))?;
     }
     match sessions.find(&folder)? {
-        Found::Nothing { unreadable, .. } => is_of_another_folder(&folder, &unreadable)?,
+        Found::Nothing { .. } => is_of_another_folder(&folder, &sessions)?,
         Found::Unreadable(why) => return Err(refused(why)),
         Found::Session(_) | Found::Replaced(_) => {}
     }
