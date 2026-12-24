@@ -136,6 +136,8 @@ fn go(args: &[OsString]) -> Option<Go> {
 }
 
 fn main() -> ExitCode {
+    // Before anything else, so that an update from now on counts.
+    hold::this_zrig();
     // First: a process started as the scripted provider plays and ends here.
     zrig_host::demo::play_if_asked();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();

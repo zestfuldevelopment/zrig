@@ -1,59 +1,96 @@
 //! A turn is interrupted, and the provider says so late, never, after the host
 //! has given up waiting, or after the turn has ended (RIG-CMD-003).
+//!
+//! No case depends on how fast the machine is: the provider goes on with its turn
+//! and acknowledges the interrupt when it is told to, once both views show what has
+//! to come first.
 
 use super::{Stage, running};
-use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use zrig_core::Sync;
 use zrig_core::proto::{CommandBody, DispatchStatus, Interrupt, State, TurnOutcome};
-use zrig_core::{Replica, Sync};
+use zrig_provider_fake::process::Told;
 
 /// The time between the things that the provider does in these cases.
 const PACE: Duration = Duration::from_millis(400);
+/// How long the host waits for news of what it sent, if it is to give up.
+const SHORT: Duration = Duration::from_millis(1000);
+/// The same, if it must not give up. Longer than the views wait for anything.
+const LONG: Duration = Duration::from_secs(600);
+
+/// What a view shows of the interrupt, and how the turn has ended.
+type Shown = (&'static str, Option<TurnOutcome>);
 
 struct Case {
     name: &'static str,
-    /// When the provider acknowledges an interrupt, if it ever does.
-    acknowledges: Option<Duration>,
-    /// How long the host waits for news of what it sent.
     news: Duration,
-    /// What both views show one after the other.
-    shows: &'static [&'static str],
-    turn: TurnOutcome,
+    /// Everything that both views show, one after the other, and what the provider
+    /// is told once both show it.
+    shows: &'static [(Shown, Option<Told>)],
 }
+
+const COMPLETED: Option<TurnOutcome> = Some(TurnOutcome::Completed);
+const INTERRUPTED: Option<TurnOutcome> = Some(TurnOutcome::Interrupted);
 
 const CASES: [Case; 4] = [
     Case {
         name: "acknowledged after a delay",
-        acknowledges: Some(Duration::from_millis(1200)),
-        news: Duration::from_secs(30),
-        shows: &["requested", "acknowledged"],
-        turn: TurnOutcome::Interrupted,
+        news: LONG,
+        shows: &[
+            (("requested", None), Some(Told::Confirm)),
+            (("acknowledged", None), None),
+            (("acknowledged", INTERRUPTED), None),
+        ],
     },
     Case {
         name: "never acknowledged",
-        acknowledges: None,
-        news: Duration::from_millis(1500),
-        shows: &["requested", "unresolved"],
-        turn: TurnOutcome::Completed,
+        news: SHORT,
+        shows: &[
+            (("requested", None), None),
+            (("unresolved", None), Some(Told::GoOn)),
+            (("unresolved", COMPLETED), None),
+        ],
     },
     Case {
         name: "acknowledged after the host had given up",
-        acknowledges: Some(Duration::from_millis(2000)),
-        news: Duration::from_millis(1000),
-        shows: &["requested", "unresolved", "acknowledged"],
-        turn: TurnOutcome::Interrupted,
+        news: SHORT,
+        shows: &[
+            (("requested", None), None),
+            (("unresolved", None), Some(Told::Confirm)),
+            (("acknowledged", None), None),
+            (("acknowledged", INTERRUPTED), None),
+        ],
     },
     Case {
         name: "after the turn had ended",
-        acknowledges: Some(Duration::from_secs(7)),
-        news: Duration::from_secs(30),
-        shows: &["requested", "acknowledged"],
-        turn: TurnOutcome::Completed,
+        news: LONG,
+        shows: &[
+            (("requested", None), Some(Told::GoOn)),
+            (("requested", COMPLETED), Some(Told::Confirm)),
+            (("acknowledged", COMPLETED), None),
+        ],
     },
 ];
 
-/// What a view shows of the interrupt, and how the turn has ended.
-type Shown = (&'static str, Option<TurnOutcome>);
+/// The file whose presence tells the provider this.
+fn file(record: &Path, told: Told) -> PathBuf {
+    record.with_extension(match told {
+        Told::Confirm => "confirm",
+        Told::GoOn => "go-on",
+    })
+}
+
+/// What the provider with this record is told, each thing once.
+pub(super) fn heard(record: &Path) -> impl FnMut() -> Option<Told> + use<> {
+    let mut left: Vec<_> = [Told::Confirm, Told::GoOn]
+        .map(|told| (file(record, told), told))
+        .into();
+    move || {
+        let at = left.iter().position(|(file, _)| file.exists())?;
+        Some(left.remove(at).1)
+    }
+}
 
 impl Stage {
     pub fn interrupt(&mut self) -> Result<String, String> {
@@ -61,12 +98,13 @@ impl Stage {
         for case in &CASES {
             let said = |why| format!("{}: {why}", case.name);
             let mut stage =
-                Stage::open_interrupted(&self.launch.program, PACE, case.acknowledges, case.news)
-                    .map_err(said)?;
+                Stage::open_interrupted(&self.launch.program, PACE, case.news).map_err(said)?;
             stage.interrupted(case).map_err(said)?;
             // It counts the provider's record again once nothing can be added.
             stage.close().map_err(said)?;
-            told.push(format!("{} ({})", case.name, case.shows.join(", ")));
+            let mut words: Vec<&str> = case.shows.iter().map(|((word, _), _)| *word).collect();
+            words.dedup();
+            told.push(format!("{} ({})", case.name, words.join(", ")));
         }
         Ok(format!(
             "interrupted four times, each on a session of its own: {}. Both views showed the same \
@@ -85,38 +123,25 @@ impl Stage {
         let turn = phone.state().turns.last().ok_or("no turn")?.id.clone();
         phone.send(CommandBody::Interrupt(Interrupt { turn }))?;
         self.sent.interrupts += 1;
+        // Only what has reached the provider can be acknowledged late.
+        self.counted()?;
 
-        let ends = case.shows.last().copied();
-        let mut histories = Vec::new();
-        for view in [&mut self.terminal, phone] {
-            // Looked at before each event that the view takes, so none is missed.
-            let history: RefCell<Vec<Shown>> = RefCell::default();
-            view.until("the last of the interrupt", |replica: &Replica| {
-                let Some(now) = shown(replica.state()) else {
-                    return false;
-                };
-                let mut history = history.borrow_mut();
-                if history.last() != Some(&now) {
-                    history.push(now);
+        let mut before = None;
+        for (expected, told) in case.shows {
+            let phone = self.phone.as_mut().ok_or("no phone")?;
+            for (who, view) in [("the terminal", &mut self.terminal), ("the phone", phone)] {
+                // Looked at before each event that the view takes, so none is missed.
+                let what = format!("{expected:?} after {before:?}");
+                view.until(&what, |replica| shown(replica.state()) != before)?;
+                let now = shown(view.state());
+                if now != Some(*expected) {
+                    return Err(format!("{who} showed {now:?} and not {what}"));
                 }
-                Some(now.0) == ends && now.1.is_some()
-            })?;
-            histories.push(history.into_inner());
-        }
-        let desk = &histories[0];
-        if histories[1] != *desk {
-            return Err(format!("the views showed {histories:?}"));
-        }
-        let mut words: Vec<&str> = desk.iter().map(|shown| shown.0).collect();
-        words.dedup();
-        let turn = desk.last().and_then(|shown| shown.1);
-        if words != case.shows || turn != Some(case.turn) {
-            return Err(format!("both showed {desk:?}"));
-        }
-        // The case of that name, and not one where the word came in time.
-        let still_asked = desk.contains(&("requested", Some(TurnOutcome::Completed)));
-        if case.turn == TurnOutcome::Completed && case.acknowledges.is_some() && !still_asked {
-            return Err(format!("the turn did not end first: {desk:?}"));
+            }
+            before = Some(*expected);
+            if let Some(told) = told {
+                std::fs::write(file(&self.record, *told), "").map_err(|e| e.to_string())?;
+            }
         }
         let phone = self.phone.as_mut().ok_or("no phone")?;
         let head = self.terminal.cursor().max(phone.cursor());
@@ -127,8 +152,13 @@ impl Stage {
                     .is_some_and(|cursor| cursor.sequence >= head)
             })?;
         }
-        if self.terminal.state() != self.phone.as_ref().ok_or("no phone")?.state() {
+        let phone = self.phone.as_ref().ok_or("no phone")?;
+        if self.terminal.state() != phone.state() {
             return Err("the two hold different state".into());
+        }
+        if shown(phone.state()) != before {
+            let now = shown(phone.state());
+            return Err(format!("both showed {now:?} after {before:?}"));
         }
         self.counted()
     }

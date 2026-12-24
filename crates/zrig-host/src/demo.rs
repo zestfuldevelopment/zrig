@@ -15,12 +15,12 @@ use zrig_bridge::Bridge;
 use zrig_provider::*;
 use zrig_provider_fake::OnInterrupt;
 use zrig_provider_fake::adapter::Fake;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step};
+use zrig_provider_fake::process::{About, Act, Ask, AskItem, Plan, Process, Step, Told};
 
 use crate::process::Setup;
 use crate::run;
 use crate::service;
-pub use crate::service::{Error, PHONE_CAN, Phone};
+pub use crate::service::{Error, PHONE_CAN, Phone, Started};
 
 const PROVIDER: &str = "--play-the-provider";
 
@@ -39,7 +39,8 @@ pub fn play_if_asked() {
 
 /// Serves the session in `directory` until Ctrl-C or SIGTERM, and starts one if there is
 /// none. `ready` runs once clients can attach. The script waits for `pace` before each
-/// step. What the provider counts goes to `<directory>.provider.txt`.
+/// step. What the provider counts goes to `<directory>.provider.txt`, and its project is the
+/// empty folder `<directory>.work`.
 pub fn serve(directory: &Path, pace: Duration, ready: impl FnOnce(&Phone)) -> Result<(), Error> {
     serve_until(directory, pace, std::future::pending::<()>(), ready)
 }
@@ -52,10 +53,21 @@ pub fn serve_until(
     stop: impl Future,
     ready: impl FnOnce(&Phone),
 ) -> Result<(), Error> {
-    let setup = setup(directory, pace).map_err(|error| Error::Other(error.into()))?;
-    service::serve_until(directory, true, setup, stop, |started| {
+    serve_started(directory, pace, stop, |started| {
         ready(started.phone.as_ref().expect("it was asked for"));
     })
+}
+
+/// Like [`serve_until`], for a caller that also wants to start another run later.
+/// `ready` always gets a phone.
+pub fn serve_started(
+    directory: &Path,
+    pace: Duration,
+    stop: impl Future,
+    ready: impl FnOnce(&Started),
+) -> Result<(), Error> {
+    let setup = setup(directory, pace).map_err(|error| Error::Other(error.into()))?;
+    service::serve_until(directory, true, setup, stop, ready)
 }
 
 type Made = fn(RunId, &CapabilityRecord) -> Bridge;
@@ -63,6 +75,9 @@ type Made = fn(RunId, &CapabilityRecord) -> Bridge;
 fn setup(directory: &Path, pace: Duration) -> io::Result<Setup<Scripted, Made>> {
     let record = std::path::absolute(directory)?.with_added_extension("provider.txt");
     let pace = pace.as_millis().to_string();
+    // Of its own, because a host starts nothing where its files are.
+    let cwd = std::path::absolute(directory)?.with_added_extension("work");
+    std::fs::create_dir_all(&cwd)?;
     Ok(Setup {
         provider: Scripted {
             program: std::env::current_exe()?,
@@ -72,7 +87,7 @@ fn setup(directory: &Path, pace: Duration) -> io::Result<Setup<Scripted, Made>> 
         },
         bridge: Bridge::new,
         open: OpenSession {
-            cwd: std::env::current_dir()?,
+            cwd,
             resume: None,
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
@@ -168,10 +183,23 @@ pub fn plan(pace: Duration) -> Plan {
     }
 }
 
+/// How often a provider that is told what to do looks whether it was.
+const ASK_AGAIN: Duration = Duration::from_millis(10);
+
 /// Plays `plan` on standard input and output until the process has to exit, and returns
 /// its exit code. `record` gets a line for the start, for every operation that arrives
 /// and for every command that takes effect. It is the provider's own count of them.
 pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
+    play_told(plan, record, None)
+}
+
+/// The same for a provider that somebody tells what to do while it runs. `told` is asked
+/// again and again, and returns each thing once.
+pub fn play_told(
+    plan: Plan,
+    record: Option<PathBuf>,
+    mut told: Option<&mut dyn FnMut() -> Option<Told>>,
+) -> io::Result<i32> {
     let mut record = match record {
         Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
         None => None,
@@ -211,6 +239,9 @@ pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
     let (mut received, mut effects) = (0, 0);
     let mut open = true;
     loop {
+        while let Some(what) = told.as_mut().and_then(|told| told()) {
+            process.tell(now(), what);
+        }
         let output = process.read(now());
         for id in &process.received()[received..] {
             note(format!("received {id}"))?;
@@ -227,7 +258,10 @@ pub fn play(plan: Plan, record: Option<PathBuf>) -> io::Result<i32> {
             return Ok(exit.code.unwrap_or(1));
         }
         let wait = process.next_wake().map(|at| at.saturating_sub(now()));
-        let wait = Duration::from_micros(wait.unwrap_or(3_600_000_000));
+        let mut wait = Duration::from_micros(wait.unwrap_or(3_600_000_000));
+        if told.is_some() {
+            wait = wait.min(ASK_AGAIN);
+        }
         if !open {
             std::thread::sleep(wait);
             continue;

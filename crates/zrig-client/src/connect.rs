@@ -16,9 +16,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, split};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
-use zrig_proto::{ActorId, ClientFrame, Hello, HostFrame, SCHEMA, SessionId};
+use zrig_proto::{ActorId, ClientFrame, CloseReason, Closed, Hello, HostFrame, SCHEMA, SessionId};
 
-use crate::auth::{Bytes32, ClientAuth, Endpoint, FromHost, Key};
+use crate::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key, shown_name};
 use crate::frame::{Decoder, MAX_TO_CLIENT, MAX_TO_HOST, MAX_UNAUTHENTICATED, encode};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,6 +143,8 @@ impl Drop for Connection {
 #[derive(Deserialize)]
 struct Local {
     session: SessionId,
+    /// Where a client shows that it can write. A host of an earlier zrig has none.
+    shown: Option<PathBuf>,
     #[cfg(windows)]
     pipe: String,
     #[cfg(windows)]
@@ -182,7 +184,13 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 opened = timeout(CONNECT_TIMEOUT, open(&self.target)) => opened,
                 () = left(&mut self.frames) => return,
             };
-            if let Ok(Ok((stream, decoder))) = opened {
+            if let Ok(Ok(Opened::Closed(reason))) = opened {
+                let is_final = reason.is_final();
+                let closed = HostFrame::Closed(Closed { reason });
+                if !(self.deliver)(Incoming::Frame(Box::new(closed))) || is_final {
+                    return;
+                }
+            } else if let Ok(Ok(Opened::Open(stream, decoder))) = opened {
                 let since = Instant::now();
                 self.open.store(true, Ordering::SeqCst);
                 let end = self.connection(stream, decoder).await;
@@ -224,6 +232,7 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
         let (mut from, mut to) = split(stream);
         let mut buffer = vec![0; 64 * 1024];
         let mut heard = Instant::now();
+        let mut closed = false;
         loop {
             tokio::select! {
                 () = sleep_until(heard + SILENCE) => return End::Lost,
@@ -246,7 +255,9 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                             HostFrame::Ping(ping) => {
                                 let pong = serde_json::to_vec(&ClientFrame::Pong(ping));
                                 let pong = pong.expect("a frame has string keys");
-                                out.extend(encode(&pong, MAX_TO_HOST).expect("a pong is small"));
+                                if !closed {
+                                    out.extend(encode(&pong, MAX_TO_HOST).expect("a pong is small"));
+                                }
                                 continue;
                             }
                             HostFrame::Pong(_) => continue,
@@ -274,9 +285,15 @@ impl<F: FnMut(Incoming) -> bool> Worker<F> {
                 }
                 written = to.write(&out), if !out.is_empty() => match written {
                     Ok(written) if written > 0 => drop(out.drain(..written)),
-                    _ => return End::Lost,
+                    // The host has closed. It may have said why, and that can still be read.
+                    _ => {
+                        closed = true;
+                        self.open.store(false, Ordering::SeqCst);
+                        out.clear();
+                    }
                 },
                 frame = self.frames.recv() => match frame {
+                    Some(_) if closed => {}
                     Some(frame) => out.extend(frame),
                     None => {
                         let _ = timeout(LEAVE_TIMEOUT, to.write_all(&out)).await;
@@ -298,27 +315,46 @@ fn invalid(error: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error.to_string())
 }
 
+enum Opened {
+    Open(Box<dyn Stream>, Decoder),
+    /// The host is there, and has said why it hears nothing from this client.
+    Closed(CloseReason),
+}
+
 /// Connects and proves both sides to each other where the transport needs it.
-async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
+async fn open(target: &Target) -> io::Result<Opened> {
     match target {
         Target::Directory { directory, session } => {
-            let local = describe(directory)?;
+            // From here on only this path. Whoever has made another directory with the same
+            // files cannot give it the path of the host's.
+            #[cfg(unix)]
+            let directory = &directory.canonicalize()?;
+            let mut local = describe(directory)?;
             if local.session != *session {
                 return Err(invalid("another session runs in this directory"));
             }
+            // An earlier zrig, and that stays so for as long as it runs.
+            let Some(folder) = local.shown.take() else {
+                return Ok(Opened::Closed(CloseReason::UnsupportedSchema));
+            };
             #[cfg(unix)]
             {
                 let stream = tokio::net::UnixStream::connect(directory.join("sock")).await?;
-                let decoder = Decoder::new(MAX_TO_CLIENT);
-                Ok((Box::new(stream), decoder))
+                let mut stream: Box<dyn Stream> = Box::new(stream);
+                let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
+                let at = Endpoint::Socket(directory.clone());
+                let closed = show(&mut stream, &mut decoder, &folder, &at).await?;
+                decoder.set_limit(MAX_TO_CLIENT);
+                Ok(closed.map_or(Opened::Open(stream, decoder), Opened::Closed))
             }
             #[cfg(windows)]
             {
                 let options = tokio::net::windows::named_pipe::ClientOptions::new();
                 let mut stream: Box<dyn Stream> = Box::new(options.open(&local.pipe)?);
                 let at = Endpoint::Pipe(local.pipe);
-                let decoder = prove(&mut stream, "local", local.key, at).await?;
-                Ok((stream, decoder))
+                let mut decoder = prove(&mut stream, "local", local.key, at.clone()).await?;
+                let closed = show(&mut stream, &mut decoder, &folder, &at).await?;
+                Ok(closed.map_or(Opened::Open(stream, decoder), Opened::Closed))
             }
         }
         Target::Loopback { port, device, key } => {
@@ -327,7 +363,51 @@ async fn open(target: &Target) -> io::Result<(Box<dyn Stream>, Decoder)> {
             let mut stream: Box<dyn Stream> = Box::new(stream);
             let at = Endpoint::Loopback(*port);
             let decoder = prove(&mut stream, device.as_str(), *key, at).await?;
-            Ok((stream, decoder))
+            Ok(Opened::Open(stream, decoder))
+        }
+    }
+}
+
+/// Makes the file that the host asks for. If that is not possible, the host says so to the
+/// view, so this is not an error here. A host that asks for nothing can say why.
+async fn show(
+    stream: &mut Box<dyn Stream>,
+    decoder: &mut Decoder,
+    folder: &Path,
+    at: &Endpoint,
+) -> io::Result<Option<CloseReason>> {
+    // A host that has closed already can have said why, and that can still be read.
+    let _ = stream.write_all(&said(&FromClient::Ask {})?).await;
+    let nonce = match hear(stream, decoder).await? {
+        FromHost::Show { nonce } => nonce,
+        FromHost::Closed { reason } => {
+            let reason = serde_json::from_value(reason.into()).map_err(invalid)?;
+            return Ok(Some(reason));
+        }
+        FromHost::Challenge { .. } => return Err(invalid("the host asks for something else")),
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let _ = options.open(folder.join(shown_name(&nonce, at)));
+    let _ = stream.write_all(&said(&FromClient::Shown {})?).await;
+    Ok(None)
+}
+
+fn said(message: &FromClient) -> io::Result<Vec<u8>> {
+    encode(&serde_json::to_vec(message)?, MAX_UNAUTHENTICATED).map_err(invalid)
+}
+
+async fn hear(stream: &mut Box<dyn Stream>, decoder: &mut Decoder) -> io::Result<FromHost> {
+    let mut buffer = [0; 1024];
+    loop {
+        if let Some(body) = decoder.next().map_err(invalid)? {
+            return serde_json::from_slice(&body).map_err(invalid);
+        }
+        match stream.read(&mut buffer).await? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            read => decoder.push(&buffer[..read]),
         }
     }
 }
@@ -341,27 +421,14 @@ async fn prove(
     let mut nonce = [0; 32];
     getrandom::fill(&mut nonce).map_err(io::Error::other)?;
     let (auth, opening) = ClientAuth::open(device.to_owned(), key, Bytes32(nonce), at);
-    let frame = |message| -> io::Result<Vec<u8>> {
-        encode(&serde_json::to_vec(&message)?, MAX_UNAUTHENTICATED).map_err(invalid)
-    };
-    stream.write_all(&frame(opening)?).await?;
+    stream.write_all(&said(&opening)?).await?;
     let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
-    let mut buffer = [0; 1024];
-    let body = loop {
-        if let Some(body) = decoder.next().map_err(invalid)? {
-            break body;
-        }
-        match stream.read(&mut buffer).await? {
-            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
-            read => decoder.push(&buffer[..read]),
-        }
-    };
-    let challenge: FromHost = serde_json::from_slice(&body).map_err(invalid)?;
+    let challenge = hear(stream, &mut decoder).await?;
     // Until here nothing the peer said can be believed, whatever it was.
     let proof = auth
         .answer(&challenge)
         .map_err(|_| invalid("the peer is not the host"))?;
-    stream.write_all(&frame(proof)?).await?;
+    stream.write_all(&said(&proof)?).await?;
     decoder.set_limit(MAX_TO_CLIENT);
     Ok(decoder)
 }

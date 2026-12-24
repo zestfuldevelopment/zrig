@@ -20,6 +20,7 @@ pub struct Plan {
     pub approver: Approver,
     /// Whether it confirms what it was sent.
     pub confirms: bool,
+    /// Acknowledged after [`NEVER`], an interrupt waits for [`Told::Confirm`].
     pub on_interrupt: OnInterrupt,
     /// How long it takes to say that it is ready. [`NEVER`] if it never does.
     pub start_after: Micros,
@@ -31,6 +32,17 @@ pub struct Plan {
     pub blank_receipt: Option<u64>,
     /// What each turn does. Used again from the start when they run out.
     pub turns: Vec<Vec<Step>>,
+}
+
+/// What somebody outside can tell the provider while it runs, so that the order of
+/// things doesn't depend on how fast the machine is. It holds from then on until the
+/// process ends, so also for what comes later, such as another turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// Confirm the interrupts that wait for it.
+    Confirm,
+    /// Go on with a turn that has come to [`Act::Hold`].
+    GoOn,
 }
 
 /// One thing that happens in a turn, `delay` after the one before.
@@ -50,6 +62,8 @@ pub enum Act {
         takes: Micros,
     },
     Ask(Ask),
+    /// Waits for [`Told::GoOn`], unless it was told so before.
+    Hold,
     /// Reports this many tokens as the total so far.
     Used(u64),
     Lose(Capability),
@@ -145,6 +159,11 @@ pub struct Process {
     effects: Vec<String>,
     receipts: u64,
     input_closed: bool,
+    told: Vec<Told>,
+    /// The turn that has come to [`Act::Hold`].
+    held: Option<u64>,
+    /// Interrupts that wait for [`Told::Confirm`].
+    unconfirmed: Vec<(String, u64)>,
 }
 
 /// Gap between items written after an interrupt was confirmed.
@@ -177,6 +196,9 @@ impl Process {
             effects: vec![],
             receipts: 0,
             input_closed: false,
+            told: Vec::new(),
+            held: None,
+            unconfirmed: Vec::new(),
             plan,
         };
         if refused {
@@ -210,6 +232,27 @@ impl Process {
                 && let Ok(message) = serde_json::from_slice(&line)
             {
                 self.take(message);
+            }
+        }
+    }
+
+    /// Somebody outside tells it something.
+    pub fn tell(&mut self, now: Micros, told: Told) {
+        self.run_to(now);
+        if self.exit.is_some() {
+            return;
+        }
+        self.told.push(told);
+        match told {
+            Told::Confirm => {
+                for (id, turn) in std::mem::take(&mut self.unconfirmed) {
+                    self.happen(Due::Interrupted { id, turn });
+                }
+            }
+            Told::GoOn => {
+                if self.held.take().is_some_and(|turn| self.active(turn)) {
+                    self.go_on();
+                }
             }
         }
     }
@@ -441,6 +484,11 @@ impl Process {
             Act::Text(text) => self.text(turn, text),
             Act::Run { command, takes } => self.run(turn, command, takes),
             Act::Ask(ask) => return self.ask(turn, ask),
+            Act::Hold if !self.told.contains(&Told::GoOn) => {
+                self.held = Some(turn);
+                return;
+            }
+            Act::Hold => {}
             Act::Used(tokens) => self.say(&FromProcess::Used { turn, tokens }),
             Act::Lose(capability) => self.say(&FromProcess::Lost { capability }),
             Act::RepeatLast => {
@@ -548,8 +596,19 @@ impl Process {
             }
             ToProcess::Interrupt { id, turn } => {
                 self.received.push(id.clone());
-                if let OnInterrupt::Ack { after, .. } = self.plan.on_interrupt {
-                    self.after(after, Due::Interrupted { id, turn });
+                match self.plan.on_interrupt {
+                    OnInterrupt::Ack { after: NEVER, .. }
+                        if !self.told.contains(&Told::Confirm) =>
+                    {
+                        self.unconfirmed.push((id, turn));
+                    }
+                    OnInterrupt::Ack { after: NEVER, .. } => {
+                        self.after(0, Due::Interrupted { id, turn });
+                    }
+                    OnInterrupt::Ack { after, .. } => {
+                        self.after(after, Due::Interrupted { id, turn });
+                    }
+                    OnInterrupt::Ignore => {}
                 }
             }
         }

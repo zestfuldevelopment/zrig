@@ -194,6 +194,31 @@ fn a_provider_that_ignores_the_end_of_its_input_is_killed() {
     assert_eq!(acts(&mut run), [Act::Kill]);
 }
 
+/// RIG-LIFE-001: what a person hears about an end is no remark, and nothing from long before.
+#[test]
+fn a_warning_counts_until_the_provider_begins_something() {
+    let (mut run, script) = start_run();
+    let mut hears = |body: Body| {
+        script.borrow_mut().push(event(body));
+        run.seen(1, read());
+        run.warning().map(str::to_owned)
+    };
+    let says = |level, message: &str| Body::Notice {
+        level,
+        message: message.into(),
+    };
+    assert_eq!(hears(says(Level::Info, "a remark")), None);
+    let why = Some("why".to_owned());
+    assert_eq!(hears(says(Level::Warning, "before")), Some("before".into()));
+    assert_eq!(hears(says(Level::Retrying, "why")), why);
+    assert_eq!(hears(says(Level::Info, "a remark")), why);
+    assert_eq!(hears(Body::TurnStarted { turn: "t".into() }), None);
+    assert_eq!(hears(says(Level::Warning, "why")), why);
+    let end = TurnEnd::Completed;
+    let turn = "t".into();
+    assert_eq!(hears(Body::TurnEnded { turn, end }), why);
+}
+
 /// The session has settled everything with the end of the run.
 #[test]
 fn nothing_follows_the_end_of_a_run() {
@@ -568,7 +593,10 @@ const ROOM: Limits = Limits {
 
 /// A run with the real bridge and one open approval, in an active sandbox.
 fn asking(limits: Limits) -> (Run<zrig_bridge::Bridge>, Script) {
-    let connection = Silent::default();
+    asking_of(Silent::default(), limits)
+}
+
+fn asking_of(connection: Silent, limits: Limits) -> (Run<zrig_bridge::Bridge>, Script) {
     let script = connection.next.clone();
     let bridge = zrig_bridge::Bridge::new(RunId(1), &connection.record);
     let mut run = Run::start(Box::new(connection), bridge, limits, 0);
@@ -635,6 +663,47 @@ fn a_request_that_was_answered_or_withdrawn_is_not_asked_again() {
             panic!("{ask:?}");
         };
         assert_eq!(*access, None);
+    }
+}
+
+/// RIG-CMD-004. An adapter without receipts says with the answer that it closed the
+/// request. That holds no earlier than the answer's `Sent`.
+#[test]
+fn an_answer_closes_its_request_only_once_it_is_written() {
+    let request = Asked {
+        name: Name(0),
+        version: 1,
+    };
+    let call = Call::Answer {
+        request,
+        answer: zrig_proto::Answer::Option {
+            option: zrig_proto::OptionId::new("opt_1_1").unwrap(),
+        },
+    };
+    let dispatch = id("answer");
+    let closed = Signal::RequestClosed {
+        request: request.name,
+        after_answer: true,
+    };
+    let sent = news(&dispatch, DispatchStatus::Sent);
+    for (seen, expected) in [
+        (Seen::Written, vec![closed, sent]),
+        (Seen::WriteFailed, vec![]),
+    ] {
+        let connection = Silent {
+            closes_answers: true,
+            ..Silent::default()
+        };
+        let (mut run, _) = asking_of(connection, ROOM);
+        let task = Task::Dispatch {
+            run: 1,
+            dispatch: dispatch.clone(),
+            call: call.clone(),
+        };
+        run.task(2, task);
+        assert_eq!(reports(&mut run), []);
+        run.seen(2, seen);
+        assert_eq!(reports(&mut run), expected);
     }
 }
 

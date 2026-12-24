@@ -135,18 +135,22 @@ The host simulation can run `zrig_core::Session` instead of the stand-in, throug
 
 What people see is compared with the text, turn and item that the provider asked in that version. When the host ends a request by itself, the denial or cancellation has to fit the reason in the log and the options that the provider offered. It may come once, with one cancellation after a denial. An interrupt has to go to the run and turn that the person saw. For every message, item and request, the places in the state have to say correctly whether the provider knows it. Each turn has to show what the provider said last about its usage, and the sum over the turns whether anything can be missing. A dispatch may be `closed` only if the provider closed the request that it answered.
 
+An item ends once, exactly as the provider said it first: the outcome, what stopped it and the exit code. Nothing else gives it an end, not an interrupt and not the end of its turn. Only when its run ends does an open item become `unresolved`. The simulated provider uses every outcome of the protocol, and it also ends items that have ended already or never began.
+
 The provider may refuse an answer, and its adapter may not take a denial. The simulated provider then goes on waiting until the host cancels the request, so a missing cancellation is noticed too.
 
-The protocol does not say how the host ends a request that is `not_answerable`. The check accepts a cancellation or a denial that holds once.
+The protocol does not say how the host ends a request that is `not_answerable`. The check accepts a cancellation or a denial that holds once, unless another option has the ID of that denial. The provider could then take it for the other option, even for a grant.
 
 | Situation | Requirement |
 | --- | --- |
 | Commands sent again, before and after a crash, by the same device and by another | RIG-CMD-001, RIG-CMD-005 |
 | Several devices that answer one request | RIG-CMD-002 |
 | A dispatch that a crash leaves in doubt | RIG-CMD-004 |
+| An item that ends in each way that a provider can report, or is still open when its run ends | RIG-CMD-003 |
 | A request that ends with its turn, its run or an interrupt, before and after an answer | RIG-CMD-006 |
 | A request that changes, also when only its turn or item differs or when it looks the same, and while an answer is on its way | RIG-AUTH-003, RIG-CMD-006 |
 | A request that would expand access or might | RIG-AUTH-003 |
+| A request with two options of the same ID, also when both are grants, which nobody can answer | RIG-AUTH-003 |
 | An answer or a denial that the provider does not take | RIG-CMD-006, RIG-AUTH-003 |
 | A turn that goes on after an interrupt, confirmed or not, and another attempt. A refusal just before the time for it is over. | RIG-CMD-003 |
 | A run that begins anew below a conversation or below nothing but a notice, or goes on with its session, in a folder and a mode that are known or not. The provider confirms that it goes on at once, later or never, also when nobody asked. | RIG-SES-003, RIG-REN-001 |

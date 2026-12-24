@@ -150,10 +150,10 @@ fn a_stopped_host_is_shown_and_found_again() {
 }
 
 /// Follows the step the view names when there is no provider, and sends again.
+#[cfg(target_os = "linux")]
 fn start_over(home: &Home, mut terminal: Terminal) {
-    terminal.until("run `zrig demo stop`, then `zrig demo`.");
+    terminal.until("leave, then run `zrig demo` again.");
     leave(&mut terminal);
-    home.stop();
     let mut again = zrig(home, 100, 34);
     again.until("> _");
     again.press(&["run the tests", ENTER]);
@@ -161,7 +161,8 @@ fn start_over(home: &Home, mut terminal: Terminal) {
     leave(&mut again);
 }
 
-/// RIG-LIFE-001: the provider ends by itself before there is any turn.
+/// RIG-LIFE-001: the provider ends by itself before there is any turn, and the host goes
+/// on without one. Starting `zrig` again is enough to get another.
 #[test]
 fn a_provider_that_exits_at_once_can_be_started_over() {
     let home = Home::new("exits");
@@ -172,12 +173,24 @@ fn a_provider_that_exits_at_once_can_be_started_over() {
     terminal.until("The provider exited with code 1.");
     terminal.press(&["hello", ENTER]);
     terminal.until("Not sent");
-    // Whatever stopped it is put right, and leaving alone changes nothing.
+    terminal.until("leave, then run `zrig demo` again.");
+    // Whatever stopped it is put right. The first view stays, and shows the new run too.
     fs::remove_dir(&record).unwrap();
+    let mut again = zrig(&home, 100, 34);
+    again.until("> _");
+    again.press(&["run the tests", ENTER]);
+    again.until("make test");
+    terminal.until("make test");
+    leave(&mut again);
     leave(&mut terminal);
-    let same = zrig(&home, 100, 34);
-    same.until("The provider exited with code 1.");
-    start_over(&home, same);
+
+    // The run is live now, so one more `zrig` starts nothing.
+    let mut third = zrig(&home, 100, 34);
+    third.until("make test");
+    leave(&mut third);
+    let started = fs::read_to_string(&record).unwrap();
+    let starts = started.lines().filter(|l| l.starts_with("started"));
+    assert_eq!(starts.count(), 1, "{started}");
 }
 
 /// RIG-LIFE-001: the provider is killed in the middle of a turn. Only Linux says

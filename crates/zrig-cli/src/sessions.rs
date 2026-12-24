@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
+use zrig_host::listen::is_inside;
 
 use crate::background;
 
@@ -59,7 +60,16 @@ impl Identity {
         let data = fs::metadata(folder)?;
         #[cfg(unix)]
         let number = Some(std::os::unix::fs::MetadataExt::ino(&data));
-        #[cfg(not(unix))]
+        // The time alone is not enough: two folders that are made within about a millisecond
+        // can have the same one.
+        #[cfg(windows)]
+        let number = winapi_util::Handle::from_path_any(folder)
+            .and_then(winapi_util::file::information)
+            .map(|it| it.file_index())
+            // A file system that has none says 0.
+            .ok()
+            .filter(|number| *number != 0);
+        #[cfg(not(any(unix, windows)))]
         let number = None;
         let created = data.created().ok();
         let created = created.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
@@ -276,8 +286,9 @@ impl Sessions {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
+        // The host listens at the path without links.
+        room_for_a_socket(&self.root.canonicalize()?.join(&name))?;
         let directory = self.root.join(name);
-        room_for_a_socket(&directory)?;
         private_directory(&directory)?;
         let session = Session { directory, about };
         write(&session)?;
@@ -526,6 +537,12 @@ fn is_same(one: &Path, other: &Path) -> bool {
     }
 }
 
+/// Whether a provider in `folder` could write where `sessions` are kept, or nobody can tell.
+pub fn is_among(folder: &Path, sessions: &Sessions) -> bool {
+    let root = &sessions.root;
+    is_inside(root, folder) || (root.exists() && is_inside(folder, root))
+}
+
 /// Whether a provider in `folder` could work on more than a project: the home folder,
 /// whatever is around it, and the top of a drive.
 pub fn is_wide(folder: &Path, home: Option<&Path>) -> io::Result<bool> {
@@ -552,7 +569,7 @@ pub fn shown(folder: &Path, home: Option<&Path>) -> String {
 }
 
 /// A name can hold characters that move the cursor or turn the text around.
-fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
@@ -580,7 +597,9 @@ mod tests {
     impl Computer {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let sessions = Sessions::new(root.path().join("state/zrig/sessions"));
+            // Short, because a Mac's folder for temporary files leaves little of what the
+            // path of a socket can have.
+            let sessions = Sessions::new(root.path().join("state/s"));
             Self { root, sessions }
         }
 
@@ -692,8 +711,6 @@ mod tests {
     fn rig_ses_003_a_renamed_folder_gets_its_session_only_when_asked() {
         let computer = Computer::new();
         let (old, new) = (computer.folder("old"), computer.root.path().join("new"));
-        // Windows can tell them apart only by the time, which moves in steps of up to 16 ms.
-        std::thread::sleep(std::time::Duration::from_millis(50));
         let lost = computer.folder("another");
         let (session, other) = (computer.make(&old), computer.make(&lost));
         fs::remove_dir(&lost).unwrap();
@@ -763,13 +780,22 @@ mod tests {
         // Kept, so that its number and time are not used again.
         fs::rename(&folder, computer.root.path().join("before")).unwrap();
         let folder = computer.folder("app");
-        if cfg!(windows) {
-            // The system gives a name that was just used its old time of creation.
-            return;
-        }
         assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
         let kept = computer.sessions.move_to(&session, &folder).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    /// Two folders can have the same time, so it doesn't count alone.
+    #[test]
+    fn rig_ses_003_a_folder_of_the_same_time_is_not_taken_for_the_old_one() {
+        let computer = Computer::new();
+        let folder = computer.folder("app");
+        let mut session = computer.make(&folder);
+        fs::rename(&folder, computer.root.path().join("before")).unwrap();
+        let folder = computer.folder("app");
+        session.about.identity.created = Identity::of(&folder).unwrap().created;
+        write(&session).unwrap();
+        assert_eq!(computer.found(&folder), Found::Replaced(session));
     }
 
     /// Nobody has been asked about the folder that has the path now.

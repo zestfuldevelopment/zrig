@@ -1,7 +1,7 @@
 //! A running host and remote clients, over real sockets.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{actor, made_from};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -20,6 +20,11 @@ use zrig_proto::*;
 use zrig_store::FsDisk;
 
 pub const KEY: Key = Key(Bytes32([7; 32]));
+
+/// A client that waits hears something at least this often, on any machine.
+const QUIET: Duration = Duration::from_secs(10);
+/// Only so that a test ends whose client hears things for ever.
+const LONGEST: Duration = Duration::from_secs(120);
 
 /// What a client's callback saw.
 pub enum Seen {
@@ -127,31 +132,46 @@ impl Remote {
         }
     }
 
-    /// Waits until this client shows what is asked for.
+    /// Waits until this client shows what is asked for. A slow machine may take its time, but
+    /// something new has to come every few seconds.
     pub async fn until(&mut self, what: &str, ready: impl Fn(&Replica, &[CommandResult]) -> bool) {
-        let wait = async {
-            loop {
-                if let Some(replica) = &self.replica
-                    && ready(replica, &self.results)
-                {
-                    return;
-                }
-                match self.seen.recv().await.expect("the client has ended") {
-                    Seen::Changed(replica) => self.replica = Some(*replica),
-                    Seen::Result(result) => self.results.push(result),
-                }
+        let began = Instant::now();
+        let mut news = 0;
+        loop {
+            if let Some(replica) = &self.replica
+                && ready(replica, &self.results)
+            {
+                return;
             }
-        };
-        timeout(Duration::from_secs(10), wait)
-            .await
-            .unwrap_or_else(|_| panic!("timed out waiting for: {what}"));
+            let left = LONGEST.saturating_sub(began.elapsed());
+            let Ok(seen) = timeout(QUIET.min(left), self.seen.recv()).await else {
+                let how = match left > QUIET {
+                    true => format!("nothing new came for {QUIET:?}"),
+                    false => format!("it was not there after {LONGEST:?}, with news to the end"),
+                };
+                // It can be all of a long text.
+                let what: String = what.chars().take(60).collect();
+                let last = self.replica.as_ref().and_then(Replica::cursor);
+                let last = last.map(|cursor| cursor.sequence);
+                panic!(
+                    "timed out waiting for: {what}: {how}. {news} changes came in {:?}, the last \
+                     one at {last:?}",
+                    began.elapsed(),
+                );
+            };
+            news += 1;
+            match seen.expect("the client has ended") {
+                Seen::Changed(replica) => self.replica = Some(*replica),
+                Seen::Result(result) => self.results.push(result),
+            }
+        }
     }
 
     /// Everything seen from now on until `ready`, in order.
     pub async fn watch(&mut self, ready: impl Fn(&Seen) -> bool) -> Vec<Seen> {
         let mut seen = Vec::new();
         while !seen.last().is_some_and(&ready) {
-            let next = timeout(Duration::from_secs(10), self.seen.recv()).await;
+            let next = timeout(QUIET, self.seen.recv()).await;
             seen.push(next.expect("timed out").expect("the client has ended"));
         }
         seen

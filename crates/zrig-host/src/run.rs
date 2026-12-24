@@ -9,7 +9,7 @@ use zrig_core::{Call, Name, Signal, Task};
 use zrig_proto::{DispatchId, DispatchStatus, RunEnd};
 use zrig_provider::{
     Access, Approver, Ask, Body, CallbackReply, CapabilityRecord, Connection, Event, Exit, Input,
-    OpId, Operation, Output, Request, RequestId, Sandbox,
+    Level, OpId, Operation, Output, Request, RequestId, Sandbox,
 };
 
 /// Translates between one connection and the session logic. It calls neither.
@@ -115,8 +115,9 @@ pub struct Run<B> {
     /// Writes handed out so far, and those that are done.
     writes: u64,
     written: u64,
-    /// Reports that a dispatch was sent, each with the number of writes that
-    /// have to be done before it is true.
+    /// Reports that hold only once an answer or message is written: that it was
+    /// sent, and that the answer closed its request. Each has the number of writes
+    /// that must have been done for it.
     unsent: VecDeque<(u64, Signal)>,
     broken: bool,
     /// Whether the adapter hands messages over at once. A run can be ready before that, if
@@ -138,6 +139,8 @@ pub struct Run<B> {
     approver: Option<Approver>,
     /// Approvals that the provider waits for and the session has not ended.
     approvals: BTreeMap<RequestId, Request>,
+    /// See [`warning`](Self::warning).
+    warning: Option<String>,
     stopping: bool,
     kill_at: Option<u64>,
     /// How much text each open item has.
@@ -169,6 +172,7 @@ impl<B: Bridge> Run<B> {
             doubted: false,
             approver: None,
             approvals: BTreeMap::new(),
+            warning: None,
             stopping: false,
             kill_at: None,
             items: BTreeMap::new(),
@@ -343,6 +347,12 @@ impl<B: Bridge> Run<B> {
         self.ended
     }
 
+    /// The last warning, if the provider has begun nothing since. Once the run has ended, it
+    /// may be the reason.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
     /// Whether a message waits for the provider to open the session. What the run sees next
     /// can release it.
     pub fn is_holding(&self) -> bool {
@@ -404,12 +414,27 @@ impl<B: Bridge> Run<B> {
         // The bridge drops what another run says, so it opens nothing here.
         if event.run == self.connection.run() {
             self.judge(&mut event.body);
+            self.hear(&event.body);
             if matches!(event.body, Body::SessionReady { .. }) {
                 self.opened();
             }
         }
         let signals = self.bridge.event(event, self.connection.capabilities());
         self.report(signals);
+    }
+
+    /// A provider that begins something has not ended for what it said before.
+    fn hear(&mut self, body: &Body) {
+        match body {
+            Body::Notice {
+                level: Level::Warning | Level::Retrying,
+                message,
+            } => self.warning = Some(message.clone()),
+            Body::TurnStarted { .. } | Body::ItemStarted { .. } | Body::RequestOpened(_) => {
+                self.warning = None;
+            }
+            _ => {}
+        }
     }
 
     /// Takes back what the adapter can't know once the program was replaced.
@@ -454,17 +479,21 @@ impl<B: Bridge> Run<B> {
             if matches!(signal, Signal::Ready { .. }) {
                 self.delayed_at = None;
             }
-            let sent = matches!(
+            // An adapter without receipts says both as it asks for the write.
+            let written_first = matches!(
                 signal,
                 Signal::Dispatch {
                     status: DispatchStatus::Sent,
                     ..
+                } | Signal::RequestClosed {
+                    after_answer: true,
+                    ..
                 }
             );
-            if sent && self.broken {
+            if written_first && self.broken {
                 continue;
             }
-            if sent && self.written < self.writes {
+            if written_first && self.written < self.writes {
                 self.unsent.push_back((self.writes, signal));
             } else {
                 self.publish(signal);
@@ -551,7 +580,8 @@ impl<B: Bridge> Run<B> {
             self.added = self.added.saturating_add(size(&signal));
             if self.added > self.limits.run {
                 self.cut_off = true;
-                let text = "The provider sent too much, so it was stopped.".into();
+                let text = String::from("The provider sent too much, so it was stopped.");
+                self.warning = Some(text.clone());
                 self.acts.push_back(Act::Report(Signal::Notice { text }));
                 self.acts.push_back(Act::Kill);
             } else {

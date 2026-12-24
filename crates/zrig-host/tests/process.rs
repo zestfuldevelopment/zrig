@@ -198,7 +198,7 @@ impl Provider for Plain {
         let heard = self.heard.to_str().unwrap().to_owned();
         let args = match self.does {
             // For a shell, because Rust cannot close its input without unsafe code.
-            "deaf" => {
+            "deaf" | "asks, then deaf" => {
                 let this = std::env::current_exe().unwrap();
                 let shell = ["-c", DEAF, this.to_str().unwrap()];
                 shell.into_iter().chain(HELPER).map(Into::into).collect()
@@ -222,6 +222,45 @@ impl Provider for Plain {
                 tells: true,
                 ..Silent::default()
             });
+        }
+        if self.does == "asks, then deaf" {
+            // What it does with the first thing that the program says.
+            let ready = zrig_provider::Body::SessionReady {
+                session: None,
+                resumed: false,
+                provider_version: None,
+                sandbox: zrig_provider::Sandbox::Inactive,
+                approver: zrig_provider::Approver::User,
+            };
+            let choice = zrig_provider::Choice {
+                id: "allow".into(),
+                label: "Allow".into(),
+                allows: true,
+                scope: zrig_provider::Scope::Once,
+                ends_turn: false,
+            };
+            let approval = zrig_provider::Approval {
+                subject: zrig_provider::Subject::OtherTool {
+                    name: "tool".into(),
+                    input: String::new(),
+                },
+                access: zrig_provider::Access::Within(zrig_provider::Basis::NoSandbox),
+                choices: vec![choice],
+            };
+            let request = zrig_provider::Request {
+                id: "a".into(),
+                turn: None,
+                item: None,
+                reason: None,
+                ask: zrig_provider::Ask::Approval(approval),
+            };
+            let silent = Silent {
+                closes_answers: true,
+                ..Silent::default()
+            };
+            let says = [ready, zrig_provider::Body::RequestOpened(request)];
+            silent.next.borrow_mut().extend(says.map(plain::event));
+            return Box::new(silent);
         }
         Box::new(Silent {
             loud: true,
@@ -255,6 +294,8 @@ impl Test {
         bridge: fn(RunId, &CapabilityRecord) -> B,
     ) -> Self {
         let directory = root.path().join("s");
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let disk = FsDisk::open(&directory).unwrap();
         let host: Host<Session, _> =
             Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
@@ -267,7 +308,7 @@ impl Test {
             },
             bridge,
             open: OpenSession {
-                cwd: root.path().to_owned(),
+                cwd: project,
                 resume: (does == "resumes").then(|| "its session".into()),
                 approvals: match does {
                     "resumes" => ApprovalPosture::ProviderDefault,
@@ -289,7 +330,7 @@ impl Test {
                     exit: 300,
                     ..Default::default()
                 },
-                "deaf" => run::Limits {
+                "deaf" | "asks, then deaf" => run::Limits {
                     exit: 300,
                     ..Default::default()
                 },
@@ -738,6 +779,38 @@ async fn a_message_that_cannot_be_written_never_counts_as_sent() {
     let (state, _) = test.stop().await;
     let unresolved = DispatchStatus::Unresolved;
     assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
+}
+
+/// The same for an answer: it is neither sent nor was the request closed by it.
+/// RIG-CMD-004.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_that_cannot_be_written_stays_unresolved() {
+    let root = tempfile::tempdir().unwrap();
+    let test = Test::start_in(root, "asks, then deaf", "/bin/sh".into(), |run, record| {
+        Bridge::new(run, record)
+    })
+    .await;
+    let mut view = test.view();
+    let asked = |state: &State| state.requests.first().and_then(|r| r.decision.clone());
+    view.until("the request", |replica, _| {
+        !replica.state().requests.is_empty()
+    })
+    .await;
+    let body = support::answer(view.replica.as_ref().unwrap(), "opt_1_1");
+    view.commands.send(view.command("c1", body)).unwrap();
+    view.until("the end", |replica, _| {
+        let status = asked(replica.state()).and_then(|d| Some(d.dispatch?.status));
+        assert!(
+            !matches!(status, Some(DispatchStatus::Sent | DispatchStatus::Closed)),
+            "{status:?}"
+        );
+        has_ended(replica.state(), 1)
+    })
+    .await;
+    let (state, _) = test.stop().await;
+    let status = asked(&state).and_then(|d| Some(d.dispatch?.status));
+    assert_eq!(status, Some(DispatchStatus::Unresolved));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

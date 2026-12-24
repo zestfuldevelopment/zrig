@@ -187,6 +187,7 @@ impl Scripted {
                         notes.shown.push((e.request.clone(), e.revision));
                     }
                     EventBody::TurnStarted(e) => notes.turns.push(e.turn.clone()),
+                    EventBody::ItemEnded(e) => notes.ends.push((e.item.clone(), Ending::of(e))),
                     // The provider has no name for a remark or a message.
                     EventBody::ItemAdded(e)
                         if !is_remark(&e.kind) && e.kind != ItemKind::UserMessage =>
@@ -281,8 +282,46 @@ pub(super) struct Model {
     remarked: bool,
     /// Some of the log is gone.
     history_lost: bool,
+    /// The provider's own, and how each ended.
+    items: BTreeMap<ItemId, Option<Ending>>,
     /// Situations that occurred.
     pub seen: Vec<&'static str>,
+}
+
+/// How an item ended.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Ending {
+    pub outcome: ItemOutcome,
+    pub stopped_by: Option<StoppedBy>,
+    pub exit_code: Option<i64>,
+}
+
+impl Ending {
+    fn of(e: &ItemEnded) -> Self {
+        Self {
+            outcome: e.outcome.clone(),
+            stopped_by: e.stopped_by.clone(),
+            exit_code: e.exit_code,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match (&self.outcome, &self.stopped_by) {
+            (ItemOutcome::Completed, _) => "item completed",
+            (ItemOutcome::Failed, _) => "item failed",
+            (ItemOutcome::Cancelled, None) => "item cancelled",
+            (ItemOutcome::Cancelled, Some(StoppedBy::Person)) => "item cancelled by a person",
+            (ItemOutcome::Cancelled, Some(StoppedBy::TimeLimit)) => {
+                "item cancelled by a time limit"
+            }
+            (ItemOutcome::Cancelled, Some(_)) => "item cancelled by something unknown",
+            (ItemOutcome::NotRun, None) => "item not run",
+            (ItemOutcome::NotRun, Some(_)) => "item cancelled before it started",
+            (ItemOutcome::Ended, _) => "item ended somehow",
+            (ItemOutcome::Unresolved, _) => "item unresolved",
+            (ItemOutcome::Other(_), _) => "item ended in a new way",
+        }
+    }
 }
 
 /// What the provider asked, as it said it. `start` tells one process from another.
@@ -360,6 +399,7 @@ pub(super) struct Outside<'a> {
     pub items: &'a BTreeMap<ItemId, (u64, Name)>,
     /// What the provider said that each turn had used, one after the other.
     pub used: &'a BTreeMap<(u64, Name), Vec<Usage>>,
+    pub ends: &'a BTreeMap<ItemId, Ending>,
 }
 
 /// What is said about the session at a place in it, and to nobody. No provider has it in
@@ -420,6 +460,19 @@ impl Model {
             let given = id.and_then(|id| self.dispatches.get(id));
             check(given.map(|d| d.late) == Some(attempt.delayed), || {
                 format!("{attempt:?} is not shown as the host said")
+            })?;
+        }
+        for (id, ending) in &self.items {
+            let shown = state.items.iter().find(|item| item.id == *id);
+            let shown = shown.map(|item| {
+                item.outcome.clone().map(|outcome| Ending {
+                    outcome,
+                    stopped_by: item.stopped_by.clone(),
+                    exit_code: item.exit_code,
+                })
+            });
+            check(shown.as_ref() == Some(ending), || {
+                format!("{id} ended as {ending:?} and is shown as {shown:?}")
             })?;
         }
         for request in &state.requests {
@@ -582,6 +635,15 @@ impl Model {
                         e.request, e.reason
                     )
                 })?;
+                if expected == WithdrawReason::NotAnswerable {
+                    if request.is_some_and(|r| repeats(&r.ask)) {
+                        self.seen.push("request with a repeated option withdrawn");
+                    }
+                    if request.is_some_and(|r| repeats_a_grant(&r.ask)) {
+                        self.seen
+                            .push("request with two grants of one ID withdrawn");
+                    }
+                }
             }
             self.apply(body, by)?;
         }
@@ -765,6 +827,9 @@ impl Model {
                 return Some(Reason::TurnEnded);
             }
         }
+        if repeats(&request.ask) {
+            return Some(Reason::NotAnswerable);
+        }
         let Some(run) = self.run.as_ref().filter(|run| run.live && run.ready) else {
             return Some(Reason::NotReady);
         };
@@ -845,6 +910,14 @@ impl Model {
                 for turn in self.turns.values_mut() {
                     turn.lost |= std::mem::take(&mut turn.active);
                 }
+                for ending in self.items.values_mut().filter(|it| it.is_none()) {
+                    *ending = Some(Ending {
+                        outcome: ItemOutcome::Unresolved,
+                        stopped_by: None,
+                        exit_code: None,
+                    });
+                    self.seen.push("item still open at the end of its run");
+                }
                 self.withdraw(|_| true);
             }
             EventBody::TurnStarted(e) => {
@@ -923,7 +996,19 @@ impl Model {
                 }
                 if let Some(name) = by.items.get(&e.item) {
                     self.item_names.bind(&e.item, *name)?;
+                    self.items.insert(e.item.clone(), None);
                 }
+            }
+            EventBody::ItemEnded(e) => {
+                let item = self.items.get_mut(&e.item);
+                let item = item.ok_or("an item ends that nobody began")?;
+                check(item.is_none(), || format!("{} ends twice", e.item))?;
+                let (ending, said) = (Ending::of(e), by.ends.get(&e.item));
+                check(said == Some(&ending), || {
+                    format!("{} ends as {ending:?}, and said was {said:?}", e.item)
+                })?;
+                self.seen.push(ending.name());
+                *item = Some(ending);
             }
             EventBody::RequestOpened(e) => {
                 let what =
@@ -1041,6 +1126,32 @@ impl Model {
     }
 }
 
+/// Whether two options have the same ID. An answer could then mean either.
+fn repeats(ask: &Ask) -> bool {
+    let Ask::Approval { options, .. } = ask else {
+        return false;
+    };
+    options.iter().any(|o| shared(options, &o.id))
+}
+
+/// Whether grants, and no denial, share an ID. The person could give more than they chose.
+fn repeats_a_grant(ask: &Ask) -> bool {
+    let Ask::Approval { options, .. } = ask else {
+        return false;
+    };
+    let grants = |id: &OptionId| {
+        let mut same = options.iter().filter(|o| o.id == *id);
+        same.all(|o| o.effect == zrig_core::proto::Effect::Allow)
+    };
+    options
+        .iter()
+        .any(|o| shared(options, &o.id) && grants(&o.id))
+}
+
+fn shared(options: &[ApprovalOption], id: &OptionId) -> bool {
+    options.iter().filter(|o| o.id == *id).count() > 1
+}
+
 /// Whether a person may choose this. A grant for longer than the session is never
 /// offered.
 fn offers(ask: &Ask, answer: &str) -> bool {
@@ -1069,7 +1180,8 @@ pub(super) fn carries(
 }
 
 /// Whether the host may end a request like this, for the reason in the log. `option`
-/// is the denial that it chose. Without one it cancels the request.
+/// is the denial that it chose. Without one it cancels the request. A denial whose ID
+/// another option has too could be taken for that one, even for a grant.
 pub(super) fn refuses(ask: &Ask, reason: &WithdrawReason, option: Option<&OptionId>) -> bool {
     use zrig_core::proto::Effect::Deny;
     let options = match ask {
@@ -1085,7 +1197,7 @@ pub(super) fn refuses(ask: &Ask, reason: &WithdrawReason, option: Option<&Option
         // The contract leaves open how this one is ended.
         (WithdrawReason::NotAnswerable, None) => true,
         (WithdrawReason::ExpandsAccess | WithdrawReason::NotAnswerable, Some(option)) => {
-            denials.any(|o| o.id == *option)
+            denials.any(|o| o.id == *option) && !shared(options, option)
         }
         (WithdrawReason::Interrupted | WithdrawReason::TurnEnded, option) => option.is_none(),
         _ => false,
@@ -1384,6 +1496,79 @@ mod tests {
         assert_eq!(reached, all, "{cases:?}");
     }
 
+    /// RIG-CMD-003: people see how the provider said that an item ended.
+    #[test]
+    fn an_item_that_ends_otherwise_is_noticed() {
+        let mut cases = BTreeMap::new();
+        for seed in (0..60).step_by(3) {
+            let world = played(seed);
+            let log = &world.truth.events;
+            for (at, event) in log.iter().enumerate() {
+                let Ok(EventBody::ItemEnded(ended)) = event.decode() else {
+                    continue;
+                };
+                let mut change = |case, to: ItemEnded| {
+                    let mut log = log.clone();
+                    log[at] = with(event, to);
+                    let found = judged(&world, &log, &world.shown);
+                    let found = found.expect_err(case);
+                    assert!(
+                        found.contains("and said was"),
+                        "seed {seed}, {case}: {found}"
+                    );
+                    *cases.entry(case).or_insert(0) += 1;
+                };
+                let same = || ended.clone();
+                if ended.outcome != ItemOutcome::Completed {
+                    let outcome = ItemOutcome::Completed;
+                    change("done", ItemEnded { outcome, ..same() });
+                }
+                if ended.stopped_by.is_some() {
+                    let stopped_by = None;
+                    change(
+                        "no cause",
+                        ItemEnded {
+                            stopped_by,
+                            ..same()
+                        },
+                    );
+                } else {
+                    let stopped_by = Some(StoppedBy::Person);
+                    change(
+                        "a person",
+                        ItemEnded {
+                            stopped_by,
+                            ..same()
+                        },
+                    );
+                }
+                if ended.exit_code.is_some() {
+                    let exit_code = None;
+                    change(
+                        "no exit code",
+                        ItemEnded {
+                            exit_code,
+                            ..same()
+                        },
+                    );
+                }
+
+                // A view that shows something else than the log says.
+                let mut state = State::default();
+                log.iter().for_each(|event| apply(&mut state, event));
+                let mut items = state.items.iter_mut();
+                let item = items.find(|item| item.id == ended.item).unwrap();
+                item.outcome = None;
+                let found = Model::default().judge(log, &state, &world.outside());
+                let found = found.expect_err("it is shown as running");
+                assert!(found.contains("is shown as"), "seed {seed}: {found}");
+            }
+        }
+        let reached: Vec<_> = cases.keys().copied().collect();
+        let all = ["a person", "done", "no cause", "no exit code"];
+        assert_eq!(reached, all, "{cases:?}");
+    }
+
     /// RIG-CMD-004: only the provider can say that it closed the request, and only of
     /// the answer that it was given.
     #[test]
@@ -1454,8 +1639,8 @@ mod tests {
         let never = option("never", Deny, Scope::Session);
         let deny = option("deny", Deny, Scope::Once);
         let (with, without) = (
-            ask(vec![allow.clone(), never.clone(), deny]),
-            ask(vec![allow, never]),
+            ask(vec![allow.clone(), never.clone(), deny.clone()]),
+            ask(vec![allow.clone(), never]),
         );
         let expands = WithdrawReason::ExpandsAccess;
         let id = |id: &str| make!(OptionId, "{id}");
@@ -1469,6 +1654,16 @@ mod tests {
         for over in [WithdrawReason::Interrupted, WithdrawReason::TurnEnded] {
             assert!(refuses(&with, &over, None));
             assert!(!refuses(&with, &over, Some(&id("deny"))));
+        }
+        // A denial that the provider could take for a grant, or for another denial.
+        for id_of_two in ["allow", "deny"] {
+            let mut options = vec![allow.clone(), deny.clone()];
+            options.push(option(id_of_two, Deny, Scope::Once));
+            let twice = ask(options);
+            assert!(repeats(&twice) && !repeats(&with));
+            let unclear = WithdrawReason::NotAnswerable;
+            assert!(refuses(&twice, &unclear, None));
+            assert!(!refuses(&twice, &unclear, Some(&id(id_of_two))));
         }
         // The provider closed it, so there is nothing to tell.
         assert!(!refuses(&with, &WithdrawReason::Provider, None));

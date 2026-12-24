@@ -46,7 +46,7 @@ const FAULTS: [&str; 31] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 44] = [
+const SITUATIONS: [&str; 57] = [
     "answer left out, because the request changed",
     "client told: accepted",
     "client told: refused",
@@ -60,6 +60,17 @@ const SITUATIONS: [&str; 44] = [
     "interrupt accepted",
     "interrupt accepted while the turn goes on",
     "interrupt refused just before its time was over",
+    "item cancelled",
+    "item cancelled before it started",
+    "item cancelled by a person",
+    "item cancelled by a time limit",
+    "item cancelled by something unknown",
+    "item completed",
+    "item ended somehow",
+    "item failed",
+    "item not run",
+    "item still open at the end of its run",
+    "item unresolved",
     "message accepted",
     "older copy put back",
     "provider reached a limit",
@@ -80,6 +91,8 @@ const SITUATIONS: [&str; 44] = [
     "request ended with its turn or run",
     "request refused by the host with a denial",
     "request repeated while an answer was on its way",
+    "request with a repeated option withdrawn",
+    "request with two grants of one ID withdrawn",
     "request withdrawn after its answer was refused",
     "run goes on with its session",
     "run started anew below a conversation",

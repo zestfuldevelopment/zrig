@@ -103,6 +103,8 @@ async fn a_whole_run() {
     let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
     let loopback = std::env::var_os(LOOPBACK).is_some();
     let directory = root.join("s");
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).unwrap();
     let disk = FsDisk::open(&directory).unwrap();
     let mut host: Host<Session, _> =
         Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
@@ -127,7 +129,7 @@ async fn a_whole_run() {
         },
         bridge: Bridge::new,
         open: OpenSession {
-            cwd: root.clone(),
+            cwd: project,
             resume: None,
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,

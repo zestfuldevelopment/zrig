@@ -98,10 +98,14 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | --- | --- |
 | `run.rs` | One run without I/O or clock. It decides what to write, report and stop, and when. |
 | `process.rs` | Starts the process, moves the bytes and says what time it is |
-| `program.rs` | Says whether the file of the running program was replaced |
+| `program.rs` | Says whether the file of the running program was replaced, and names the one that somebody agreed to |
 | `logic.rs` | Connects the session logic of `zrig-core` to the host |
 
 **One start for each run (RIG-SES-001).** Only the session logic starts a run, and only when none is live. Another view, or asking twice, starts nothing.
+
+**Another run after the last one has ended (RIG-LIFE-001).** The host goes on without a provider, so that the session can still be read. It starts no other run by itself. A person gets one by starting `zrig` again: that asks the running host. A view that only connects again asks for nothing, or a provider that always fails would be started again and again. The new run knows nothing of the conversation so far.
+
+**Each start needs a yes of its own (RIG-AUTH-003).** Between two starts, the provider's settings and the program itself can change. So a yes names the program's file (path, size, time of writing and number on the disk) as it was before the question, and for another run in the same host also the run that has ended. The host compares the file right before it starts the program. If it is another one, or if there was none, the run ends without a start and says why. If another run has been asked for since, the yes has no effect. The folder and the mode cannot change through `zrig` while a host runs. The yes is also for the rules of the zrig that asked. So a host notes the file that it was started from, and `zrig` compares that with its own. It asks for no run in a host from another version, for example one from before an update, and says that `zrig stop`, then `zrig`, starts the provider by its own rules. If zrig is replaced between the question and the start of a host, nothing starts. What this does not notice: a change in files that the program loads by itself, such as the real program behind a script, and in the provider's own settings between the yes and the start. On Windows also a file of the same size and with the same time of writing, if it takes the place of the old one within about 15 seconds: Windows then gives it the old time of creation too. The demo needs no yes, because it starts no real provider.
 
 **A dispatch is `sent` once its bytes are written and flushed,** never before. If the write fails, it is not reported as sent. The provider can answer before the host has seen that its own write is done, so a view may show the answer while the message is `pending` for a moment.
 
@@ -121,7 +125,7 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 
 **A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
-**Nothing that a provider started goes on without it,** whether it was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish.
+**The host also ends what a provider has started,** whether the provider was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish. The table says what the host can't reach. That goes on, also after `zrig stop`.
 
 | | How | What it doesn't reach |
 | --- | --- | --- |
@@ -129,6 +133,11 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. | A process that somebody else starts for the provider, such as a service |
 
 **If the host itself crashes,** Windows ends the job, and with it the provider and all that it started. On Unix the provider's input closes, and it is up to the provider to exit. What it started can go on there.
+
+Observed with Codex 0.179.0 and a stand-in for the model, on Linux and on an ARM64 Mac (ZRIG-110). Each command that Codex runs has a group of its own, so the host's kill doesn't reach it:
+
+- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds. A command that had started a session of its own went on.
+- **If Codex itself is killed on a Mac, its running command can go on,** and nobody sees it any more. In 10 runs each, one that prints nothing went on every time, and so did one that had printed everything before. One that printed again after the kill ended every time. The same is to be expected if Codex crashes there, or if the host has to kill it. On Linux the command ended with Codex.
 
 The process gets only the environment variables that its adapter names.
 
@@ -233,7 +242,7 @@ A zero length, an excessive length or invalid JSON closes the connection. The ho
 
 ### Authentication
 
-On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The actor is then the device `local`, and the session protocol starts at once. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
+On a Unix socket the socket's directory is accessible to its owner only and the host checks the peer's user ID. The actor is then the device `local`. On a named pipe and on loopback both sides prove that they hold the device's 32-byte key. The key never crosses the connection.
 
 ```text
 client  {"kind":"auth","body":{"device_id":"phone-1","nonce":"<hex>"}}
@@ -254,6 +263,32 @@ The exchange must finish within 5 seconds. At most 16 connections may be in it a
 A named pipe's name is random. The name and its key are in `endpoint.json` in the session directory, which only the owner can read. On every platform that file also names the session. The pipe refuses remote clients. Other local users can open it for reading under the default pipe access, but the host sends nothing before the first message, which they cannot write. They cannot add an instance of the pipe either, so they get none of its clients. If the name were taken before the host starts, the host would refuse to start. A client that is sent to someone else's pipe by the file of a crashed host sends only its own challenge, because it demands the host's proof first.
 
 **Known limit on Windows, accepted for M0:** a user who opens the pipe for reading very often can push out new local clients before they have proved themselves, or keep the pipe busy, and so delay them. Clients that are already connected are not affected. This was worked out from the code. A sustained attack has not been tried. It has to be closed before the first Windows release. That needs an access list on the pipe, which the standard library and tokio only offer through unsafe calls. The crate [interprocess](https://github.com/kotauskas/interprocess) 2.4.11 looks like a candidate: a safe function reads an access list from text, a listener option applies it, and it supports tokio. It has not been reviewed or tried.
+
+**A client on this computer also shows that it can write to a folder of the host's (RIG-AUTH-003).** A command that a provider runs has the same user as the person, and its sandbox lets it read every file. So neither the user nor a key in a file tells the two apart. What the sandbox takes away is writing outside the project, for whatever the command does itself.
+
+```text
+client  {"kind":"ask","body":{}}
+host    {"kind":"show","body":{"nonce":"<hex>"}}
+client  makes an empty file, named SHA-256("zrig-shown-v0" 00 nonce endpoint) in hexadecimal
+client  {"kind":"shown","body":{}}
+```
+
+- This comes first on a Unix socket, where the endpoint is the path of the session directory without links, and right after the proof on a named pipe. The loopback listener doesn't have it.
+- The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
+- The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
+- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in such a folder, and none among its own files.
+- A host can also refuse at the first step. The view then hears the reason, like any other.
+- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result.
+- A `zrig` in a container needs that folder too, not only the session directory, and both at the same path as outside. If one of them doesn't fit, the view says that it was refused.
+- An earlier zrig, on either side, is recognised, and the view says that the versions differ.
+
+Tests: `whoever_cannot_write_beside_the_host_is_refused`, `a_client_answers_only_for_the_socket_that_it_talks_to`, `an_earlier_zrig_is_told_that_it_is_one` and `a_refusal_at_the_first_step_reaches_the_view` in `tests/listen.rs`. In `tests/projects.rs` of `zrig-cli`: `no_provider_starts_in_a_project_that_holds_the_files_of_zrig`, `no_session_is_made_where_zrig_keeps_its_files` and `clients_show_themselves_in_the_runtime_folder_if_it_is_private`.
+
+**Known limits:**
+- A command that runs outside any sandbox can do all that the user can, and nothing here protects against it.
+- With network access, a command in a sandbox may reach other programs of the user that run things for it. What they run is outside of the sandbox. So this step alone is not enough: while commands have network access, zrig must count the sandbox as unknown.
+- The same goes for a sandbox that the user's own settings, or the provider, let write where zrig has its files. That includes a session directory in a folder for temporary files.
+- A key in a file, such as the phone's, can be read by every command of a provider. `zrig --phone` says so.
 
 ### Closing
 
