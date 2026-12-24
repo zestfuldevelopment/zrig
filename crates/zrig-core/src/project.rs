@@ -758,7 +758,7 @@ pub struct Sum {
 }
 
 /// Adds up the turns. `None` before one has ended, because what it lacks may still come:
-/// a view then says nothing about usage.
+/// a view then says that the usage is not known yet.
 ///
 /// The sum is no part of the state, so it cannot contradict the turns.
 pub fn total_usage(state: &State) -> Option<TotalUsage> {

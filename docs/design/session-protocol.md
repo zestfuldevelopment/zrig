@@ -419,7 +419,7 @@ A second end with the same outcome changes nothing, whatever cause or exit code 
 - events were lost, because whole turns can be among them, or
 - it would be above 2^53 − 1, and stays there.
 
-A turn that still goes on may lack a number. As long as no turn has ended, there is no sum, and a view says nothing about usage. A number that no turn has reported has no sum either, and a view then says that it was not reported. It never shows 0 for it.
+A turn that still goes on may lack a number. As long as no turn has ended, there is no sum, and a view says that the usage is not known yet. A number that no turn has reported has no sum either, and a view then says that it was not reported. It never shows 0 for it.
 
 **A limit is an entry in the timeline,** an item of the kind `limit`. The provider said there that a limit of the account is reached. `resets_at` is when the provider lifts it, in seconds since the Unix epoch, if the provider has said that. Work may still go on, and nobody says when the limit is over. So it blocks nothing, and the state does not say that a limit holds now. Like a notice, it is no part of the conversation that a provider keeps. The `text` says the same in words, for a view that does not know the kind. Whose account it is, and which plan or limit, is not in the log.
 
