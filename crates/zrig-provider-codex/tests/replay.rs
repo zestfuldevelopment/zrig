@@ -11,7 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
     Access, Answer, ApprovalPosture, Approver, Basis, Body, Checker, ChoiceId, Connection, Event,
-    Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
+    Exit, Input, ItemEnd, ItemId, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
     ProviderSessionId, Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
@@ -205,6 +205,46 @@ fn rig_prv_001_traces_replay_to_the_expected_events() {
             .replace("\r\n", "\n");
         assert_eq!(actual, expected, "{name}");
     }
+}
+
+/// The host shortens a long output, and needs all of it to show people its end
+/// (RIG-REN-001).
+#[test]
+fn a_long_output_is_passed_on_in_full() {
+    let log: String = (0..40_000).map(|n| format!("caf\u{e9} {n}\n")).collect();
+    let trace = fs::read_to_string(fixtures().join("expand-access.jsonl")).expect("trace");
+    let mut lines = Vec::new();
+    let mut command = None;
+    for line in with_sandbox_check(&trace).lines() {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        if line["provider"]["method"] == "item/commandExecution/outputDelta" {
+            let item = line["provider"]["params"]["itemId"].as_str().expect("item");
+            command = Some(ItemId::from(item));
+            for piece in log.split_inclusive("999\n") {
+                line["provider"]["params"]["delta"] = piece.into();
+                lines.push(line.to_string());
+            }
+            continue;
+        }
+        let whole = line.pointer_mut("/provider/params/item/aggregatedOutput");
+        if let Some(whole) = whole.filter(|whole| whole.is_string()) {
+            *whole = log.as_str().into();
+        }
+        lines.push(line.to_string());
+    }
+    let command = command.expect("a command that printed something");
+    let (mut pieces, mut whole) = (String::new(), None);
+    for event in replay(&lines.join("\n"), 65_536) {
+        match event.body {
+            Body::ItemOutput { item, text } if item == command => pieces.push_str(&text),
+            Body::ItemEnded { item, text, .. } if item == command => whole = text,
+            _ => {}
+        }
+    }
+    // Compared without printing them.
+    assert!(pieces == log, "{} bytes in pieces", pieces.len());
+    let length = whole.as_ref().map(String::len);
+    assert!(whole == Some(log), "{length:?} bytes as a whole");
 }
 
 #[test]
