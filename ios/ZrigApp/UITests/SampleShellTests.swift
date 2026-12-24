@@ -299,6 +299,8 @@ final class SampleShellTests: XCTestCase {
         XCTAssertGreaterThan(window.frame.width, window.frame.height)
         let hide = app.buttons["hide-keyboard"]
         XCTAssertTrue(hide.waitForExistence(timeout: 5), app.debugDescription)
+        // What VoiceOver says for it: the button shows only a picture.
+        XCTAssertEqual(hide.label, "Hide keyboard")
         attach(app, named: "largest-text-landscape-keyboard")
         hide.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), app.debugDescription)
