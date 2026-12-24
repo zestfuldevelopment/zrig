@@ -19,21 +19,28 @@ fn record(support: &[(Capability, Support)]) -> CapabilityRecord {
         };
         (*capability, entry)
     });
+    // Not all of it was tested there, so no view may call it tested.
+    let mut partly = observed("1.0");
+    partly.limits.clear();
     CapabilityRecord {
         adapter: "test".into(),
         adapter_version: "0".into(),
         transport: "none".into(),
         provider_version: "1.2".into(),
         host: "here".into(),
-        probed: vec![probed("1.2"), probed("1.1")],
+        observed: vec![observed("1.2"), observed("1.1"), partly],
         entries: entries.collect(),
     }
 }
 
-fn probed(version: &str) -> Probed {
-    Probed {
-        provider_version: version.into(),
-        host: "there".into(),
+fn observed(version: &str) -> Observation {
+    Observation {
+        on: Probed {
+            provider_version: version.into(),
+            host: "there".into(),
+        },
+        entries: Default::default(),
+        limits: [Limit::FileChange].into(),
     }
 }
 
@@ -201,15 +208,15 @@ fn every_kind_of_access_arrives_unchanged() {
             Some(proto::Access::NoSandbox),
         ),
         (
-            Access::Within(Basis::NoMarker(probed("1.2"))),
+            Access::Within(Basis::NoMarker(observed("1.2").on)),
             Some(proto::Access::NoMarker),
         ),
         (
-            Access::Within(Basis::NeverSandboxed(probed("1.2"))),
+            Access::Within(Basis::NeverSandboxed(observed("1.2").on)),
             Some(proto::Access::NeverSandboxed),
         ),
         (
-            Access::Within(Basis::ProbedCase(probed("1.2"))),
+            Access::Within(Basis::ProbedCase(observed("1.2").on)),
             Some(proto::Access::ProbedCase),
         ),
     ];

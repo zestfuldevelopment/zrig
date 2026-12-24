@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
-    ItemId, ItemKind, Level, LineFramer, OpId, OpenSession, Operation, Output, Probed,
+    ItemId, ItemKind, Level, Limit, LineFramer, OpId, OpenSession, Operation, Output, Probed,
     ProviderSessionId, Rejection, Request, RequestClose, RequestId, RunId, Sandbox, Scope, SignIn,
     Subject, TurnEnd, TurnId,
 };
@@ -96,8 +96,6 @@ pub(crate) struct CodexConnection {
     sandbox_starts: bool,
     /// Everything Codex reported that decides what is asked and what is allowed.
     settings: [Value; 4],
-    /// The version and host are the ones that were probed.
-    probed: bool,
     turns: Vec<TurnId>,
     /// Every turn started in this run.
     started: BTreeSet<TurnId>,
@@ -266,7 +264,6 @@ impl CodexConnection {
             checking: None,
             sandbox_starts: false,
             settings: Default::default(),
-            probed: false,
             turns: Vec::new(),
             started: BTreeSet::new(),
             tokens: None,
@@ -379,17 +376,16 @@ impl CodexConnection {
                     .and_then(|(_, rest)| rest.split_whitespace().next())
                     .map(str::to_owned);
                 let version = self.version.as_deref().unwrap_or("unknown");
-                let narrowed = self.capabilities.narrowed(version, &self.host);
-                self.probed = narrowed.is_probed();
-                self.capabilities = narrowed;
-                if !self.probed {
+                self.capabilities = self.capabilities.narrowed(version, &self.host);
+                let limits = [Limit::Sandbox, Limit::Approver, Limit::FileChange];
+                if !limits.into_iter().all(|limit| self.holds(limit)) {
                     sink.emit(Body::Notice {
                         level: Level::Warning,
                         message: format!(
                             "zrig has not checked approvals with Codex {version} on {}, so it \
                              cannot tell which requests stay inside the sandbox. Checked: {}.",
                             self.host,
-                            self.capabilities.probed_on(),
+                            self.capabilities.fully_observed_on(),
                         ),
                     });
                 }
@@ -760,7 +756,8 @@ impl CodexConnection {
             // sends the same request as for a command that stays inside.
             Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
-                self.sandbox.as_deref() == Some("workspaceWrite")
+                self.holds(Limit::FileChange)
+                    && self.sandbox.as_deref() == Some("workspaceWrite")
                     && files(changes).all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } => false,
@@ -781,11 +778,18 @@ impl CodexConnection {
         }
     }
 
+    /// Not before Codex has said its version.
+    fn holds(&self, limit: Limit) -> bool {
+        self.version.is_some() && self.capabilities.holds(limit)
+    }
+
     /// Codex names the sandbox, probes showed that these two hold, and a command
     /// started in it. The setting without one was never probed, so it is unknown.
     fn sandbox_state(&self) -> Sandbox {
         match self.sandbox.as_deref() {
-            Some("workspaceWrite" | "readOnly") if self.probed && self.sandbox_starts => {
+            Some("workspaceWrite" | "readOnly")
+                if self.holds(Limit::Sandbox) && self.sandbox_starts =>
+            {
                 Sandbox::Active
             }
             _ => Sandbox::Unknown,
@@ -796,7 +800,7 @@ impl CodexConnection {
     /// came to the host.
     fn approver(&self) -> Approver {
         match self.settings[2].as_str() {
-            Some("user") if self.probed => Approver::User,
+            Some("user") if self.holds(Limit::Approver) => Approver::User,
             Some("auto_review" | "guardian_subagent") => Approver::Provider,
             _ => Approver::Unknown,
         }
@@ -1301,5 +1305,58 @@ mod tests {
         std::fs::remove_dir_all(&folder).expect("removed");
         assert_eq!(listed, [Some(true), Some(false), Some(false)]);
         assert_eq!(missing, None);
+    }
+
+    /// Taking one limit away changes what rests on it, and nothing else.
+    #[test]
+    fn rig_auth_003_each_limit_needs_its_own_evidence() {
+        // A real folder, in which the change adds a file.
+        let folder = std::env::temp_dir();
+        let added = folder.join("zrig-added").display().to_string();
+        let open = OpenSession {
+            cwd: folder,
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let seen = |without: Option<Limit>| {
+            let mut record = crate::capabilities::record();
+            record.observed[0]
+                .limits
+                .retain(|limit| Some(*limit) != without);
+            let (version, host) = (record.provider_version.clone(), record.host.clone());
+            let mut run = CodexConnection::new(RunId(1), open.clone(), record, host);
+            let mut out = Vec::new();
+            let mut sink = Sink {
+                run: RunId(1),
+                out: &mut out,
+            };
+            let agent = json!({"userAgent": format!("zrig/{version} (test)")});
+            run.reply(&mut sink, Sent::Initialize, &agent);
+            let warned = out.iter().any(|output| {
+                matches!(output, Output::Event(event)
+                    if matches!(event.body, Body::Notice { level: Level::Warning, .. }))
+            });
+            run.policy = Some("untrusted".into());
+            run.sandbox = Some("workspaceWrite".into());
+            run.sandbox_starts = true;
+            run.settings[2] = json!("user");
+            let change = FileChange {
+                path: added.clone(),
+                moved_to: None,
+                change: "update".into(),
+                diff: String::new(),
+            };
+            let subject = Subject::FileChange {
+                changes: vec![change],
+            };
+            let within = matches!(run.access(&subject, &json!({})), Access::Within(_));
+            let sandbox = run.sandbox_state() == Sandbox::Active;
+            (warned, sandbox, run.approver() == Approver::User, within)
+        };
+        assert_eq!(seen(None), (false, true, true, true));
+        assert_eq!(seen(Some(Limit::Sandbox)), (true, false, true, false));
+        assert_eq!(seen(Some(Limit::Approver)), (true, true, false, true));
+        assert_eq!(seen(Some(Limit::FileChange)), (true, true, true, false));
     }
 }

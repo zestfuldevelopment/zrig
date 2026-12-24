@@ -120,7 +120,7 @@ fn record() -> CapabilityRecord {
         transport: "none".into(),
         provider_version: "0".into(),
         host: "here".into(),
-        probed: vec![],
+        observed: vec![],
         entries: Capability::ALL.map(entry).into(),
     }
 }

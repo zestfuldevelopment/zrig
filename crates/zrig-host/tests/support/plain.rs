@@ -41,7 +41,7 @@ impl Default for Silent {
             transport: "test".into(),
             provider_version: "0".into(),
             host: "test".into(),
-            probed: vec![],
+            observed: vec![],
             entries: Default::default(),
         };
         Self {

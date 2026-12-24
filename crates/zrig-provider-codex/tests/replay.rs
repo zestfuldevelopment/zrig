@@ -1075,7 +1075,7 @@ fn an_unprobed_version_is_named_to_the_user() {
     );
     let record = connection.capabilities();
     assert_eq!(
-        (record.provider_version.as_str(), record.is_probed()),
+        (record.provider_version.as_str(), record.is_fully_observed()),
         ("0.180.0", false)
     );
 }

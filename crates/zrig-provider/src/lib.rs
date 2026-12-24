@@ -68,7 +68,8 @@ mod event;
 mod framing;
 
 pub use capability::{
-    Capability, CapabilityRecord, Entry, Evidence, Probed, Stability, Support, current_host,
+    Capability, CapabilityRecord, Entry, Evidence, Limit, Observation, Probed, Stability, Support,
+    current_host,
 };
 pub use check::{Checker, Violation};
 pub use event::*;

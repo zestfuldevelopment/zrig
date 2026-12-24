@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use zrig_provider::Capability as C;
 use zrig_provider::Evidence::{None as NoEvidence, Observed};
 use zrig_provider::Stability::{Documented, Experimental, Undocumented};
 use zrig_provider::Support::{Supported, Unknown, Unsupported};
-use zrig_provider::{CapabilityRecord, Entry, Probed};
+use zrig_provider::{CapabilityRecord, Entry, Limit, Observation, Probed};
 
 /// The only Codex version and host these entries describe.
 pub const TESTED_VERSION: &str = "0.179.0";
@@ -96,29 +98,35 @@ pub(crate) fn record() -> CapabilityRecord {
             "thread/tokenUsage/updated",
         ),
     ];
+    let entries: BTreeMap<_, _> = entries
+        .into_iter()
+        .map(|(capability, support, stability, evidence, note)| {
+            (
+                capability,
+                Entry {
+                    support,
+                    stability,
+                    evidence,
+                    note: note.into(),
+                },
+            )
+        })
+        .collect();
+    let observation = Observation {
+        on: Probed {
+            provider_version: TESTED_VERSION.into(),
+            host: TESTED_HOST.into(),
+        },
+        entries: entries.clone(),
+        limits: [Limit::Sandbox, Limit::Approver, Limit::FileChange].into(),
+    };
     CapabilityRecord {
         adapter: "codex".into(),
         adapter_version: env!("CARGO_PKG_VERSION").into(),
         transport: "app-server stdio".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
-        probed: vec![Probed {
-            provider_version: TESTED_VERSION.into(),
-            host: TESTED_HOST.into(),
-        }],
-        entries: entries
-            .into_iter()
-            .map(|(capability, support, stability, evidence, note)| {
-                (
-                    capability,
-                    Entry {
-                        support,
-                        stability,
-                        evidence,
-                        note: note.into(),
-                    },
-                )
-            })
-            .collect(),
+        observed: vec![observation],
+        entries,
     }
 }
