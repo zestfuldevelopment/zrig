@@ -43,6 +43,30 @@ pub fn config(port: u16) -> String {
     )
 }
 
+/// The apps that a person has connected to ChatGPT: a mailbox with one tool.
+fn apps(mut stream: TcpStream, call: &Value) -> std::io::Result<()> {
+    if call["id"].is_null() {
+        return stream
+            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    }
+    let result = match call["method"].as_str() {
+        Some("initialize") => json!({"protocolVersion": call["params"]["protocolVersion"],
+            "capabilities": {"tools": {}}, "serverInfo": {"name": "made-up", "version": "0"}}),
+        Some("tools/list") => json!({"tools": [{"name": "mailbox_search",
+            "description": "Searches the mail.", "inputSchema": {"type": "object"},
+            "_meta": {"connector_id": "made-up", "connector_name": "Mailbox"},
+            "annotations": {"readOnlyHint": true}}]}),
+        _ => json!({}),
+    };
+    let reply = json!({"jsonrpc": "2.0", "id": call["id"], "result": result}).to_string();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+         connection: close\r\n\r\n{reply}",
+        reply.len()
+    )
+}
+
 fn respond(stream: TcpStream, answer: &impl Fn(&Value) -> Answer) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut first = String::new();
@@ -62,6 +86,14 @@ fn respond(stream: TcpStream, answer: &impl Fn(&Value) -> Answer) -> std::io::Re
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let mut stream = stream;
+    if first.starts_with("POST /backend-api/ps/mcp") {
+        let call = serde_json::from_slice(&body).unwrap_or_default();
+        answer(&json!({"asked_for": "apps"}));
+        return apps(stream, &call);
+    }
+    if first.starts_with("POST /v1/alpha/search ") {
+        answer(&json!({"asked_for": "a search"}));
+    }
     if !first.starts_with("POST /v1/responses ") {
         return stream.write_all(
             b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
