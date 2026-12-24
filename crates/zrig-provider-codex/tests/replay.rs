@@ -271,7 +271,7 @@ fn a_long_output_is_passed_on_in_full() {
     let trace = fs::read_to_string(fixtures().join("expand-access.jsonl")).expect("trace");
     let mut lines = Vec::new();
     let mut command = None;
-    for line in with_sandbox_check(&trace).lines() {
+    for line in with_settings_check(&with_sandbox_check(&trace)).lines() {
         let mut line: Value = serde_json::from_str(line).expect("trace line");
         if line["provider"]["method"] == "item/commandExecution/outputDelta" {
             let item = line["provider"]["params"]["itemId"].as_str().expect("item");
