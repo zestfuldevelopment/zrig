@@ -32,8 +32,8 @@ actor SampleSession: SessionSource {
     private let streaming: Bool
     /// The turn was interrupted, and its tools ended in every way there is.
     private let ended: Bool
-    /// The provider's version is one that nothing was checked on, and the host
-    /// gives no basis for the approval.
+    /// The provider's version is one that nothing was checked on, not even that it
+    /// stops, and the host gives no basis for the approval.
     private let unchecked: Bool
     /// The command to approve holds a character that turns text around, and the
     /// reason for it is worded as if zrig said it.
@@ -124,7 +124,8 @@ actor SampleSession: SessionSource {
         event("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         event("run.starting", #"{"run":1,"label":"Sample provider"}"#)
         let provider = #","provider":{"version":"9.9.9","host":"sample-host","tested":[]}"#
-        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}\#(unchecked ? provider : "")}"#)
+        let support = unchecked ? "unknown" : "supported"
+        event("run.ready", #"{"run":1,"capabilities":{"interrupt":"\#(support)"}\#(unchecked ? provider : "")}"#)
         if unsettled { leaveUnsettled() }
         if idle && disconnected { replica.disconnected() }
         if idle || unsettled { return }

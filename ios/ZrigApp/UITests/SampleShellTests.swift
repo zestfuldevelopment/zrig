@@ -57,7 +57,18 @@ final class SampleShellTests: XCTestCase {
             "Refused: zrig has not checked version ‹9.9.9› on ‹sample-host›, "
                 + "and cannot tell whether this would widen access")
         XCTAssertFalse(app.buttons["option-r1-allow"].exists)
+        // It can be told to stop all the same, and nobody knows whether it will.
+        let stop = app.buttons["interrupt"]
+        XCTAssertEqual(stop.label, "Try to stop")
+        XCTAssertTrue(stop.isEnabled)
+        XCTAssertEqual(
+            app.staticTexts["interrupt-unchecked"].label, "zrig has not checked whether this provider version stops")
         attach(app, named: "sample-unchecked")
+        stop.tap()
+        XCTAssertTrue(app.staticTexts["interrupt-status"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["interrupt-status"].label, "Interrupt requested. The turn has not ended.")
+        XCTAssertFalse(app.staticTexts["interrupt-unchecked"].exists)
+        XCTAssertFalse(stop.isEnabled)
     }
 
     /// RIG-AUTH-003, RIG-EVT-003: a request that this app does not know in full says so, and

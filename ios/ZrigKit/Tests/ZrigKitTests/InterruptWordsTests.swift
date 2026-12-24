@@ -4,15 +4,18 @@ import Testing
 
 private typealias Said = (kind: String, body: String)
 
-/// A turn that runs, and then these events. `can` is what this phone may do.
-private func view(_ more: [Said], can: String = #""interrupt""#, live: Bool = true) throws -> Checkpoint {
+/// A turn that runs, and then these events. `can` is what this phone may do, and `known`
+/// what the run says about its provider.
+private func view(
+    _ more: [Said], can: String = #""interrupt""#, live: Bool = true, known: String = #""interrupt":"supported""#
+) throws -> Checkpoint {
     let events: [Said] =
         [
             ("session.created", "{}"),
             ("actor.admitted", #"{"actor":"act_phone","label":"Phone","can":[\#(can)]}"#),
             ("actor.admitted", #"{"actor":"act_desk","label":"Terminal","can":["interrupt"]}"#),
             ("run.starting", #"{"run":1,"label":"r"}"#),
-            ("run.ready", #"{"run":1,"capabilities":{"interrupt":"supported"}}"#),
+            ("run.ready", #"{"run":1,"capabilities":{\#(known)}}"#),
             ("turn.started", #"{"turn":"t","run":1}"#),
         ] + more
     var replica = Replica(session: SessionID("ses_1")!)
@@ -115,6 +118,37 @@ func stopWhileTheTurnRuns() throws {
         let last = try #require(try view(events, live: false).interruptWords)
         #expect(last == InterruptWords(status: then, refusal: nil, wayOut: nil))
     }
+}
+
+@Test("RIG-CMD-003, RIG-PRV-004: a Stop that nobody has checked is offered as an attempt, and says so")
+func stopThatNobodyHasChecked() throws {
+    let note = "zrig has not checked whether this provider version stops"
+    let only = StopButton(label: "Try to stop", note: nil)
+    for known in ["", #""interrupt":"unknown""#, #""interrupt":"a_new_word""#] {
+        #expect(try view([], known: known).stopButton == StopButton(label: "Try to stop", note: note), "\(known)")
+        // There is nothing to press, but what it would be stays the same.
+        for events in [stop(), [ended("completed")]] {
+            #expect(try view(events, known: known).stopButton == only, "\(known)")
+        }
+        #expect(try view([], can: #""submit""#, known: known).stopButton == only)
+        #expect(try view([], live: false, known: known).stopButton == only)
+        // It can be tried again, and nobody has checked it since.
+        #expect(try view(stop(late: true), known: known).stopButton.note == note)
+        // What comes of it reads as on every other version.
+        #expect(try view(stop(1, "sent"), known: known).interruptWords == view(stop(1, "sent")).interruptWords)
+    }
+    let checked = StopButton(label: "Stop", note: nil)
+    #expect(try view([]).stopButton == checked)
+    let not = try view([], known: #""interrupt":"unsupported""#)
+    #expect(not.stopButton == checked)
+    #expect(!not.allows(.interrupt(TurnID("t")!)))
+    // Nobody knows yet what the next run can do.
+    let next: [Said] = [
+        ended("lost"), ("run.ended", #"{"run":1,"reason":"exited"}"#), ("run.starting", #"{"run":2,"label":"r"}"#),
+    ]
+    let starting = try view(next, known: "")
+    #expect(starting.state.run?.status == .starting && starting.state.unsupported.isEmpty)
+    #expect(starting.stopButton == checked)
 }
 
 @Test("RIG-REN-001: only the last attempt counts, and a view offers only what it may do")
