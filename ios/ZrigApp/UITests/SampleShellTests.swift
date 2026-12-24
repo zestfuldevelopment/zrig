@@ -394,7 +394,8 @@ final class SampleShellTests: XCTestCase {
             // before it can be tapped.
             if character == " " {
                 let letter = app.keys.matching(NSPredicate(format: "label ==[c] 'e'")).firstMatch
-                XCTAssertTrue(letter.waitForExistence(timeout: 30), "The letters did not come back")
+                // The space itself has arrived 40 s after its tap on a slow runner.
+                XCTAssertTrue(letter.waitForExistence(timeout: 90), "The letters did not come back")
             }
         }
     }
