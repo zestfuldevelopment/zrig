@@ -496,7 +496,9 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
         );
         // Plan mode is not to approve commands by itself.
         assert_eq!(added["useAutoModeDuringPlan"], false);
-        assert_eq!(added.as_object().map(|settings| settings.len()), Some(2));
+        // The variable alone would give way to the `env` of a settings file.
+        assert_eq!(added["disableWorkflows"], true);
+        assert_eq!(added.as_object().map(|settings| settings.len()), Some(3));
         assert!(!spec.pass_env.iter().any(|name| name == "CLAUDECODE"));
         // Each documented sign-in route needs its variables.
         for name in [
@@ -508,18 +510,43 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             assert!(spec.pass_env.iter().any(|passed| passed == name), "{name}");
         }
     }
-    // Where the user's own settings are in charge, none of it is changed.
+    // Where the user's own settings are in charge, only workflows are off.
     let mut own = open(false);
     own.approvals = ApprovalPosture::ProviderDefault;
     let spec = provider().launch(&own, Some(&callback)).expect("a command");
-    assert!(
-        !spec
-            .args
-            .iter()
-            .any(|a| a.to_string_lossy().starts_with("--settings="))
-    );
+    let added: Vec<&str> = spec
+        .args
+        .iter()
+        .filter_map(|a| a.to_str()?.strip_prefix("--settings="))
+        .collect();
+    assert_eq!(added, [r#"{"disableWorkflows":true}"#]);
     let set: Vec<&str> = spec.set_env.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(set, [TOKEN_VARIABLE]);
+    assert_eq!(set, ["CLAUDE_CODE_DISABLE_WORKFLOWS", TOKEN_VARIABLE]);
+}
+
+#[test]
+fn rig_auth_003_whoever_wanted_a_workflow_is_told_why_there_is_none() {
+    for posture in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        let mut run = Run::started(provider(), posture, TESTED_VERSION, "default");
+        run.calls_tool("a", "Read", &json!({"file_path": absolute("p/a.txt")}));
+        let without = notices(&run).len();
+        // As Claude Code 2.1.356 answers a call of a tool that it was told to
+        // leave out. It is said once, however often the model tries.
+        for id in ["w", "x"] {
+            run.calls_tool(id, "Workflow", &json!({"script": "return 1"}));
+            let refused = "No such tool available: Workflow.";
+            run.says(
+                &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": refused}]}}),
+            );
+        }
+        let said = notices(&run);
+        assert!(
+            matches!(&said[without..],
+                [one] if one.starts_with("Claude asked for a workflow. zrig has workflows turned off")),
+            "{said:?}"
+        );
+    }
 }
 
 #[test]

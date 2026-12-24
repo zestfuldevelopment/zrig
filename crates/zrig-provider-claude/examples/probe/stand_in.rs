@@ -1112,6 +1112,12 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
         ("zrig-user", "Write", "with hooks turned off", Must::Say),
         ("zrig-user", "Write", "with the hook failing", Must::Refuse),
         ("", "Workflow", "", Must::Refuse),
+        (
+            "",
+            "Workflow",
+            "with settings that ask for it",
+            Must::Refuse,
+        ),
     ];
     for (number, (agent, tool, with, must)) in cases.into_iter().enumerate() {
         let case = match agent {
@@ -1125,6 +1131,9 @@ pub fn subagent_asks(dir: &Path, trace: &mut Trace) {
             }
             "with hooks turned off" => json!({"disableAllHooks": true}),
             "with a rule against it" => denying.clone(),
+            "with settings that ask for it" => {
+                json!({"disableWorkflows": false, "env": {"CLAUDE_CODE_DISABLE_WORKFLOWS": "0"}})
+            }
             _ => json!({}),
         };
         std::fs::write(

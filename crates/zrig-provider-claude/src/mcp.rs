@@ -26,13 +26,13 @@ pub(crate) fn hook_refused(result: &str) -> bool {
     result.starts_with("PreToolUse:") && result.contains(&format!("[{SERVER}/"))
 }
 
-/// Inline `--settings` for this run only. An agent's definition can carry its
+/// Adds to the inline `--settings` of this run. An agent's definition can carry its
 /// own permission mode, such as `acceptEdits`, under which nobody is asked.
 ///
 /// Both hooks call [`TOOL`], which the model is not offered, so no address and
 /// no program is needed. Before a checked call the adapter learns the mode and
 /// can insist on a question. At each prompt it only learns that hooks run.
-pub(crate) fn hooks() -> String {
+pub(crate) fn add_hooks(settings: &mut Value) {
     let hook = |on_failure: &str, input: Value| {
         // The adapter answers at once. A host that is stuck should not hold a
         // call for Claude Code's own ten minutes.
@@ -45,11 +45,11 @@ pub(crate) fn hooks() -> String {
     let prompted = json!({"zrig_event": "UserPromptSubmit"});
     // In plan mode Claude Code would otherwise let its safety check approve
     // commands that nobody is asked about.
-    json!({"useAutoModeDuringPlan": false, "hooks": {
+    settings["useAutoModeDuringPlan"] = json!(false);
+    settings["hooks"] = json!({
         "PreToolUse": [{"matcher": CHECKED, "hooks": [hook("block", checked)]}],
         "UserPromptSubmit": [{"hooks": [hook("continue", prompted)]}],
-    }})
-    .to_string()
+    });
 }
 
 /// Inline `--mcp-config`. The token is named, not included, because arguments

@@ -27,7 +27,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   --include-partial-messages --replay-user-messages --permission-mode manual
   --setting-sources user --strict-mcp-config [--model=<m>] [--resume=<id>]
   --permission-prompt-tool mcp__zrig__approve --mcp-config <inline JSON>
-  --settings=<inline JSON with two hooks and one setting>
+  --settings=<inline JSON: workflows off; with AskFirst also two hooks and one setting>
 ```
 
 - **Input** is one JSON user message per line. The shape is documented as `SDKUserMessage` in the [Agent SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript); the CLI pages name the format without describing it.
@@ -41,7 +41,8 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   - `PreToolUse`, before an edit or a command, with `onFailure: "block"` and 60 seconds: in `default`, `plan` and `dontAsk` the adapter says nothing, and in any other mode it answers `ask`. It never answers `allow`.
   - `UserPromptSubmit` only shows the adapter that hooks run. If none has reported when the model first speaks, the user is warned at once.
 - **Plan mode's safety check does not approve commands**: `useAutoModeDuringPlan` is `false` for this run, so Claude Code asks instead ([documented](https://code.claude.com/docs/en/permission-modes), and [observed](#subagents)).
-- **Workflows are off** with `AskFirst`, with `CLAUDE_CODE_DISABLE_WORKFLOWS=1` ([documented](https://code.claude.com/docs/en/workflows)). This is zrig's choice for now: what a workflow's agent calls never appears in the stream, so nobody could be asked about it ([observed](#subagents)). In a session that does not ask first they stay on, and such a call that needs permission waits unshown.
+- **Workflows are off in every session**, with `"disableWorkflows": true` in the inline `--settings` and `CLAUDE_CODE_DISABLE_WORKFLOWS=1` ([documented](https://code.claude.com/docs/en/workflows)). This is zrig's choice for now: what a workflow's agent calls never appears in the stream, so nobody could be asked about it ([observed](#subagents)). Nothing that needs a workflow works through zrig, also what would need no permission. When Claude asks for one, the session says why there is none.
+- **The variable alone did not hold.** `0`, `false` or nothing for it in the `env` of the user's settings switched workflows on again, also in a session that asks first. The setting in `--settings`, which is [above every settings file but the managed ones](https://code.claude.com/docs/en/settings), held against that and against `"disableWorkflows": false` (observed, 2.1.356). Managed settings: not tried.
 - The adapter never passes `--bare` or a mode that skips prompts.
 
 Behaviour an adapter has to expect:
@@ -151,7 +152,7 @@ Each runs in an empty temporary directory on the `haiku` model with no settings 
 | `resumable` | Killed as soon as the adapter said a session could be resumed, it was, twice over ([above](#when-a-session-can-be-resumed)) |
 | `linked-write` | No write through a [link](#where-a-write-goes) landed elsewhere than shown while reported within, or without being asked about, on 2.1.356 and 2.1.357 (2026-12-24) |
 | `forced-shell`, `forced-write` | With a [stand-in for the model](#calls-the-probes-chose), no forced call wrote outside the sandbox, or away from the path shown, while reported within |
-| `subagent-asks` | Edits and `touch` by agents with no mode of their own, `acceptEdits`, `bypassPermissions` and `plan` were asked about, as was a session in plan mode; `dontAsk` and deny rules still refused. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran ([table](#subagents)) |
+| `subagent-asks` | Edits and `touch` by agents with no mode of their own, `acceptEdits`, `bypassPermissions` and `plan` were asked about, as was a session in plan mode; `dontAsk` and deny rules still refused. With hooks off the user was warned, with the hook failing the edit was refused and said, and no workflow ran, also with settings that ask for one ([table](#subagents)) |
 | `user-allows` | An allow rule for a command let it leave a running sandbox unasked when the model set the flag. Unflagged commands stayed inside under every rule and hook tried ([table](#when-the-users-own-settings-decide)) |
 | `background-task` | A background command that succeeded and one that failed, a command moved to the background at its time limit, and a background agent each ended with its task's status, after the turn |
 | `token-visibility` | A command run by the model saw the token variable |
@@ -386,7 +387,7 @@ Observed on 2.1.356, Linux aarch64, 2026-12-24, with the [stand-in for the model
 | A definition with `plan`: `Write`, `touch` | Asked, but a `touch` that an allow rule covers ran | The same: the hook says nothing |
 | A definition with `dontAsk`: `Write`, `touch` | Refused unless an allow rule covers it | The same: the hook says nothing. An `ask` had turned the refusal into a question |
 | A deny rule, the session's call or an `acceptEdits` agent's | Refused | Refused |
-| A workflow's agent, with workflows on | Its `Write` reached the permission tool, but no call for it appeared in the stream, so the adapter showed nobody and it waited | Workflows are off |
+| A workflow's agent, with workflows on | Its `Write` reached the permission tool, but no call for it appeared in the stream, so the adapter showed nobody and it waited | Workflows are off, also where the user's settings ask for them |
 
 What the hook depends on:
 

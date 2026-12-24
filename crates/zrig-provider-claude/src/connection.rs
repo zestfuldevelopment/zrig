@@ -124,6 +124,7 @@ pub(crate) struct ClaudeConnection {
     marks: BTreeMap<String, Mark>,
     /// The user has been told that an agent's command ran unasked.
     told_of_command: bool,
+    told_of_workflow: bool,
     /// The same, of one that failed, which may not have run.
     told_of_failed_command: bool,
     /// One of this run's hooks has reported, or the user has been told that
@@ -400,6 +401,7 @@ impl ClaudeConnection {
             pending: Vec::new(),
             marks: BTreeMap::new(),
             told_of_command: false,
+            told_of_workflow: false,
             told_of_failed_command: false,
             hooks_known: false,
             approver: None,
@@ -944,6 +946,7 @@ impl ClaudeConnection {
                             item.parent = parent.map(|id| ItemId(id.to_owned()));
                         }
                         self.show_waiting(sink);
+                        self.say_if_workflow(sink, name);
                     }
                 }
                 _ => sink.unrecognized("content block"),
@@ -1418,6 +1421,19 @@ impl ClaudeConnection {
             ask,
         });
         self.show_waiting(sink);
+    }
+
+    /// The launch turns workflows off. Whoever wanted one should know why
+    /// there is none.
+    fn say_if_workflow(&mut self, sink: &mut Sink, tool: &str) {
+        if tool == "Workflow" && !std::mem::replace(&mut self.told_of_workflow, true) {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message: "Claude asked for a workflow. zrig has workflows turned off, because \
+                          it could not ask you about what their agents do."
+                    .into(),
+            });
+        }
     }
 
     /// Shows every waiting call that the stream now allows.
