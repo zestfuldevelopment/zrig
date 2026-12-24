@@ -151,7 +151,7 @@ pub fn holds_keys(folder: &Path) -> bool {
 struct Keys(Vec<PathBuf>);
 
 impl Keys {
-    const IN_HOME: [&str; 17] = [
+    const IN_HOME: [&str; 21] = [
         ".ssh",
         ".gnupg",
         ".aws",
@@ -167,28 +167,36 @@ impl Keys {
         ".cargo/credentials.toml",
         ".docker/config.json",
         ".kube/config",
+        ".pgpass",
+        ".vault-token",
         ".codex/auth.json",
+        // These two can hold the keys of MCP servers.
+        ".codex/config.toml",
+        ".claude.json",
         ".claude/.credentials.json",
     ];
 
     /// Variables that name a folder in the place of one of those, and what is in it.
-    const MOVED: [(&str, &str); 7] = [
+    const MOVED: [(&str, &str); 9] = [
         ("XDG_CONFIG_HOME", "gh"),
         ("XDG_CONFIG_HOME", "git/credentials"),
         ("CARGO_HOME", "credentials"),
         ("CARGO_HOME", "credentials.toml"),
         ("DOCKER_CONFIG", "config.json"),
         ("CODEX_HOME", "auth.json"),
+        ("CODEX_HOME", "config.toml"),
+        ("CLAUDE_CONFIG_DIR", ".claude.json"),
         ("CLAUDE_CONFIG_DIR", ".credentials.json"),
     ];
 
     /// Variables that name the place itself. npm reads both of its own.
-    const ITSELF: [&str; 5] = [
+    const ITSELF: [&str; 6] = [
         "GH_CONFIG_DIR",
         "CLOUDSDK_CONFIG",
         "AZURE_CONFIG_DIR",
         "NPM_CONFIG_USERCONFIG",
         "npm_config_userconfig",
+        "PGPASSFILE",
     ];
 
     fn from_env(folder: &Path) -> Self {
@@ -411,7 +419,11 @@ mod tests {
             "home/.cargo/credentials.toml",
             "home/.docker/config.json",
             "home/.kube/config",
+            "home/.pgpass",
+            "home/.vault-token",
             "home/.codex/auth.json",
+            "home/.codex/config.toml",
+            "home/.claude.json",
             "home/.claude/.credentials.json",
             "XDG_CONFIG_HOME/gh",
             "XDG_CONFIG_HOME/git/credentials",
@@ -423,7 +435,10 @@ mod tests {
             "AZURE_CONFIG_DIR",
             "NPM_CONFIG_USERCONFIG",
             "CODEX_HOME/auth.json",
+            "CODEX_HOME/config.toml",
+            "CLAUDE_CONFIG_DIR/.claude.json",
             "CLAUDE_CONFIG_DIR/.credentials.json",
+            "PGPASSFILE",
             "one",
             "two",
         ];
