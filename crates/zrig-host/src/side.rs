@@ -15,10 +15,17 @@
 //! directory on Linux, and into the session's directory only if the project
 //! does not contain it.
 //!
+//! On Windows nothing here says which process serves a pipe, so both sides prove
+//! a key of the run. It is in a file in the session's directory until the one
+//! connection is taken, and the file's name, which the program gets as an
+//! argument, says which key it holds. So a program that is started again cannot
+//! be given another program's key and pipe.
+//!
 //! Another program of the user can be quicker and take the one connection. The
 //! program then finds nobody and refuses, so nothing is allowed by mistake, but
 //! the other can have requests appear that the provider never made. The host's
-//! own socket has the same limit.
+//! own socket has the same limit. On Windows other users can also open the pipe
+//! to read, which keeps the program waiting. A run then gets no channel.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -28,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde_json::{Value, json};
+#[cfg(any(windows, test))]
+use tokio::io::AsyncReadExt;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use zrig_provider::SideChannel;
@@ -106,6 +115,7 @@ fn socket_name() -> io::Result<String> {
 pub fn bridge(endpoint: &Path, host: u32) -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
+        .enable_time()
         .build();
     let Ok(runtime) = runtime else {
         return ExitCode::FAILURE;
@@ -382,33 +392,237 @@ mod platform {
     }
 }
 
-/// Not built yet. A host that can't open a channel starts no such provider.
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod platform {
-    use super::{Path, PathBuf, Stream, io};
+    use super::{Path, PathBuf, Stream, io, keyed};
+    use crate::listen::AUTH_TIMEOUT;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::time::Duration;
+    use tokio::net::windows::named_pipe::{
+        ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+    };
+    use tokio::time::{Instant, sleep, timeout};
 
-    fn unsupported() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "zrig cannot yet run a provider that calls back on this system",
-        )
+    /// The system's `ERROR_PIPE_BUSY`: every instance of the pipe is taken.
+    const BUSY: i32 = 231;
+
+    type Admitting = Pin<Box<dyn Future<Output = io::Result<NamedPipeServer>> + Send>>;
+
+    pub struct Listener {
+        /// Waits for the one connection, until that is taken. It is kept here,
+        /// so that dropping [`Listener::accept`] loses nothing.
+        admitting: Option<Admitting>,
+        key: keyed::KeyFile,
     }
 
-    #[derive(Debug)]
-    pub struct Listener;
+    impl std::fmt::Debug for Listener {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Listener").finish_non_exhaustive()
+        }
+    }
 
     impl Listener {
-        pub fn open(_: Option<&Path>, _: &Path, _: &Path) -> io::Result<(Self, PathBuf)> {
-            Err(unsupported())
+        pub fn open(_: Option<&Path>, session: &Path, _: &Path) -> io::Result<(Self, PathBuf)> {
+            let (file, key) = keyed::KeyFile::create(session)?;
+            let name = keyed::pipe(&key);
+            // Fails if anyone else has already created this name.
+            let mut pipe = ServerOptions::new()
+                .first_pipe_instance(true)
+                .max_instances(1)
+                .reject_remote_clients(true)
+                .create(&name)?;
+            let admitting = Box::pin(async move {
+                loop {
+                    // Fails for a client that left before this.
+                    if pipe.connect().await.is_ok() {
+                        let proving = keyed::admit(&mut pipe, key, &name);
+                        if matches!(timeout(AUTH_TIMEOUT, proving).await, Ok(Ok(()))) {
+                            return Ok(pipe);
+                        }
+                    }
+                    // Never in a tight loop, whatever the system says.
+                    sleep(Duration::from_millis(20)).await;
+                    pipe.disconnect()?;
+                }
+            });
+            let path = file.path().to_owned();
+            let listening = Self {
+                admitting: Some(admitting),
+                key: file,
+            };
+            Ok((listening, path))
         }
 
         pub async fn accept(&mut self) -> io::Result<Box<dyn Stream>> {
-            Err(unsupported())
+            let Some(admitting) = &mut self.admitting else {
+                return Err(io::Error::other("the one connection was taken"));
+            };
+            let pipe = admitting.await;
+            self.admitting = None;
+            self.key.remove();
+            Ok(Box::new(pipe?))
         }
     }
 
-    pub async fn connect(_: &Path, _: u32) -> io::Result<tokio::io::DuplexStream> {
-        Err(unsupported())
+    /// Whoever holds the key of this run, and nothing else that serves a pipe.
+    pub async fn connect(endpoint: &Path, _: u32) -> io::Result<NamedPipeClient> {
+        let key = keyed::read(endpoint)?;
+        let name = keyed::pipe(&key);
+        // Long enough for the host to drop one that only took the pipe.
+        let deadline = Instant::now() + AUTH_TIMEOUT * 2;
+        let mut pipe = loop {
+            match ClientOptions::new().open(&name) {
+                Err(error) if error.raw_os_error() == Some(BUSY) && Instant::now() < deadline => {
+                    sleep(Duration::from_millis(20)).await;
+                }
+                opened => break opened?,
+            }
+        };
+        timeout(AUTH_TIMEOUT * 2, keyed::prove(&mut pipe, key, &name)).await??;
+        Ok(pipe)
+    }
+}
+
+/// The key of a run, where no system call says who serves a pipe.
+#[cfg(any(windows, test))]
+mod keyed {
+    use super::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Path, PathBuf, io};
+    use crate::listen::random;
+    use sha2::{Digest, Sha256};
+    use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, HostAuth, Key};
+    use zrig_client::frame::{Decoder, MAX_UNAUTHENTICATED, encode};
+
+    /// The only device of this exchange.
+    const DEVICE: &str = "bridge";
+    /// Sent by the host once it has taken the connection. No frame begins so.
+    const TAKEN: u8 = b'\n';
+
+    fn digest(label: &[u8], key: &Key) -> String {
+        let hash = Sha256::new().chain_update(label).chain_update(key.0.0);
+        let digest = hash.finalize();
+        digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn file_name(key: &Key) -> String {
+        format!("side-{}.key", digest(b"zrig side file", key))
+    }
+
+    pub fn pipe(key: &Key) -> String {
+        format!(r"\\.\pipe\zrig-side-{}", digest(b"zrig side pipe", key))
+    }
+
+    /// Removed when dropped.
+    pub struct KeyFile(PathBuf);
+
+    impl KeyFile {
+        /// A new key, in a file in `directory`, which is private to the user.
+        pub fn create(directory: &Path) -> io::Result<(Self, Key)> {
+            let key = Key(random()?);
+            let path = directory.join(file_name(&key));
+            std::fs::write(&path, String::from(key.0))?;
+            Ok((Self(path), key))
+        }
+
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+
+        pub fn remove(&self) {
+            // What stays behind is harmless: the next run has another key.
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    impl Drop for KeyFile {
+        fn drop(&mut self) {
+            self.remove();
+        }
+    }
+
+    /// The key in `path`, if it is the one that the file's name says.
+    pub fn read(path: &Path) -> io::Result<Key> {
+        let text = std::fs::read_to_string(path)?;
+        let key = Bytes32::try_from(text).map(Key).map_err(io::Error::other)?;
+        if path.file_name() == Some(file_name(&key).as_ref()) {
+            Ok(key)
+        } else {
+            Err(io::Error::other("it is not the key of this run"))
+        }
+    }
+
+    async fn send<M: serde::Serialize>(
+        stream: &mut (impl AsyncWrite + Unpin),
+        message: &M,
+    ) -> io::Result<()> {
+        let body = serde_json::to_vec(message)?;
+        let frame = encode(&body, MAX_UNAUTHENTICATED).map_err(io::Error::other)?;
+        stream.write_all(&frame).await?;
+        stream.flush().await
+    }
+
+    /// One frame. Nothing follows it before it is answered.
+    async fn receive<M: serde::de::DeserializeOwned>(
+        stream: &mut (impl AsyncRead + Unpin),
+    ) -> io::Result<M> {
+        let mut decoder = Decoder::new(MAX_UNAUTHENTICATED);
+        let mut buffer = [0; 1024];
+        loop {
+            let frame = decoder.next().map_err(io::Error::other)?;
+            if let Some(frame) = frame {
+                return serde_json::from_slice(&frame).map_err(io::Error::from);
+            }
+            match stream.read(&mut buffer).await? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                read => decoder.push(&buffer[..read]),
+            }
+        }
+    }
+
+    fn refused(why: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, why)
+    }
+
+    /// The host's side. The peer learns the host has the key, and proves that it
+    /// has it too.
+    pub async fn admit(
+        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        key: Key,
+        pipe: &str,
+    ) -> io::Result<()> {
+        let opening = receive(stream).await?;
+        let endpoint = Endpoint::Pipe(pipe.to_owned());
+        let nonces = [random()?, random()?];
+        let find = |device: &str| (device == DEVICE).then_some(key);
+        let (auth, challenge) = HostAuth::challenge(&opening, endpoint, nonces, find)
+            .map_err(|refusal| refused(refusal.as_str()))?;
+        send(stream, &challenge).await?;
+        auth.verify(&receive(stream).await?)
+            .map_err(|refusal| refused(refusal.as_str()))?;
+        stream.write_all(&[TAKEN]).await?;
+        stream.flush().await
+    }
+
+    /// The program's side. Nothing of the peer is believed before it has shown
+    /// that it has the key.
+    pub async fn prove(
+        stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+        key: Key,
+        pipe: &str,
+    ) -> io::Result<()> {
+        let endpoint = Endpoint::Pipe(pipe.to_owned());
+        let (auth, opening) = ClientAuth::open(DEVICE.to_owned(), key, random()?, endpoint);
+        send(stream, &opening).await?;
+        let challenge = receive(stream).await?;
+        let proof = auth
+            .answer(&challenge)
+            .map_err(|_| refused("it is not the host that serves the pipe"))?;
+        send(stream, &proof).await?;
+        if stream.read_u8().await? == TAKEN {
+            Ok(())
+        } else {
+            Err(refused("the host did not take the connection"))
+        }
     }
 }
 
@@ -692,6 +906,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     const STRANGER: &str = "ZRIG_TEST_STRANGER";
 
     /// Not a test by itself: the program that takes the socket's place. It keeps
@@ -749,5 +964,147 @@ mod tests {
         assert!(taken.is_err());
         let kept = std::fs::read(directory.path().join("s000")).expect("there");
         assert_eq!(kept, b"kept");
+    }
+
+    fn key(byte: u8) -> zrig_client::auth::Key {
+        zrig_client::auth::Key(zrig_client::auth::Bytes32([byte; 32]))
+    }
+
+    /// So that a side that waits for the other for ever fails the test.
+    async fn soon<T>(work: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), work)
+            .await
+            .expect("in time")
+    }
+
+    #[tokio::test]
+    async fn rig_auth_003_both_sides_prove_the_key_of_the_run() {
+        let (mut host, mut program) = tokio::io::duplex(1024);
+        let both = async {
+            tokio::join!(
+                keyed::admit(&mut host, key(1), "pipe"),
+                keyed::prove(&mut program, key(1), "pipe"),
+            )
+        };
+        let (admitted, proved) = soon(both).await;
+        admitted.expect("taken");
+        proved.expect("the host");
+        // Nothing of the exchange is left over for the lines that follow.
+        program.write_all(b"after\n").await.expect("written");
+        let mut line = [0; 6];
+        soon(host.read_exact(&mut line)).await.expect("read");
+        assert_eq!(&line, b"after\n");
+    }
+
+    #[tokio::test]
+    async fn rig_auth_003_neither_side_takes_another_key_or_another_pipe() {
+        for (theirs, name) in [(key(2), "pipe"), (key(1), "another")] {
+            let (mut host, mut program) = tokio::io::duplex(1024);
+            // Each side closes its end when it is done, as a pipe is closed.
+            let admit = async move {
+                let admitted = keyed::admit(&mut host, theirs, name).await;
+                drop(host);
+                admitted
+            };
+            let prove = async move {
+                let proved = keyed::prove(&mut program, key(1), "pipe").await;
+                drop(program);
+                proved
+            };
+            let (admitted, proved) = soon(async { tokio::join!(admit, prove) }).await;
+            let refused = proved.expect_err("not the host");
+            assert!(refused.to_string().contains("not the host"), "{refused}");
+            assert!(admitted.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn rig_auth_003_a_peer_without_the_key_is_not_taken() {
+        use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromClient};
+        let (mut host, mut peer) = tokio::io::duplex(1024);
+        let pipe = Endpoint::Pipe("pipe".into());
+        let (_, opening) = ClientAuth::open("bridge".into(), key(2), Bytes32([3; 32]), pipe);
+        // It opens as the program does and answers with a proof it made up.
+        let proof = FromClient::Proof {
+            proof: Bytes32([4; 32]),
+        };
+        let speaks = async {
+            for message in [opening, proof] {
+                let body = serde_json::to_vec(&message).expect("JSON");
+                let frame = zrig_client::frame::encode(&body, 1024).expect("a frame");
+                peer.write_all(&frame).await.expect("written");
+                // The host's challenge, before the next one.
+                peer.read_exact(&mut [0; 4]).await.ok();
+                let mut rest = [0; 1024];
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(100), peer.read(&mut rest)).await;
+            }
+        };
+        let admit = async {
+            let admitted = keyed::admit(&mut host, key(1), "pipe").await;
+            drop(host);
+            admitted
+        };
+        let (admitted, ()) = soon(async { tokio::join!(admit, speaks) }).await;
+        let refused = admitted.expect_err("no key");
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+    }
+
+    #[test]
+    fn rig_auth_003_the_file_name_says_which_key_it_holds() {
+        let directory = tempfile::tempdir().expect("directory");
+        let (file, made) = keyed::KeyFile::create(directory.path()).expect("made");
+        let path = file.path().to_owned();
+        assert!(keyed::read(&path).expect("read") == made);
+        // The pipe's name can be seen by others, and gives the key away no more
+        // than the file's.
+        let secret = String::from(made.0);
+        for name in [keyed::pipe(&made), path.display().to_string()] {
+            assert!(!name.contains(&secret[..8]), "{name}");
+        }
+        // Another program writes its own key there.
+        let other = String::from(key(2).0);
+        std::fs::write(&path, other).expect("written");
+        let Err(refused) = keyed::read(&path) else {
+            panic!("took another key");
+        };
+        assert!(refused.to_string().contains("key of this run"), "{refused}");
+        drop(file);
+        assert!(!path.exists());
+        assert!(keyed::read(&path).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn rig_auth_003_the_host_takes_one_connection_to_its_pipe_and_removes_the_key() {
+        let session = tempfile::tempdir().expect("directory");
+        let (mut listener, channel) = Listener::open(
+            session.path(),
+            session.path(),
+            "zrig".into(),
+            vec!["__bridge".into()],
+        )
+        .expect("listening");
+        let path = PathBuf::from(&channel.args[1]);
+        assert!(path.exists());
+        // Kept, to try again with what a program could have copied.
+        let copy = std::fs::read(&path).expect("the key");
+
+        let (bridge, taken) = tokio::join!(platform::connect(&path, 0), listener.accept());
+        let (bridge, taken) = (bridge.expect("connected"), taken.expect("taken"));
+        assert!(!path.exists());
+        assert!(platform::connect(&path, 0).await.is_err());
+        std::fs::write(&path, copy).expect("written");
+        assert!(platform::connect(&path, 0).await.is_err(), "a second");
+        assert!(listener.accept().await.is_err());
+
+        let mut taken = tokio::io::BufReader::new(taken);
+        running(Some(bridge), async |provider| {
+            provider.writes(call(1)).await;
+            let mut line = String::new();
+            taken.read_line(&mut line).await.expect("a line");
+            assert_eq!(serde_json::from_str::<Value>(&line).expect("JSON"), call(1));
+        })
+        .await;
     }
 }
