@@ -123,6 +123,10 @@ release build has no way to reach a host.
 - A pending approval says when the run has no sandbox, or it is not known
   whether it has one. The banner says when the provider may approve requests
   itself, or when nobody knows who approves.
+- At the accessibility text sizes no words are cut off: those above and below the
+  transcript keep a share of the screen each and scroll, the message box has the
+  whole width with the buttons below it, and a pending approval says for itself
+  who approves.
 - A question with a secret answer is shown but cannot be answered here.
 - A command's card shows the whole command. A tool that has not finished reads
   as waiting while a pending request names it, as still running once its turn has

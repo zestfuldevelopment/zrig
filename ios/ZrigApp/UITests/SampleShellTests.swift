@@ -106,6 +106,34 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
     }
 
+    /// At the largest text size the words above and below the transcript scroll
+    /// and are not cut, the box has the whole width with the buttons below it,
+    /// and who approves is said on the approval itself. Whether every word can
+    /// be read is for the pictures, which the result bundle keeps.
+    @MainActor
+    func testAtTheLargestTextSizeTheControlsStillHaveRoom() {
+        let app = launch(
+            "--sample", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        let screen = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(composer.frame.width, screen.width * 0.8)
+        for button in [app.buttons["send"], app.buttons["interrupt"]] {
+            XCTAssertGreaterThanOrEqual(button.frame.minY, composer.frame.maxY)
+            XCTAssertLessThanOrEqual(button.frame.maxY, screen.maxY)
+        }
+        // The transcript keeps a good part of the screen.
+        let tallest = app.scrollViews.allElementsBoundByIndex.map(\.frame.height).max() ?? 0
+        XCTAssertGreaterThan(tallest, screen.height * 0.3)
+        attach(app, named: "largest-text")
+        // The approval may be above what shows, and only what is near is built.
+        let approver = app.staticTexts["approver-r1"]
+        for _ in 0..<8 where !approver.exists { app.swipeDown() }
+        XCTAssertEqual(approver.label, "It is not known who approves requests")
+        attach(app, named: "largest-text-approval")
+    }
+
     /// What a person sends to an agent is what they typed. iOS turns this typo and
     /// this command into "the last " when it may correct them, and the hyphens and
     /// quotes into a dash and curly quotes unless each is turned off.
