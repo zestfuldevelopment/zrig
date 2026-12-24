@@ -1031,6 +1031,9 @@ fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
 fn rig_prv_001_every_capability_is_stated_and_evidence_is_per_version() {
     let record = codex().capabilities();
     assert_eq!(record.unstated(), []);
+    // Otherwise the views would call every place untested. It happens when each place
+    // has something that no other one has.
+    assert!(record.fully_observed().count() > 0);
     assert_eq!(*running(1, TESTED_VERSION).capabilities(), record);
 
     let other = running(1, "0.180.0");

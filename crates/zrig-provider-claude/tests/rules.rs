@@ -448,6 +448,9 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
     let run = Run::start(TESTED_VERSION);
     assert!(run.connection.capabilities().is_fully_observed());
     assert_eq!(provider().capabilities().unstated(), []);
+    // Otherwise the views would call every place untested. It happens when each place
+    // has something that no other one has.
+    assert!(provider().capabilities().fully_observed().count() > 0);
 }
 
 fn result_of(id: &str, failed: bool) -> Value {
