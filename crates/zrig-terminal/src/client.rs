@@ -48,6 +48,7 @@ pub struct Client {
     dropped: bool,
     /// For each open command, the newest step there was when it was sent.
     sent: Vec<(CommandId, u64)>,
+    stopped: bool,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
 
@@ -61,8 +62,42 @@ impl Client {
             confirmed: false,
             dropped: false,
             sent: Vec::new(),
+            stopped: false,
             new_id: Box::new(new_id),
         }
+    }
+
+    /// For a view of a session that has no host, as it was stored. It takes the same way as
+    /// from a host that then closes. Nothing is offered, and nothing can be sent. `None` if
+    /// this version cannot make sense of it. `me` is who the host takes such a view to be.
+    pub fn stopped(mut stored: Snapshot, me: ActorId) -> Option<Self> {
+        let nobody = || unreachable!("a stopped session offers no command");
+        let mut client = Self::new(stored.session.clone(), nobody);
+        client.stopped = true;
+        client.actor = Some(me);
+        let attach = client.replica.attach().attach;
+        stored.attach = attach;
+        let attached = Attached {
+            session: stored.session.clone(),
+            attach,
+            incarnation: stored.cursor.incarnation.clone(),
+            head: stored.cursor.sequence,
+            next: Next::Snapshot,
+        };
+        let reason = CloseReason::HostStopping;
+        for frame in [
+            HostFrame::Attached(attached),
+            HostFrame::Snapshot(stored),
+            HostFrame::Closed(Closed { reason }),
+        ] {
+            client.receive(frame);
+        }
+        client.cursor().is_some().then_some(client)
+    }
+
+    /// Whether this is a session without a host.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     pub fn session(&self) -> &SessionId {

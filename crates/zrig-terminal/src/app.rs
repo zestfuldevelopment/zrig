@@ -63,6 +63,8 @@ pub enum Key {
 pub struct Effect {
     pub send: Vec<ClientFrame>,
     pub detach: bool,
+    /// Leaving a stopped session, somebody wants to go on to starting it again.
+    pub start_again: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -462,7 +464,7 @@ impl App {
         }
         Effect {
             send: reaction.send,
-            detach: false,
+            ..Effect::default()
         }
     }
 
@@ -538,7 +540,7 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.reloading {
+        if self.reloading || self.client.is_stopped() {
             return;
         }
         // A terminal hands pasted line ends over as carriage returns.
@@ -590,7 +592,7 @@ impl App {
     fn sending(frame: Option<ClientFrame>) -> Effect {
         Effect {
             send: frame.into_iter().collect(),
-            detach: false,
+            ..Effect::default()
         }
     }
 
@@ -601,6 +603,20 @@ impl App {
             return Effect::default();
         }
         self.typed_at = Some(now);
+        if self.client.is_stopped() {
+            // There is nothing to type, to answer or to interrupt.
+            match key {
+                Key::Detach | Key::Interrupt | Key::Enter => {
+                    return Effect {
+                        detach: true,
+                        start_again: matches!(key, Key::Enter),
+                        ..Effect::default()
+                    };
+                }
+                Key::Details | Key::PageUp | Key::PageDown | Key::End => {}
+                _ => return Effect::default(),
+            }
+        }
         match key {
             Key::Detach => {
                 return Effect {
@@ -1027,6 +1043,15 @@ impl App {
     /// Also says where in it the lines about commands belong.
     fn controls(&self, page: Page) -> (Vec<Row>, usize) {
         let mut out = Vec::new();
+        if self.client.is_stopped() {
+            for words in [
+                "> (stopped: Enter goes on to starting it again)",
+                "Enter start again · Ctrl-C/Ctrl-Q leave · Ctrl-O details",
+            ] {
+                page.line(&mut out, Style::Chrome, words);
+            }
+            return (out, 0);
+        }
         let state = self.client.state();
         let waiting = pending(state);
         let shown = self
@@ -1194,6 +1219,7 @@ impl App {
             self.client.cursor(),
             self.client.session(),
             self.details,
+            self.client.is_stopped(),
         );
         if let Some(sync) = sync {
             let can = Can::of(&self.client, "Ctrl-C tries again.");

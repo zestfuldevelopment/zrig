@@ -14,7 +14,8 @@ use crate::layout::{
     Can, Entry, Here, Page, Row, Style, effect_words, folder, fresh_start_rows, item_heading,
     message_dispatch, operation_rows, option_rows, pending, reason_words, receipt_words,
     request_rows, resolution_rows, short_answer, state_banners, text_status, timeline, tool_name,
-    tool_status, turn_rows, unknown_sandbox, unknown_sandbox_rows, unsupported_rows,
+    tool_status, turn_rows, unanswered_rows, unknown_sandbox, unknown_sandbox_rows,
+    unsupported_rows, was_open,
 };
 use crate::text::{self, Measure};
 use crate::usage;
@@ -144,8 +145,19 @@ impl Plain {
                 text::quoted(self.client.session().as_str(), 48)
             ),
         );
-        self.page.say(&mut out, Style::Chrome, HELP);
+        if !self.client.is_stopped() {
+            self.page.say(&mut out, Style::Chrome, HELP);
+        }
         texts(out)
+    }
+
+    /// All of a stopped session. There is no more to come.
+    pub fn stored(&mut self) -> Vec<String> {
+        let mut rows = Vec::new();
+        usage::at_the_end(self.page, &self.client, &mut rows);
+        let mut out = self.react(Reaction::default()).0;
+        out.extend(texts(rows));
+        out
     }
 
     /// Takes a frame from the host: rows to append and frames to send.
@@ -342,7 +354,7 @@ impl Plain {
             }
             // A provider that never says would have this repeated with every banner.
             let unknown = unknown_sandbox(self.client.state());
-            if unknown && !self.said_unknown_sandbox {
+            if unknown && !self.said_unknown_sandbox && !self.client.is_stopped() {
                 unknown_sandbox_rows(page, &mut head);
             }
             self.said_unknown_sandbox = unknown;
@@ -389,7 +401,7 @@ impl Plain {
             self.last_item = None;
             out.extend(texts(notes));
         }
-        if !loading {
+        if !loading && !self.client.is_stopped() {
             self.offer(&mut out);
         }
         (out, reaction.send)
@@ -398,7 +410,8 @@ impl Plain {
     /// Rows of an item that can no longer change.
     fn settled(&self, state: &State, item: &Item) -> Vec<Row> {
         let page = self.page;
-        let finished = item.outcome.is_some();
+        let current = !self.client.is_stopped();
+        let finished = item.outcome.is_some() || !current;
         let mut rows = Vec::new();
         let (lines, open) = if finished {
             (text::lines(&item.text), false)
@@ -429,7 +442,7 @@ impl Plain {
                     Style::Chrome,
                     &format!(
                         "tool [{}] {}",
-                        tool_status(state, item, true),
+                        tool_status(state, item, current),
                         tool_name(item)
                     ),
                 );
@@ -437,7 +450,10 @@ impl Plain {
         } else {
             page.line(&mut rows, Style::Chrome, &format!("{heading}:"));
             rows.extend(body);
-            if let Some(words) = text_status(item) {
+            let was_said = matches!(item.kind, ItemKind::AgentMessage | ItemKind::Reasoning);
+            if !current && item.outcome.is_none() && was_said {
+                page.say(&mut rows, Style::Chrome, "(was streaming)");
+            } else if let Some(words) = text_status(item) {
                 let words = format!("({words})");
                 // Someone else's word is clipped to one row, never wrapped.
                 if matches!(item.outcome, Some(ItemOutcome::Other(_))) {
@@ -544,8 +560,11 @@ impl Plain {
                 page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
                 let refused = self.client.unanswerable(request);
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, state, refused, "", true));
-                if waiting {
+                let current = !self.client.is_stopped();
+                rows.extend(request_rows(page, request, state, refused, "", current));
+                if was_open(&self.client, request) {
+                    unanswered_rows(page, &mut rows);
+                } else if waiting {
                     self.how_to_answer(request, number, &mut rows);
                 } else {
                     let actor = self.client.actor();

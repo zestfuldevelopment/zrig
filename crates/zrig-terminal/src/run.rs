@@ -3,12 +3,12 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use zrig_core::Sync;
-use zrig_core::proto::{ClientFrame, CommandId, HostFrame, SessionId};
+use zrig_core::proto::{ActorId, ClientFrame, CommandId, HostFrame, SessionId, Snapshot};
 
 use crate::app::{App, Effect, Key};
 use crate::client::Client;
@@ -141,8 +141,79 @@ pub fn interactive(
 ) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     session.connect(Deliver(tx.clone()))?;
+    let send = |frame: &ClientFrame| session.send(frame);
+    full_screen(Client::new(id, new_id), here, (tx, rx), send)?;
+    Ok(())
+}
+
+/// What somebody wants after they have read a stopped session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// Nothing more.
+    Leave,
+    /// To go on to starting it again. That is no yes to a start yet.
+    StartAgain,
+}
+
+fn cannot_be_read() -> io::Error {
+    io::Error::other("this version of zrig cannot show what was stored")
+}
+
+/// Shows a session that has no host, in full-screen mode.
+pub fn read_stopped(stored: Snapshot, me: ActorId) -> io::Result<Read> {
+    let client = Client::stopped(stored, me).ok_or_else(cannot_be_read)?;
+    let nowhere = |_: &ClientFrame| Err(io::ErrorKind::NotConnected.into());
+    let again = full_screen(client, Here::default(), mpsc::channel(), nowhere)?;
+    Ok(if again { Read::StartAgain } else { Read::Leave })
+}
+
+/// Writes out a session that has no host, as append-only mode does.
+pub fn print_stopped(
+    stored: Snapshot,
+    me: ActorId,
+    output: &mut dyn Write,
+    width: u16,
+) -> io::Result<()> {
+    let client = Client::stopped(stored, me).ok_or_else(cannot_be_read)?;
+    let mut printer = Plain::new(client, width);
+    let greeting = printer.greeting();
+    for row in greeting.into_iter().chain(printer.stored()) {
+        writeln!(output, "{row}")?;
+    }
+    output.flush()
+}
+
+/// Forgets what was typed ahead, until nothing has been typed for as long as `quiet`. A
+/// key that was pressed twice then answers nothing that was not there yet. False if
+/// somebody wants to leave.
+pub fn forget_typed(quiet: Duration) -> io::Result<bool> {
+    struct Cooked;
+    impl Drop for Cooked {
+        fn drop(&mut self) {
+            let _ = crossterm::terminal::disable_raw_mode();
+        }
+    }
+    crossterm::terminal::enable_raw_mode()?;
+    let _cooked = Cooked;
+    while event::poll(quiet)? {
+        if let Event::Key(key) = event::read()?
+            && matches!(key_of(key), Some(Key::Interrupt | Key::Detach))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// True if somebody wants to start a stopped session again.
+fn full_screen(
+    client: Client,
+    here: Here,
+    (tx, rx): (Sender<Message>, Receiver<Message>),
+    mut send: impl FnMut(&ClientFrame) -> io::Result<()>,
+) -> io::Result<bool> {
     let size = crossterm::terminal::size()?;
-    let mut app = App::new(Client::new(id, new_id), size).here(here);
+    let mut app = App::new(client, size).here(here);
     let color = std::env::var_os("NO_COLOR").is_none();
 
     crossterm::terminal::enable_raw_mode()?;
@@ -174,7 +245,7 @@ pub fn interactive(
         })
     };
 
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> io::Result<bool> {
         loop {
             paint(&mut out, &app.frame(), color)?;
             app.painted(Instant::now());
@@ -211,12 +282,12 @@ pub fn interactive(
                     _ => Effect::default(),
                 };
                 for frame in &effect.send {
-                    if let Err(error) = session.send(frame) {
+                    if let Err(error) = send(frame) {
                         app.send_failed(frame, &error);
                     }
                 }
                 if effect.detach {
-                    return Ok(());
+                    return Ok(effect.start_again);
                 }
                 next = rx.try_recv().ok();
             }

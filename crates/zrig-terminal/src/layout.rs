@@ -209,6 +209,7 @@ pub(crate) fn status_line(
     cursor: Option<&Cursor>,
     session: &SessionId,
     details: bool,
+    stopped: bool,
 ) -> Vec<Row> {
     let Some(sync) = sync else {
         let mut out = Vec::new();
@@ -220,6 +221,7 @@ pub(crate) fn status_line(
         return out;
     };
     let link = match sync {
+        _ if stopped => "stopped",
         Sync::Live => "connected",
         Sync::CatchingUp { .. } => "catching up",
         Sync::Gap { .. } => "missing events",
@@ -338,6 +340,33 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     }
 }
 
+/// True after a crash of the host too, when a command may still be running.
+const STOPPED: &str = "! STOPPED: zrig isn't running this session any more. This is what was \
+                       stored. Nothing can be sent.";
+
+const NO_ANSWER: &str = "This request got no answer before the session stopped.";
+
+/// Whether this request was open when its session stopped. A host that stops withdraws it,
+/// and one that is killed cannot. For requests of earlier runs, the usual words hold.
+pub(crate) fn was_open(client: &Client, request: &Request) -> bool {
+    let state = client.state();
+    let last = state.run.as_ref().map(|run| run.id);
+    let turn = state
+        .turns
+        .iter()
+        .find(|it| Some(&it.id) == request.turn.as_ref());
+    let open = match request.status {
+        RequestStatus::Pending => true,
+        RequestStatus::Withdrawn => request.reason == Some(WithdrawReason::RunEnded),
+        RequestStatus::Decided => false,
+    };
+    client.is_stopped() && open && turn.is_none_or(|it| Some(it.run) == last)
+}
+
+pub(crate) fn unanswered_rows(page: Page, out: &mut Vec<Row>) {
+    page.say(out, Style::Alert, &format!("  {NO_ANSWER}"));
+}
+
 /// What the program that opens a view knows about where it is.
 #[derive(Clone, Debug, Default)]
 pub struct Here {
@@ -384,6 +413,8 @@ pub(crate) struct Can {
     pub(crate) again: Option<&'static str>,
     /// The view says by itself that no sandbox is known of, so the banners leave it out.
     pub(crate) says_unknown_sandbox: bool,
+    /// The session has no host, and only what was stored of it is shown.
+    pub(crate) stopped: bool,
 }
 
 impl Can {
@@ -395,6 +426,7 @@ impl Can {
             send: offered.contains(&Action::Submit),
             again: offered.iter().any(interrupt).then_some(again),
             says_unknown_sandbox: false,
+            stopped: client.is_stopped(),
         }
     }
 }
@@ -456,7 +488,8 @@ fn run_banners(
                 }
             }
         }
-        if run.status == RunStatus::Ready {
+        // What holds while a provider runs is no news of one that zrig has stopped.
+        if run.status == RunStatus::Ready && !can.stopped {
             match &run.approver {
                 Some(Approver::User) => {}
                 Some(Approver::Provider) => page.say(
@@ -471,7 +504,7 @@ fn run_banners(
                 ),
             }
         }
-        if run.status != RunStatus::Ended {
+        if run.status != RunStatus::Ended && !can.stopped {
             let said =
                 run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
             if let Some(words) = sandbox_words(run.sandbox.as_ref()).filter(|_| said) {
@@ -498,7 +531,7 @@ pub(crate) fn turn_rows(
     };
     match turn.outcome {
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
-        Some(TurnOutcome::Lost) if restart::forgotten(state, turn) => {
+        Some(TurnOutcome::Lost) if can.stopped || restart::forgotten(state, turn) => {
             let words = format!("! {}", restart::lost_turn(state, can.send));
             page.say(out, Style::Alert, &words);
         }
@@ -512,6 +545,11 @@ pub(crate) fn turn_rows(
             let words = format!(
                 "! The turn was lost: what it did last is unknown. Check what it changed{again}."
             );
+            page.say(out, Style::Alert, &words);
+        }
+        // Its end was not stored, and nobody will hear of it.
+        None if can.stopped => {
+            let words = format!("! {}", restart::lost_turn(state, false));
             page.say(out, Style::Alert, &words);
         }
         _ => {}
@@ -723,7 +761,11 @@ pub(crate) fn state_banners(
     can: Can,
 ) -> Vec<Row> {
     let mut out = Vec::new();
-    sync_banner(page, &mut out, sync, received(state));
+    if can.stopped {
+        page.say(&mut out, Style::Alert, STOPPED);
+    } else {
+        sync_banner(page, &mut out, sync, received(state));
+    }
     run_banners(page, &mut out, here, state, *sync == Sync::Live, can);
     unresolved_banner(page, &mut out, state);
     out
@@ -1496,7 +1538,11 @@ pub(crate) fn transcript(
                     if focus == Some(&request.id) {
                         at = Some(start..rows.len());
                     }
-                    rows.extend(resolution_rows(page, state, me, request, current));
+                    if was_open(client, request) {
+                        unanswered_rows(page, &mut rows);
+                    } else {
+                        rows.extend(resolution_rows(page, state, me, request, current));
+                    }
                 }
                 for (spot, lines) in kept {
                     if matches!(spot, Spot::Request(id) if *id == request.id) {
