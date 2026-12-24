@@ -200,13 +200,17 @@ impl Fake {
                 item: Name(more % (self.items + 1) + 1),
                 text: "x".repeat((more % 90) as usize),
             }),
-            18 | 19 => say(Signal::ItemEnded {
-                item: Name(more % (self.items + 1) + 1),
-                outcome: ItemOutcome::Completed,
-                stopped_by: None,
-                text: more.is_multiple_of(2).then(|| "done".into()),
-                exit_code: None,
-            }),
+            // Also for one that has ended, and then often in another way.
+            18 | 19 => {
+                let (outcome, stopped_by) = ending(more / 64);
+                say(Signal::ItemEnded {
+                    item: Name(more % (self.items + 1) + 1),
+                    outcome,
+                    stopped_by,
+                    text: more.is_multiple_of(2).then(|| "done".into()),
+                    exit_code: (more / 1024).is_multiple_of(2).then_some((more % 3) as i64),
+                })
+            }
             20 => say(Signal::Notice {
                 text: "note".into(),
             }),
@@ -225,6 +229,22 @@ impl Fake {
                 Some((run - 1, Signal::TurnStarted { turn }))
             }
         }
+    }
+}
+
+/// Everything that a bridge can say about the end of an item.
+fn ending(roll: u64) -> (ItemOutcome, Option<StoppedBy>) {
+    match roll % 11 {
+        0 | 1 => (ItemOutcome::Completed, None),
+        2 => (ItemOutcome::Failed, None),
+        3 => (ItemOutcome::Cancelled, None),
+        4 => (ItemOutcome::Cancelled, Some(StoppedBy::Person)),
+        5 => (ItemOutcome::Cancelled, Some(StoppedBy::TimeLimit)),
+        6 => (ItemOutcome::Cancelled, Some(StoppedBy::Unknown)),
+        7 => (ItemOutcome::NotRun, None),
+        8 => (ItemOutcome::NotRun, Some(StoppedBy::Person)),
+        9 => (ItemOutcome::Ended, None),
+        _ => (ItemOutcome::Unresolved, None),
     }
 }
 

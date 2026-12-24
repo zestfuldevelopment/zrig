@@ -123,7 +123,7 @@ macro_rules! make {
 mod fake;
 mod real;
 use fake::Fake;
-use real::{Model, Offer, Outside, Scripted, carries, refuses};
+use real::{Ending, Model, Offer, Outside, Scripted, carries, refuses};
 
 // ---- the disk ----
 
@@ -360,6 +360,7 @@ struct Notes {
     shown: Vec<(RequestId, u64)>,
     turns: Vec<TurnId>,
     items: Vec<ItemId>,
+    ends: Vec<(ItemId, Ending)>,
     /// What followed from a run that had ended.
     dead: Vec<String>,
     /// Each command, and the digest that the host gave it.
@@ -1361,6 +1362,8 @@ struct World<L: Driven> {
     /// What the provider calls each turn and item, with its start.
     turns: BTreeMap<TurnId, (u64, Name)>,
     items: BTreeMap<ItemId, (u64, Name)>,
+    /// How each of them ended, as the provider said it first.
+    ends: BTreeMap<ItemId, Ending>,
     /// Versions that the host refused or cancelled by itself. Whether the last thing it
     /// said was a denial.
     refused: BTreeMap<(u64, Name, u64), bool>,
@@ -1524,6 +1527,7 @@ impl<L: Driven> World<L> {
             shown: BTreeMap::new(),
             turns: BTreeMap::new(),
             items: BTreeMap::new(),
+            ends: BTreeMap::new(),
             refused: BTreeMap::new(),
             unheard: false,
             settled: false,
@@ -1560,6 +1564,7 @@ impl<L: Driven> World<L> {
             shown: &self.shown,
             turns: &self.turns,
             items: &self.items,
+            ends: &self.ends,
         }
     }
 
@@ -2153,11 +2158,12 @@ impl<L: Driven> World<L> {
     /// Notes what the provider asked behind each revision that this input opened, and
     /// its names for the turns and items that began.
     fn name(&mut self, said: Option<(u64, Signal)>) {
-        let (shown, turns, items) = NOTES.with_borrow_mut(|notes| {
+        let (shown, turns, items, ends) = NOTES.with_borrow_mut(|notes| {
             (
                 std::mem::take(&mut notes.shown),
                 std::mem::take(&mut notes.turns),
                 std::mem::take(&mut notes.items),
+                std::mem::take(&mut notes.ends),
             )
         });
         let start = self.fake.as_ref().map_or(0, |fake| fake.start);
@@ -2185,6 +2191,34 @@ impl<L: Driven> World<L> {
                 self.breach(Rule::Follows, format!("{id} begins after {said:?}"));
             }
         }
+        // The first end of an item that began is recorded as it was said, and nothing else.
+        let expected = said.as_ref().and_then(|(_, signal)| {
+            let Signal::ItemEnded {
+                item,
+                outcome,
+                stopped_by,
+                exit_code,
+                ..
+            } = signal
+            else {
+                return None;
+            };
+            let mut known = self.items.iter();
+            let (id, _) = known.find(|(_, name)| **name == (start, *item))?;
+            let ending = Ending {
+                outcome: outcome.clone(),
+                stopped_by: stopped_by.clone(),
+                exit_code: *exit_code,
+            };
+            (!self.ends.contains_key(id)).then(|| (id.clone(), ending))
+        });
+        if ends != Vec::from_iter(expected.clone()) {
+            self.breach(
+                Rule::Follows,
+                format!("{ends:?} is recorded after {said:?}"),
+            );
+        }
+        self.ends.extend(expected);
         let offer = said
             .as_ref()
             .and_then(|(run, signal)| Offer::of(start, *run, signal));

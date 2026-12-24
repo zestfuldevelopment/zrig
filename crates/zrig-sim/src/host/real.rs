@@ -104,6 +104,7 @@ impl Scripted {
                         notes.shown.push((e.request.clone(), e.revision));
                     }
                     EventBody::TurnStarted(e) => notes.turns.push(e.turn.clone()),
+                    EventBody::ItemEnded(e) => notes.ends.push((e.item.clone(), Ending::of(e))),
                     // The provider has no name for a notice or a message.
                     EventBody::ItemAdded(e)
                         if !matches!(e.kind, ItemKind::Notice | ItemKind::UserMessage) =>
@@ -172,8 +173,46 @@ pub(super) struct Model {
     versions: BTreeSet<(u64, Name, u64)>,
     turn_names: Names<TurnId>,
     item_names: Names<ItemId>,
+    /// The provider's own, and how each ended.
+    items: BTreeMap<ItemId, Option<Ending>>,
     /// Situations that occurred.
     pub seen: Vec<&'static str>,
+}
+
+/// How an item ended.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Ending {
+    pub outcome: ItemOutcome,
+    pub stopped_by: Option<StoppedBy>,
+    pub exit_code: Option<i64>,
+}
+
+impl Ending {
+    fn of(e: &ItemEnded) -> Self {
+        Self {
+            outcome: e.outcome.clone(),
+            stopped_by: e.stopped_by.clone(),
+            exit_code: e.exit_code,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match (&self.outcome, &self.stopped_by) {
+            (ItemOutcome::Completed, _) => "item completed",
+            (ItemOutcome::Failed, _) => "item failed",
+            (ItemOutcome::Cancelled, None) => "item cancelled",
+            (ItemOutcome::Cancelled, Some(StoppedBy::Person)) => "item cancelled by a person",
+            (ItemOutcome::Cancelled, Some(StoppedBy::TimeLimit)) => {
+                "item cancelled by a time limit"
+            }
+            (ItemOutcome::Cancelled, Some(_)) => "item cancelled by something unknown",
+            (ItemOutcome::NotRun, None) => "item not run",
+            (ItemOutcome::NotRun, Some(_)) => "item cancelled before it started",
+            (ItemOutcome::Ended, _) => "item ended somehow",
+            (ItemOutcome::Unresolved, _) => "item unresolved",
+            (ItemOutcome::Other(_), _) => "item ended in a new way",
+        }
+    }
 }
 
 /// What the provider asked, as it said it. `start` tells one process from another.
@@ -247,6 +286,7 @@ pub(super) struct Outside<'a> {
     pub shown: &'a BTreeMap<(RequestId, u64), Offer>,
     pub turns: &'a BTreeMap<TurnId, (u64, Name)>,
     pub items: &'a BTreeMap<ItemId, (u64, Name)>,
+    pub ends: &'a BTreeMap<ItemId, Ending>,
 }
 
 fn check(holds: bool, what: impl FnOnce() -> String) -> Result<(), String> {
@@ -274,6 +314,19 @@ impl Model {
             let shown = shown.get(id);
             check(shown == Some(&status), || {
                 format!("{id} is {status:?} and is shown as {shown:?}")
+            })?;
+        }
+        for (id, ending) in &self.items {
+            let shown = state.items.iter().find(|item| item.id == *id);
+            let shown = shown.map(|item| {
+                item.outcome.clone().map(|outcome| Ending {
+                    outcome,
+                    stopped_by: item.stopped_by.clone(),
+                    exit_code: item.exit_code,
+                })
+            });
+            check(shown.as_ref() == Some(ending), || {
+                format!("{id} ended as {ending:?} and is shown as {shown:?}")
             })?;
         }
         for request in &state.requests {
@@ -589,6 +642,14 @@ impl Model {
                     }
                 }
                 self.turns.values_mut().for_each(|turn| turn.active = false);
+                for ending in self.items.values_mut().filter(|it| it.is_none()) {
+                    *ending = Some(Ending {
+                        outcome: ItemOutcome::Unresolved,
+                        stopped_by: None,
+                        exit_code: None,
+                    });
+                    self.seen.push("item still open at the end of its run");
+                }
                 self.withdraw(|_| true);
             }
             EventBody::TurnStarted(e) => {
@@ -614,7 +675,19 @@ impl Model {
             EventBody::ItemAdded(e) => {
                 if let Some(name) = by.items.get(&e.item) {
                     self.item_names.bind(&e.item, *name)?;
+                    self.items.insert(e.item.clone(), None);
                 }
+            }
+            EventBody::ItemEnded(e) => {
+                let item = self.items.get_mut(&e.item);
+                let item = item.ok_or("an item ends that nobody began")?;
+                check(item.is_none(), || format!("{} ends twice", e.item))?;
+                let (ending, said) = (Ending::of(e), by.ends.get(&e.item));
+                check(said == Some(&ending), || {
+                    format!("{} ends as {ending:?}, and said was {said:?}", e.item)
+                })?;
+                self.seen.push(ending.name());
+                *item = Some(ending);
             }
             EventBody::RequestOpened(e) => {
                 let what =
@@ -918,6 +991,79 @@ mod tests {
         }
         let reached: Vec<_> = cases.keys().copied().collect();
         let all = ["no item", "no turn", "old item", "old turn", "operation"];
+        assert_eq!(reached, all, "{cases:?}");
+    }
+
+    /// RIG-CMD-003: people see how the provider said that an item ended.
+    #[test]
+    fn an_item_that_ends_otherwise_is_noticed() {
+        let mut cases = BTreeMap::new();
+        for seed in (0..60).step_by(3) {
+            let world = played(seed);
+            let log = &world.truth.events;
+            for (at, event) in log.iter().enumerate() {
+                let Ok(EventBody::ItemEnded(ended)) = event.decode() else {
+                    continue;
+                };
+                let mut change = |case, to: ItemEnded| {
+                    let mut log = log.clone();
+                    log[at] = with(event, to);
+                    let found = judged(&world, &log, &world.shown);
+                    let found = found.expect_err(case);
+                    assert!(
+                        found.contains("and said was"),
+                        "seed {seed}, {case}: {found}"
+                    );
+                    *cases.entry(case).or_insert(0) += 1;
+                };
+                let same = || ended.clone();
+                if ended.outcome != ItemOutcome::Completed {
+                    let outcome = ItemOutcome::Completed;
+                    change("done", ItemEnded { outcome, ..same() });
+                }
+                if ended.stopped_by.is_some() {
+                    let stopped_by = None;
+                    change(
+                        "no cause",
+                        ItemEnded {
+                            stopped_by,
+                            ..same()
+                        },
+                    );
+                } else {
+                    let stopped_by = Some(StoppedBy::Person);
+                    change(
+                        "a person",
+                        ItemEnded {
+                            stopped_by,
+                            ..same()
+                        },
+                    );
+                }
+                if ended.exit_code.is_some() {
+                    let exit_code = None;
+                    change(
+                        "no exit code",
+                        ItemEnded {
+                            exit_code,
+                            ..same()
+                        },
+                    );
+                }
+
+                // A view that shows something else than the log says.
+                let mut state = State::default();
+                log.iter().for_each(|event| apply(&mut state, event));
+                let mut items = state.items.iter_mut();
+                let item = items.find(|item| item.id == ended.item).unwrap();
+                item.outcome = None;
+                let found = Model::default().judge(log, &state, &world.outside());
+                let found = found.expect_err("it is shown as running");
+                assert!(found.contains("is shown as"), "seed {seed}: {found}");
+            }
+        }
+        let reached: Vec<_> = cases.keys().copied().collect();
+        let all = ["a person", "done", "no cause", "no exit code"];
         assert_eq!(reached, all, "{cases:?}");
     }
 
