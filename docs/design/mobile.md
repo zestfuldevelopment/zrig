@@ -99,7 +99,8 @@ release build has no way to reach a host.
   `fixtures/text/untrusted.json` holds the examples.
 - When the host does not confirm the position the phone names, the session's
   cards are built again: nothing chosen or typed for a request of the old history
-  stands under one with the same ID. A message being written stays.
+  stands under one with the same ID. An answer is sent only if the request
+  still asks what the card showed. A message being written stays.
 - A provider's reason for an approval stands under "The provider's reason:" and
   behind a bar, so that it cannot read as something zrig says.
 - On an approval or tool card the operation is drawn in the order it is stored,

@@ -21,6 +21,8 @@ actor SampleSession: SessionSource {
     /// The question takes a typed answer, and can be withdrawn while it is typed.
     private let vanishing: Bool
     private var withdrawn = false
+    /// The history has changed, and r1 asks for another command.
+    private var rewritten = false
     /// Two commands of this device that did not succeed, one refused and one of
     /// which nobody knows.
     private let unsettled: Bool
@@ -84,9 +86,10 @@ actor SampleSession: SessionSource {
     }
 
     /// As after a host whose log was put back: the same request IDs, in a history
-    /// that the replica cannot tell is the same one.
+    /// that the replica cannot tell is the same one, and another command in r1.
     func changeHistory() {
         replica.unreadable()
+        rewritten = true
         started = false
         sequence = 0
         start()
@@ -127,7 +130,7 @@ actor SampleSession: SessionSource {
         event("sample.unknown", "{}", skippable: true)
         event(
             "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")test"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
+            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")\#(rewritten ? "publish" : "test")"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
         event(
             "request.opened",
             #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)
