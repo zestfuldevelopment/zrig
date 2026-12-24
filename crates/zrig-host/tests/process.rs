@@ -398,6 +398,30 @@ async fn two_views_share_one_provider_process() {
     assert_eq!((run.reason, run.exit_code), (Some(RunEnd::Exited), Some(0)));
 }
 
+/// However long it takes, and whatever else ends in the meantime. On Unix the host hears of
+/// every child of its process that exits.
+#[tokio::test]
+async fn a_provider_that_is_still_running_is_left_alone() {
+    let test = Test::start("echo").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+    let other = other.arg("--list").stdout(Stdio::null()).status();
+    assert!(other.unwrap().success());
+    // Longer than the host waits for the last output of one that has exited.
+    sleep(Duration::from_millis(1_500)).await;
+    view.submit("c1", "hello");
+    view.until("the answer", |replica, _| {
+        says(replica.state(), "echo hello")
+    })
+    .await;
+    let (state, heard) = test.stop().await;
+    assert_eq!(heard, ["start", "hello"]);
+    let run = state.run.unwrap();
+    assert_eq!((run.reason, run.exit_code), (Some(RunEnd::Exited), Some(0)));
+}
+
 #[tokio::test]
 async fn a_provider_that_exits_leaves_the_host_usable() {
     let test = Test::start("exit").await;
