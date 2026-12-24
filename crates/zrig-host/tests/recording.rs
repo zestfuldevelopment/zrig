@@ -18,8 +18,8 @@ use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
 use zrig_proto::RunStatus;
 use zrig_provider::{
-    ApprovalPosture, Callback, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider,
-    RunId,
+    ApprovalPosture, CapabilityRecord, Connection, LaunchSpec, OpenSession, Provider, RunId,
+    SideChannel,
 };
 use zrig_store::FsDisk;
 
@@ -58,10 +58,10 @@ impl Provider for Recording {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
-    fn needs_callback(&self) -> bool {
+    fn needs_side_channel(&self) -> bool {
         false
     }
-    fn launch(&self, open: &OpenSession, _: Option<&Callback>) -> Option<LaunchSpec> {
+    fn launch(&self, open: &OpenSession, _: Option<&SideChannel>) -> Option<LaunchSpec> {
         let to = self.to.to_str().unwrap().to_owned();
         // After `--`, a test program takes every argument as the name of a test.
         let first = ["--ignored", "--exact", "--", "a_recorder"];
