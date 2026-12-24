@@ -11,7 +11,7 @@
 | Command | What it does |
 | --- | --- |
 | `zrig --provider codex` | Makes this folder's session with Codex if it has none, and goes to it |
-| `zrig` | Goes to this folder's session, and starts its host if none runs. Without a session it starts nothing and says how to |
+| `zrig` | Goes to this folder's session. If no host runs, it [shows what is stored](#a-stopped-session), and starts the host only after another question. Without a session it starts nothing and says how to |
 | `zrig new --provider codex` | Makes another session for this folder, which is then the current one, and goes to it. Without `--provider` it names the providers and makes nothing. If the folder has no session, it is `zrig --provider codex` |
 | `zrig stop [--yes] [<folder>]` | Ends the host of that session, and with it the provider. A command that has detached itself [can go on](host.md#the-provider). The session is kept. With `--yes` also if another folder has replaced the session's own |
 | `zrig phone [<folder>]` | Prints the path of the file a phone reads |
@@ -50,6 +50,20 @@ A folder has one current session, and a session has one provider for good. `src/
 - **`zrig stop` with a session that can't be read** ends every host that runs for that folder, also that of an older session, and then names the file. It doesn't matter for that which session is the current one. If the file names no folder, only a typed `yes` ends its host. `zrig stop "<the directory of that session>"`, from any folder, asks about that host and ends no other one. It is the command that zrig names where such a host keeps it from starting a provider.
 
 If the provider's program is not found, nothing is made, and the message says where zrig looked and names `--program`. An existing session can still be opened and read then.
+
+### A stopped session
+
+`zrig` without a host first shows the session as it was stored, and starts nothing for that (RIG-SES-001, RIG-LIFE-001). It reads a copy of the session's files, never repairs or writes one, and holds nothing while somebody reads, so a host can start meanwhile ([the store](store.md)). What it finds goes through the same replica and the same drawing as a session with a host, so the same rules hold for the provider's text.
+
+- **It is past.** The view says STOPPED, and what was going on is told in the past tense. A turn without an end was lost. A request that was open when the session stopped got no answer, and it offers no choices.
+- **Nothing can be sent.** Scrolling, details and leaving work. All other keys and pasted text do nothing.
+- **`Enter` starts nothing yet.** It leads to the question that comes before every start, which also says that a new start doesn't know this conversation. What was typed before half a second of quiet doesn't count, so an `Enter` that was pressed twice is no yes.
+- **With `--plain`** the session is printed, and the question follows. Without a terminal, or if the output goes elsewhere, it is printed, nothing is started, and `zrig` succeeds.
+- **With `--yes`, `--provider`, `--program` or `--phone`** somebody has asked for a start, and goes to the question at once.
+- **If a host runs by then,** `zrig` joins it as always.
+- **If events are lost,** what is left is not shown as if it were all. `zrig` says why, and asks as before. A last line that was cut off in the middle of writing is no loss: it was never confirmed, and it stays in the file.
+
+An older session of the folder can't be shown yet, nor the one of a folder that was replaced. In plain mode the conversation is printed again after a start.
 
 ### The host in the background
 
@@ -253,4 +267,4 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 
 `crates/zrig-cli/tests/terminal.rs` runs the built command full screen in a pseudo-terminal on Linux and macOS and in ConPTY on Windows, against the real host and the scripted provider: leaving and returning, a resize while choosing, keys that arrive all at once, a stopped host, and on Unix the line settings afterwards.
 
-`tests/projects.rs` and `tests/named_program.rs` try the commands for folders without a real provider. `tests/codex.rs` runs an installed Codex through `zrig --provider codex`, with a local server in the place of the model, and is left out unless it is asked for: `cargo test -p zrig-cli --test codex -- --ignored`. It has a whole task with an approval, an interruption and a return, two folders of the same name, one of them worked on by a phone, and a refused command after which the turn goes on. In a new session, Codex lists the files of the project without asking, where zrig allows that. There it gets neither a made-up key nor zrig's own files, but another file outside the project.
+`tests/projects.rs` and `tests/named_program.rs` try the commands for folders without a real provider. For a stopped session, `tests/projects.rs` uses the conversation of the demo, compares every file of the sessions before and after, and `crates/zrig-terminal/tests/stopped.rs` compares the whole screen. `tests/codex.rs` runs an installed Codex through `zrig --provider codex`, with a local server in the place of the model, and is left out unless it is asked for: `cargo test -p zrig-cli --test codex -- --ignored`. It has a whole task with an approval, an interruption and a return, two folders of the same name, one of them worked on by a phone, and a refused command after which the turn goes on. In a new session, Codex lists the files of the project without asking, where zrig allows that. There it gets neither a made-up key nor zrig's own files, but another file outside the project.
