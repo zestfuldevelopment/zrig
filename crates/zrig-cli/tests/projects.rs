@@ -1992,3 +1992,126 @@ fn clients_show_themselves_in_the_runtime_folder_if_it_is_private() {
     home.with(&with, &project, &["stop"]).says("stopped");
     fs::remove_dir_all(&project).unwrap();
 }
+
+/// The processes whose command has all of these words.
+#[cfg(unix)]
+fn processes(words: &[&str]) -> Vec<rustix::process::Pid> {
+    let listed = Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output();
+    let listed = listed.unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let lines = listed.lines().filter_map(|line| {
+        let (id, command) = line.trim_start().split_once(' ')?;
+        let is_one = words.iter().all(|word| command.contains(word));
+        is_one.then(|| rustix::process::Pid::from_raw(id.parse().unwrap()).unwrap())
+    });
+    lines.collect()
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: a command in a group of its own, which nothing tells that the
+/// provider has gone, ends with its host: if that is killed, if its guard was killed before,
+/// and after `zrig stop`.
+#[cfg(unix)]
+#[test]
+fn what_a_provider_has_started_ends_with_the_host() {
+    use rustix::process::{Signal, kill_process};
+    use std::os::unix::fs::PermissionsExt;
+    for how in [
+        "killed",
+        "guard killed first",
+        "stopped",
+        "ended by another",
+    ] {
+        let home = Home::new(&format!("end{}", how.len()));
+        let folder = home.folder("app");
+        let beats = home.0.join("beats");
+        let program = home.0.join("provider");
+        // `set -m` gives what runs in the background a group of its own.
+        let script = format!(
+            "#!/bin/sh\nset -m\n(while :; do echo beat >> '{}'; /bin/sleep 0.05; done) \
+             </dev/null >/dev/null 2>&1 &\nexec /bin/cat >/dev/null\n",
+            beats.display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let count = || fs::read(&beats).map_or(0, |all| all.len());
+        let within = |what: &str, is_so: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !is_so() {
+                assert!(Instant::now() < until, "{how}: {what}");
+                sleep(Duration::from_millis(20));
+            }
+        };
+
+        let program = program.to_str().unwrap();
+        // As if a provider of another host had started all of this.
+        let outer = format!("outer-{}", std::process::id());
+        let arguments = ["--yes", "--provider", "codex", "--program", program];
+        let said = home.with(&[("ZRIG_RUN", Path::new(&outer))], &folder, &arguments);
+        assert!(said.good, "{}", said.err);
+        within("the command has started", &|| count() > 0);
+        let place = home.0.to_str().unwrap();
+        let hosts = processes(&["--serve", place]);
+        let &[host] = &hosts[..] else {
+            panic!("{hosts:?}");
+        };
+        let of_host = || {
+            let ours = Command::new("ps")
+                .args(["-axww", "-o", "pid=,ppid=,command="])
+                .output();
+            let ours = String::from_utf8_lossy(&ours.unwrap().stdout).into_owned();
+            let guard = ours.lines().find_map(|line| {
+                let words: Vec<_> = line.split_ascii_whitespace().collect();
+                let is_its = words.last() == Some(&"--guard")
+                    && words[1] == host.as_raw_nonzero().to_string();
+                is_its.then(|| words[0].parse().unwrap())
+            });
+            guard.and_then(rustix::process::Pid::from_raw)
+        };
+        let mut guard = of_host().expect("a guard stands beside the host");
+        match how {
+            "killed" => kill_process(host, Signal::KILL).unwrap(),
+            "ended by another" => {
+                let all = if cfg!(target_os = "macos") {
+                    "-AEww"
+                } else {
+                    "axeww"
+                };
+                let all = Command::new("ps")
+                    .args([all, "-o", "pid=,command="])
+                    .output();
+                let all = String::from_utf8_lossy(&all.unwrap().stdout).into_owned();
+                let outer = format!("ZRIG_RUN={outer}");
+                let mut ended = 0;
+                for line in all.lines() {
+                    let mut words = line.split_ascii_whitespace();
+                    let id = words.next().unwrap().parse().unwrap();
+                    if words.any(|word| word == outer) {
+                        let id = rustix::process::Pid::from_raw(id).unwrap();
+                        let _ = kill_process(id, Signal::KILL);
+                        ended += 1;
+                    }
+                }
+                assert_eq!(ended, 1, "only the host has that name");
+            }
+            "stopped" => home.zrig(&folder, &["stop"]).says("stopped"),
+            _ => {
+                kill_process(guard, Signal::KILL).unwrap();
+                within("another guard stands", &|| {
+                    of_host().is_some_and(|now| now != guard)
+                });
+                guard = of_host().unwrap();
+                kill_process(host, Signal::KILL).unwrap();
+            }
+        }
+        within("the command has ended", &|| {
+            let before = count();
+            sleep(Duration::from_millis(400));
+            count() == before
+        });
+        within("the guard has ended", &|| {
+            !processes(&["--guard"]).contains(&guard)
+        });
+    }
+}

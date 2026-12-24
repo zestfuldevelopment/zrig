@@ -285,7 +285,7 @@ impl Bridge for Words {
             }
             Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
             // The run itself looks at them, and nothing here tells a session.
-            Body::TurnStarted { .. } | Body::TurnEnded { .. } => vec![],
+            Body::SessionReady { .. } | Body::TurnStarted { .. } | Body::TurnEnded { .. } => vec![],
             body => panic!("{body:?}"),
         }
     }

@@ -137,17 +137,24 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet:
 
 | | How | What it doesn't reach |
 | --- | --- | --- |
-| Unix | The provider leads a process group of its own, and the host kills the whole group. After an exit it does so before it collects the exit status, because until then the group's ID can't pass to somebody else. | A process that has made a group or a session of its own |
+| Unix | The provider leads a process group of its own, and the host kills the whole group. After an exit it does so before it collects the exit status, because until then the group's ID can't pass to somebody else. Then it ends every process that has the run's name in its environment (`ZRIG_RUN`, `src/left.rs`), also in a group or a session of its own. | A process that was started without that variable, or that has written over its environment |
 | Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. | A process that somebody else starts for the provider, such as a service |
 
-**If the host itself crashes,** Windows ends the job, and with it the provider and all that it started. On Unix the provider's input closes, and it is up to the provider to exit. What it started can go on there.
+If something is still there after 2 seconds, or the host can't look, the session says that something may still be running.
 
-Observed with Codex 0.179.0 and a stand-in for the model, on Linux and on an ARM64 Mac (ZRIG-110). Each command that Codex runs has a group of its own, so the host's kill doesn't reach it:
+**It ends nothing else.** The name of a run is random, so no other program has it by chance. Right before a process is ended, the host looks again whether that very process has the name, because its number can have passed to another program by then. On Linux a handle makes sure that the signal goes to the process that was looked at. macOS has none, but gives out numbers in order up to 99999, so a number doesn't come back within that moment. What a command has started to outlast it has the name too and is ended. Examples are a build server that other projects use as well, Git's file monitor, and the host of another project if the provider ran `zrig` there.
 
-- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds. A command that had started a session of its own went on.
-- **If Codex itself is killed on a Mac, its running command can go on,** and nobody sees it any more. In 10 runs each, one that prints nothing went on every time, and so did one that had printed everything before. One that printed again after the kill ended every time. The same is to be expected if Codex crashes there, or if the host has to kill it. On Linux the command ended with Codex.
+**If the host itself is killed or crashes,** Windows ends the job, and with it the provider and all that it started. On Unix a second `zrig` process stands beside the host as its guard. A pipe tells it when the host has gone, and then it ends everything that has the name of one of the host's runs. It ends itself after that, also after `zrig stop`. If the guard is killed, the host starts another one. If both are killed at the same moment, nobody does it. Only the hosts that `zrig` starts have a guard. The provider's input closes too, so one that hides its environment, as Codex does on Linux, still learns that it has to exit.
 
-The process gets only the environment variables that its adapter names.
+Observed with Codex 0.179.0 and a stand-in for the model (ZRIG-110). Each command that Codex runs has a group of its own, so killing the group doesn't reach it:
+
+- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds, on Linux and on an ARM64 Mac.
+- If Codex itself is killed, a command that prints nothing can go on. Without the host's search it did so on a Mac in 10 of 10 runs. On Linux the command's shell ended, but a program that the shell had started went on.
+- **Codex can keep the variable from its commands,** if the person's settings give them a smaller environment (`shell_environment_policy`). So the host starts Codex with an argument that sets it for every command (`Provider::hand_on`). That changes nothing in the person's files, and variables that they set themselves stay. It is enough for `inherit` and `exclude`, but not for `include_only`, which Codex applies last.
+- For that case Codex's own variable helps, which has the session's ID and comes after all filters (`Provider::sign`). If a process has it after the end, the session says that something may still be running. The host doesn't end that process, because the same session can be open in another Codex.
+- **An MCP server gets neither variable from Codex.** It normally ends when its input closes. One that ignores that went on after Codex was killed, and **the session said nothing** (one run on Linux ARM64).
+
+The process gets only the environment variables that its adapter names, and `ZRIG_RUN` on Unix.
 
 **Which program is started (RIG-AUTH-003, RIG-PLAT-002).** An adapter names a program, such as `codex`, and the host looks for it (`src/find.rs`):
 

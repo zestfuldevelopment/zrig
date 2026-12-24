@@ -12,7 +12,7 @@
 | --- | --- |
 | `zrig --provider codex` | Makes this folder's session with Codex if it has none, and goes to it |
 | `zrig` | Goes to this folder's session, and starts its host if none runs. Without a session it starts nothing and says how to |
-| `zrig stop [--yes] [<folder>]` | Ends the host of that session, and with it the provider. A command that has detached itself [can go on](host.md#the-provider). The session is kept. With `--yes` also if another folder has replaced the session's own |
+| `zrig stop [--yes] [<folder>]` | Ends the host of that session, and with it the provider. What the provider has started ends too, [with few exceptions](host.md#the-provider). The session is kept. With `--yes` also if another folder has replaced the session's own |
 | `zrig phone [<folder>]` | Prints the path of the file a phone reads |
 | `zrig list` | Shows every session: running or stopped, its provider and its folder. "Unclear" if nobody can tell, with the reason below |
 | `zrig move <old folder>` | After a folder was renamed: goes on with its session in this one |

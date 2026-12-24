@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use zrig_core::proto::RunEnd;
 use zrig_host::demo;
+#[cfg(unix)]
+use zrig_host::left::{Guard, stand_guard};
 use zrig_host::process::{Over, Runs};
 use zrig_host::program::Exactly;
 use zrig_host::service::{self, Error};
@@ -461,10 +463,30 @@ fn pace() -> Duration {
     PACE
 }
 
+/// The process beside a host that ends what the provider has started if the host is killed.
+/// Windows does that by itself.
+#[cfg(unix)]
+const GUARD: &str = "--guard";
+
+#[cfg(unix)]
+fn guard() -> io::Result<Guard> {
+    let mut command = Command::new(env::current_exe()?);
+    command.arg(GUARD).current_dir("/").stdout(Stdio::null());
+    apart(&mut command);
+    Guard::start(command)
+}
+
 /// The host itself, in the process that [`start`] made. `None` if the arguments are not
 /// for that.
 pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     let (word, rest) = arguments.split_first()?;
+    #[cfg(unix)]
+    if word == GUARD && rest.is_empty() {
+        return Some(match stand_guard() {
+            true => ExitCode::SUCCESS,
+            false => ExitCode::FAILURE,
+        });
+    }
     let number = |since: &OsString| since.to_str()?.parse::<u64>().ok();
     if let [directory, since] = rest
         && word == SERVE_DEMO
@@ -519,6 +541,15 @@ fn until_stopped(
     };
     // Where an earlier build put the key, with less to protect it.
     let _ = fs::remove_file(directory.with_added_extension("phone.json"));
+    // Before anything of a provider runs.
+    #[cfg(unix)]
+    let mut its_guard = match guard() {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("nothing was started, because nobody would end it: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let (ask, asked) = oneshot::channel::<()>();
     let asking = Arc::clone(&hold);
     let runs = Arc::new(OnceLock::new());
@@ -534,9 +565,18 @@ fn until_stopped(
                 // What fails is tried again with the next look.
                 let _ = one_run_after_another(&asking, runs, &is_the_same, &mut said);
             }
+            #[cfg(unix)]
+            if !its_guard.stands()
+                && let Ok(guard) = guard()
+            {
+                its_guard = guard;
+            }
             sleep(LOOK);
         }
         let _ = ask.send(());
+        // Until the process ends, which can still take a while.
+        #[cfg(unix)]
+        std::mem::forget(its_guard);
     });
     let served = host(asked, &mut |started| {
         let _ = runs.set(started.runs.clone());

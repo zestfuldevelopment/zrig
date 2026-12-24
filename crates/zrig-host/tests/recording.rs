@@ -146,6 +146,8 @@ async fn rig_plat_002_a_provider_receives_exactly_what_its_adapter_said() {
         for name in ["SystemRoot", "NoDefaultCurrentDirectoryInExePath"] {
             assert!(variables.remove(name).is_none() || cfg!(windows), "{name}");
         }
+        // The host finds by it what the provider has started. Windows has a job for that.
+        assert_eq!(variables.remove("ZRIG_RUN").is_some(), cfg!(unix));
         // The loader of macOS adds this one.
         variables.remove("__CF_USER_TEXT_ENCODING");
         let expected = [

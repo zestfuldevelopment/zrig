@@ -26,6 +26,8 @@ use zrig_store::Disk;
 
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
+#[cfg(unix)]
+use crate::left::Mark;
 use crate::listen::is_inside;
 use crate::logic;
 use crate::program::{Exactly, Program};
@@ -427,7 +429,15 @@ where
         }
         if exited && !reading {
             // Nothing that it leaves behind goes on.
-            let code = child.finish().await;
+            let (code, is_all) = child.finish().await;
+            #[cfg(unix)]
+            let is_all = is_all && {
+                let sign = run.session().and_then(|it| setup.provider.sign(it));
+                !sign.is_some_and(|sign| crate::left::is_left(&sign))
+            };
+            if !is_all {
+                run.leaves_something();
+            }
             run.seen(now(), Seen::Input(Input::Exited(Exit { code })));
             continue;
         }
@@ -527,7 +537,8 @@ fn launch(
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
-    let Some(spec) = provider.launch(open, None) else {
+    #[cfg_attr(windows, expect(unused_mut))]
+    let Some(mut spec) = provider.launch(open, None) else {
         return Err("This host can only run a provider that has a process.".into());
     };
     if let Some(own) = own.iter().find(|own| is_inside(own, &spec.cwd)) {
@@ -550,7 +561,15 @@ fn launch(
             program.display()
         ));
     }
-    match spawn(&program, &spec, &folders) {
+    #[cfg(unix)]
+    let spawned = Mark::new().and_then(|mark| {
+        let (name, value) = mark.variable();
+        spec.args.splice(..0, provider.hand_on(name, value));
+        spawn(&program, &spec, &folders, mark)
+    });
+    #[cfg(windows)]
+    let spawned = spawn(&program, &spec, &folders);
+    match spawned {
         Ok(child) => Ok((child, noted)),
         Err(error) => Err(format!("Cannot start {}: {error}", program.display())),
     }
@@ -558,7 +577,12 @@ fn launch(
 
 /// The provider's `PATH` has absolute folders only. It may be a script whose interpreter
 /// is looked up there.
-fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Provided> {
+fn spawn(
+    program: &Path,
+    spec: &LaunchSpec,
+    folders: &Folders,
+    #[cfg(unix)] mark: Mark,
+) -> io::Result<Provided> {
     let mut command = Command::new(program);
     let passed = spec.pass_env.iter().filter_map(|name| {
         let is_path = name == "PATH" || cfg!(windows) && name.eq_ignore_ascii_case("PATH");
@@ -582,6 +606,9 @@ fn spawn(program: &Path, spec: &LaunchSpec, folders: &Folders) -> io::Result<Pro
     // Without it, a command script looks in the working directory before `PATH`.
     #[cfg(windows)]
     command.env("NoDefaultCurrentDirectoryInExePath", "1");
+    #[cfg(unix)]
+    return Provided::start(command, mark);
+    #[cfg(windows)]
     Provided::start(command)
 }
 
@@ -593,6 +620,9 @@ struct Provided {
     /// Comes when any child of this process has ended.
     #[cfg(unix)]
     ended: tokio::signal::unix::Signal,
+    /// What everything that it starts has too. Gone once all of that was ended.
+    #[cfg(unix)]
+    mark: Option<Mark>,
     /// The provider's job object, with the provider's own process in it.
     #[cfg(windows)]
     job: Box<dyn process_wrap::tokio::ChildWrapper>,
@@ -600,14 +630,19 @@ struct Provided {
 
 #[cfg(unix)]
 impl Provided {
-    fn start(mut command: Command) -> io::Result<Self> {
+    fn start(mut command: Command, mark: Mark) -> io::Result<Self> {
         // Its own group, so that its children can be stopped with it, and so that
         // Ctrl-C in the host's terminal does not reach it.
         command.process_group(0);
         // Before the start, so that no end is missed.
         let ended = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
-        let process = command.spawn()?;
-        Ok(Self { process, ended })
+        let (name, value) = mark.variable();
+        let process = command.env(name, value).spawn()?;
+        Ok(Self {
+            process,
+            ended,
+            mark: Some(mark),
+        })
     }
 
     fn pipes(&mut self) -> (ChildStdin, ChildStdout) {
@@ -631,10 +666,14 @@ impl Provided {
     }
 
     /// Stops what the provider has left behind once it has exited, and only then collects
-    /// its exit status. Returns its code, if it has one.
-    async fn finish(&mut self) -> Option<i32> {
+    /// its exit status. Returns its code, if it has one, and whether all of the rest has
+    /// ended too.
+    async fn finish(&mut self) -> (Option<i32>, bool) {
         self.kill();
-        self.process.wait().await.ok()?.code()
+        // It has exited, so nothing waits for this thread but the end of the run.
+        let is_all = self.mark.take().is_none_or(|mark| mark.end_all());
+        let status = self.process.wait().await.ok();
+        (status.and_then(|status| status.code()), is_all)
     }
 
     /// Does nothing once the exit status was collected.
@@ -677,10 +716,12 @@ impl Provided {
         let _ = self.job.inner_mut().wait().await;
     }
 
-    /// Stops what the provider has left behind once it has exited. Returns its exit code.
-    async fn finish(&mut self) -> Option<i32> {
-        self.kill();
-        self.job.inner_mut().wait().await.ok()?.code()
+    /// Stops what the provider has left behind once it has exited. Returns its exit code,
+    /// and whether the rest was ended too.
+    async fn finish(&mut self) -> (Option<i32>, bool) {
+        let is_all = self.job.start_kill().is_ok();
+        let status = self.job.inner_mut().wait().await.ok();
+        (status.and_then(|status| status.code()), is_all)
     }
 
     fn kill(&mut self) {
@@ -691,6 +732,11 @@ impl Provided {
 impl Drop for Provided {
     fn drop(&mut self) {
         self.kill();
+        #[cfg(unix)]
+        if let Some(mark) = self.mark.take() {
+            // Nobody is left to hear of it.
+            mark.end_all();
+        }
     }
 }
 
