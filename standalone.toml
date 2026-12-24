@@ -109,6 +109,12 @@ runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-c
 blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
 
 [[omitted_tests]]
+file = "crates/zrig-provider-codex/tests/sandbox/hooks.rs"
+reason = "its 2 tests run the installed codex against a local stand-in for the model"
+runs_on = "codex.yml, started by hand, as part of tests/sandbox.rs, with codex-cli 0.179.0. Not run there yet. Passed 2026-12-24 on a Linux ARM64 computer. Not built on Windows"
+blocked_in_ci = "codex is not installed in ci.yml or in this build; codex.yml installs a pinned one and is started by hand"
+
+[[omitted_tests]]
 file = "crates/zrig-host/tests/recording.rs"
 reason = "a_recorder is a helper process, not a test of its own"
 runs_on = "every test run: the test in the file starts it as the provider"

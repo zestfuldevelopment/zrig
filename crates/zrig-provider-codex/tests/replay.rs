@@ -2767,3 +2767,122 @@ fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
         assert!(events.iter().any(ready), "{events:?}");
     }
 }
+
+/// A hook of the user's own can let Codex edit without a request. Nobody then has to
+/// believe that they approved it.
+#[test]
+fn rig_auth_003_an_edit_that_codex_did_not_ask_about_is_named() {
+    let asks = "untrusted";
+    // Which request names the edit, if any: one that can be answered, one before the edit
+    // is known, or one that the adapter refuses at once.
+    let (never, open, early, refused) = (0, 1, 2, 3);
+    for (policy, request, status, said) in [
+        (asks, never, "completed", Some("Codex made this edit")),
+        (asks, never, "failed", Some("Codex tried this edit")),
+        // A hook refused it, so nothing was changed.
+        (asks, never, "declined", None),
+        (asks, open, "completed", None),
+        (asks, open, "failed", None),
+        (asks, early, "completed", None),
+        (asks, refused, "completed", None),
+        // Here Codex edits without asking anyway.
+        ("on-request", never, "completed", None),
+        ("never", never, "completed", None),
+    ] {
+        let what = format!("{policy} {request} {status}");
+        let posture = ApprovalPosture::ProviderDefault;
+        let mut connection = running_as(1, TESTED_VERSION, posture, policy, "workspaceWrite");
+        let started = file_item(json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+            "diff": "one"}]));
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!(status);
+        let mut unknown = file_request();
+        unknown["method"] = json!("item/new/requestApproval");
+        let messages = match request {
+            0 => vec![started, completed],
+            1 => vec![started, file_request(), completed],
+            2 => vec![file_request(), started, completed],
+            _ => vec![started, unknown, completed],
+        };
+        let (events, _) = feed(&mut *connection, &messages);
+        let notices = notices(&events);
+        assert_eq!(
+            notices.len(),
+            usize::from(said.is_some()),
+            "{what}: {events:?}"
+        );
+        let Some(said) = said else { continue };
+        assert!(notices[0].starts_with(said), "{what}: {notices:?}");
+        // Right at the edit, after its end.
+        let [.., Body::ItemEnded { .. }, Body::Notice { level, .. }] = &events[..] else {
+            panic!("{what}: {events:?}")
+        };
+        assert_eq!(*level, Level::Warning, "{what}");
+    }
+}
+
+fn notices(events: &[Body]) -> Vec<&str> {
+    let mut said = Vec::new();
+    for body in events {
+        if let Body::Notice { message, .. } = body {
+            said.push(message.as_str());
+        }
+    }
+    said
+}
+
+/// Where such an edit went is said too, if that is not an ordinary place in the project.
+#[test]
+fn rig_auth_003_an_edit_without_a_request_names_an_unusual_place() {
+    const MADE: &str = "Codex made this edit without asking you";
+    const HOOK: &str = "A hook of your own may have allowed it.";
+    let changes = |paths: &[&str]| {
+        let change = |path: &&str| json!({"path": path, "kind": {"type": "add"}, "diff": "x"});
+        Value::from(paths.iter().map(change).collect::<Vec<_>>())
+    };
+    let into = "/work/.git/hooks/b";
+    for (changes, expected) in [
+        (changes(&["/work/a"]), format!("{MADE}: /work/a. {HOOK}")),
+        (
+            changes(&["/x/a"]),
+            format!("{MADE}: /x/a. {HOOK} Outside the project: /x/a."),
+        ),
+        (
+            changes(&["/work/../a"]),
+            format!("{MADE}: /work/../a. {HOOK} Outside the project: /work/../a."),
+        ),
+        // Both paths of a move count.
+        (
+            moving(into),
+            format!("{MADE}: /work/a, {into}. {HOOK} In .git: {into}."),
+        ),
+        (
+            changes(&["/work/sub/.GIT/b"]),
+            format!("{MADE}: /work/sub/.GIT/b. {HOOK} In .git: /work/sub/.GIT/b."),
+        ),
+        // The unusual ones are named even if they come last.
+        (
+            changes(&["/work/a", "/work/b", "/work/c", "/work/d", into, "/x/a"]),
+            format!(
+                "{MADE}: /work/a, /work/b, /work/c and 3 more. {HOOK} Outside the project: \
+                 /x/a. In .git: {into}."
+            ),
+        ),
+        // Files that cannot be shown.
+        (json!("new"), format!("{MADE}. {HOOK}")),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let started = file_item(changes);
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let (events, _) = feed(&mut *connection, &[started, completed]);
+        // The recordings' folder is another one here, also inside a sentence.
+        let real = resolved_tmp().join("replay-work").display().to_string();
+        assert_eq!(
+            notices(&events).join("\n").replace(&real, "/work"),
+            expected
+        );
+    }
+}
