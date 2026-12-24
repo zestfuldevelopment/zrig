@@ -160,23 +160,59 @@ fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
     (rows.join("\n"), frames)
 }
 
+fn yes_or_no() -> Vec<ApprovalOption> {
+    vec![
+        option("once", "Allow once", Effect::Allow, Scope::Once),
+        option("no", "Deny", Effect::Deny, Scope::Once),
+    ]
+}
+
+/// A newer host knows what the value means, and may be waiting for a person.
+#[test]
+fn rig_auth_003_a_grant_with_an_unknown_reason_can_only_be_declined() {
+    let trusted = || Some(Access::Other("trusted".into()));
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = "so it cannot be allowed here. A newer version may be able to allow it.";
+    let no = Answer::Option { option: id("no") };
+    let state = asking(trusted(), yes_or_no());
+    let mut decided = state.clone();
+    let mut app = app(state.clone(), (80, 40));
+    let mut person = Person::new(&mut app);
+    let screen = shown(&mut app, person.now);
+    assert!(words(&screen).contains(why), "{screen}");
+    assert!(!screen.contains("allow once"), "{screen}");
+    let sent = person.press(&mut app, &APPROVE);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(decision(&sent[0]).answer, no);
+
+    let (out, frames) = plain_after(state.clone(), &["answer 1 2"]);
+    assert!(frames.is_empty(), "{out}");
+    assert!(words(&out).contains(why), "{out}");
+    let (out, frames) = plain_after(state, &["answer 1 1"]);
+    assert_eq!(frames.len(), 1, "{out}");
+    assert_eq!(decision(&frames[0]).answer, no);
+
+    // Once somebody has answered, no version can.
+    decided.requests[0].status = RequestStatus::Decided;
+    for text in both_modes(&join(decided)) {
+        assert!(
+            text.contains("does not know what allowing it adds"),
+            "{text}"
+        );
+        assert!(!text.contains("newer version"), "{text}");
+    }
+
+    // Without a denial nothing can be chosen.
+    let state = asking(trusted(), yes_or_no()[..1].to_vec());
+    let (out, frames) = plain_after(state, &["answer 1 1"]);
+    assert!(frames.is_empty() && !out.contains("to answer"), "{out}");
+}
+
 #[test]
 fn rig_auth_003_a_grant_that_may_widen_access_cannot_be_allowed() {
-    let choices = || {
-        vec![
-            option("once", "Allow once", Effect::Allow, Scope::Once),
-            option("no", "Deny", Effect::Deny, Scope::Once),
-        ]
-    };
-    let unknown = Access::Other("trusted".into());
     // The last says there is no sandbox, and the run does not say so.
-    for access in [
-        Some(Access::Expands),
-        None,
-        Some(unknown),
-        Some(Access::NoSandbox),
-    ] {
-        let state = asking(access, choices());
+    for access in [Some(Access::Expands), None, Some(Access::NoSandbox)] {
+        let state = asking(access, yes_or_no());
         let mut app = app(state.clone(), (80, 40));
         assert!(!can_decide(&app));
         let mut person = Person::new(&mut app);
@@ -276,7 +312,8 @@ fn rig_auth_003_a_request_that_is_not_known_in_full_cannot_be_answered() {
         assert!(out.is_empty(), "{out:?}");
         let screen = shown(&mut app, person.now);
         assert!(screen.contains("does not know all of this"), "{screen}");
-        assert!(screen.contains("Answering is off"), "{screen}");
+        let why = "Answering is off: this version of zrig does not know all of it.";
+        assert!(screen.contains(why), "{screen}");
         assert!(!screen.contains("[1]"), "{screen}");
         // It holds no interrupt back.
         assert_eq!(person.press(&mut app, &[Key::Interrupt]).len(), 1);
@@ -287,7 +324,7 @@ fn rig_auth_003_a_request_that_is_not_known_in_full_cannot_be_answered() {
             .into_iter()
             .flat_map(|frame| print(&mut printer, frame, now).0);
         let out = rows.collect::<Vec<_>>().join("\n");
-        assert!(out.contains("does not know all of this"), "{out}");
+        assert_eq!(out.matches("does not know all of").count(), 1, "{out}");
         assert!(!out.contains("to answer"), "{out}");
         let read = now + REQUEST_DWELL;
         assert!(matches!(printer.line("answer 1 1", read), Line::Reply(_)));

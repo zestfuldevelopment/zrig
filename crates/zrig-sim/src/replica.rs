@@ -33,8 +33,10 @@ rules! {
     WholeCommits,
     /// No decision is offered on an ended or interrupted turn or an ended run.
     LiveTurnOnly,
-    /// No decision is offered on a request that expands access, or might. A
-    /// basis counts only while it fits the sandbox of the run (RIG-AUTH-003).
+    /// Nothing that expands access, or might, can be allowed. A basis counts only
+    /// while it fits the sandbox of the run. The host declines what nobody can allow, so
+    /// no answer is offered. Only if the basis is new to the client, the host may know it
+    /// and wait, so the client offers the denial (RIG-AUTH-003).
     NoExpandedAccess,
     /// No answer is offered to a request that asks for something the client does not
     /// know, because nobody has seen that (RIG-AUTH-003).
@@ -108,6 +110,12 @@ struct Pending {
     newer: bool,
 }
 
+impl Pending {
+    fn has_new_basis(&self) -> bool {
+        matches!(self.access, Some(Access::Other(_)))
+    }
+}
+
 /// The table in the contract. What is not in it proves nothing.
 fn counts(access: Option<&Access>, sandbox: Option<&Sandbox>) -> bool {
     match access {
@@ -168,7 +176,10 @@ impl Truth {
                     let over = of_turn && (self.turn != p.turn || self.interrupted);
                     if over || !ready {
                         Err((Rule::LiveTurnOnly, "its turn or run is over or interrupted"))
-                    } else if !p.question && !counts(p.access.as_ref(), self.sandbox.as_ref()) {
+                    } else if !p.question
+                        && !p.has_new_basis()
+                        && !counts(p.access.as_ref(), self.sandbox.as_ref())
+                    {
                         Err((Rule::NoExpandedAccess, "it expands access, or might"))
                     } else if p.newer {
                         Err((Rule::KnowsAllOfIt, "the client does not know all of it"))
@@ -183,11 +194,22 @@ impl Truth {
         }
     }
 
+    /// The options of an approval that can be answered.
+    fn options(&self, request: &RequestId) -> &'static [&'static str] {
+        match self.requests.get(request) {
+            Some(p) if p.question => &[],
+            Some(p) if p.has_new_basis() => &["deny"],
+            _ => &["allow", "deny"],
+        }
+    }
+
     /// What the client has to make of this request.
     fn case(&self, request: &RequestId, revision: u64) -> &'static str {
+        let is_new = self.requests[request].has_new_basis();
         let request = request.clone();
         match self.allows(&Action::Decide { request, revision }) {
             Err((_, why)) => why,
+            Ok(()) if is_new => "only a no is possible",
             Ok(()) if matches!(self.sandbox, Some(Sandbox::Other(_))) => {
                 "an answer is possible, and the client does not know the sandbox state"
             }
@@ -1411,9 +1433,19 @@ impl Client {
             let detail = format!("{hidden} is pending at event {at} and not shown");
             self.breach(Rule::ShownWithReason, detail);
         }
+        let options = |action: &Action| {
+            let Action::Decide { request, .. } = action else {
+                return None;
+            };
+            let mut requests = self.replica.state().requests.iter();
+            let shown = zrig_core::offered(&requests.rfind(|r| r.id == *request)?.ask);
+            let shown: Vec<_> = shown.iter().map(|option| option.id.as_str()).collect();
+            let right = truth.options(request);
+            (shown != right).then_some((Rule::NoExpandedAccess, "with other options"))
+        };
         let wrong = offered
             .iter()
-            .find_map(|a| Some((a, truth.allows(a).err()?)));
+            .find_map(|a| Some((a, truth.allows(a).err().or_else(|| options(a))?)));
         if let Some((action, (rule, why))) = wrong {
             self.breach(rule, format!("{action:?} offered at event {at}, but {why}"));
         } else if *self.replica.sync() == Sync::Live {

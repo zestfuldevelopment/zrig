@@ -262,7 +262,7 @@ A request is *pending*, then *decided* or *withdrawn*. Both are final. While it 
 
 `request.opened` has what is asked in `ask`, and a digest: `sha256:` and the hash of `ask` as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)). A decision repeats the request ID, the revision and the digest. With the actor and the session from the connection, this ties it to exactly what the person was shown (RIG-AUTH-003).
 
-**Nobody can answer what their view does not know in full.** A newer host may ask something with members that an older reader drops. So a reader works out the digest itself, from what it has read. If it gets another one, it shows what it knows, says that there is more, and blocks the answer as `unsupported_request`. It says nothing about the access, because that may hang on what is missing. Once somebody has answered elsewhere, it still says that there is more. A person can answer in a view that is up to date, or interrupt the turn. A request never holds an interrupt back.
+**Nobody can answer what their view does not know in full.** A newer host may ask something with members that an older reader drops. So a reader works out the digest itself, from what it has read. If it gets another one, it shows what it knows, says that there is more, and blocks the answer as `unsupported_request`. It does not judge the access, because that may hang on what is missing. It may still warn that something runs outside the sandbox. Once somebody has answered elsewhere, it still says that there is more. A person can answer in a view that is up to date, or interrupt the turn. A request never holds an interrupt back.
 
 Whoever adds something to a request follows two rules:
 
@@ -295,10 +295,11 @@ An approval shows an operation, what allowing it does to the provider's access, 
 | `no_sandbox` | There is no sandbox, so there is no limit to expand | `inactive` | It runs without a sandbox |
 | `never_sandboxed` | This tool never runs in the sandbox, so the sandbox does not limit it either way | Anything | It runs outside the sandbox. The view shows the full path or address and never presents this as safe. |
 
-1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the reader does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise, or if the adapter does not take the denial, the adapter cancels the request in the way its provider expects. In each case the log has `request.withdrawn` with the reason, and names no person.
-2. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `access`. A file change that also moves the file shows both paths.
-3. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
-4. **When the sandbox or the approver changes,** every open approval was judged by the old state. The adapter replaces each one with its next revision or closes it. Until then a basis that no longer counts blocks it.
+1. **Only an approval with a basis that counts can be allowed.** One that says `expands` cannot. Neither can one that leaves `access` out, which means unknown, or that has a value the host does not know. The host declines these by itself. While the turn goes on, it answers the provider with a denial that holds once, if the request offers one. Otherwise, or if the adapter does not take the denial, the adapter cancels the request in the way its provider expects. In each case the log has `request.withdrawn` with the reason, and names no person.
+2. **A value of `access` that a view does not know leaves the denial.** A newer host knows it and may be waiting for a person. So the view says that it cannot judge the access, and offers what the provider has for a no. It never offers to allow.
+3. **What cannot be shown in full cannot be allowed.** If something about an operation does not fit the types, its request leaves out `access`. A file change that also moves the file shows both paths.
+4. **A grant that outlives the session is not offered.** One that covers other operations, or lasts for a time that the protocol cannot express, is left out by the adapter. It is never rounded to the nearest option. A `session` grant covers the same operation again and nothing else.
+5. **When the sandbox or the approver changes,** every open approval was judged by the old state. The adapter replaces each one with its next revision or closes it. Until then a basis that no longer counts blocks it.
 
 `approver` in `run.ready` says who decides what the provider would ask about: `user` when every request comes to the host, or `provider` when a mode or an agent of the provider may approve in the user's place. When it is left out, nobody knows. A view then says so and never names the user. This changes nothing about what can be decided.
 
@@ -598,6 +599,7 @@ A frame is one JSON object in UTF-8. These rules hold for all of it, also for me
 | A new member anywhere else, which a reader may ignore | Nothing more |
 | A new kind of command, item or host frame, a new reason, a new capability | Nothing more. Old readers keep the text and show it, or ignore the frame. The host refuses a command that it does not know as `unknown_command`. |
 | A new value for `access`, for `mode`, for the outcome of an item or for `stopped_by`, or a new reason in `closed` | Nothing more. Old readers take the first four for unknown and the last for final. |
+| Leaving to a person what hosts decline today | A new value for `access`, so that [old views still offer the denial](#approvals) |
 | Another meaning for something that exists | A new kind or a new schema |
 | A new kind of client frame | A new schema, because an old host closes the connection on it |
 | A new kind of `ask`, `answer` or operation, or a new value for the outcome of a turn or command, an effect, a scope or a status | A new schema, because an old reader could not read a snapshot that has it |

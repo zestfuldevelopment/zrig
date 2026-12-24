@@ -36,9 +36,13 @@ struct RequestCard: View {
                         .accessibilityIdentifier("reason-\(request.id)")
                 }
                 OperationView(operation: approval.operation)
-                if let refusal = refusal(approval) {
+                let refusal = refusal(approval)
+                if let refusal {
                     alert(refusal).accessibilityIdentifier("refused-\(request.id)")
-                } else if request.status == .pending && !incomplete {
+                }
+                // What cannot be allowed because it is new to this app can still be declined.
+                let canChoose = refusal == nil || approval.access?.isNew == true
+                if canChoose && request.status == .pending && !incomplete {
                     if approval.access == .neverSandboxed {
                         Text("This runs outside the sandbox")
                             .font(.footnote.weight(.semibold))
@@ -101,15 +105,19 @@ struct RequestCard: View {
         .font(.footnote.weight(.semibold))
     }
 
-    /// Why nothing here can be chosen, as far as this app can judge it.
+    /// Why nothing here can be allowed, as far as this app can judge it.
     private func refusal(_ approval: Approval) -> String? {
         if incomplete { return nil }
         if approval.access == .expands {
             return "Refused: allowing this would give the provider more access"
         }
         guard let access = approval.access else { return noBasis }
-        if !access.isWithin {
-            return "Refused: the host cannot say whether this would widen access"
+        if access.isNew {
+            let unknown = "This version of zrig does not know what allowing this adds to the provider's access"
+            // Once somebody has answered, no version can.
+            return request.status == .pending
+                ? "\(unknown), so it cannot be allowed here. A newer version may be able to allow it."
+                : "\(unknown)."
         }
         if request.status == .pending && !approval.staysWithin(view.state.run) {
             return "Cannot be allowed: it was judged under another sandbox state"

@@ -664,9 +664,27 @@ pub(crate) fn check_turn(state: &State, turn: &TurnId) -> Result<(), Reason> {
     }
 }
 
-/// Whether a person can answer this at all. The host closes a request that
-/// fails, so that the provider is not left waiting.
-pub(crate) fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
+/// Whether the host leaves this to a person. It closes every other request, so that the
+/// provider is not left waiting.
+pub(crate) fn check_waits(run: &Run, ask: &Ask) -> Result<(), Reason> {
+    check_ask(run, ask)?;
+    // Only a host that knows the value can tell what it would be waiting for.
+    if has_new_access(ask) {
+        return Err(Reason::ExpandsAccess);
+    }
+    Ok(())
+}
+
+/// Whether a newer host says about the access what this version cannot judge.
+fn has_new_access(ask: &Ask) -> bool {
+    let Ask::Approval { access, .. } = ask else {
+        return false;
+    };
+    matches!(access, Some(Access::Other(_)))
+}
+
+/// Whether a person can answer this at all.
+fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
     let capability = match ask {
         Ask::Question { .. } => Some("question"),
         Ask::Approval { operation, .. } => match operation {
@@ -683,11 +701,14 @@ pub(crate) fn check_ask(run: &Run, ask: &Ask) -> Result<(), Reason> {
     }
     let answerable = match ask {
         Ask::Approval { access, .. } => {
-            if !stays_within(run, access.as_ref()) {
+            let mut offered = offered(ask).into_iter();
+            // A newer host leaves this open because it knows what the value means. Nobody
+            // can allow it here, but a no gives the provider nothing.
+            let can_decline = has_new_access(ask) && offered.len() > 0;
+            if !can_decline && !stays_within(run, access.as_ref()) {
                 return Err(Reason::ExpandsAccess);
             }
-            let mut offered = offered(ask).into_iter();
-            offered.any(|option| option.effect == Effect::Allow)
+            can_decline || offered.any(|option| option.effect == Effect::Allow)
         }
         Ask::Question { questions } => {
             let answerable = |q: &Question| !q.secret && (q.free_text || !q.options.is_empty());
