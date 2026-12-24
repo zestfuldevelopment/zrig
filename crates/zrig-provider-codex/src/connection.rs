@@ -46,6 +46,10 @@ pub const REVIEW_EVENTS: [&str; 4] = [
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
+/// The IDs of the questions whether everything that zrig switches off is off.
+const SETTINGS_CHECK: &str = "settings-check";
+const FEATURES_CHECK: &str = "features-check";
+
 /// A request this adapter sent and the provider has not answered.
 enum Sent {
     Initialize,
@@ -98,6 +102,8 @@ pub(crate) struct CodexConnection {
     sandbox: Option<String>,
     /// Whether commands in that sandbox can use the network, if Codex said so.
     network: Option<bool>,
+    /// The checks before a thread is opened that Codex has not answered.
+    settling: Vec<&'static str>,
     /// The sandbox check has been sent, and whether the session was resumed. The
     /// session is not ready until the check is answered.
     checking: Option<bool>,
@@ -281,6 +287,7 @@ impl CodexConnection {
             policy: None,
             sandbox: None,
             network: None,
+            settling: Vec::new(),
             checking: None,
             sandbox_starts: false,
             settings: Default::default(),
@@ -370,6 +377,12 @@ impl CodexConnection {
         ) {
             (Some(method), Some(id)) => self.server_request(sink, method, id, params),
             (Some(method), None) => self.notification(sink, method, params),
+            (None, Some(id)) if self.settling.iter().any(|check| *id == json!(check)) => {
+                self.settling.retain(|check| *id != json!(check));
+                if !self.closing {
+                    self.settled(sink, *id == json!(SETTINGS_CHECK), &message["result"]);
+                }
+            }
             (None, Some(id)) if self.checking.is_some() && *id == json!(SANDBOX_CHECK) => {
                 let resumed = self.checking.take() == Some(true);
                 if !self.closing {
@@ -423,7 +436,14 @@ impl CodexConnection {
                 }
                 sink.write(&json!({"method": "initialized"}));
                 self.request(sink, "account/read", json!({}), Sent::Account);
-                self.open_thread(sink);
+                self.settling = vec![SETTINGS_CHECK, FEATURES_CHECK];
+                let cwd = self.open.cwd.to_string_lossy();
+                sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
+                    "params": {"cwd": cwd}}));
+                sink.write(
+                    &json!({"id": FEATURES_CHECK, "method": "experimentalFeature/list",
+                    "params": {"limit": 1_000}}),
+                );
             }
             // The reply also holds an email address and account IDs. Take only
             // the state.
@@ -493,6 +513,36 @@ impl CodexConnection {
             }),
             Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
         }
+    }
+
+    /// One answer holds all the person's settings, which can include keys. Only one value
+    /// is looked at, and nothing of it is passed on. It also has the features as they were
+    /// written, but an older name can overrule those. The other answer has what holds.
+    fn settled(&mut self, sink: &mut Sink, search: bool, result: &Value) {
+        let is_off = |name: &&str| {
+            let mut all = result["data"].as_array().into_iter().flatten();
+            let feature = all.find(|feature| feature["name"] == **name);
+            feature.is_some_and(|feature| feature["enabled"] == false)
+        };
+        let off = if search {
+            result["config"]["web_search"] == "disabled"
+        } else {
+            ["apps", "plugins", "image_generation"].iter().all(is_off)
+        };
+        if off {
+            if self.settling.is_empty() {
+                self.open_thread(sink);
+            }
+            return;
+        }
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: "zrig could not make sure that Codex's web search, apps, plugins and image \
+                      generation are off, so the session was closed. They can run without asking \
+                      you."
+                .into(),
+        });
+        self.close(sink);
     }
 
     /// Why a session cannot open with what Codex reported.
@@ -1211,6 +1261,10 @@ impl CodexConnection {
                         .to_owned(),
                 });
             }
+            // zrig itself uses this older name, see `OFF`. The person can do nothing about it.
+            ("deprecationNotice", ..)
+                if text(params, "/summary")
+                    .is_some_and(|summary| summary.starts_with("`[features].connectors`")) => {}
             ("warning" | "configWarning" | "deprecationNotice", ..) => {
                 let message = text(params, "/message").or_else(|| text(params, "/summary"));
                 sink.emit(Body::Notice {

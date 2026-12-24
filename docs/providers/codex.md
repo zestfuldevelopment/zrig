@@ -235,6 +235,29 @@ A `PermissionRequest` hook of the user's own can do the same. With a trusted hoo
 
 The adapter therefore sends a notice whenever it reports an active sandbox. It does not read the rules file or list the hooks. It also never offers a choice that would add a rule: Codex suggests one with most commands, and the adapter reports it as not offered.
 
+### Tools that ask nobody are off
+
+Codex has tools of its own that run outside its sandbox, and some of them ask nobody. What Codex has read could leave the computer with them. So the adapter switches these off in every session, new and resumed:
+
+| Setting | What it covers |
+| --- | --- |
+| `web_search = "disabled"` | Codex's web search, in both forms in which it offers it |
+| `features.apps = false`, `features.connectors = false` | Mail, files and other apps that the user has connected to ChatGPT |
+| `features.plugins = false` | Installed plugins, which can bring apps and MCP servers of their own |
+| `features.image_generation = false` | Generated pictures. The request goes to OpenAI, and Codex saves the picture |
+
+`connectors` is an older name for apps. Codex still accepts it, and it wins: with `connectors = true` in the user's settings, `features.apps = false` alone left the apps on. Codex warns about the older name in every session. The adapter drops that one warning, because it comes from zrig's own setting.
+
+The settings are on Codex's command line, so they hold for zrig's own sessions only. The user's configuration stays as it is. Before a session opens, the adapter asks Codex what holds for this process: `config/read` for the web search and `experimentalFeature/list` for the other three. The second one gives the state after older names have been applied, and `config/read` does not. If one of the four is not off, or no usable answer comes, the session does not start. The answer to `config/read` holds all of the user's settings. The adapter looks at that one value and passes nothing on, and the probe records only what the adapter looks at.
+
+**Observed** with codex-cli 0.179.0 on Linux ARM64, with the local stand-in, a made-up ChatGPT account and settings that ask for all of this, also by the older names. Without zrig, Codex offered the model web search, the app and image generation. With zrig it offered none of them, with two kinds of models, asking first and in the sandbox, new and resumed (`tests/sandbox/tools_off.rs`). It did not contact the service for apps either. After a resume the model still sees its old list of tools, but a web search that it then tried was not there any more, and no request left.
+
+**Not checked:** a real account, a real app with settings of its own, installed plugins with their own servers, and what an organisation can prescribe. That turning plugins off works was seen only in what Codex reports, because none was installed.
+
+With nearly every feature that this version lists switched on in the user's settings, these four were still off, and the model got no tool for a browser or for using the computer (1 run for each of two models). Two kinds of features were left out of that run, because Codex does not start with them or cannot use the stand-in.
+
+**MCP servers that the user has set up stay on.** Codex decides itself whether to ask before a call. In a session that asks first, a made-up server's tool ran without a request if the server called it read-only, or neither destructive nor open to the outside. Reading the server's resources never led to a request. With `default_tools_approval_mode = "approve"` in the user's settings, no call did (1 run each, same version, host and stand-in). For the calls that it does ask about, Codex sends `mcpServer/elicitation/request`, and the adapter refuses that. zrig says before a session starts that these servers can run without asking.
+
 ### What can change without Codex saying so
 
 Three changes went unreported. All of this was observed with codex-cli 0.179.0 on Linux ARM64, with the local stand-in, an isolated configuration directory and no account. Unless noted, each case ran three times when asking first and three times with `on-request`, always with the same result. Other systems are unknown.

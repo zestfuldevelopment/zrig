@@ -15,7 +15,8 @@
 //! use.
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ mod resume;
 mod reviewer;
 #[path = "support/stand_in.rs"]
 mod stand_in;
+#[path = "sandbox/tools_off.rs"]
+mod tools_off;
 
 use Outcome::{Ran, Refused, Stopped};
 use Who::{Child as InChild, Main};
@@ -119,6 +122,11 @@ struct Script {
     child_thread: Option<String>,
     /// Codex offered the model a tool that starts an agent.
     agents_offered: bool,
+    /// What Codex has asked the service for, other than the model's answers.
+    asked_for: BTreeSet<String>,
+    /// The tools that Codex offered the model last, with their descriptions. A thread
+    /// that goes on keeps its older lists, which then hold no longer.
+    tools: String,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
     /// Everything the model was sent last.
@@ -127,13 +135,21 @@ struct Script {
 
 impl Script {
     fn answer(&mut self, request: &Value) -> Answer {
+        if let Some(asked) = request["asked_for"].as_str() {
+            self.asked_for.insert(asked.into());
+            return Vec::new();
+        }
         let thread = request["client_metadata"]["thread_id"].as_str();
         let thread = thread.expect("thread ID").to_owned();
         // Codex lists the tools in one of two places, depending on the model.
         let input = request["input"].as_array().into_iter().flatten();
         let listed = input.filter(|item| item["type"] == "additional_tools");
-        let mut tools = listed.chain([&request["tools"]]);
-        self.agents_offered |= tools.any(|tools| tools.to_string().contains("spawn_agent"));
+        let lists: Vec<_> = listed
+            .chain([&request["tools"]])
+            .map(Value::to_string)
+            .collect();
+        self.agents_offered |= lists.iter().any(|tools| tools.contains("spawn_agent"));
+        self.tools = lists[lists.len().saturating_sub(2)..].concat();
         if self.main_thread.is_none() {
             self.main_thread = Some(thread.clone());
         } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
@@ -247,12 +263,17 @@ impl Drop for Codex {
 }
 
 impl Codex {
-    fn spawn(home: &Path) -> Child {
+    fn spawn(home: &Path, args: &[OsString]) -> Child {
         Command::new("codex")
-            .arg("app-server")
+            .args(args)
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
+            // Nothing listens there, so Codex itself reaches only the stand-in.
+            .envs(
+                ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"].map(|name| (name, "http://127.0.0.1:9")),
+            )
+            .env("NO_PROXY", "127.0.0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -261,7 +282,7 @@ impl Codex {
     }
 
     fn start(home: &Path) -> Self {
-        let mut child = Self::spawn(home);
+        let mut child = Self::spawn(home, &["app-server".into()]);
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
         let (sender, messages) = channel();
@@ -821,7 +842,8 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let mut child = Codex::spawn(&case.home);
+        let launch = codex.launch(open, None).expect("a program");
+        let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
         let (sender, output) = channel();
