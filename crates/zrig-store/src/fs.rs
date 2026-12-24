@@ -158,13 +158,17 @@ impl Copied {
             let file = file.display().to_string();
             move |source| StoreError::Io { op, file, source }
         };
+        // Nothing in somebody else's directory is opened.
+        match fs::symlink_metadata(dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            _ => access::check_dir(dir)?,
+        }
         let path = dir.join(LOCK);
         let lock = match File::open(&path) {
             Ok(lock) => lock,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed("open", &path)(error)),
         };
-        access::check_dir(dir)?;
         let list = || {
             wait_for(dir, || lock.try_lock_shared())?;
             let listed = list_stored(dir).map_err(failed("list", dir));
