@@ -123,7 +123,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo test -p zrig-host --locked --test privacy -- --ignored traced:: | tee "$RUNNER_TEMP/traced.log"
-          grep -q "test result: ok. 4 passed" "$RUNNER_TEMP/traced.log"
+          grep -q "test result: ok. 5 passed" "$RUNNER_TEMP/traced.log"
 
       # The account and its password exist only for this step.
       - name: Try to reach a session as another user (Windows)
