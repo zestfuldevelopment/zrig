@@ -12,7 +12,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 
 What zrig allows there because of this: approving an edit to a plain file in the workspace, and interrupting a turn.
 
-**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes a session that asks first if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
+**Who decides approvals on a Mac was seen only without an account.** Codex says that some accounts let a subagent decide by default (`auto_review`). On both systems the adapter asks for `user`, and closes the session if Codex reports anything else. With a signed-in account, Codex reported `user` and sent every request to the host on Linux ARM64. On macOS ARM64 the same was seen only without an account. If Codex reported `user` there and still decided by itself, zrig would wrongly say that the person decides. The first real task on a Mac has to check that.
 
 | Operation | Support | Interface | Evidence |
 | --- | --- | --- | --- |
@@ -294,7 +294,17 @@ On another version or host every request is unknown, so none can be allowed. The
 
 OpenAI has retired `approval_policy = "untrusted"` and says to mark the project untrusted in the configuration instead ([approvals and security][approvals]). Version 0.179.0 still accepts the old value. The adapter sends the project setting with each session, and Codex reports the same policy back. If Codex reports another policy or sandbox, the adapter closes the session before sending any input. An untrusted project also ignores the configuration, hooks and rules in its own `.codex` folder.
 
-**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. Every probe here reported `user`. A session that asks first now requests `user` and closes if Codex reports anything else. Any other session reports who decides: the user for `user` on a probed version, the provider for `auto_review` or `guardian_subagent`, and otherwise unknown. `auto_review` was not probed.
+**Codex may approve for the user.** The schema has an `approvalsReviewer` setting and says that "Eligible OpenAI sessions default to `auto_review`", where a subagent decides instead of the user. So the adapter names `user` in every session, new or resumed, whatever else it leaves to Codex, and closes the session if Codex reports anyone else. This also overrides an `approvals_reviewer` in the user's own configuration, for this session only. It says that the user decides only on a probed version and host, and otherwise that it is unknown.
+
+**Since 0.180.0 it does this without being asked.** Its [release notes](https://github.com/openai/codex/releases/tag/rust-v0.180.0) say that eligible `workspace-write` sessions default to automatic review. What `thread/start` reported, signed out, with OpenAI as the provider and no message sent (Linux ARM64, 3 runs each):
+
+| Policy | Reviewer named | 0.179.0 | 0.180.0 |
+| --- | --- | --- | --- |
+| `on-request` | None | `user` | `auto_review` |
+| `untrusted` | None | `user` | `user` |
+| Either | `user` | `user` | `user` |
+
+This shows what Codex reports, not who then decides. Every request came to the host only with 0.179.0, with an account on Linux ARM64 and otherwise with the stand-in. Codex does not choose a subagent by itself when it talks to the stand-in, so those tests cannot notice such a change. `tests/sandbox/reviewer.rs` checks it separately.
 
 **Codex works without helper agents in zrig for now.** Codex can start agents that work beside the main conversation. Each one asks in a conversation of its own, which the adapter does not follow, so it refuses those requests. An agent that may not edit or run anything is no help, so a session that asks first sends `agents.enabled = false`, which OpenAI describes as the switch for its multi-agent tools ([subagents][subagents]). Codex then does the work itself, and each edit can be approved. This also switches agents off for someone who has switched them on in their own configuration, but only in zrig and only while a session asks first. The configuration itself is not changed. Otherwise that person would get agents that can do nothing. Observed on 2026-12-24 with 0.179.0 on Linux ARM64, with a stand-in for the model:
 
@@ -413,6 +423,8 @@ The `probe` example can play its scenarios with the same stand-in. Each one goes
 ```sh
 cargo run --locked -p zrig-provider-codex --example probe -- without-account <empty dir> [repeats]
 ```
+
+Choose a directory outside any Git repository. Inside one, Codex saves trust for the project in the scenario's own configuration, and `refuse-begun` then fails.
 
 It runs 21 scenarios twice, four at a time, in about 25 s. It prints a line for each operation: whether the result was as expected, what the capability record says, and in how many runs. It ends with an error if a result was not as expected, if Codex is not the pinned version, or if your own Codex configuration changed. The logs stay in the directory.
 

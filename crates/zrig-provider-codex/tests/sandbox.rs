@@ -25,7 +25,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use zrig_provider::{
-    ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
+    ApprovalPosture, Approver, Body, Connection, Input, OpenSession, Output, Provider, RunId,
+    Sandbox,
 };
 use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
@@ -37,6 +38,8 @@ mod agents;
 mod file_changes;
 #[path = "sandbox/resume.rs"]
 mod resume;
+#[path = "sandbox/reviewer.rs"]
+mod reviewer;
 #[path = "support/stand_in.rs"]
 mod stand_in;
 

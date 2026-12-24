@@ -423,12 +423,10 @@ impl CodexConnection {
                     self.settings = settings(result, "sandbox");
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
-                    let agreed = [
-                        &self.settings[0],
-                        &self.settings[1]["type"],
-                        &self.settings[2],
-                    ] == ["untrusted", "workspaceWrite", "user"];
-                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
+                    let limits = [&self.settings[0], &self.settings[1]["type"]];
+                    let agreed = limits == ["untrusted", "workspaceWrite"];
+                    let asks_first = self.open.approvals == ApprovalPosture::AskFirst;
+                    if self.settings[2] != "user" || asks_first && !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: self.refusal().into(),
@@ -460,10 +458,13 @@ impl CodexConnection {
         }
     }
 
-    /// Why a session that should ask first cannot open with what Codex reported.
+    /// Why a session cannot open with what Codex reported.
     fn refusal(&self) -> &'static str {
-        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
-        if !asks || self.sandbox.as_deref() != Some("readOnly") {
+        if self.settings[2] != "user" {
+            return "Codex did not agree that you decide about its requests, so the session was \
+                    closed.";
+        }
+        if self.settings[0] != "untrusted" || self.sandbox.as_deref() != Some("readOnly") {
             return "Codex did not agree to ask before running commands, so the session was closed.";
         }
         // Codex does this on Windows until a sandbox is chosen in its settings.
@@ -627,7 +628,13 @@ impl CodexConnection {
     }
 
     fn open_thread(&mut self, sink: &mut Sink) {
-        let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // Otherwise Codex can have a subagent decide, by a setting of the user's own or by
+        // itself: since 0.180.0 that is its default for some sessions. So every session
+        // names the user, whatever else it leaves to Codex.
+        let mut params = json!({
+            "cwd": self.open.cwd.to_string_lossy(),
+            "approvalsReviewer": "user",
+        });
         // Without the trust setting, a writable sandbox in a Git repository makes
         // Codex save the project as trusted in the user's configuration.
         //
@@ -643,8 +650,6 @@ impl CodexConnection {
                 "agents": {"enabled": false},
             });
             params["sandbox"] = json!("workspace-write");
-            // Codex documents that some accounts have a subagent approve by default.
-            params["approvalsReviewer"] = json!("user");
         }
         match self.open.resume.clone() {
             Some(session) => {
@@ -846,11 +851,10 @@ impl CodexConnection {
     }
 
     /// Codex documents the setting. Probes saw only `user`, and then every request
-    /// came to the host.
+    /// came to the host. No session opens or stays open with anyone else.
     fn approver(&self) -> Approver {
         match self.settings[2].as_str() {
             Some("user") if self.holds(Limit::Approver) => Approver::User,
-            Some("auto_review" | "guardian_subagent") => Approver::Provider,
             _ => Approver::Unknown,
         }
     }

@@ -144,7 +144,9 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 !written.is_empty(),
                 "the trace has a host message we did not send: {message}"
             );
-            assert_eq!(written.remove(0), *message);
+            let mut sent = written.remove(0);
+            name_nobody(&mut sent, message);
+            assert_eq!(sent, *message);
         }
     }
     assert_eq!(
@@ -164,6 +166,45 @@ fn as_recorded(message: &mut Value) {
     }
 }
 
+/// The same for who decides. Sessions that did not ask first named nobody then.
+fn name_nobody(sent: &mut Value, recorded: &Value) {
+    let opens = ["thread/start", "thread/resume"].map(Value::from);
+    if opens.contains(&sent["method"]) && recorded["params"].get("approvalsReviewer").is_none() {
+        let params = sent["params"].as_object_mut().expect("an object");
+        assert_eq!(params.remove("approvalsReviewer"), Some(json!("user")));
+    }
+}
+
+/// The oldest recording is from before the probe kept who decides. Its first reply got
+/// the field by hand on 2026-12-22, and its second one still lacks it. Every other
+/// recording has it.
+fn with_reviewer(name: &str, trace: String) -> String {
+    if name != "expand-access-marked" {
+        return trace;
+    }
+    let complete = |line: &str| {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        let opened = line["provider"]["result"]["thread"].is_object();
+        if opened && line["provider"]["result"]["approvalsReviewer"].is_null() {
+            line["provider"]["result"]["approvalsReviewer"] = json!("user");
+        }
+        line.to_string()
+    };
+    let lines: Vec<String> = trace.lines().map(complete).collect();
+    lines.join("\n")
+}
+
+/// A new one does not compile until it is listed here.
+fn every_mode() -> [ApprovalPosture; 2] {
+    let all = [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault];
+    for mode in all {
+        match mode {
+            ApprovalPosture::AskFirst | ApprovalPosture::ProviderDefault => {}
+        }
+    }
+    all
+}
+
 fn traces() -> Vec<(String, String)> {
     let mut traces: Vec<_> = fs::read_dir(fixtures())
         .expect("fixtures")
@@ -175,7 +216,10 @@ fn traces() -> Vec<(String, String)> {
                 .strip_suffix(".jsonl")?
                 .to_owned();
             let trace = fs::read_to_string(&path).expect("trace");
-            (!name.ends_with(".events")).then(|| (name, with_sandbox_check(&trace)))
+            (!name.ends_with(".events")).then(|| {
+                let trace = with_reviewer(&name, with_sandbox_check(&trace));
+                (name, trace)
+            })
         })
         .collect();
     traces.sort();
@@ -1823,54 +1867,58 @@ fn rig_auth_003_access_is_not_called_safe_after_the_sandbox_was_reported_unknown
     );
 }
 
+/// Since 0.180.0 Codex has a subagent decide in some sessions if nobody is named.
 #[test]
-fn rig_auth_003_a_session_where_codex_reviews_for_the_user_does_not_open() {
-    for reviewer in [
+fn rig_auth_003_every_session_names_the_user_and_opens_only_with_them() {
+    let others = [
         json!("auto_review"),
         json!("guardian_subagent"),
+        json!("someone"),
         Value::Null,
-    ] {
-        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
-        connection.start(&mut Vec::new());
-        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
-        let (_, written) = feed(&mut *connection, &[agent]);
-        let start = written.last().expect("thread/start");
-        assert_eq!(start["params"]["approvalsReviewer"], "user");
-        let mut open = opened("untrusted", "workspaceWrite");
-        open["result"]["approvalsReviewer"] = reviewer;
-        let (events, _) = feed(&mut *connection, &[open]);
-        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+    ];
+    for approvals in every_mode() {
+        for resume in [None, Some("thread-1")] {
+            for reviewer in others.iter().chain([&json!("user")]) {
+                let mut connection = connect(1, resume, approvals);
+                connection.start(&mut Vec::new());
+                let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+                let (_, written) = feed(&mut *connection, &[agent]);
+                let open = written.last().expect("a thread is opened");
+                assert_eq!(open["params"]["approvalsReviewer"], "user", "{open}");
+                let mut reply = opened("untrusted", "workspaceWrite");
+                reply["result"]["approvalsReviewer"] = reviewer.clone();
+                let (events, _) = feed(&mut *connection, &[reply]);
+                let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                let label = format!("{approvals:?} {resume:?} {reviewer}: {events:?}");
+                if reviewer == "user" {
+                    assert!(events.iter().any(ready), "{label}");
+                } else {
+                    let [Body::Notice { message, .. }] = &events[..] else {
+                        panic!("{label}")
+                    };
+                    assert!(message.contains("that you decide"), "{label}");
+                }
+            }
+        }
     }
 }
 
 #[test]
-fn the_user_is_named_as_approver_only_when_codex_says_so() {
-    for (version, reviewer, expected) in [
-        (TESTED_VERSION, json!("user"), Approver::User),
-        (TESTED_VERSION, json!("auto_review"), Approver::Provider),
-        (
-            TESTED_VERSION,
-            json!("guardian_subagent"),
-            Approver::Provider,
-        ),
-        (TESTED_VERSION, json!("someone"), Approver::Unknown),
-        (TESTED_VERSION, Value::Null, Approver::Unknown),
-        // Not probed.
-        ("0.180.0", json!("user"), Approver::Unknown),
+fn the_user_is_named_as_approver_only_on_a_probed_version() {
+    for (version, expected) in [
+        (TESTED_VERSION, Approver::User),
+        ("0.180.0", Approver::Unknown),
     ] {
         let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
-        let mut open = opened("on-request", "workspaceWrite");
-        open["result"]["approvalsReviewer"] = reviewer.clone();
+        let open = opened("on-request", "workspaceWrite");
         let (events, _) = feed(&mut *connection, &[agent, open]);
-        let Some(Body::SessionReady { approver, .. }) = events
-            .iter()
-            .find(|e| matches!(e, Body::SessionReady { .. }))
-        else {
-            panic!("{events:?}")
-        };
-        assert_eq!(*approver, expected, "{version} {reviewer}");
+        let approver = events.iter().find_map(|event| match event {
+            Body::SessionReady { approver, .. } => Some(*approver),
+            _ => None,
+        });
+        assert_eq!(approver, Some(expected), "{version}: {events:?}");
     }
 }
 
