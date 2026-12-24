@@ -74,10 +74,14 @@ impl Shown {
     }
 
     fn make(&self) -> io::Result<()> {
-        let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.create(&self.folder)
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut folder = std::fs::DirBuilder::new();
+            folder.mode(0o700).create(&self.folder)
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(&self.folder)
     }
 
     /// Whether the client has made the file with this name. The name counts once.

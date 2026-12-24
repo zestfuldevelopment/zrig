@@ -10,7 +10,7 @@ use zrig_client::auth::{Bytes32, ClientAuth, Endpoint, FromClient, FromHost, Key
 use zrig_client::connect::{Connection, Incoming, Target};
 use zrig_client::frame::{Decoder, MAX_TO_CLIENT, encode};
 use zrig_host::listen::{Local, Loopback};
-use zrig_proto::{ClientFrame, CloseReason, Closed, Hello, HostFrame, SCHEMA, SessionId};
+use zrig_proto::{CloseReason, Closed, HostFrame, SessionId};
 
 const KEY: Key = Key(Bytes32([5; 32]));
 const NONCE: Bytes32 = Bytes32([6; 32]);
@@ -160,13 +160,11 @@ async fn asked(
     directory: &Path,
     at: &Endpoint,
 ) -> std::path::PathBuf {
-    let text = std::fs::read_to_string(directory.join("endpoint.json")).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     stream.write_all(&frame(&FromClient::Ask {})).await.unwrap();
     let Some(FromHost::Show { nonce }) = receive(stream).await else {
         panic!("it asks for a file");
     };
-    Path::new(json["shown"].as_str().unwrap()).join(shown_name(&nonce, at))
+    shown_in(directory).join(shown_name(&nonce, at))
 }
 
 /// RIG-AUTH-004, RIG-AUTH-003.
@@ -336,6 +334,7 @@ async fn a_refusal_at_the_first_step_reaches_the_view() {
 #[cfg(unix)]
 #[tokio::test]
 async fn an_earlier_zrig_is_told_that_it_is_one() {
+    use zrig_proto::{ClientFrame, Hello, SCHEMA};
     let root = tempfile::tempdir().unwrap();
     let session = SessionId::new("s1").unwrap();
     let (mut listener, _found) = Local::bind(root.path(), &session).unwrap();
