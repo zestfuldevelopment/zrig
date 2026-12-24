@@ -1226,6 +1226,12 @@ impl CodexConnection {
                 self.items
                     .insert(item.clone(), (turn.clone(), kind.clone()));
                 sink.emit(Body::ItemStarted { turn, item, kind });
+                if let Some(message) = self.picture_elsewhere(&params["item"]) {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message,
+                    });
+                }
             }
             // May arrive after the turn has ended.
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
@@ -1424,6 +1430,24 @@ impl CodexConnection {
             message += why;
         }
         Some(message)
+    }
+
+    /// What to say about a picture that Codex opens, unless it is surely in the workspace.
+    /// Codex does not ask for one, in any mode.
+    fn picture_elsewhere(&self, item: &Value) -> Option<String> {
+        if item["type"] != "imageView" {
+            return None;
+        }
+        let path = text(item, "/path").unwrap_or_default();
+        let real = Path::new(path).canonicalize();
+        let place = match (real, self.open.cwd.canonicalize()) {
+            (Ok(real), Ok(workspace)) if real.starts_with(&workspace) => return None,
+            (Ok(_), Ok(_)) => "This picture is outside the project",
+            _ => "zrig can't tell whether this picture is in the project",
+        };
+        Some(format!(
+            "{place}, and Codex opens it without asking: {path}"
+        ))
     }
 
     /// What to say if a path of an allowed edit leads elsewhere now. It did not when it was

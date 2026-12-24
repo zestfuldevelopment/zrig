@@ -4,8 +4,9 @@ use super::*;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use zrig_provider::Request;
+use zrig_provider::{ItemKind, Request};
 
 /// A workspace with a file `a`, a folder `sub` and a place outside it.
 struct Place(PathBuf);
@@ -512,6 +513,66 @@ fn rig_auth_003_an_allowed_edit_is_looked_at_again() {
                 let all = words.iter().all(|word| message.contains(word));
                 assert!(all, "{label}: {message}");
             }
+        }
+    }
+}
+
+/// Codex asks for no picture, so the person has to see which one it was, and where.
+#[test]
+fn rig_auth_003_a_picture_from_elsewhere_is_named() {
+    let place = Place::new();
+    let opens = |approvals, path: &Path| {
+        let (policy, sandbox) = agreed(approvals);
+        let open = OpenSession {
+            cwd: place.at("work"),
+            resume: None,
+            approvals,
+            trusted_workspace: false,
+        };
+        let mut connection = codex().connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let mut reply = opened(policy, sandbox);
+        reply["result"]["cwd"] = json!(place.at("work"));
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        feed(&mut *connection, &[agent, reply]);
+        let turn = json!({"method": "turn/started",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+        let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "item": {"type": "imageView", "id": "item-1", "path": path}}});
+        let (events, _) = feed(&mut *connection, &[turn, item]);
+        let shown = events.iter().any(|body| {
+            matches!(body, Body::ItemStarted { kind: ItemKind::OtherTool { name, input }, .. }
+                if name == "imageView" && Path::new(input) == path)
+        });
+        assert!(shown, "{events:?}");
+        let mut notices = events.into_iter().filter_map(|body| match body {
+            Body::Notice { message, .. } => Some(message),
+            _ => None,
+        });
+        let notice = notices.next();
+        assert_eq!(notices.next(), None);
+        notice
+    };
+    let outside = "This picture is outside the project, and Codex opens it without asking: ";
+    let unknown = "zrig can't tell whether this picture is in the project, and Codex opens it \
+                   without asking: ";
+    let mut cases = vec![
+        ("work/a", None),
+        ("work/sub/../a", None),
+        ("outside/o", Some(outside)),
+        ("work/../outside/o", Some(outside)),
+        ("work/gone", Some(unknown)),
+    ];
+    #[cfg(unix)]
+    {
+        place.link("outside", "away");
+        cases.push(("work/away/o", Some(outside)));
+    }
+    for (path, expected) in cases.drain(..) {
+        let path = place.at(path);
+        let expected = expected.map(|words| format!("{words}{}", path.display()));
+        for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::AskToEdit] {
+            assert_eq!(opens(approvals, &path), expected, "{approvals:?}");
         }
     }
 }
