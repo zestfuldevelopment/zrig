@@ -4,6 +4,7 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use zrig_host::listen::is_inside;
 use zrig_host::program::Exactly;
 use zrig_terminal::Here;
 
@@ -59,6 +60,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
         (Found::Replaced(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
+            not_among_our_files(&folder, &sessions)?;
             let host = if background::running(&session.directory)? {
                 " Its host still runs in the old one and is ended then."
             } else {
@@ -68,7 +70,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
                 "{} Go on with the old session here?{host}",
                 is_another(&session)
             ))?;
-            not_by_accident(&folder, &sessions)?;
+            not_by_accident(&folder)?;
             Next::Take(session)
         }
         (
@@ -86,14 +88,32 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             return Err(refused(words));
         }
         (Found::Nothing { unreadable, .. }, Some(provider)) => {
+            not_among_our_files(&folder, &sessions)?;
             if let Some(why) = providers::missing(provider, go.program.as_deref(), &folder) {
                 return Err(refused(why));
             }
             is_of_another_folder(&folder, &unreadable)?;
-            not_by_accident(&folder, &sessions)?;
+            not_by_accident(&folder)?;
             Next::Make(provider.clone())
         }
     };
+    // An earlier zrig made one here. It can be read, and nothing of the provider starts.
+    let only_read = is_among(&folder, &sessions);
+    if let Next::Open(session) = &next
+        && only_read
+    {
+        let place = name(&folder);
+        let words = among_our_files(&folder);
+        let way_out = format!(
+            "`zrig move \"{}\"` there takes this session along",
+            folder.display()
+        );
+        // Only then the host is sure to start nothing.
+        if !is_inside(&session.directory, &folder) {
+            return Err(refused(format!("{words}. {way_out}")));
+        }
+        eprintln!("zrig: {words}. {way_out}. The session of {place} can still be read.");
+    }
     // Before anything else: a stop from now on means this start too, until somebody agrees.
     let stops = || next.stops(&sessions, &folder);
     let since = stops()?;
@@ -108,7 +128,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         Next::Open(session) if runs => background::ended(&session.directory)?,
         _ => None,
     };
-    if let Some(ended) = &ended {
+    if let Some(ended) = ended.as_ref().filter(|_| !only_read) {
         eprintln!(
             "zrig: {} {}. The host goes on without it. A command that it had started may \
              still be running. A new start doesn't know this conversation.",
@@ -120,8 +140,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         }
     }
     let (place, rules) = (name(&folder), providers::rules(&about.provider, about.mode));
-    eprintln!("zrig: the folder is {place}, and {rules}.");
-    if let Some(program) = &about.program {
+    if !only_read {
+        eprintln!("zrig: the folder is {place}, and {rules}.");
+    }
+    if let Some(program) = about.program.as_ref().filter(|_| !only_read) {
         eprintln!("zrig: The program is {}.", name(program));
     }
     // The host knows best where it finds the program, but that one can be gone by now.
@@ -154,7 +176,10 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     // terminal, a session whose provider has ended is only shown.
     let mut yes = go.yes.then(|| Yes(offer.clone()));
     let is_start = !runs || ended.is_some() && somebody_is_there();
-    if is_start && yes.is_none() {
+    if only_read {
+        // No provider starts, so there is nothing to agree to.
+        yes = (!runs).then(|| Yes(offer.clone()));
+    } else if is_start && yes.is_none() {
         yes = Some(has_read(offer.clone(), stops)?);
     }
     // Another window may have started the host while this one waited. If it has changed the
@@ -208,7 +233,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
             after: None,
             ..last.clone()
         };
-        yes = Some(if go.yes {
+        yes = Some(if go.yes || only_read {
             Yes(offer)
         } else {
             has_read(offer, || background::stops(&session.directory))?
@@ -346,16 +371,25 @@ fn is_of_another_folder(folder: &Path, unreadable: &[String]) -> io::Result<()> 
     agreed(&question)
 }
 
-/// A provider can work on everything in its folder. If zrig's own files are there, a command
-/// could pass for the person (RIG-AUTH-003), so a yes would not help.
-fn not_by_accident(folder: &Path, sessions: &Sessions) -> io::Result<()> {
+/// If zrig's own files are in the folder, a command of a provider could pass for the person
+/// (RIG-AUTH-003). A yes would not help, so nobody is asked anything.
+fn not_among_our_files(folder: &Path, sessions: &Sessions) -> io::Result<()> {
     if is_among(folder, sessions) {
-        return Err(refused(format!(
-            "zrig keeps its own files in {}, so no provider can work there: its commands could \
-             write to them and pass for you. Use a folder that has only the project in it",
-            name(folder)
-        )));
+        return Err(refused(among_our_files(folder)));
     }
+    Ok(())
+}
+
+fn among_our_files(folder: &Path) -> String {
+    format!(
+        "zrig keeps its own files in {}, so no provider can work there: its commands could \
+         write to them and pass for you. Start zrig in the folder of a project",
+        name(folder)
+    )
+}
+
+/// A provider can work on everything in its folder.
+fn not_by_accident(folder: &Path) -> io::Result<()> {
     if !is_wide(folder, env::home_dir().as_deref())? {
         return Ok(());
     }
@@ -523,6 +557,7 @@ pub fn list() -> io::Result<()> {
 pub fn move_here(old: &Path) -> io::Result<()> {
     let sessions = background::sessions()?;
     let folder: PathBuf = env::current_dir()?;
+    not_among_our_files(&folder, &sessions)?;
     // This is the session's own folder, under another name.
     let is_its_own = |session: &Session| -> io::Result<bool> {
         let here = sessions.named(&folder)?;
@@ -531,7 +566,9 @@ pub fn move_here(old: &Path) -> io::Result<()> {
     let (session, replaced) = match sessions.named(old)? {
         // By the folder itself: another one can have its path now.
         Some(Named::Its(session))
-            if old.is_dir() && (session.place() == Place::Same || !is_its_own(&session)?) =>
+            if old.is_dir()
+                && !is_among(&session.about.folder, &sessions)
+                && (session.place() == Place::Same || !is_its_own(&session)?) =>
         {
             return Err(refused(format!(
                 "{} is still there, so its session stays there",
@@ -567,7 +604,7 @@ pub fn move_here(old: &Path) -> io::Result<()> {
     if let Found::Nothing { unreadable, .. } = sessions.find(&folder)? {
         is_of_another_folder(&folder, &unreadable)?;
     }
-    not_by_accident(&folder, &sessions)?;
+    not_by_accident(&folder)?;
     sessions.move_to(&session, &folder)?;
     let words = format!("the session goes on in {}. `zrig` opens it", name(&folder));
     writeln!(io::stdout(), "zrig: {words}")

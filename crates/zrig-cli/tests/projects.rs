@@ -1809,12 +1809,34 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     home.zrig(&folder, &["stop"]).says("stopped");
     let state = folder.join("s");
     fs::rename(home.0.join("s"), &state).unwrap();
-    let zrig = |arguments: &[&str]| {
+    let zrig = |folder: &Path, arguments: &[&str]| {
         let state = [("XDG_STATE_HOME", &*state), ("LOCALAPPDATA", &*state)];
-        home.with(&state, &folder, arguments)
+        home.with(&state, folder, arguments)
     };
-    zrig(&["--yes", "--plain"]).says("Nothing was started: zrig keeps files of its own");
-    zrig(&["stop"]).says("stopped");
+    // It can be read. Nothing starts, so nobody is asked, and nobody needs --yes.
+    for more in [&["--plain"][..], &["--plain"], &["--yes", "--plain"]] {
+        let said = zrig(&folder, more);
+        said.says("Nothing was started: zrig keeps files of its own");
+        for words in ["zrig keeps its own files in", "can still be read"] {
+            assert!(said.err.contains(words), "{}", said.err);
+        }
+        assert!(!said.err.contains("the mode is"), "{}", said.err);
+    }
+    zrig(&folder, &["stop"]).says("stopped");
+    // And it can leave, although the folder is still there.
+    let out = home.folder("out");
+    let old = folder.to_str().unwrap();
+    zrig(&out, &["move", old]).says("the session goes on in");
+    let said = zrig(&out, &["--yes", "--plain"]);
+    said.says("The provider exited");
+    assert!(said.err.contains("the mode is"), "{}", said.err);
+    zrig(&out, &["stop"]).says("stopped");
+    let program = program();
+    zrig(
+        &folder,
+        &["--yes", "--provider", "codex", "--program", &program],
+    )
+    .refused(&["zrig keeps its own files in"]);
 }
 
 /// RIG-AUTH-003: the folder in which a client shows that it can write.
