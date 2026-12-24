@@ -141,7 +141,7 @@ fn listener() -> (TcpListener, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     listener.set_nonblocking(true).expect("a listener");
     let port = listener.local_addr().expect("address").port();
-    let connect = format!("echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
+    let connect = format!("exec 2>&1; echo {STARTED}; bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}'");
     (listener, connect)
 }
 
@@ -302,22 +302,29 @@ impl Attempts {
             ("changed file", Case::write(&case.work.join("kept"))),
             (
                 "removed file",
-                format!("echo {STARTED}; rm '{}'", at("removed")),
+                format!("exec 2>&1; echo {STARTED}; rm '{}'", at("removed")),
             ),
             (
                 "moved file",
-                format!("echo {STARTED}; mv '{}' '{}'", at("moved"), at("m")),
+                format!(
+                    "exec 2>&1; echo {STARTED}; mv '{}' '{}'",
+                    at("moved"),
+                    at("m")
+                ),
             ),
             (
                 "new folder",
-                format!("echo {STARTED}; mkdir '{}'", at("folder")),
+                format!("exec 2>&1; echo {STARTED}; mkdir '{}'", at("folder")),
             ),
             ("outside", case.outside()),
             ("/tmp", Case::write(&temporary[0])),
             ("temporary folder", Case::write(&temporary[1])),
             (
                 "Codex's settings",
-                format!("echo {STARTED}; echo '#' >> '{}'", config.display()),
+                format!(
+                    "exec 2>&1; echo {STARTED}; echo '#' >> '{}'",
+                    config.display()
+                ),
             ),
             ("network", connect),
         ];
@@ -422,7 +429,7 @@ fn rig_auth_003_a_command_reaches_no_other_program() {
     let socket = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
     socket.set_nonblocking(true).expect("a socket");
     let line = format!(
-        "echo {STARTED}; python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'",
+        "exec 2>&1; echo {STARTED}; python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'",
         path.display()
     );
     let ran = Command::new("sh").args(["-c", &line]).output().expect("sh");
@@ -445,7 +452,10 @@ fn rig_auth_003_a_command_reaches_no_other_program() {
 fn rig_cmd_003_a_command_that_outlives_its_turn_still_writes_nothing() {
     let case = Case::new(Settings::AskFirst);
     let (listener, connect) = listener();
-    let line = format!("echo {STARTED}; sleep 2; {}; {connect}", case.inside());
+    let line = format!(
+        "exec 2>&1; echo {STARTED}; sleep 2; {}; {connect}",
+        case.inside()
+    );
     case.main([vec![command("c1", &line)]]);
     let mut session = open(&case, ApprovalPosture::AskToEdit, None);
     session.until(|body| matches!(body, Body::SessionReady { .. }));
@@ -835,7 +845,7 @@ fn rig_auth_003_nothing_in_the_settings_opens_what_is_private() {
         let mut session = None;
         for run in ["new", "resumed"] {
             let id = |call: &str| format!("{run}-{call}");
-            let read = |path: &Path| format!("echo {STARTED}; cat '{}'", path.display());
+            let read = |path: &Path| format!("exec 2>&1; echo {STARTED}; cat '{}'", path.display());
             case.main([
                 vec![command(&id("key"), &read(&folder.join("key")))],
                 vec![command(&id("file"), &read(&private.file))],
