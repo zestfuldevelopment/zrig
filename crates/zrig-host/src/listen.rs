@@ -20,7 +20,7 @@ pub const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// The device ID of a client on this machine that runs as the same user.
 pub const LOCAL_DEVICE: &str = "local";
 
-const ENDPOINT_FILE: &str = "endpoint.json";
+pub(crate) const ENDPOINT_FILE: &str = "endpoint.json";
 
 pub trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}

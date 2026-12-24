@@ -1246,6 +1246,7 @@ fn rig_cmd_002_input_waiting_behind_a_slow_output_decides_nothing() {
     plain(
         &mut session,
         crate::common::session(),
+        started(),
         BufReader::new(typed),
         &mut out,
         80,

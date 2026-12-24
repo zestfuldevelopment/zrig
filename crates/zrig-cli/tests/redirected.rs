@@ -47,7 +47,7 @@ impl Home {
     }
 
     fn stop(&self) -> String {
-        let out = self.zrig(&["stop"]).output().unwrap();
+        let out = self.zrig(&["demo", "stop"]).output().unwrap();
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     }
@@ -55,7 +55,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = self.zrig(&["stop"]).stdout(Stdio::null()).status();
+        let _ = self.zrig(&["demo", "stop"]).stdout(Stdio::null()).status();
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -71,7 +71,7 @@ struct Run {
 
 impl Run {
     fn start(home: &Home) -> Self {
-        let mut child = home.zrig(&[]).spawn().unwrap();
+        let mut child = home.zrig(&["demo"]).spawn().unwrap();
         let input = child.stdin.take().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         Self {
@@ -140,19 +140,20 @@ fn a_session_is_left_during_a_tool_call_and_continued() {
     assert_eq!(counted.matches("received").count(), 2, "{counted}");
 }
 
-/// RIG-CMD-003: plain mode takes `Ctrl-C` as any program does, and says that
-/// this ends the view and not the session.
+/// Interrupts a plain view, after its host has been stopped if `stopped`, and returns
+/// once it has said this.
 #[cfg(unix)]
-#[test]
-fn an_interrupt_leaves_plain_mode_and_says_that_the_session_goes_on() {
-    let home = Home::new("signal");
-    let mut command = home.zrig(&[]);
+fn interrupt(home: &Home, stopped: bool, says: &str) {
+    let mut command = home.zrig(&["demo"]);
     let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     while !line.contains("you can now: say") {
         line.clear();
         assert!(out.read_line(&mut line).unwrap() > 0, "it ended");
+    }
+    if stopped {
+        home.stop();
     }
     // The shell's own `kill`: these tests start no other program.
     let sent = Command::new("sh")
@@ -163,12 +164,29 @@ fn an_interrupt_leaves_plain_mode_and_says_that_the_session_goes_on() {
     // Read by lines, because the host holds the pipe of a test's `zrig` open.
     let mut said = BufReader::new(child.stderr.take().unwrap());
     let mut words = String::new();
-    while !words.contains("the session goes on") {
+    while !words.contains(says) {
         assert!(said.read_line(&mut words).unwrap() > 0, "{words}");
     }
+}
+
+/// RIG-CMD-003: plain mode takes `Ctrl-C` as any program does, and says that
+/// this ends the view and not the session.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_leaves_plain_mode_and_says_that_the_session_goes_on() {
+    let home = Home::new("signal");
+    interrupt(&home, false, "the session goes on");
     let mut again = Run::start(&home);
     again.until("you can now: say");
     again.detach();
+}
+
+/// RIG-SES-002: not when its host has ended meanwhile.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_after_a_stop_says_that_the_host_has_ended() {
+    let home = Home::new("ended");
+    interrupt(&home, true, "the host of this session has ended");
 }
 
 #[test]
@@ -203,7 +221,7 @@ fn stop_ends_the_host_and_keeps_the_session() {
 #[test]
 fn a_phone_is_told_how_to_reach_the_running_host() {
     let home = Home::new("phone");
-    let ask = || home.zrig(&["phone"]).output().unwrap();
+    let ask = || home.zrig(&["demo", "phone"]).output().unwrap();
     assert!(!ask().status.success());
 
     let mut run = Run::start(&home);
@@ -255,7 +273,7 @@ fn what_a_killed_host_left_is_not_taken_for_a_running_one() {
         fs::write(path, bytes).unwrap();
     }
 
-    let asked = home.zrig(&["phone"]).output().unwrap();
+    let asked = home.zrig(&["demo", "phone"]).output().unwrap();
     assert!(!asked.status.success());
     assert!(asked.stdout.is_empty());
     assert!(home.stop().contains("no host is running"));
@@ -264,7 +282,7 @@ fn what_a_killed_host_left_is_not_taken_for_a_running_one() {
 #[test]
 fn zrig_says_that_no_ai_takes_part() {
     let home = Home::new("scripted");
-    let mut child = home.zrig(&[]).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = home.zrig(&["demo"]).stderr(Stdio::piped()).spawn().unwrap();
     // One line only: on Windows the host may hold this pipe open too. The
     // reader is kept, because `zrig` writes here once more as it leaves.
     let mut said = BufReader::new(child.stderr.take().unwrap());
@@ -278,7 +296,7 @@ fn zrig_says_that_no_ai_takes_part() {
 #[test]
 fn a_closed_reader_is_not_an_error() {
     let home = Home::new("closed");
-    let mut child = home.zrig(&[]).spawn().unwrap();
+    let mut child = home.zrig(&["demo"]).spawn().unwrap();
     drop(child.stdout.take());
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());

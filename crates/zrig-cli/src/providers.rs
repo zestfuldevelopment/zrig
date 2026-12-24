@@ -1,0 +1,106 @@
+//! The providers that a person can choose. Only this file knows their names.
+
+use std::io;
+use std::path::Path;
+
+use zrig_bridge::Bridge;
+use zrig_host::find::Folders;
+use zrig_host::process::Setup;
+use zrig_host::run::Limits;
+use zrig_host::service::{Error, Started, serve_until};
+use zrig_provider::{ApprovalPosture, OpenSession, current_host};
+use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
+
+use crate::sessions::{Mode, Session};
+
+pub const CODEX: &str = "codex";
+
+/// As a person types them.
+pub const NAMES: [&str; 1] = [CODEX];
+
+/// Why the provider's program cannot be started in `folder`, if there is a reason.
+pub fn missing(provider: &str, program: Option<&Path>, folder: &Path) -> Option<String> {
+    let program = match (program, provider) {
+        (Some(program), _) => program.as_os_str().to_owned(),
+        (None, CODEX) => Codex::default().program,
+        (None, _) => return None,
+    };
+    let found = Folders::from_env(folder).find(&program);
+    let why = found.err()?;
+    Some(format!("{why} Name the program with --program <path>."))
+}
+
+/// What a person has to know about what the provider may do.
+pub fn rules(provider: &str, mode: Mode) -> String {
+    let here = current_host();
+    // Only the provider itself can say which version it is, and it has not started yet.
+    let (provider, tested) = match provider {
+        CODEX => (
+            "Codex",
+            TESTED_HOSTS
+                .contains(&here.as_str())
+                .then_some(TESTED_VERSION),
+        ),
+        other => (other, None),
+    };
+    let edits = match tested {
+        Some(version) => format!(
+            "You approve each edit that {provider} asks for, if zrig has checked your version \
+             of {provider}: that is {version}. With another one, zrig refuses"
+        ),
+        None => format!(
+            "zrig refuses each edit that {provider} asks for, because its approvals have not \
+             been checked on {here}"
+        ),
+    };
+    match mode {
+        Mode::Edits => format!(
+            "the mode is \"approve edits\". {edits}. If it asks to run a command, zrig refuses. \
+             Your own rules and hooks in {provider} can still let commands run"
+        ),
+    }
+}
+
+/// Runs the host of `session` in this process.
+pub fn serve(
+    session: &Session,
+    phone: bool,
+    stop: impl Future,
+    ready: impl FnOnce(&Started),
+) -> Result<(), Error> {
+    let about = &session.about;
+    if !about.folder.is_dir() {
+        let words = format!("the folder {} is not there", about.folder.display());
+        return Err(Error::Other(
+            io::Error::new(io::ErrorKind::NotFound, words).into(),
+        ));
+    }
+    let open = OpenSession {
+        cwd: about.folder.clone(),
+        resume: None,
+        approvals: match about.mode {
+            Mode::Edits => ApprovalPosture::AskFirst,
+        },
+        trusted_workspace: false,
+    };
+    match about.provider.as_str() {
+        CODEX => {
+            let mut provider = Codex::default();
+            if let Some(program) = &about.program {
+                provider.program = program.into();
+            }
+            let setup = Setup {
+                provider,
+                bridge: Bridge::new,
+                open,
+                label: "Codex".into(),
+                limits: Limits::default(),
+            };
+            serve_until(&session.directory, phone, setup, stop, ready)
+        }
+        other => {
+            let words = format!("this zrig has no provider called {other}");
+            Err(Error::Other(words.into()))
+        }
+    }
+}

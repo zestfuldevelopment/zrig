@@ -11,8 +11,8 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
-    option_rows, pending, place, reason_words, status_line, transcript,
+    Here, MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words,
+    identity, option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
 
@@ -190,6 +190,7 @@ pub struct Screen {
 
 pub struct App {
     client: Client,
+    here: Here,
     size: (usize, usize),
     focus: Option<RequestId>,
     picking: Picking,
@@ -248,9 +249,16 @@ fn choices(request: &Request, step: usize) -> usize {
 }
 
 impl App {
+    /// With what the caller knows about where the view is.
+    pub fn here(mut self, here: Here) -> Self {
+        self.here = here;
+        self
+    }
+
     pub fn new(client: Client, size: (u16, u16)) -> Self {
         Self {
             client,
+            here: Here::default(),
             size: (size.0.into(), size.1.into()),
             focus: None,
             picking: Picking::default(),
@@ -1157,7 +1165,7 @@ impl App {
         )];
         if let Some(sync) = sync {
             let can_send = self.client.offered().contains(&Action::Submit);
-            head.extend(banners(page, state, sync, can_send));
+            head.extend(banners(page, &self.here, state, sync, can_send));
         }
         let (mut controls, notes_at) = self.controls(page);
 

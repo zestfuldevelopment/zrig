@@ -284,24 +284,48 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     }
 }
 
-/// The way to a new provider run. Not every host is one that `zrig stop` ends,
-/// and the new provider starts without what the last one knew.
-const START_OVER: &str = "If `zrig` started this host, you can start over: leave, run \
-                          `zrig stop`, then `zrig`. The new start doesn't know this \
-                          conversation.";
+/// What the program that opens a view knows about where it is.
+#[derive(Clone, Debug, Default)]
+pub struct Here {
+    /// The commands that end this host and start another: stop, then start.
+    /// Without them, no view says how to start over.
+    pub start_over: Option<(String, String)>,
+}
+
+impl Here {
+    /// The way to a new provider run. Not every host is one that the commands
+    /// end, and the new provider starts without what the last one knew.
+    fn way_to_start_over(&self) -> Option<String> {
+        let (stop, start) = self.start_over.as_ref()?;
+        Some(format!(
+            "If `zrig` started this host, you can start over: leave, run `{}`, then `{}`. The \
+             new start doesn't know this conversation.",
+            text::inline(stop),
+            text::inline(start)
+        ))
+    }
+}
 
 /// The state of the provider run and of the latest turn, where it is not the
 /// normal course of things. `can_send` is whether a message is offered now.
-fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool, can_send: bool) {
+fn run_banners(
+    page: Page,
+    out: &mut Vec<Row>,
+    here: &Here,
+    state: &State,
+    current: bool,
+    can_send: bool,
+) {
     if let Some(run) = &state.run {
         match run.status {
             RunStatus::Ready => {}
             RunStatus::Starting if run.delayed => {
                 if current {
-                    let words = format!(
-                        "! The provider has not finished starting. It may still do so. \
-                         {START_OVER}"
-                    );
+                    let mut words =
+                        "! The provider has not finished starting. It may still do so.".to_string();
+                    if let Some(way) = here.way_to_start_over() {
+                        words = format!("{words} {way}");
+                    }
                     page.say(out, Style::Alert, &words);
                 } else {
                     let words = "! The provider had not finished starting.";
@@ -334,8 +358,8 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool, can
                     page.quote(out, "  ", &text::lines(detail), true);
                 }
                 // Heard from a view that is not current, it may be long done.
-                if current {
-                    page.say(out, Style::Alert, &format!("! {START_OVER}"));
+                if current && let Some(way) = here.way_to_start_over() {
+                    page.say(out, Style::Alert, &format!("! {way}"));
                 }
             }
         }
@@ -508,16 +532,28 @@ pub(crate) fn unsupported_rows(page: Page, out: &mut Vec<Row>, event: &Unsupport
 
 /// Banners for the states a person must not mistake for normal. Unsupported
 /// events are listed separately, by [`unsupported_rows`].
-pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync, can_send: bool) -> Vec<Row> {
+pub(crate) fn state_banners(
+    page: Page,
+    here: &Here,
+    state: &State,
+    sync: &Sync,
+    can_send: bool,
+) -> Vec<Row> {
     let mut out = Vec::new();
     sync_banner(page, &mut out, sync, received(state));
-    run_banners(page, &mut out, state, *sync == Sync::Live, can_send);
+    run_banners(page, &mut out, here, state, *sync == Sync::Live, can_send);
     unresolved_banner(page, &mut out, state);
     out
 }
 
-pub(crate) fn banners(page: Page, state: &State, sync: &Sync, can_send: bool) -> Vec<Row> {
-    let mut out = state_banners(page, state, sync, can_send);
+pub(crate) fn banners(
+    page: Page,
+    here: &Here,
+    state: &State,
+    sync: &Sync,
+    can_send: bool,
+) -> Vec<Row> {
+    let mut out = state_banners(page, here, state, sync, can_send);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
     kinds.sort_by_key(|u| u.skippable);

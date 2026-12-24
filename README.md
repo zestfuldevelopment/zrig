@@ -28,7 +28,7 @@ cargo test --workspace --locked
 
 `rustup toolchain install` installs the version named in `rust-toolchain.toml`. Everything that needs the network is in the first four commands.
 
-It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries, a simulator and a `zrig` command: `cargo run --locked -p zrig-cli` starts a session with a scripted provider, which runs nothing, and attaches to it; Ctrl-Q leaves it running. `zrig attach <session directory>` follows another host on this computer. No real provider can be run yet. It installs nothing.
+It worked if every command exits with status 0. The build ends with a line that starts ``Finished `dev` profile``. The tests print one `test result: ok.` line for each group, and no line says `FAILED`. Some tests are reported as ignored; [`standalone.toml`](standalone.toml) lists them and why. This builds libraries, a simulator and a `zrig` command: `cargo run --locked -p zrig-cli -- demo` starts a session with a scripted provider, which runs nothing, and attaches to it; Ctrl-Q leaves it running. `zrig attach <session directory>` follows another host on this computer. `zrig --provider codex` works with an installed Codex in the folder it is run in ([how](docs/design/terminal.md#starting-and-attaching)). The build installs nothing.
 
 ## The first demonstration
 
@@ -62,13 +62,13 @@ In one terminal, which stays your view of the session:
 git clone https://github.com/zestfuldevelopment/zrig.git
 cd zrig
 rustup toolchain install
-cargo run --locked -p zrig-cli
+cargo run --locked -p zrig-cli -- demo
 ```
 
 In a second terminal, in the same `zrig` directory, once the first one shows the session:
 
 ```sh
-ZRIG_LINE="$(cargo run --quiet --locked -p zrig-cli -- phone)" ios/scripts/demo.sh
+ZRIG_LINE="$(cargo run --quiet --locked -p zrig-cli -- demo phone)" ios/scripts/demo.sh
 ```
 
 A window with an iPhone opens (Device Hub from Xcode 27, Simulator before it), the app is built and started, and it connects. The script then ends; the app stays. The top of the terminal and the top of the phone both name the **Scripted provider**.
@@ -90,11 +90,11 @@ If you were too slow at step 2, answer the request first, then send another mess
 Press Ctrl-Q in the first terminal, which leaves the view and not the session. Then end the host and the simulator:
 
 ```sh
-cargo run --locked -p zrig-cli -- stop
+cargo run --locked -p zrig-cli -- demo stop
 xcrun simctl shutdown zrig-m0
 ```
 
-No zrig host, app or simulator is running after that. The window's own program, Device Hub or Simulator, stays open until you quit it. The session is kept (in `~/.local/state/zrig/scripted`), so the next `zrig` continues it.
+No zrig host, app or simulator is running after that. The window's own program, Device Hub or Simulator, stays open until you quit it. The session is kept (in `~/.local/state/zrig/scripted`), so the next `zrig demo` continues it.
 
 ## Review the design
 

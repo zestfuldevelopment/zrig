@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use common::*;
 use zrig_terminal::zrig_core::proto::*;
-use zrig_terminal::{App, Plain};
+use zrig_terminal::{App, Here, Plain};
 
 const STEP: &str = "If `zrig` started this host, you can start over: leave, run `zrig stop`, \
                     then `zrig`. The new start doesn't know this conversation.";
@@ -71,7 +71,7 @@ fn rig_life_001_every_ending_names_the_step_and_asks_for_no_message() {
 
 #[test]
 fn rig_life_001_redirected_output_says_the_same() {
-    let mut printer = Plain::new(client(), 72);
+    let mut printer = Plain::new(client(), 72).here(started());
     let mut rows = Vec::new();
     for frame in join(ended(RunEnd::Exited, None, true)) {
         rows.extend(print(&mut printer, frame, Instant::now()).0);
@@ -108,5 +108,53 @@ fn rig_ren_001_a_view_that_is_not_current_asks_for_nothing() {
         let said = said(&mut app);
         assert!(said.contains(LOST), "{said}");
         assert!(!said.contains(AGAIN) && !said.contains(STEP), "{said}");
+    }
+}
+
+/// The view names the commands it was handed, and none where it was handed none.
+#[test]
+fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
+    let told = |stop: &str, start: &str| Here {
+        start_over: Some((stop.into(), start.into())),
+    };
+    let cases = [
+        (
+            told("zrig stop", "zrig"),
+            Some("run `zrig stop`, then `zrig`."),
+        ),
+        (
+            told("zrig demo stop", "zrig demo"),
+            Some("run `zrig demo stop`, then `zrig demo`."),
+        ),
+        (Here::default(), None),
+    ];
+    let mut slow = ready();
+    if let Some(run) = &mut slow.run {
+        (run.status, run.delayed) = (RunStatus::Starting, true);
+    }
+    let states = [
+        (ended(RunEnd::Exited, None, false), "The provider exited."),
+        (slow, "It may still do so."),
+    ];
+    for (here, named) in cases {
+        for (state, what) in &states {
+            let mut app = App::new(client(), (72, 32)).here(here.clone());
+            let mut printer = Plain::new(client(), 72).here(here.clone());
+            let mut rows = Vec::new();
+            for frame in join(state.clone()) {
+                app.receive(frame.clone());
+                rows.extend(print(&mut printer, frame, Instant::now()).0);
+            }
+            for said in [said(&mut app), words(&rows.join(" "))] {
+                assert!(said.contains(what), "{said}");
+                match named {
+                    Some(named) => assert!(said.contains(named), "{said}"),
+                    None => {
+                        assert!(!said.contains("start over"), "{said}");
+                        assert!(!said.contains("run `zrig"), "{said}");
+                    }
+                }
+            }
+        }
     }
 }

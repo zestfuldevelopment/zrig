@@ -4,22 +4,55 @@
 
 `crates/zrig-terminal` draws a session and sends typed commands. `crates/zrig-cli` builds the `zrig` command. Relevant requirements: RIG-REN-001, RIG-REN-002, RIG-PLAT-001, and the client side of RIG-CMD-001 and RIG-CMD-002.
 
-**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` attaches to a [session host](host.md) on the same computer. The only provider it can start is scripted and runs nothing.
+**Status.** Built on the `zrig-proto` types and `zrig-core` projection ([the session protocol](session-protocol.md)). `zrig` attaches to a [session host](host.md) on the same computer. It can start Codex in a person's project, and a scripted provider that runs nothing.
 
 ## Starting and attaching
 
 | Command | What it does |
 | --- | --- |
-| `zrig` | Starts the host of your session if none runs, and attaches to it |
-| `zrig stop` | Ends that host. The session is kept |
-| `zrig phone` | Prints the path of the file a phone reads |
+| `zrig --provider codex` | Makes this folder's session with Codex if it has none, and goes to it |
+| `zrig` | Goes to this folder's session, and starts its host if none runs. Without a session it starts nothing and says how to |
+| `zrig stop [--yes] [<folder>]` | Ends the host of that session. The session is kept. With `--yes` also if another folder has replaced the session's own |
+| `zrig phone [<folder>]` | Prints the path of the file a phone reads |
+| `zrig list` | Shows every session: running or stopped, its provider and its folder. "Unclear" if nobody can tell, with the reason below |
+| `zrig move <old folder>` | After a folder was renamed: goes on with its session in this one |
+| `zrig demo`, `zrig demo stop`, `zrig demo phone` | The same for one scripted session, which belongs to no folder |
 | `zrig attach <session directory>` | Attaches to a host that something else runs |
 
-`zrig` says on standard error that the provider is scripted, and the status line names it, so nobody takes what the script shows for real work.
+Three options go with `zrig` and `zrig --provider`:
 
-`zrig` starts itself again in the background as the host (`zrig_host::demo::serve`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. Its scripted provider waits 3 s before each step, long enough to leave in the middle of a turn. It always starts one and lets a second one end on finding the directory in use, which also takes over after a host that was killed. The session is in `$XDG_STATE_HOME/zrig/scripted`, or `~/.local/state/zrig/scripted`, and on Windows in `%LOCALAPPDATA%\zrig\scripted`. Beside it are `scripted.log`, the errors of the last host, and `scripted.provider.txt`, the scripted provider's own count. `zrig stop` creates `scripted.stop`; the host removes it and ends itself. While it runs, `phone.json` in the session directory, which only the user can open, holds the loopback port, the device name `phone`, its key and the session ID, on one line, for a phone on the same computer or its simulator. `zrig phone` prints its path only while a host holds the session, so files left by a killed host are not offered. The line at the top of the screen names the provider of the run.
+- `--program <path>` names the provider's program by its whole path. It also counts inside the project, because somebody chose that very file (RIG-AUTH-003). The session keeps it. No environment variable and no file in the project can set it.
+- `--yes` replaces pressing Enter before the provider starts, for a script. It answers no other question.
+- `--phone` lets a phone on this computer connect while that host runs. Without it, a session with a real provider opens no TCP port. The demo always does.
+
+### One session for each folder (RIG-SES-003)
+
+A folder has one session, and a session has one provider for good. `src/sessions.rs` keeps them in `$XDG_STATE_HOME/zrig/sessions`, or `~/.local/state/zrig/sessions`, and on Windows in `%LOCALAPPDATA%\zrig\sessions`. Nothing is written into the project. Each has a directory with a short random name, because the path of a Unix socket may have only about a hundred bytes. Beside the log is `session.json`: the version of its format, the folder, the provider, its mode and the program. Only the user can open the directory on Linux and macOS. On Windows it is in the user's own profile.
+
+- **Which folder it is.** Links are followed, and on a disk that does not tell `App` from `app`, both are one folder. One process at a time makes a session, so two commands at once do not make two.
+- **A folder inside** has no session of its own until somebody starts one. `zrig` names the session further up and does not enter it.
+- **A renamed folder** has no session until `zrig move`. It is refused while the old folder itself is still at its path, while the host runs, or if the new folder has a session. `zrig stop` and `zrig phone` already work in the renamed folder, because it is the same one.
+- **Another folder under the old name** is noticed by its file number and the time it was made. It does not reach the session: `zrig phone` and `zrig stop` say so and do nothing, and `zrig list` marks it. `zrig move` asks for a typed `yes`, except in the session's own folder under its new name. `zrig stop --yes` ends the old folder's host and leaves its session as it is; without it nobody could end that host once the old folder is deleted. If there is a file or nothing at the path, the folder is gone, and `zrig stop <folder>` works as usual. A path can stand for two sessions: a link in the place of one folder leads to another that has a session, or a renamed folder has the path of another one. Then `zrig stop`, `zrig phone` and `zrig move` name both and do nothing, also with `--yes`. `zrig` asks before it goes on there, and after a `yes` it ends a host that still runs for the old folder. On Windows only the time counts, and Windows gives a folder made within about 15 seconds of the old one's removal the old time.
+- **A folder with more than one project in it**, which is the home folder, everything around it and the top of a drive, needs a typed `yes` in a terminal, once.
+- **One mode so far, "approve edits"** (RIG-AUTH-003): the provider is told to ask before it changes files. The person approves each edit that it asks for, and commands that it asks about are refused. The person's own rules for the provider can still let something run unasked, which zrig can't see. Where approvals have not been checked, zrig refuses every edit, and says so before the start.
+- **Before a host starts,** zrig names the folder and says what the provider may do. Somebody at a terminal has to press Enter, also with `--plain`. Until then nothing of the provider runs, and nothing is written. Any word but `yes` is a no. Without a terminal, or if the words go elsewhere, no provider starts. Whoever returns to a running session is not asked. While a host runs, nobody is asked. If it ends before `zrig` has reached it, or was asked to stop, `zrig` asks before it starts another one, which then waits until the old one has ended. It also names the program if somebody chose one, and with `--phone` it says what a phone can do. A yes counts for exactly that: the host gets a digest of it and starts nothing if the folder, the provider, its rules or the chosen program are different by then. `zrig` then says so, and has to be started again. A host that runs already is joined only if it serves exactly that; its digest is in `<name>.host` too. For the same reason, `zrig move` and `--program` change nothing that another window has changed since, and a new session is made only for the folder that was shown. `--program` waits for a host that is stopping, as every start does.
+- **An unknown version** of `session.json`, and an unknown member or mode in it, is refused and not changed (RIG-CFG-002). A session that cannot be read could be any folder's. So before a folder gets a new one, zrig names the file and asks in a terminal whether the folder is another one. `zrig list` shows the file.
+
+If the provider's program is not found, nothing is made, and the message says where zrig looked and names `--program`. An existing session can still be opened and read then.
+
+### The host in the background
+
+`zrig` starts itself again as the host (`zrig_host::service`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. Files prove nothing about a host, because a killed one leaves them behind, and file times do not tell two hosts apart. So a host keeps `<name>.alive`, beside the session's directory, locked for as long as it lives. In `<name>.host` it says who it is: a random ID, whether clients can find it, whether a phone may connect, and whether it was asked to stop. That file is written whole, and read and written only under a lock of its own (`<name>.host.lock`). A host takes the directory under the same lock and puts its new ID in at once, so nobody reads what a killed host said as if it were from this one.
+
+`zrig` starts a host only if none runs, and has started once the running host says that it is ready, whoever started it. If two start at once, the slower one ends, and `zrig` waits for the other; if that one fails, it starts one again. But a stop that comes after the yes ends the start, wherever it is by then: `<name>.host` counts the stops, each host hands the number on to the next one, and a host takes its session only if the number is still the one that was noted at the yes. So nobody starts a host again after a stop, and a host that is on its way ends by itself. A yes that comes after the stop counts. Only `zrig stop` is counted. A window that takes over the session of a replaced folder also ends the old host, but that does not end the start of another window: only one gets the session, and the others say that it has changed. `zrig stop` writes its request for the ID that it found. So it never ends a host that somebody else starts right after, and a request during the start is not lost. The host looks for it every 50 ms. `zrig stop` says "stopped" only once that host has ended. After 10 s it says that the host has not ended yet, and fails. `<name>.log` has the errors of the last host.
+
+If a phone may connect, `phone.json` in the session directory, which only the user can open, holds the loopback port, the device name `phone`, its key and the session ID, on one line, for a phone on the same computer or its simulator. `zrig phone` prints its path only while a host runs that has said that a phone may connect, so files left by a killed host are not offered.
+
+The demo is in `zrig/scripted` beside `sessions`, with the scripted provider's own count in `scripted.provider.txt`. That provider waits 3 s before each step, long enough to leave in the middle of a turn. `zrig demo` says on standard error that the provider is scripted. The line at the top of the screen names the provider of the run, so nobody takes what the script shows for real work.
 
 A host starts a provider only when it starts itself, and no view can start another run. So once a run has ended, however it ended, the view names the way to a new one: leave, run `zrig stop`, then `zrig` (RIG-LIFE-001). It also says that the new start doesn't know this conversation: the session is kept, and the new provider run begins without it. It says "if `zrig` started this host", because `zrig stop` ends no other, and it says it only while the view is current. A lost turn asks for the message again only while sending is offered.
+
+The program that opens a view hands it the commands that start over (`Here`): `zrig stop` and `zrig` for the session of a folder, `zrig demo stop` and `zrig demo` for the demo. A view names only commands it was handed. `zrig attach` hands over none, because who started that host is not known.
 
 ## State and actions
 
@@ -165,3 +198,5 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 `cargo test -p zrig-terminal -p zrig-cli`. Golden files under `tests/golden` record the screen, the offered and blocked actions and the plain output at each checkpoint of the shared fixtures in `fixtures/protocol/v0` and of the unhappy states they do not yet reach; regenerate with `ZRIG_UPDATE_GOLDEN=1` and review the diff.
 
 `crates/zrig-cli/tests/terminal.rs` runs the built command full screen in a pseudo-terminal on Linux and macOS and in ConPTY on Windows, against the real host and the scripted provider: leaving and returning, a resize while choosing, keys that arrive all at once, a stopped host, and on Unix the line settings afterwards.
+
+`tests/projects.rs` and `tests/named_program.rs` try the commands for folders without a real provider. `tests/codex.rs` runs an installed Codex through `zrig --provider codex`, with a local server in the place of the model, and is left out unless it is asked for: `cargo test -p zrig-cli --test codex -- --ignored`. It has a whole task with an approval, an interruption and a return, two folders of the same name, one of them worked on by a phone, and a refused command after which the turn goes on.

@@ -232,4 +232,32 @@ fn a_program_in_the_project_is_never_the_provider() {
     let whole = format!("{real}\\{PROVIDER}.cmd");
     let went = host(&project, &whole, &["", tools]);
     assert_eq!(went.heard, ["provider", "inner"], "{}", went.ended);
+
+    // Codex from npm is such a script. The provider gets the project's folders, so the
+    // project's program would run it.
+    #[cfg(unix)]
+    let script = format!("#!/usr/bin/env {INNER}\n");
+    #[cfg(windows)]
+    let script = format!("@ECHO off\r\nSET \"_prog={INNER}\"\r\n\"%_prog%\"\r\n");
+    std::fs::write(&whole, script).unwrap();
+    #[cfg(unix)]
+    let system = ["/usr/bin", "/bin"];
+    #[cfg(windows)]
+    let system = [other; 2];
+    for program in [PROVIDER, &whole] {
+        let went = host(
+            &project,
+            program,
+            &[inside, real, tools, system[0], system[1]],
+        );
+        assert_eq!(went.heard, [""; 0], "{}", went.ended);
+        assert!(went.ended.starts_with("NotStarted"), "{}", went.ended);
+        assert!(went.ended.contains("is in the project"), "{}", went.ended);
+        let went = host(
+            &project,
+            program,
+            &[real, tools, inside, system[0], system[1]],
+        );
+        assert_eq!(went.heard, ["inner"], "{}", went.ended);
+    }
 }

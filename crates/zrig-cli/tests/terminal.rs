@@ -40,7 +40,7 @@ impl Home {
 
     fn stop(&self) {
         let _ = Command::new(env!("CARGO_BIN_EXE_zrig"))
-            .arg("stop")
+            .args(["demo", "stop"])
             .env("XDG_STATE_HOME", &self.0)
             .env("LOCALAPPDATA", &self.0)
             .output();
@@ -63,15 +63,20 @@ fn zrig_command(home: &Home, mut command: CommandBuilder) -> CommandBuilder {
 }
 
 fn zrig(home: &Home, columns: u16, rows: u16) -> Terminal {
-    let command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_zrig"));
+    command.arg("demo");
     Terminal::run(zrig_command(home, command), columns, rows)
 }
 
 /// Ctrl-Q, after which the screen and cursor are as they were.
 fn leave(terminal: &mut Terminal) {
+    leave_with(terminal, "the session goes on");
+}
+
+fn leave_with(terminal: &mut Terminal, words: &str) {
     terminal.keys(CTRL_Q);
     terminal.wait();
-    terminal.until("the session goes on");
+    terminal.until(words);
     let screen = terminal.screen.lock().unwrap();
     assert!(!screen.screen().alternate_screen());
     assert!(!screen.screen().hide_cursor());
@@ -141,12 +146,12 @@ fn a_stopped_host_is_shown_and_found_again() {
     leave(&mut other);
     home.stop();
     terminal.until("CLOSED");
-    leave(&mut terminal);
+    leave_with(&mut terminal, "the host of this session has ended");
 }
 
 /// Follows the step the view names when there is no provider, and sends again.
 fn start_over(home: &Home, mut terminal: Terminal) {
-    terminal.until("run `zrig stop`, then `zrig`.");
+    terminal.until("run `zrig demo stop`, then `zrig demo`.");
     leave(&mut terminal);
     home.stop();
     let mut again = zrig(home, 100, 34);
@@ -218,7 +223,7 @@ fn leaving_puts_the_line_settings_back() {
     let home = Home::new("tty");
     let mut shell = CommandBuilder::new("sh");
     // The shell stays, so that the terminal is still in use when it is read.
-    let stay = "\"$0\" && echo left && read line";
+    let stay = "\"$0\" demo && echo left && read line";
     shell.args(["-c", stay, env!("CARGO_BIN_EXE_zrig")]);
     let mut terminal = Terminal::run(zrig_command(&home, shell), 200, 50);
     terminal.until("> _");

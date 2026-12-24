@@ -66,9 +66,9 @@ fn only_a_file_that_can_be_started_counts() {
 }
 
 #[test]
-fn a_relative_place_is_refused_and_an_absolute_one_is_taken_as_it_is() {
+fn a_relative_place_is_refused_and_an_absolute_one_has_to_be_a_program() {
     let root = tempfile::tempdir().unwrap();
-    tool(root.path());
+    let whole = tool(root.path());
     let folders = folders(&[root.path()]);
     let dotted = format!("./{NAME}");
     let ended = format!("{NAME}/");
@@ -76,8 +76,203 @@ fn a_relative_place_is_refused_and_an_absolute_one_is_taken_as_it_is() {
         let refused = NotFound::Relative(place.into());
         assert_eq!(folders.find(place.as_ref()), Err(refused), "{place:?}");
     }
-    let whole = root.path().join("somewhere else");
-    assert_eq!(folders.find(whole.as_os_str()), Ok(whole.clone()));
+    assert_eq!(folders.find(whole.as_os_str()), Ok(whole));
+    let gone = root.path().join("somewhere else");
+    let refused = NotFound::Gone(gone.clone());
+    assert_eq!(folders.find(gone.as_os_str()), Err(refused));
+    let folder = root.path().to_owned();
+    let refused = NotFound::NoProgram(folder.clone());
+    assert_eq!(folders.find(folder.as_os_str()), Err(refused));
+    #[cfg(unix)]
+    {
+        std::fs::write(&gone, "").unwrap();
+        let refused = NotFound::NoProgram(gone.clone());
+        assert_eq!(folders.find(gone.as_os_str()), Err(refused));
+    }
+}
+
+/// The script is outside the project, and what runs it would come from there. The first
+/// folder has the script, the second one is in the project.
+struct Script {
+    root: tempfile::TempDir,
+    script: PathBuf,
+    planted: PathBuf,
+    real: PathBuf,
+}
+
+const INNER: &str = "zrig-test-inner";
+
+impl Script {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let ending = if cfg!(windows) { ".exe" } else { "" };
+        let inner = |folder: &str| {
+            let tool = tool(&root.path().join(folder));
+            let inner = tool.with_file_name(format!("{INNER}{ending}"));
+            std::fs::rename(&tool, &inner).unwrap();
+            inner
+        };
+        let (planted, real) = (inner("project/bin"), inner("real"));
+        let mut script = tool(&root.path().join("scripts"));
+        if cfg!(windows) {
+            std::fs::remove_file(&script).unwrap();
+            script.set_extension("cmd");
+        }
+        Self {
+            root,
+            script,
+            planted,
+            real,
+        }
+    }
+
+    /// Looks for the script by its name and by its path, with these folders after its own.
+    fn find(&self, content: &str, after: &[&Path]) -> Result<PathBuf, NotFound> {
+        std::fs::write(&self.script, content).unwrap();
+        let mut path = vec![self.script.parent().unwrap()];
+        path.extend(after);
+        let project = self.root.path().join("project");
+        let folders = Folders::new(&joined(&path), &project, Some(self.root.path()));
+        let found = folders.find(NAME.as_ref());
+        assert_eq!(folders.find(self.script.as_os_str()), found, "{content}");
+        found
+    }
+
+    /// `content` runs the first `zrig-test-inner` in `PATH`.
+    fn takes_the_first(&self, content: &str) {
+        let [planted, real] = [&self.planted, &self.real].map(|it| it.parent().unwrap());
+        for path in [&[planted, real][..], &[Path::new("bin"), planted]] {
+            let why = self.find(content, path).unwrap_err();
+            let NotFound::Interpreter {
+                script,
+                interpreter,
+                project,
+            } = &why
+            else {
+                panic!("{content}: {why}");
+            };
+            assert_eq!((script, interpreter), (&self.script, &self.planted));
+            assert!(project.is_some());
+            let words = why.to_string();
+            let named = format!("{INNER}{}", if cfg!(windows) { ".exe" } else { "" });
+            assert!(words.contains(&named), "{words}");
+            assert!(words.contains("is in the project"), "{words}");
+        }
+        for path in [&[real, planted][..], &[real], &[]] {
+            assert_eq!(self.find(content, path), Ok(self.script.clone()));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_the_project_would_run_is_refused() {
+    let it = Script::new();
+    for line in [
+        "#!/usr/bin/env zrig-test-inner",
+        "#! /usr/bin/env\tzrig-test-inner\r\nmore",
+        "#!/usr/bin/env -S zrig-test-inner --x",
+        "#!/usr/bin/env -S A=1 zrig-test-inner",
+        "#!/usr/bin/env -Szrig-test-inner --x",
+        "#!/usr/bin/env --split-string=zrig-test-inner",
+        "#!/usr/bin/env -S 'zrig-test-inner'",
+        "#!/usr/bin/env -u A zrig-test-inner",
+    ] {
+        it.takes_the_first(line);
+    }
+    // By its path.
+    let whole = |path: &Path| it.find(&format!("#!{} --x", path.display()), &[]);
+    assert!(matches!(
+        whole(&it.planted),
+        Err(NotFound::Interpreter { .. })
+    ));
+    assert_eq!(whole(&it.real), Ok(it.script.clone()));
+    // A link out of the project is the project's choice, and one into it leads there.
+    let place = |name: &str| it.root.path().join(name);
+    std::os::unix::fs::symlink(&it.real, place("project/out")).unwrap();
+    std::os::unix::fs::symlink(&it.planted, place("in")).unwrap();
+    let real = it.real.parent().unwrap();
+    std::os::unix::fs::symlink(real, place("project/tools")).unwrap();
+    let in_a_folder = format!("project/tools/{INNER}");
+    for link in ["project/out", "in", &in_a_folder] {
+        assert!(whole(&place(link)).is_err(), "{link}");
+    }
+    let by_name = it.find("#!/usr/bin/env zrig-test-inner", &[&place("project/tools")]);
+    assert!(matches!(by_name, Err(NotFound::Interpreter { .. })));
+}
+
+/// It would start what the project has at that path.
+#[cfg(unix)]
+#[test]
+fn a_script_with_a_relative_interpreter_is_refused() {
+    let it = Script::new();
+    for line in [
+        "#!bin/node",
+        "#! ./node --x\nmore",
+        "#!node",
+        "#!/usr/bin/env bin/node",
+        "#!/usr/bin/env -S A=1 ./node",
+    ] {
+        let why = it.find(line, &[]).unwrap_err();
+        assert!(why.to_string().contains("node\""), "{why}");
+        assert!(why.to_string().contains("depends on the working"), "{why}");
+    }
+}
+
+/// Only what decides the start counts.
+#[cfg(unix)]
+#[test]
+fn the_rest_of_a_script_refuses_nothing() {
+    let it = Script::new();
+    let planted = it.planted.parent().unwrap();
+    for content in [
+        "#!/bin/sh\n#!/usr/bin/env zrig-test-inner",
+        "#!/bin/sh zrig-test-inner",
+        "#!/usr/bin/env zrig-test-other\n# zrig-test-inner",
+        "#!/usr/bin/env",
+        "#!",
+        "# !zrig-test-inner",
+        "",
+    ] {
+        let found = it.find(content, &[planted]);
+        assert_eq!(found, Ok(it.script.clone()), "{content}");
+    }
+}
+
+/// As npm writes it for `codex`.
+#[cfg(windows)]
+#[test]
+fn a_command_script_of_npm_that_the_project_would_run_is_refused() {
+    let it = Script::new();
+    let npm = [
+        "@ECHO off",
+        "GOTO start",
+        ":find_dp0",
+        "SET dp0=%~dp0",
+        "EXIT /b",
+        ":start",
+        "SETLOCAL",
+        "CALL :find_dp0",
+        "",
+        "IF EXIST \"%dp0%\\zrig-test-inner.exe\" (",
+        "  SET \"_prog=%dp0%\\zrig-test-inner.exe\"",
+        ") ELSE (",
+        "  SET \"_prog=zrig-test-inner\"",
+        "  SET PATHEXT=%PATHEXT:;.JS;=;%",
+        ")",
+        "",
+        "endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\a.js\" %*",
+        "",
+    ]
+    .join("\r\n");
+    it.takes_the_first(&npm);
+    let planted = it.planted.parent().unwrap();
+    // A word in a comment decides nothing.
+    let other = "@rem SET \"_prog=zrig-test-inner\"\r\n@rem zrig-test-inner\r\n";
+    assert_eq!(it.find(other, &[planted]), Ok(it.script.clone()));
+    // The one beside the script comes before any in PATH.
+    std::fs::copy(&it.real, it.script.with_file_name("zrig-test-inner.exe")).unwrap();
+    assert_eq!(it.find(&npm, &[planted]), Ok(it.script.clone()));
 }
 
 /// The provider looks for programs too.
@@ -181,8 +376,10 @@ fn a_folder_in_the_project_is_left_out() {
         bin.display()
     );
     assert_eq!(reason, expected);
-    // The provider's tools can be there, and so can a program that somebody has chosen.
-    assert_eq!(inside.path(), Some(joined(&[&bin])));
+    // The provider still gets it: it can have the project's tools.
+    let both = Folders::new(&path, &deep, Some(root.path()));
+    assert_eq!(both.path(), Some(path.clone()));
+    // A program that somebody has chosen can be there.
     let chosen = tool(&bin);
     assert_eq!(inside.find(chosen.as_os_str()), Ok(chosen));
 }
@@ -271,9 +468,18 @@ fn a_link_out_of_the_project_is_not_taken() {
     let other = tool(&place("other"));
     std::fs::create_dir_all(place("project/bin")).unwrap();
     std::os::unix::fs::symlink(&other, place("project/bin").join(NAME)).unwrap();
-    let path = joined(&[place("project/bin"), place("real")]);
-    let folders = Folders::new(&path, &place("project"), Some(root.path()));
-    assert_eq!(folders.find(NAME.as_ref()), Ok(real));
+    std::os::unix::fs::symlink(place("other"), place("project/tools")).unwrap();
+    let search = |first: &str| {
+        let path = joined(&[place(first), place("real")]);
+        let folders = Folders::new(&path, &place("project"), Some(root.path()));
+        folders.find(NAME.as_ref())
+    };
+    for link in ["project/bin", "project/tools", "project/tools/../other"] {
+        assert_eq!(search(link), Ok(real.clone()), "{link}");
+    }
+    // This one only goes past the project, which has no say in it.
+    let past = "project/../other";
+    assert_eq!(search(past), Ok(place(past).join(NAME)));
 }
 
 /// The same folder in other letters, where the file system takes them as the same.
