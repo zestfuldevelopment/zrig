@@ -130,11 +130,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         Next::Open(session) => session,
         Next::Take(session) => {
             // Not the host of a window that has taken the session in the meantime.
-            if let Some(Yes(offer)) = &mut yes {
-                let directory = &session.directory;
-                offer.since =
-                    background::stop_if(directory, offer.since, || Sessions::unchanged(&session))?;
-            }
+            let since = yes.as_ref().map_or(offer.since, |Yes(offer)| offer.since);
+            background::make_way(&session.directory, since, || Sessions::unchanged(&session))?;
             sessions.move_to(&session, &folder)?
         }
         Next::Make(provider) => {
@@ -224,14 +221,18 @@ impl Next {
         if !background::goes_on(&session.directory)? {
             return Ok(false);
         }
+        // Another window may have changed it before it started the host. What to do about
+        // that host is nothing for this folder if it works in another one.
+        let now = Sessions::at(&session.directory)?;
+        if !now.about.is_for_the_folder_of(&session.about) {
+            return Err(has_changed(&session.about.folder));
+        }
         if go.phone && background::phone(&session.directory)? == Err(NoPhone::NotAllowed) {
             return Err(refused(
                 "the host of this session runs, and no phone may connect to it. Use `zrig \
                  stop`, and then `zrig --phone`",
             ));
         }
-        // Another window may have changed it before it started the host.
-        let now = Sessions::at(&session.directory)?;
         if go.program.is_some() && now.about.program != go.program {
             return Err(must_stop(session));
         }

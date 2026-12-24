@@ -109,6 +109,11 @@ impl About {
         }
     }
 
+    /// Whether both are for one folder, whatever else has changed.
+    pub fn is_for_the_folder_of(&self, other: &Self) -> bool {
+        (&self.folder, &self.identity) == (&other.folder, &other.identity)
+    }
+
     /// Short, to compare two of them in one build of zrig. It is no protection against
     /// anybody: whoever can write a session's file is its owner.
     pub fn digest(&self) -> String {
@@ -366,8 +371,8 @@ impl Sessions {
     /// Fails if a host has just been started, because it has another program.
     pub fn use_program(&self, session: &Session, program: PathBuf) -> io::Result<Session> {
         let _alone = self.lock()?;
-        nothing_runs(session)?;
         Self::unchanged(session)?;
+        nothing_runs(session)?;
         let mut session = session.clone();
         session.about.program = Some(program);
         write(&session)?;
@@ -378,8 +383,8 @@ impl Sessions {
     /// works in the old one.
     pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
         let _alone = self.lock()?;
-        nothing_runs(session)?;
         Self::unchanged(session)?;
+        nothing_runs(session)?;
         match self.find(folder)? {
             Found::Session(other) | Found::Replaced(other)
                 if other.directory != session.directory =>

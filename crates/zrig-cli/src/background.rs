@@ -443,24 +443,25 @@ fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Stops the host that runs now, if `may` still allows it. It never ends a host that has
-/// come after `may` looked. Returns the number of stops after this one, and fails if
-/// somebody else has said stop since `since`.
-pub fn stop_if(
+/// Ends the host that runs now, if `may` still allows it, for a window that takes the
+/// session elsewhere. It never ends a host that has come after `may` looked. Fails if
+/// somebody has said stop since `since`.
+pub fn make_way(
     directory: &Path,
     since: u64,
     may: impl FnOnce() -> io::Result<()>,
-) -> io::Result<u64> {
+) -> io::Result<()> {
     let host = hold::current(directory)?;
     may()?;
     let Some(host) = host else {
-        return Ok(since);
+        return Ok(());
     };
-    let Some(now) = hold::stop_one(directory, &host.id, since)? else {
-        return Err(io::Error::other(STOPPED));
-    };
-    until_ended(directory, &host.id, PATIENCE)?;
-    Ok(now)
+    if !hold::make_way(directory, &host.id, since)? {
+        let words = "somebody has stopped this session in the meantime, so nothing was \
+                     started or changed. Try again";
+        return Err(io::Error::other(words));
+    }
+    until_ended(directory, &host.id, PATIENCE)
 }
 
 /// If the host of `directory` has been asked to stop, waits until it has ended.
@@ -575,23 +576,23 @@ mod tests {
     fn a_stop_that_depends_on_the_session_spares_the_host_of_a_faster_window() {
         let (_root, directory) = directory();
         let host = take(&directory).unwrap();
-        let refused = stop_if(&directory, 0, || Err(io::Error::other("changed")));
+        let refused = make_way(&directory, 0, || Err(io::Error::other("changed")));
         assert_eq!(refused.unwrap_err().to_string(), "changed");
         assert!(goes_on(&directory).unwrap());
         let mut faster = None;
-        let stopped = stop_if(&directory, 0, || {
+        let stopped = make_way(&directory, 0, || {
             drop(host);
             faster = take(&directory);
             Ok(())
         });
-        assert_eq!(stopped.unwrap(), 0);
+        stopped.unwrap();
         assert!(faster.is_some() && goes_on(&directory).unwrap());
         // Somebody else has said stop since: that one means this window too.
         let faster = faster.unwrap();
-        let why = stop_if(&directory, 0, || hold::stop(&directory).map(drop));
-        assert!(why.unwrap_err().to_string().contains("asked to stop"));
+        let why = make_way(&directory, 0, || hold::stop(&directory).map(drop));
+        assert!(why.unwrap_err().to_string().contains("in the meantime"));
         drop(faster);
-        assert_eq!(stop_if(&directory, 1, || Ok(())).unwrap(), 1);
+        make_way(&directory, 1, || Ok(())).unwrap();
     }
 
     /// Somebody starts another host as soon as the first one has ended.

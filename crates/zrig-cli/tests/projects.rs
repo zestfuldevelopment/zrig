@@ -757,6 +757,121 @@ fn nobody_joins_the_host_of_another_folder_or_program() {
     home.zrig(&folder, &["stop"]).says("stopped");
 }
 
+/// RIG-SES-003: a window that asks for more than the host has is told to end it only if it
+/// is the host of this folder.
+#[cfg(unix)]
+#[test]
+fn nobody_is_sent_to_end_the_host_of_another_folder() {
+    let home = Home::new("ends");
+    let folder = home.folder("app");
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let more = [&["--phone"][..], &["--program", env!("CARGO_BIN_EXE_zrig")]];
+    let waits = more.map(|more| home.terminal(&folder, more));
+    for window in &waits {
+        window.until("Press Enter to go on");
+    }
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    let third = home.folder("third");
+    home.zrig(&third, &["move", "../app"]).says("goes on in");
+    home.start(&third, &[]);
+    for window in &waits {
+        window.keys("\r");
+        let said = window.until("has changed since somebody was asked");
+        assert!(!said.contains("zrig stop"), "{said}");
+    }
+    assert!(home.list()[0].starts_with("running"));
+}
+
+/// The host of `home`, once somebody has asked it to end.
+#[cfg(unix)]
+fn until_asked(home: &Home) {
+    until("the host is asked", || {
+        let host = home.kept()[0].with_added_extension("host");
+        fs::read_to_string(host).is_ok_and(|host| host.contains("\"stop\":true"))
+    });
+}
+
+/// RIG-SES-003: two windows take the session of a replaced folder while its host still
+/// runs. One of them gets it and starts, and the other one says why it does not.
+#[cfg(unix)]
+#[test]
+fn one_of_two_windows_that_take_a_session_starts() {
+    // Whether the second yes comes only once the host has been asked to end.
+    for later in [true, false] {
+        let home = Home::new("take");
+        let folder = home.folder("app");
+        home.start(&folder, &[]);
+        home.zrig(&folder, &["stop"]).says("stopped");
+        let host = in_the_place_of_a_host(&home, true, false);
+        fs::rename(&folder, home.0.join("before")).unwrap();
+        let folder = home.folder("app");
+        let windows = [home.terminal(&folder, &[]), home.terminal(&folder, &[])];
+        for window in &windows {
+            window.until("Type yes to do so");
+            window.keys("yes\r");
+            window.until("Press Enter to go on");
+        }
+        windows[0].keys("\r");
+        if later {
+            until_asked(&home);
+        }
+        windows[1].keys("\r");
+        until_asked(&home);
+        a_moment();
+        drop(host);
+        let has = |window: &Terminal, words: &str| window.text().contains(words);
+        let ends = [
+            "The provider exited",
+            "has changed since somebody was asked",
+        ];
+        until("both have an answer", || {
+            let done = |window| ends.iter().any(|words| has(window, words));
+            windows.iter().all(done)
+        });
+        for words in ends {
+            let count = windows.iter().filter(|window| has(window, words)).count();
+            let [first, second] = &windows;
+            assert_eq!(count, 1, "{words}: {} {}", first.text(), second.text());
+        }
+        assert!(home.list()[0].starts_with("running"));
+        assert_eq!(stops(&home), 0);
+    }
+}
+
+/// RIG-SES-003, RIG-AUTH-003: a yes for the old folder starts nothing if another window
+/// takes the session over while that start waits.
+#[cfg(unix)]
+#[test]
+fn a_start_that_waits_ends_when_another_window_takes_the_session() {
+    let (home, folder) = with_a_session("w", Then::Start);
+    let (home, folder) = (&home, &folder);
+    let host = in_the_place_of_a_host(home, false, false);
+    std::thread::scope(|scope| {
+        let before = named(home);
+        let first = scope.spawn(|| home.zrig(folder, &[]));
+        until("the first one waits", || named(home) > before);
+        fs::rename(folder, home.0.join("before")).unwrap();
+        let second = home.terminal(&home.folder("app"), &[]);
+        second.until("Type yes to do so");
+        second.keys("yes\r");
+        second.until("Press Enter to go on");
+        second.keys("\r");
+        until_asked(home);
+        a_moment();
+        assert!(!first.is_finished());
+        drop(host);
+        let first = first.join().unwrap();
+        first.refused(&["has changed since somebody was asked", "Try again"]);
+        // For a moment the first one can have been in the way. It has started nothing.
+        until("the second one has an answer", || {
+            let said = second.text();
+            said.contains("The provider exited") || said.contains("has just been started")
+        });
+        assert_eq!(stops(home), 0);
+    });
+}
+
 /// RIG-SES-003: another program waits for the end of the old one, like any other start.
 #[test]
 fn another_program_can_be_named_while_the_host_is_stopping() {
@@ -1038,7 +1153,7 @@ fn pairs_with_the_question_of_a_move() {
                 second.until("Press Enter to go on");
                 second.keys("\r");
                 second.until("The provider exited");
-                "has just been started"
+                "has changed since somebody was asked"
             }
             Then::Stop => {
                 home.zrig(&folder, &["stop", "--yes"])

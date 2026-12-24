@@ -141,19 +141,15 @@ pub fn stop(directory: &Path) -> io::Result<Option<String>> {
     Ok(runs.then_some(host.id))
 }
 
-/// The same, but only if nobody else has said stop since `since`, and only to the host with
-/// this ID. Returns the number of stops after it, or `None` if there was one in between.
-pub fn stop_one(directory: &Path, id: &str, since: u64) -> io::Result<Option<u64>> {
-    let mut asked = false;
-    change(directory, id, |host| {
-        asked = host.stops == since;
-        if asked {
-            host.stop = true;
-            host.stops += 1;
-        }
-    })?;
-    let now = stops(directory)?;
-    Ok((now == since + u64::from(asked)).then_some(now))
+/// Asks the host with this ID to end, because the session goes on elsewhere. False if
+/// somebody has said stop since `since`.
+///
+/// This is not counted as a stop. Several windows can do it at once, and only one of them
+/// gets the session; it must not end the start of that one. Whoever waits for this host
+/// learns from the session that it has changed.
+pub fn make_way(directory: &Path, id: &str, since: u64) -> io::Result<bool> {
+    change(directory, id, |host| host.stop |= host.stops == since)?;
+    Ok(stops(directory)? == since)
 }
 
 /// False if the host with this ID does not run.
@@ -324,17 +320,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stop_for_one_host_spares_the_others_and_never_hides_another_stop() {
+    fn making_way_spares_other_hosts_and_never_hides_a_stop() {
         let (_root, directory) = directory();
         let first = take(&directory).unwrap();
-        assert_eq!(stop_one(&directory, "another", 0).unwrap(), Some(0));
+        assert!(make_way(&directory, "another", 0).unwrap());
         assert!(!first.is_asked_to_stop().unwrap());
-        assert_eq!(stop_one(&directory, &first.id, 0).unwrap(), Some(1));
-        assert!(first.is_asked_to_stop().unwrap());
+        // Two windows at once, and both can still start.
+        for _ in 0..2 {
+            assert!(make_way(&directory, &first.id, 0).unwrap());
+            assert!(first.is_asked_to_stop().unwrap());
+            assert_eq!(stops(&directory).unwrap(), 0);
+        }
         stop(&directory).unwrap();
-        assert_eq!(stop_one(&directory, &first.id, 1).unwrap(), None);
-        assert_eq!(stop_one(&directory, "another", 1).unwrap(), None);
-        assert_eq!(stops(&directory).unwrap(), 2);
+        assert!(!make_way(&directory, &first.id, 0).unwrap());
+        assert!(!make_way(&directory, "another", 0).unwrap());
+        drop(first);
+        let next = take(&directory).unwrap();
+        assert!(!make_way(&directory, &next.id, 0).unwrap());
+        assert!(!next.is_asked_to_stop().unwrap());
     }
 
     /// RIG-SES-003. Everything here can happen within one tick of any clock.
@@ -364,17 +367,9 @@ pub(crate) mod tests {
         let first = take(&directory).unwrap();
         let id = first.id.clone();
         drop(first);
-        assert_eq!(
-            stop_one(&directory, &id, 0).unwrap(),
-            Some(0),
-            "nobody runs"
-        );
+        assert!(make_way(&directory, &id, 0).unwrap(), "nobody runs");
         let second = take(&directory).unwrap();
-        assert_eq!(
-            stop_one(&directory, &id, 0).unwrap(),
-            Some(0),
-            "another runs"
-        );
+        assert!(make_way(&directory, &id, 0).unwrap(), "another runs");
         assert!(!second.is_asked_to_stop().unwrap());
     }
 
