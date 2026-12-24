@@ -255,7 +255,14 @@ impl Codex {
             .env_remove("CODEX_API_KEY")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(home.join("stderr.log"))
+                    .expect("log"),
+            )
+            .env("RUST_BACKTRACE", "1")
             .spawn()
             .expect("codex starts")
     }
@@ -800,6 +807,8 @@ struct Adapted {
     input: ChildStdin,
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
+    home: PathBuf,
+    seen: Vec<String>,
 }
 
 impl Drop for Adapted {
@@ -842,6 +851,8 @@ impl Adapted {
             input,
             output,
             out,
+            home: case.home.clone(),
+            seen: Vec::new(),
         }
     }
 
@@ -853,7 +864,12 @@ impl Adapted {
         loop {
             for output in std::mem::take(&mut self.out) {
                 match output {
-                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Write(bytes) => {
+                        let line = String::from_utf8_lossy(&bytes);
+                        self.seen
+                            .push(format!("> {}", line.chars().take(160).collect::<String>()));
+                        self.input.write_all(&bytes).expect("write");
+                    }
                     Output::Event(event) => {
                         done |= last(&event.body);
                         events.push(event.body);
@@ -866,7 +882,22 @@ impl Adapted {
                 return events;
             }
             let bytes = self.output.recv_timeout(STEP);
-            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            let bytes = bytes.unwrap_or_else(|why| {
+                std::thread::sleep(Duration::from_secs(2));
+                let ended = self.child.try_wait();
+                let said = fs::read_to_string(self.home.join("stderr.log")).unwrap_or_default();
+                let said: Vec<_> = said.lines().rev().take(60).collect();
+                for line in said.iter().rev() {
+                    println!("STDERR {line}");
+                }
+                for line in &self.seen {
+                    println!("SEEN {line}");
+                }
+                panic!("Codex went silent: {why:?}, process {ended:?}: {events:?}")
+            });
+            let line = String::from_utf8_lossy(&bytes);
+            self.seen
+                .push(format!("< {}", line.chars().take(160).collect::<String>()));
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
@@ -969,4 +1000,47 @@ mod script {
     fn a_request_for_another_file_fails() {
         asked_by(Some("Main"), "echo x > '/outside/other'");
     }
+}
+
+/// A trial: open a session and close it again, many times, each in a new Codex folder.
+#[test]
+#[ignore = "needs codex installed"]
+fn trial_open_and_close() {
+    const THREADS: usize = 4;
+    const EACH: usize = 300;
+    let failed = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for thread in 0..THREADS {
+            let failed = &failed;
+            scope.spawn(move || {
+                for number in 0..EACH {
+                    let began = Instant::now();
+                    let one = std::panic::catch_unwind(|| {
+                        let case = Case::new(Settings::AskFirst);
+                        let codex = zrig_provider_codex::Codex::default();
+                        let open = OpenSession {
+                            cwd: case.work.clone(),
+                            resume: None,
+                            approvals: ApprovalPosture::AskFirst,
+                            trusted_workspace: false,
+                        };
+                        let mut session = Adapted::open(&case, &codex, &open);
+                        let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                        let events = session.until(ready);
+                        assert!(events.iter().any(ready), "not opened: {events:?}");
+                    });
+                    if one.is_err() {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        println!("FAILED {thread}/{number} after {:?}", began.elapsed());
+                    }
+                    if number % 100 == 99 {
+                        println!("thread {thread}: {} done", number + 1);
+                    }
+                }
+            });
+        }
+    });
+    let failed = failed.load(std::sync::atomic::Ordering::SeqCst);
+    println!("RESULT {failed} of {} failed", THREADS * EACH);
+    assert_eq!(failed, 0);
 }
