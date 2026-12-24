@@ -1,7 +1,7 @@
 use crate::access::{Judge, Reach, one_line};
 use crate::mcp::{self, Ask, Message};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask as RequestKind, Basis, Body,
@@ -116,15 +116,12 @@ pub(crate) struct ClaudeConnection {
     streaming: VecDeque<ItemId>,
     waiting: Vec<Waiting>,
     pending: Vec<Pending>,
-    /// Tool calls that have had a permission call, of this turn or still open.
-    asked: BTreeSet<String>,
-    /// Tool calls a hook has looked at, of this turn or still open.
-    looked_at: BTreeSet<String>,
-    /// Calls a request has been opened for. `asked` also holds those refused
-    /// unshown, so it does not say that a person was asked.
-    shown: BTreeSet<String>,
+    /// What zrig has done about each call, of this turn or still open.
+    marks: BTreeMap<String, Mark>,
     /// The user has been told that an agent's command ran unasked.
     told_of_command: bool,
+    /// The same, of one that failed, which may not have run.
+    told_of_failed_command: bool,
     /// One of this run's hooks has reported, or the user has been told that
     /// none did.
     hooks_known: bool,
@@ -133,11 +130,6 @@ pub(crate) struct ClaudeConnection {
     /// The sandbox policy may no longer be what it was when the run started, so
     /// no later request is known to stay within it.
     widened: bool,
-    /// Tool calls refused by a decision made here.
-    denied: BTreeSet<String>,
-    /// Calls refused without a request being opened. They end as not run, and
-    /// count for nothing else.
-    unshown: BTreeSet<String>,
     /// Input written and not yet echoed back, oldest first.
     submitted: VecDeque<(OpId, String)>,
     /// Interrupt control requests not yet answered.
@@ -149,6 +141,61 @@ pub(crate) struct ClaudeConnection {
     stored: bool,
     closing: bool,
     ended: bool,
+}
+
+/// What zrig has done about one call. It lasts as long as the call does.
+#[derive(Default)]
+struct Mark {
+    /// A hook of this run looked at it.
+    looked_at: bool,
+    request: Asked,
+}
+
+/// What has become of Claude Code's permission request for a call. It only
+/// moves forward, so a second request cannot change it.
+#[derive(Default)]
+enum Asked {
+    #[default]
+    Not,
+    /// Held until its call is in the stream.
+    Held,
+    /// Refused without a person seeing it. `told` is what the request was
+    /// answered. The user hears it too if `say` is set.
+    RefusedUnshown {
+        told: String,
+        say: bool,
+    },
+    Shown,
+    /// Shown, and then refused.
+    Refused {
+        told: String,
+    },
+}
+
+impl Asked {
+    /// Notes a refusal that was sent. The first one stands.
+    fn refuse(&mut self, why: &str, say: bool) {
+        let told = why.to_owned();
+        match self {
+            Self::Not | Self::Held => *self = Self::RefusedUnshown { told, say },
+            Self::Shown => *self = Self::Refused { told },
+            Self::RefusedUnshown { .. } | Self::Refused { .. } => {}
+        }
+    }
+
+    /// What the request was told, if it was refused, and whether to say so.
+    fn refusal(&self) -> Option<(&str, bool)> {
+        match self {
+            Self::RefusedUnshown { told, say } => Some((told, *say)),
+            Self::Refused { told } => Some((told, false)),
+            Self::Not | Self::Held | Self::Shown => None,
+        }
+    }
+
+    /// Whether a request was opened, so that a person could be asked.
+    fn shown(&self) -> bool {
+        matches!(self, Self::Shown | Self::Refused { .. })
+    }
 }
 
 /// The adapter's outputs for one call, stamped with the run.
@@ -317,15 +364,12 @@ impl ClaudeConnection {
             streaming: VecDeque::new(),
             waiting: Vec::new(),
             pending: Vec::new(),
-            asked: BTreeSet::new(),
-            looked_at: BTreeSet::new(),
-            shown: BTreeSet::new(),
+            marks: BTreeMap::new(),
             told_of_command: false,
+            told_of_failed_command: false,
             hooks_known: false,
             approver: None,
             widened: false,
-            denied: BTreeSet::new(),
-            unshown: BTreeSet::new(),
             submitted: VecDeque::new(),
             interrupts: BTreeMap::new(),
             interrupting: false,
@@ -371,6 +415,7 @@ impl ClaudeConnection {
 
     fn end_item(&mut self, sink: &mut Sink, item: &ItemId, end: ItemEnd, text: Option<String>) {
         if self.items.remove(item).is_some() {
+            self.marks.remove(&item.0);
             self.streaming.retain(|open| open != item);
             sink.item_ended(item.clone(), end, text);
         }
@@ -580,7 +625,8 @@ impl ClaudeConnection {
     /// Only for a call the hook looks at: there are hooks only when asking
     /// first, and a call a person was asked about had passed its hook.
     fn say_refused_by_hook(&mut self, sink: &mut Sink, item: &ItemId) {
-        if self.open.approvals != ApprovalPosture::AskFirst || self.shown.contains(&item.0) {
+        let shown = self.marks.get(&item.0).is_some_and(|m| m.request.shown());
+        if self.open.approvals != ApprovalPosture::AskFirst || shown {
             return;
         }
         let call = self.items.get(item).and_then(|item| item.call.as_ref());
@@ -610,7 +656,9 @@ impl ClaudeConnection {
     /// Running unasked is out of the ordinary only when asking first, save for
     /// a call that expands what the session may do.
     fn say_if_unasked(&mut self, sink: &mut Sink, item: &ItemId, failed: bool) {
-        if self.shown.contains(&item.0) {
+        let mark = self.marks.get(&item.0);
+        let looked_at = mark.is_some_and(|m| m.looked_at);
+        if mark.is_some_and(|m| m.request.shown()) {
             return;
         }
         let Some(Item {
@@ -645,22 +693,28 @@ impl ClaudeConnection {
             ),
             // An agent's command that no hook looked at may have run under its
             // own mode. One that was looked at runs unasked only as the
-            // session's own would.
+            // session's own would. A failed one may not have run at all, and
+            // nothing in its result tells the two apart safely.
             (None, Some(command))
                 if asks_first
-                    && !failed
                     && runs_commands
                     && parent.is_some()
-                    && !self.looked_at.contains(&item.0)
-                    && !self.told_of_command =>
+                    && !looked_at
+                    && !self.told_of_command
+                    && !(failed && self.told_of_failed_command) =>
             {
-                self.told_of_command = true;
-                (
+                let said = if failed {
+                    self.told_of_failed_command = true;
+                    "Claude Code did not ask you about an agent's command, and zrig's check did \
+                     not see it. If it ran, it may only read, or your rules or the agent's \
+                     settings allowed it"
+                } else {
+                    self.told_of_command = true;
                     "Claude Code ran an agent's command without asking you, and without zrig's \
                      check. It may only read, or your rules or the agent's settings allow it. \
-                     This is said once",
-                    command,
-                )
+                     This is said once"
+                };
+                (said, command)
             }
             _ => return,
         };
@@ -681,10 +735,11 @@ impl ClaudeConnection {
     /// What allowing `tool` gives, taking the rest of the run into account.
     fn access(&self, tool: &str, input: &Value, item: &ItemId) -> Access {
         let elsewhere = || {
-            let mut others = self
-                .items
-                .keys()
-                .filter(|other| *other != item && !self.denied.contains(&other.0));
+            let mut others = self.items.keys().filter(|other| {
+                let mark = self.marks.get(&other.0);
+                let refused = mark.is_some_and(|m| matches!(m.request, Asked::Refused { .. }));
+                *other != item && !refused
+            });
             others.any(|other| self.could_have_widened(other))
         };
         match self.judge.reach(tool, input) {
@@ -924,14 +979,30 @@ impl ClaudeConnection {
         }
         let failed = block["is_error"] == json!(true);
         let text = result_text(&block["content"]);
-        if failed && text.as_deref().is_some_and(mcp::hook_refused) {
-            self.say_refused_by_hook(sink, &item);
+        // The call did not run where zrig refused it and its result is what
+        // the request was told. A refusal alone does not show it: the request
+        // may not have been Claude Code's, and the call may have run all the same.
+        let refusal = self.marks.get(tool_use).and_then(|m| m.request.refusal());
+        let refusal = refusal
+            .filter(|(told, _)| {
+                failed && text.as_deref().is_some_and(|text| text.starts_with(told))
+            })
+            .map(|(told, say)| (told.to_owned(), say));
+        let declined = refusal.is_some();
+        match refusal {
+            Some((message, true)) => sink.emit(Body::Notice {
+                level: Level::Warning,
+                message,
+            }),
+            Some(_) => {}
+            None => {
+                if failed && text.as_deref().is_some_and(mcp::hook_refused) {
+                    self.say_refused_by_hook(sink, &item);
+                }
+                self.say_if_unasked(sink, &item, failed);
+            }
         }
-        self.say_if_unasked(sink, &item, failed);
         self.refuse_for_call(sink, tool_use);
-        // A refused call that nevertheless succeeded was not declined.
-        let declined = self.denied.remove(tool_use) && failed;
-        let unshown = self.unshown.remove(tool_use) && failed;
         // Asked or not, and even if it failed part way.
         if !declined && self.could_have_widened(&item) {
             self.widen(sink);
@@ -965,7 +1036,7 @@ impl ClaudeConnection {
             }
             return;
         }
-        let end = if declined || unshown {
+        let end = if declined {
             ItemEnd::NotRun
         } else if failed && self.interrupting {
             // Claude Code says "rejected" even for a command that had started.
@@ -981,16 +1052,24 @@ impl ClaudeConnection {
     fn result(&mut self, sink: &mut Sink, message: &Value, subtype: &str) {
         let turn = self.ensure_turn(sink);
         for waiting in std::mem::take(&mut self.waiting) {
-            sink.reply(
+            let call = &waiting.ask.tool_use_id;
+            self.refuse(
+                sink,
+                call,
                 waiting.callback,
-                mcp::deny(&waiting.rpc_id, "The turn ended."),
+                &waiting.rpc_id,
+                "The turn ended.",
             );
             sink.unrecognized("permission request for no call in the stream");
         }
         for pending in std::mem::take(&mut self.pending) {
-            sink.reply(
+            let call = &pending.tool_use_id;
+            self.refuse(
+                sink,
+                call,
                 pending.callback,
-                mcp::deny(&pending.rpc_id, "The turn ended."),
+                &pending.rpc_id,
+                "The turn ended.",
             );
             sink.emit(Body::RequestClosed {
                 request: pending.id,
@@ -1010,17 +1089,12 @@ impl ClaudeConnection {
         for item in ended {
             self.end_item(sink, &item, ItemEnd::Unresolved, None);
         }
-        self.asked.clear();
-        // A background agent's call is still known to have been asked about.
+        // A background agent's calls are still open, so their marks still hold.
         let items = &self.items;
-        self.shown
-            .retain(|id| items.contains_key(&ItemId(id.clone())));
-        self.looked_at
-            .retain(|id| items.contains_key(&ItemId(id.clone())));
+        self.marks
+            .retain(|id, _| items.contains_key(&ItemId(id.clone())));
         self.streaming.clear();
         self.message = None;
-        self.denied.clear();
-        self.unshown.clear();
 
         // `usage` covers this turn but not its subagents. `modelUsage` covers
         // them, as a total for the whole session, so it gives the turn's share
@@ -1107,7 +1181,9 @@ impl ClaudeConnection {
             Some(Message::Reply(reply)) => sink.reply(callback, reply.to_string().into_bytes()),
             Some(Message::Hook { reply, call }) => {
                 self.hooks_known = true;
-                self.looked_at.extend(call);
+                if let Some(call) = call {
+                    self.marks.entry(call).or_default().looked_at = true;
+                }
                 sink.reply(callback, reply.to_string().into_bytes());
             }
             Some(Message::Notification) => {
@@ -1159,29 +1235,31 @@ impl ClaudeConnection {
             );
             return sink.unrecognized("sandbox network prompt refused");
         }
-        // Noted even when refused below, as Claude Code did ask.
-        let first = self.asked.insert(ask.tool_use_id.clone());
-        if self.closing {
-            return sink.reply(
-                callback,
-                mcp::deny(&rpc_id, "The host is closing the session."),
-            );
-        }
-        if self.interrupting {
-            return sink.reply(callback, mcp::deny(&rpc_id, "The turn is interrupted."));
-        }
-        if self.approver.is_none() {
-            sink.reply(callback, mcp::deny(&rpc_id, "The session is not ready."));
-            return sink.unrecognized("permission request before the session began");
-        }
-        // One call is asked about once. A second may be forged.
-        if !first {
+        // One call is asked about once. A second may be forged, and changes
+        // nothing.
+        let mark = self.marks.entry(ask.tool_use_id.clone()).or_default();
+        if !matches!(mark.request, Asked::Not) {
             sink.reply(
                 callback,
                 mcp::deny(&rpc_id, "This call was already asked about."),
             );
             return sink.unrecognized("second permission request for one call");
         }
+        let call = &ask.tool_use_id;
+        if self.closing {
+            let why = "The host is closing the session.";
+            return self.refuse(sink, call, callback, &rpc_id, why);
+        }
+        if self.interrupting {
+            let why = "The turn is interrupted.";
+            return self.refuse(sink, call, callback, &rpc_id, why);
+        }
+        if self.approver.is_none() {
+            let why = "The session is not ready.";
+            self.refuse(sink, call, callback, &rpc_id, why);
+            return sink.unrecognized("permission request before the session began");
+        }
+        mark.request = Asked::Held;
         self.waiting.push(Waiting {
             callback,
             rpc_id,
@@ -1213,8 +1291,8 @@ impl ClaudeConnection {
         }
     }
 
-    /// Refuses a request that is not for the call as the stream has it, and
-    /// says so, since nobody is shown it.
+    /// Refuses a request that is not for the call as the stream has it. The
+    /// user is told once the call's result shows that it was Claude Code's.
     fn refuse_mismatch(&mut self, sink: &mut Sink, waiting: Waiting) {
         let item = ItemId(waiting.ask.tool_use_id.clone());
         let sent = self.items.get(&item).and_then(|item| item.call.as_ref());
@@ -1235,11 +1313,8 @@ impl ClaudeConnection {
         };
         sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, &why));
         sink.unrecognized("permission request that differs from its call");
-        sink.emit(Body::Notice {
-            level: Level::Warning,
-            message: why,
-        });
-        self.unshown.insert(waiting.ask.tool_use_id);
+        let mark = self.marks.entry(waiting.ask.tool_use_id).or_default();
+        mark.request.refuse(&why, true);
     }
 
     fn open_request(&mut self, sink: &mut Sink, waiting: Waiting) {
@@ -1248,7 +1323,8 @@ impl ClaudeConnection {
             rpc_id,
             ask,
         } = waiting;
-        self.shown.insert(ask.tool_use_id.clone());
+        let mark = self.marks.entry(ask.tool_use_id.clone()).or_default();
+        mark.request = Asked::Shown;
         let text = |key: &str| ask.input[key].as_str().map(str::to_owned);
         let questions = (ask.tool == "AskUserQuestion")
             .then(|| questions(&ask.input))
@@ -1354,8 +1430,10 @@ impl ClaudeConnection {
         let pending = &self.pending[at];
         let body = match (answer, chosen) {
             (_, Some(false)) => {
-                self.denied.insert(pending.tool_use_id.clone());
-                Some(mcp::deny(&pending.rpc_id, "The user denied this request."))
+                let why = "The user denied this request.";
+                let mark = self.marks.entry(pending.tool_use_id.clone()).or_default();
+                mark.request.refuse(why, false);
+                Some(mcp::deny(&pending.rpc_id, why))
             }
             (_, Some(true)) => Some(mcp::allow(&pending.rpc_id, &pending.input)),
             (Answer::Fields(fields), None) => answered(&pending.questions, fields).map(|answers| {
@@ -1426,14 +1504,9 @@ impl ClaudeConnection {
             );
         };
         let pending = self.pending.remove(at);
-        self.denied.insert(pending.tool_use_id);
-        sink.reply(
-            pending.callback,
-            mcp::deny(
-                &pending.rpc_id,
-                "The request was withdrawn without a decision.",
-            ),
-        );
+        let why = "The request was withdrawn without a decision.";
+        let call = &pending.tool_use_id;
+        self.refuse(sink, call, pending.callback, &pending.rpc_id, why);
         sink.emit(Body::RequestClosed {
             request: pending.id,
             close: RequestClose::WithoutAnswer,
@@ -1449,10 +1522,18 @@ impl ClaudeConnection {
         id
     }
 
+    /// Refuses a request, and notes it on its call.
+    fn refuse(&mut self, sink: &mut Sink, call: &str, callback: u64, rpc_id: &Value, why: &str) {
+        sink.reply(callback, mcp::deny(rpc_id, why));
+        let mark = self.marks.entry(call.to_owned()).or_default();
+        mark.request.refuse(why, false);
+    }
+
     /// Refuses every call not yet shown.
     fn refuse_waiting(&mut self, sink: &mut Sink, why: &str) {
         for waiting in std::mem::take(&mut self.waiting) {
-            sink.reply(waiting.callback, mcp::deny(&waiting.rpc_id, why));
+            let call = &waiting.ask.tool_use_id;
+            self.refuse(sink, call, waiting.callback, &waiting.rpc_id, why);
         }
     }
 
@@ -1489,11 +1570,9 @@ impl ClaudeConnection {
         self.closing = true;
         self.refuse_waiting(sink, "The host is closing the session.");
         for pending in std::mem::take(&mut self.pending) {
-            self.denied.insert(pending.tool_use_id);
-            sink.reply(
-                pending.callback,
-                mcp::deny(&pending.rpc_id, "The host is closing the session."),
-            );
+            let why = "The host is closing the session.";
+            let call = &pending.tool_use_id;
+            self.refuse(sink, call, pending.callback, &pending.rpc_id, why);
             sink.emit(Body::RequestClosed {
                 request: pending.id,
                 close: RequestClose::WithoutAnswer,
@@ -1524,6 +1603,7 @@ impl ClaudeConnection {
                 close: RequestClose::RunEnded,
             });
         }
+        self.marks.clear();
         for item in std::mem::take(&mut self.items).into_keys() {
             sink.item_ended(item, ItemEnd::Unresolved, None);
         }

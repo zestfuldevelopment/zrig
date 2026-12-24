@@ -275,6 +275,13 @@ impl Run {
         self.take(out);
     }
 
+    /// What a refused request was told.
+    fn denial(&self, callback: u64) -> String {
+        let reply = self.replies.iter().find(|(id, _)| *id == callback);
+        let message = reply.and_then(|(_, body)| body.as_ref()?["message"].as_str());
+        message.expect("a refusal").to_owned()
+    }
+
     fn denied(&self, callback: u64) -> bool {
         self.replies.iter().any(|(id, body)| {
             *id == callback && body.as_ref().is_some_and(|b| b["behavior"] == "deny")
@@ -536,6 +543,11 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
     assert_eq!(provider().capabilities().unstated(), []);
 }
 
+/// The result Claude Code gives a call that a person denied.
+fn denied_result(id: &str) -> Value {
+    result_saying(id, None, "The user denied this request.")
+}
+
 fn result_of(id: &str, failed: bool) -> Value {
     json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
         {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": "x"}]}})
@@ -612,11 +624,16 @@ fn rig_cmd_003_an_unusable_interrupt_reply_proves_nothing() {
 
 #[test]
 fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
-    for (failed, expected) in [(true, ItemEnd::NotRun), (false, ItemEnd::Completed)] {
+    for (result, expected) in [
+        (denied_result("t1"), ItemEnd::NotRun),
+        // It failed with something else, so it may have run.
+        (result_of("t1", true), ItemEnd::Failed),
+        (result_of("t1", false), ItemEnd::Completed),
+    ] {
         let mut run = Run::start(TESTED_VERSION);
         let (_, request) = run.request("t1", &touch());
         run.answer(&request.id, "deny");
-        run.says(&result_of("t1", failed));
+        run.says(&result);
         assert_eq!(ended(&run), [expected]);
     }
 }
@@ -965,16 +982,22 @@ fn rig_auth_003_an_agents_unasked_command_is_said_once() {
     agent_calls(&mut run, "other", "mcp__db__run", &touch());
     run.says(&result_of("other", false));
     assert_eq!(notices(&run), Vec::<&str>::new());
-    // A failed one may not have run: nothing is said, nor is the telling used.
-    agent_calls(&mut run, "f", "Bash", &touch());
-    run.says(&result_of("f", true));
-    assert_eq!(notices(&run), Vec::<&str>::new());
-    for id in ["a", "b"] {
+    // One that failed may have run or not. It is said once, as that, and does
+    // not use up the telling of one that did run.
+    for id in ["f", "g"] {
         agent_calls(&mut run, id, "Bash", &touch());
-        run.says(&result_of(id, false));
+        run.says(&result_of(id, true));
     }
     assert!(matches!(notices(&run)[..],
-        [one] if one.starts_with("Claude Code ran an agent's command without asking you")
+        [one] if one.starts_with("Claude Code did not ask you about an agent's command")
+            && one.contains("If it ran")));
+    for id in ["a", "b", "h"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        // And after one that ran, nothing more is said of a failed one.
+        run.says(&result_of(id, id == "h"));
+    }
+    assert!(matches!(notices(&run)[..],
+        [_, one] if one.starts_with("Claude Code ran an agent's command without asking you")
             && one.ends_with("touch x")));
 }
 
@@ -1110,10 +1133,11 @@ fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
         );
     }
     let told = notices(&run);
-    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told.len(), 3, "{told:?}");
     assert!(told[0].starts_with("Claude Code could not get zrig's check"));
+    assert!(told[1].contains("If it ran"));
     // The next surely ran.
-    assert!(told[1].starts_with("Claude Code ran an agent's command without asking you"));
+    assert!(told[2].starts_with("Claude Code ran an agent's command without asking you"));
 
     // Nor is it said of a call a person was asked about, which had passed its
     // hook, or of a tool the hook does not look at.
@@ -1155,13 +1179,79 @@ fn rig_prv_003_a_refused_rewritten_path_is_explained() {
     let callback = run.asks_tool("t", "Write", &write_to(&absolute("home/a.txt")));
     assert!(run.denied(callback));
     assert_eq!(run.requests(), []);
+    // Claude Code gives the model the words of the refusal as the result.
+    let why = run.denial(callback);
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    run.says(&result_saying("t", None, &why));
     let said = notices(&run);
     assert!(
         matches!(said[..], [one] if one.contains("`~/a.txt`") && one.contains("a.txt`, but")),
         "{said:?}"
     );
-    run.says(&result_of("t", true));
     assert_eq!(ended(&run), [ItemEnd::NotRun]);
+}
+
+fn result_saying(id: &str, parent: Option<&str>, content: &str) -> Value {
+    json!({"type": "user", "parent_tool_use_id": parent, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": content}]}})
+}
+
+#[test]
+fn rig_auth_003_a_mismatched_request_counts_only_where_the_result_gives_it_back() {
+    const WHY: &str = "zrig refused this without showing it: what Claude Code asked about \
+                       differs from the call.";
+    let echoed = format!("Exit code 1\n{WHY}");
+    for (content, end, told) in [
+        (WHY, ItemEnd::NotRun, vec![WHY]),
+        // The call ran all the same, as when the request was not Claude Code's.
+        // A command's own output starts with its exit code.
+        (echoed.as_str(), ItemEnd::Failed, vec![]),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls("t", &touch());
+        run.asks("t", &json!({"command": "rm x"}));
+        assert_eq!(run.requests(), []);
+        assert_eq!(notices(&run), Vec::<&str>::new());
+        run.says(&result_saying("t", None, content));
+        assert_eq!(ended(&run), [end]);
+        assert_eq!(notices(&run), told);
+    }
+}
+
+#[test]
+fn rig_auth_003_what_was_asked_and_refused_outlasts_the_turn_for_an_open_call() {
+    const WHY: &str = "zrig refused this without showing it: what Claude Code asked about \
+                       differs from the call.";
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool(
+        "agent",
+        "Agent",
+        &json!({"prompt": "go", "run_in_background": true}),
+    );
+    run.says(&result_of("agent", false));
+    for id in ["refused", "mismatched", "allowed"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+    }
+    run.asks("refused", &touch());
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "deny");
+    run.asks("mismatched", &json!({"command": "rm x"}));
+    run.asks("allowed", &touch());
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&finished());
+    assert_eq!(ended(&run), [ItemEnd::Completed; 0]);
+
+    // One call is still asked about only once.
+    let asked = run.requests().len();
+    let again = run.asks("allowed", &touch());
+    assert!(run.denied(again));
+    assert_eq!(run.requests().len(), asked);
+
+    let why = "The user denied this request.";
+    run.says(&result_saying("refused", Some("agent"), why));
+    run.says(&result_saying("mismatched", Some("agent"), WHY));
+    assert_eq!(ended(&run), [ItemEnd::NotRun, ItemEnd::NotRun]);
 }
 
 #[test]
@@ -1930,13 +2020,20 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     run.calls_tool("w", "Write", &settings);
     assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
 
+    // A request that differs from it may not be Claude Code's, so it may be
+    // running.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("w", "Write", &settings);
+    run.asks_tool("w", "Write", &plain());
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
+
     // Refused, so nothing changed.
     let mut run = Run::start(TESTED_VERSION);
     run.calls_tool("w", "Write", &settings);
     run.asks_tool("w", "Write", &settings);
     let request = run.requests().pop().expect("a request");
     run.answer(&request.id, "deny");
-    run.says(&result_of("w", true));
+    run.says(&denied_result("w"));
     assert_eq!(judged(&mut run, "Write", &plain()), outside());
 
     // Refused here but run all the same, as when a forged request stands in for
@@ -2031,4 +2128,99 @@ fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
         let run = Run::started(provider(), ApprovalPosture::AskFirst, TESTED_VERSION, mode);
         assert_eq!(approvers(&run), [by], "{mode}");
     }
+}
+
+/// Refuses the request for the call `t` in one of the ways zrig does, and gives
+/// the callback that was told so.
+fn refused_by(way: &str, run: &mut Run) -> u64 {
+    let interrupt = Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    };
+    run.calls("t", &touch());
+    if way == "asked while interrupted" {
+        run.operate(interrupt);
+        return run.asks("t", &touch());
+    }
+    if way == "asked while closing" {
+        run.operate(Operation::Shutdown);
+        return run.asks("t", &touch());
+    }
+    if way == "mismatched" {
+        return run.asks("t", &json!({"command": "rm x"}));
+    }
+    let callback = run.asks("t", &touch());
+    let request = run.requests().pop().expect("a request");
+    match way {
+        "denied" => {
+            run.answer(&request.id, "deny");
+        }
+        "withdrawn" => {
+            run.operate(Operation::Withdraw {
+                request: request.id.clone(),
+            });
+        }
+        "closed" => {
+            run.operate(Operation::Shutdown);
+        }
+        _ => unreachable!("{way}"),
+    }
+    callback
+}
+
+#[test]
+fn rig_auth_003_a_call_is_not_run_only_where_zrig_refused_it_and_the_result_shows_it() {
+    for way in [
+        "asked while interrupted",
+        "asked while closing",
+        "mismatched",
+        "denied",
+        "withdrawn",
+        "closed",
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        let callback = refused_by(way, &mut run);
+        let why = run.denial(callback);
+        run.says(&result_saying("t", None, &why));
+        assert_eq!(ended(&run), [ItemEnd::NotRun], "{way}");
+
+        // With any other error it may have run.
+        let mut run = Run::start(TESTED_VERSION);
+        refused_by(way, &mut run);
+        run.says(&result_saying("t", None, "Exit code 1\nboom"));
+        assert!(
+            matches!(ended(&run)[..], [ItemEnd::Failed | ItemEnd::Unresolved]),
+            "{way}"
+        );
+    }
+}
+
+#[test]
+fn rig_auth_003_a_second_request_does_not_change_what_became_of_a_call() {
+    // Refused, then asked about again: still refused with the same words.
+    let mut run = Run::start(TESTED_VERSION);
+    let callback = refused_by("denied", &mut run);
+    let why = run.denial(callback);
+    let again = run.asks("t", &touch());
+    assert!(run.denied(again));
+    run.says(&result_saying("t", None, &why));
+    assert_eq!(ended(&run), [ItemEnd::NotRun]);
+
+    // Allowed, then asked about again: the refusal of the second request is
+    // not one of the call.
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t", &touch());
+    run.answer(&request.id, "allow");
+    let again = run.asks("t", &touch());
+    let why = run.denial(again);
+    run.says(&result_saying("t", None, &why));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+}
+
+#[test]
+fn rig_auth_003_a_request_that_was_only_closed_does_not_say_the_call_did_not_run() {
+    // The call ends with its request still open: it was let through elsewhere.
+    let mut run = Run::start(TESTED_VERSION);
+    run.request("t", &touch());
+    run.says(&result_of("t", true));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
 }
