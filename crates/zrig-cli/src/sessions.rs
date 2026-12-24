@@ -3,7 +3,9 @@
 //! Every session has a directory with a short random name. In it, next to the log, is
 //! `session.json`, which says what the session is for. Nothing is kept in the project.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -70,6 +72,41 @@ impl Identity {
         let agree =
             |one: Option<u64>, two: Option<u64>| one.is_none() || two.is_none() || one == two;
         agree(self.number, other.number) && agree(self.created, other.created)
+    }
+}
+
+impl About {
+    /// For a session that `folder` does not have yet.
+    pub fn new(folder: &Path, provider: &str, program: Option<PathBuf>) -> io::Result<Self> {
+        let folder = real(folder)?;
+        Ok(Self {
+            format: FORMAT,
+            identity: Identity::of(&folder)?,
+            folder,
+            provider: provider.to_owned(),
+            mode: Mode::Edits,
+            program,
+        })
+    }
+
+    /// The same in another folder.
+    pub fn moved_to(&self, folder: &Path) -> io::Result<Self> {
+        let folder = real(folder)?;
+        let identity = Identity::of(&folder)?;
+        Ok(Self {
+            identity,
+            folder,
+            ..self.clone()
+        })
+    }
+
+    /// Short, to compare two of them in one build of zrig. It is no protection against
+    /// anybody: whoever can write a session's file is its owner.
+    pub fn digest(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        let all = serde_json::to_vec(self).expect("it has only plain values");
+        all.hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
     }
 }
 
@@ -225,15 +262,7 @@ impl Sessions {
             Found::Nothing { .. } => {}
             Found::Session(session) | Found::Replaced(session) => return Ok(session),
         }
-        let folder = real(folder)?;
-        let about = About {
-            format: FORMAT,
-            identity: Identity::of(&folder)?,
-            folder,
-            provider: provider.to_owned(),
-            mode: Mode::Edits,
-            program,
-        };
+        let about = About::new(folder, provider, program)?;
         let random = zrig_host::listen::random()?.0;
         let name: String = random[..8]
             .iter()
@@ -307,18 +336,46 @@ impl Sessions {
         Ok(Session { directory, about })
     }
 
+    /// Fails if it is not as somebody has read it: another window has moved it or given it
+    /// another program since. What anybody has agreed to was the old state.
+    pub fn unchanged(session: &Session) -> io::Result<()> {
+        if Self::at(&session.directory)? == *session {
+            return Ok(());
+        }
+        Err(has_changed(&session.about.folder))
+    }
+
+    /// The session as it is now. Fails if another window has moved it to another folder
+    /// since: nobody gets there from the one that they are in.
+    pub fn unmoved(session: &Session) -> io::Result<Session> {
+        let now = Self::at(&session.directory)?;
+        let (old, new) = (&session.about, &now.about);
+        if (&old.folder, &old.identity) != (&new.folder, &new.identity) {
+            return Err(has_changed(&old.folder));
+        }
+        Ok(now)
+    }
+
     /// For the host that has taken `directory`. Nobody changes the session after that,
     /// and whoever has begun to do so before is done when this has the lock.
-    pub fn to_serve(directory: &Path) -> io::Result<Session> {
+    ///
+    /// `agreed` is the digest of what somebody has said yes to. Fails if that is not what
+    /// would start now, or if another folder has the path of the one that they saw.
+    pub fn to_serve(directory: &Path, agreed: &str) -> io::Result<Session> {
         let root = directory.parent().unwrap_or(Path::new("."));
         let _alone = Self::new(root.to_owned()).lock()?;
-        Self::at(directory)
+        let session = Self::at(directory)?;
+        if session.about.digest() != agreed || session.place() != Place::Same {
+            return Err(has_changed(&session.about.folder));
+        }
+        Ok(session)
     }
 
     /// Fails if a host has just been started, because it has another program.
     pub fn use_program(&self, session: &Session, program: PathBuf) -> io::Result<Session> {
         let _alone = self.lock()?;
         nothing_runs(session)?;
+        Self::unchanged(session)?;
         let mut session = session.clone();
         session.about.program = Some(program);
         write(&session)?;
@@ -330,6 +387,7 @@ impl Sessions {
     pub fn move_to(&self, session: &Session, folder: &Path) -> io::Result<Session> {
         let _alone = self.lock()?;
         nothing_runs(session)?;
+        Self::unchanged(session)?;
         match self.find(folder)? {
             Found::Session(other) | Found::Replaced(other)
                 if other.directory != session.directory =>
@@ -340,8 +398,7 @@ impl Sessions {
             _ => {}
         }
         let mut session = session.clone();
-        session.about.folder = real(folder)?;
-        session.about.identity = Identity::of(&session.about.folder)?;
+        session.about = session.about.moved_to(folder)?;
         write(&session)?;
         Ok(session)
     }
@@ -358,6 +415,14 @@ impl Sessions {
         file.lock()?;
         Ok(file)
     }
+}
+
+fn has_changed(folder: &Path) -> io::Error {
+    io::Error::other(format!(
+        "the session of {} or its folder has changed since somebody was asked, so nothing was \
+         started or changed. Try again",
+        folder.display()
+    ))
 }
 
 /// Unix takes only about a hundred bytes for the path of a socket, and the host puts one
@@ -670,7 +735,8 @@ mod tests {
         let host = crate::hold::Hold::take(&session.directory).unwrap();
         let reading = {
             let directory = session.directory.clone();
-            std::thread::spawn(move || Sessions::to_serve(&directory).unwrap())
+            let agreed = session.about.digest();
+            std::thread::spawn(move || Sessions::to_serve(&directory, &agreed).unwrap())
         };
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!reading.is_finished());
@@ -705,6 +771,53 @@ mod tests {
         assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
         let kept = computer.sessions.move_to(&session, &folder).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    /// RIG-AUTH-003: the host compares, so nothing can come in between.
+    #[test]
+    fn a_host_serves_only_what_somebody_has_agreed_to() {
+        let computer = Computer::new();
+        let [folder, second] = ["a", "b"].map(|name| computer.folder(name));
+        let session = computer.make(&folder);
+        let serve = |agreed: &About| Sessions::to_serve(&session.directory, &agreed.digest());
+        assert_eq!(serve(&session.about).unwrap(), session);
+        let other = |change: &dyn Fn(&mut About)| {
+            let mut about = session.about.clone();
+            change(&mut about);
+            about
+        };
+        for agreed in [
+            other(&|about| about.program = Some("/another".into())),
+            other(&|about| about.provider = "another".into()),
+            session.about.moved_to(&second).unwrap(),
+        ] {
+            let why = serve(&agreed).unwrap_err().to_string();
+            assert!(why.contains("has changed since"), "{why}");
+        }
+        // The file is the same, but another folder has the path now.
+        fs::rename(&folder, computer.folder("c").join("old")).unwrap();
+        computer.folder("a");
+        let why = serve(&session.about).unwrap_err().to_string();
+        assert!(why.contains("has changed since"), "{why}");
+    }
+
+    /// Nobody writes back what another window has changed since.
+    #[test]
+    fn rig_ses_003_a_change_is_not_undone_by_one_who_has_not_seen_it() {
+        let computer = Computer::new();
+        let [folder, second, third] = ["a", "b", "c"].map(|name| computer.folder(name));
+        let old = computer.make(&folder);
+        let sessions = &computer.sessions;
+        let moved = sessions.move_to(&old, &second).unwrap();
+        for undone in [
+            sessions.use_program(&old, "/another".into()),
+            sessions.move_to(&old, &third),
+        ] {
+            let why = undone.unwrap_err().to_string();
+            assert!(why.contains("has changed since"), "{why}");
+        }
+        assert_eq!(Sessions::at(&old.directory).unwrap(), moved);
+        sessions.use_program(&moved, "/another".into()).unwrap();
     }
 
     /// A link at the old path of a session leads to a folder that has nothing to do with it.

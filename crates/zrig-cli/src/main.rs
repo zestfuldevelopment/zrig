@@ -216,7 +216,7 @@ fn say_stopped(was_running: bool) -> io::Result<()> {
 fn demo_phone() -> io::Result<()> {
     let file = match background::phone(&background::demo_directory()?)? {
         Ok(file) => file,
-        Err(NoPhone::NoHost) => {
+        Err(NoPhone::NoHost | NoPhone::Stopping) => {
             return Err(io::Error::other(
                 "no host is running; `zrig demo` starts one",
             ));

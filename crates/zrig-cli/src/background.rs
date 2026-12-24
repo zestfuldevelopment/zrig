@@ -17,7 +17,7 @@ use zrig_host::service::{Error, Phone};
 
 use crate::hold::{self, Hold};
 use crate::providers;
-use crate::sessions::{Sessions, private_directory};
+use crate::sessions::{About, Sessions, private_directory};
 
 /// The arguments that make `zrig` the host itself.
 pub const SERVE_DEMO: &str = "--serve-scripted";
@@ -78,10 +78,18 @@ pub fn running(directory: &Path) -> io::Result<bool> {
     Ok(hold::current(directory)?.is_some())
 }
 
-/// Somebody has read what the provider may do, and has agreed to start it. Only whoever has
-/// asked them, or has got `--yes`, makes one.
+/// What somebody is asked to agree to: everything that decides what starts, and where.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub about: About,
+    /// A phone may connect.
+    pub phone: bool,
+}
+
+/// Somebody has agreed to this offer. Only whoever has asked them, or has got `--yes`,
+/// makes one. The host starts nothing else on it.
 #[derive(Debug)]
-pub struct Yes;
+pub struct Yes(pub Offer);
 
 /// Whether a host has `directory` that nobody has asked to stop.
 pub fn goes_on(directory: &Path) -> io::Result<bool> {
@@ -89,8 +97,10 @@ pub fn goes_on(directory: &Path) -> io::Result<bool> {
 }
 
 /// What to say when a view of the session in `directory` has ended.
+///
+/// One that is asked to stop does not go on, even if it has not ended yet.
 pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
-    match running(directory) {
+    match self::goes_on(directory) {
         Ok(true) => goes_on.into(),
         Ok(false) => has_ended.into(),
         Err(error) => format!("zrig: cannot tell whether the session goes on: {error}"),
@@ -101,6 +111,7 @@ pub fn left(directory: &Path, goes_on: &str, has_ended: &str) -> String {
 pub fn phone(directory: &Path) -> io::Result<Result<PathBuf, NoPhone>> {
     Ok(match hold::current(directory)? {
         None => Err(NoPhone::NoHost),
+        Some(host) if host.stop => Err(NoPhone::Stopping),
         Some(host) if !host.ready => Err(NoPhone::Starting),
         Some(host) if !host.phone => Err(NoPhone::NotAllowed),
         Some(_) => Ok(phone_file(directory)),
@@ -111,6 +122,7 @@ pub fn phone(directory: &Path) -> io::Result<Result<PathBuf, NoPhone>> {
 pub enum NoPhone {
     NoHost,
     Starting,
+    Stopping,
     NotAllowed,
 }
 
@@ -131,44 +143,38 @@ fn tell_the_phone(directory: &Path, line: &[u8]) -> io::Result<()> {
 
 pub fn start_demo(directory: &Path) -> io::Result<()> {
     // It starts no real provider, so nobody has to agree.
-    start(
-        directory,
-        &[SERVE_DEMO.into(), directory.into()],
-        false,
-        Some(&Yes),
-    )?;
+    let arguments = [SERVE_DEMO.into(), directory.into()];
+    start(directory, Some(&arguments), false)?;
     Ok(())
 }
 
 /// False if a host has to be started for that and there is no `yes` to it.
 pub fn start_session(directory: &Path, phone: bool, yes: Option<&Yes>) -> io::Result<bool> {
-    let mut arguments = vec![SERVE.into(), directory.into()];
-    arguments.extend(phone.then(|| WITH_PHONE.into()));
-    start(directory, &arguments, phone, yes)
+    let arguments = yes.map(|Yes(offer)| {
+        let mut arguments = vec![SERVE.into(), directory.into(), offer.about.digest().into()];
+        arguments.extend(offer.phone.then(|| WITH_PHONE.into()));
+        arguments
+    });
+    start(directory, arguments.as_deref(), phone)
 }
 
 /// Starts a host in `directory` unless one runs there, and returns once clients
 /// can find it, and a phone if one may. It goes on after this process has ended.
 ///
-/// Without a `yes` it starts none and returns false: the one that ran when
+/// Without `arguments` it starts none and returns false: the one that ran when
 /// they were asked nothing can have ended since.
-fn start(
-    directory: &Path,
-    arguments: &[OsString],
-    phone: bool,
-    yes: Option<&Yes>,
-) -> io::Result<bool> {
+fn start(directory: &Path, arguments: Option<&[OsString]>, phone: bool) -> io::Result<bool> {
     let parent = directory.parent().expect("it is below the state directory");
     private_directory(parent)?;
-    start_with(directory, phone, yes, PATIENCE, || {
-        spawn(directory, parent, arguments)
+    start_with(directory, phone, arguments.is_some(), PATIENCE, || {
+        spawn(directory, parent, arguments.expect("somebody has agreed"))
     })
 }
 
 fn start_with(
     directory: &Path,
     phone: bool,
-    yes: Option<&Yes>,
+    agreed: bool,
     patience: Duration,
     mut spawn: impl FnMut() -> io::Result<Child>,
 ) -> io::Result<bool> {
@@ -202,7 +208,7 @@ fn start_with(
             }
             return Ok(true);
         }
-        if yes.is_none() && (host.is_none() || is_ending) {
+        if !agreed && (host.is_none() || is_ending) {
             return Ok(false);
         }
         let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
@@ -285,19 +291,23 @@ fn pace() -> Duration {
 /// for that.
 pub fn serve(arguments: &[OsString]) -> Option<ExitCode> {
     let (word, rest) = arguments.split_first()?;
-    let (directory, phone) = match rest {
-        [directory] => (Path::new(directory), false),
-        [directory, word] if word == WITH_PHONE => (Path::new(directory), true),
-        _ => return None,
-    };
-    if word == SERVE_DEMO {
+    if let [directory] = rest
+        && word == SERVE_DEMO
+    {
+        let directory = Path::new(directory);
         return Some(until_stopped(directory, |asked, ready| {
             demo::serve_until(directory, pace(), asked, |phone| ready(Some(phone)))
         }));
     }
+    let (directory, agreed, phone) = match rest {
+        [directory, agreed] => (Path::new(directory), agreed, false),
+        [directory, agreed, word] if word == WITH_PHONE => (Path::new(directory), agreed, true),
+        _ => return None,
+    };
+    let agreed = agreed.to_str()?;
     (word == SERVE).then(|| {
         until_stopped(directory, |asked, ready| {
-            let session = Sessions::to_serve(directory);
+            let session = Sessions::to_serve(directory, agreed);
             let session = session.map_err(|error| Error::Other(error.into()))?;
             providers::serve(&session, phone, asked, |started| {
                 ready(started.phone.as_ref());
@@ -364,13 +374,23 @@ fn until_stopped(
 
 /// Asks the host of `directory` to stop, and waits until it has. False if none runs.
 pub fn stop(directory: &Path) -> io::Result<bool> {
-    stop_within(directory, PATIENCE)
+    stop_within(directory, PATIENCE, || Ok(()))
 }
 
-fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
+/// The same, if `may` still allows it. It never ends a host that has come after `may` looked.
+pub fn stop_if(directory: &Path, may: impl FnOnce() -> io::Result<()>) -> io::Result<bool> {
+    stop_within(directory, PATIENCE, may)
+}
+
+fn stop_within(
+    directory: &Path,
+    patience: Duration,
+    may: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     let Some(host) = hold::current(directory)? else {
         return Ok(false);
     };
+    may()?;
     let until = Instant::now() + patience;
     // Only this one. Whoever starts another one after it wants that one to run.
     while hold::ask_to_stop(directory, &host.id)? {
@@ -439,11 +459,44 @@ mod tests {
         let (_root, directory) = directory();
         let host = Hold::take(&directory).unwrap().unwrap();
         host.is_ready(true).unwrap();
-        let why = stop_within(&directory, LOOK * 4).unwrap_err();
+        let why = stop_within(&directory, LOOK * 4, || Ok(())).unwrap_err();
         assert!(why.to_string().contains("has not ended yet"), "{why}");
-        assert_eq!(phone(&directory).unwrap(), Ok(phone_file(&directory)));
+        assert!(running(&directory).unwrap());
         drop(host);
         assert_eq!(phone(&directory).unwrap(), Err(NoPhone::NoHost));
+    }
+
+    /// RIG-SES-003: nobody is sent to a host that is about to go.
+    #[test]
+    fn a_host_that_is_stopping_does_not_go_on() {
+        let (_root, directory) = directory();
+        let host = Hold::take(&directory).unwrap().unwrap();
+        host.is_ready(true).unwrap();
+        let words = || left(&directory, "goes on", "has ended");
+        assert_eq!(words(), "goes on");
+        assert_eq!(phone(&directory).unwrap(), Ok(phone_file(&directory)));
+        let id = hold::current(&directory).unwrap().unwrap().id;
+        assert!(hold::ask_to_stop(&directory, &id).unwrap());
+        assert_eq!(words(), "has ended");
+        assert_eq!(phone(&directory).unwrap(), Err(NoPhone::Stopping));
+    }
+
+    /// Another window has been faster, before this one compares or right after.
+    #[test]
+    fn a_stop_that_depends_on_the_session_spares_the_host_of_a_faster_window() {
+        let (_root, directory) = directory();
+        let host = Hold::take(&directory).unwrap().unwrap();
+        let refused = stop_if(&directory, || Err(io::Error::other("changed")));
+        assert_eq!(refused.unwrap_err().to_string(), "changed");
+        assert!(goes_on(&directory).unwrap());
+        let mut faster = None;
+        let stopped = stop_if(&directory, || {
+            drop(host);
+            faster = Hold::take(&directory)?;
+            Ok(())
+        });
+        assert!(stopped.unwrap());
+        assert!(faster.is_some() && goes_on(&directory).unwrap());
     }
 
     /// Somebody starts another host as soon as the first one has ended.
@@ -465,7 +518,7 @@ mod tests {
     fn a_host_that_was_stopped_while_it_started_is_not_started_again() {
         let (_root, directory) = directory();
         let mut started = 0;
-        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
+        let ended = start_with(&directory, false, true, PATIENCE, || {
             started += 1;
             ends_with(0)
         });
@@ -486,7 +539,7 @@ mod tests {
         drop(killed);
         let host = Hold::take(&directory).unwrap().unwrap();
         let start = |phone, patience| {
-            start_with(&directory, phone, Some(&Yes), patience, || {
+            start_with(&directory, phone, true, patience, || {
                 panic!("one runs already")
             })
         };
@@ -509,7 +562,7 @@ mod tests {
     #[test]
     fn a_host_that_has_ended_since_is_not_replaced_without_a_yes() {
         let (_root, directory) = directory();
-        let start = || start_with(&directory, false, None, PATIENCE, || panic!("not agreed"));
+        let start = || start_with(&directory, false, false, PATIENCE, || panic!("not agreed"));
         assert!(!start().unwrap());
         let host = Hold::take(&directory).unwrap().unwrap();
         std::thread::scope(|scope| {
@@ -537,7 +590,7 @@ mod tests {
         assert!(hold::ask_to_stop(&directory, &id).unwrap());
         let started = std::sync::atomic::AtomicUsize::new(0);
         let start = |patience| {
-            start_with(&directory, false, Some(&Yes), patience, || {
+            start_with(&directory, false, true, patience, || {
                 started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 ends_with(1)
             })
@@ -571,8 +624,8 @@ mod tests {
                     })
                 };
                 let waits = [
-                    scope.spawn(move || start(Some(&Yes))),
-                    scope.spawn(move || start(None)),
+                    scope.spawn(move || start(true)),
+                    scope.spawn(move || start(false)),
                 ];
                 sleep(LOOK * 3);
                 let id = hold::current(&directory).unwrap().unwrap().id;
@@ -600,7 +653,7 @@ mod tests {
         // One from before does not count.
         comes_and_is_stopped();
         let mut started = 0;
-        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
+        let ended = start_with(&directory, false, true, PATIENCE, || {
             started += 1;
             comes_and_is_stopped();
             ends_with(IN_USE)
@@ -615,7 +668,7 @@ mod tests {
     fn a_start_goes_on_after_a_faster_one_has_failed() {
         let (_root, directory) = directory();
         let mut started = 0;
-        let ended = start_with(&directory, false, Some(&Yes), PATIENCE, || {
+        let ended = start_with(&directory, false, true, PATIENCE, || {
             started += 1;
             ends_with(if started < 3 { IN_USE } else { 1 })
         });

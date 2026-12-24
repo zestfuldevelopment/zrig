@@ -611,7 +611,10 @@ fn no_provider_starts_without_a_yes_because_a_host_was_just_there() {
     let host = in_the_place_of_a_host(&home, true, true);
     home.run(&folder, &[]).refused(&["pressed Enter"]);
     // Nor does it matter any more what that one lacks.
-    home.run(&folder, &["--phone"]).refused(&["pressed Enter"]);
+    home.run(&folder, &["--phone"])
+        .refused(&["a phone on this computer can connect", "pressed Enter"]);
+    home.run(&folder, &["--program", env!("CARGO_BIN_EXE_zrig")])
+        .refused(&["The program is", "pressed Enter"]);
     drop(host);
 
     // It is still starting when `zrig` sees it, and then ends. No phone may connect to it,
@@ -638,9 +641,16 @@ fn a_host_that_has_just_ended_is_started_again_after_a_yes() {
     let folder = home.folder("app");
     home.start(&folder, &[]);
     home.zrig(&folder, &["stop"]).says("stopped");
-    for (ready, stop) in [(true, true), (false, false)] {
+    for (ready, stop, arguments) in [
+        (true, true, &[][..]),
+        (false, false, &[]),
+        (false, false, &["--phone"]),
+    ] {
         let host = in_the_place_of_a_host(&home, ready, stop);
-        let terminal = home.terminal(&folder, &[]);
+        let terminal = home.terminal(&folder, arguments);
+        if !arguments.is_empty() {
+            terminal.until("a phone on this computer can connect");
+        }
         if stop {
             terminal.until("Press Enter to go on");
             terminal.keys("\r");
@@ -655,8 +665,57 @@ fn a_host_that_has_just_ended_is_started_again_after_a_yes() {
         terminal.until("The provider exited");
         terminal.keys(CTRL_Q);
         terminal.until("the session goes on");
+        let phone = home.zrig(&folder, &["phone"]);
+        assert_eq!(phone.good, !arguments.is_empty(), "{}", phone.err);
         home.zrig(&folder, &["stop"]).says("stopped");
     }
+}
+
+/// RIG-SES-003, RIG-AUTH-003: a yes is for the session as it was when somebody was asked.
+#[cfg(unix)]
+#[test]
+fn a_yes_does_not_count_for_a_session_that_has_changed_since() {
+    let home = Home::new("since");
+    let (folder, third) = (home.folder("app"), home.folder("third"));
+    home.start(&folder, &[]);
+    home.zrig(&folder, &["stop"]).says("stopped");
+    let state = |words: &str| assert!(home.list()[0].starts_with(words), "{:?}", home.list());
+
+    // It is moved away while the question waits.
+    let waits = home.terminal(&folder, &[]);
+    waits.until("Press Enter to go on");
+    fs::rename(&folder, home.0.join("before")).unwrap();
+    home.zrig(&third, &["move", "../app"]).says("goes on in");
+    waits.keys("\r");
+    waits.until("has changed since somebody was asked");
+    state("stopped");
+
+    // The same, and it also runs there already.
+    let waits = home.terminal(&third, &[]);
+    waits.until("Press Enter to go on");
+    fs::rename(&third, home.0.join("away")).unwrap();
+    let fourth = home.folder("fourth");
+    home.zrig(&fourth, &["move", "../third"]).says("goes on in");
+    home.start(&fourth, &[]);
+    waits.keys("\r");
+    waits.until("has changed since somebody was asked");
+    state("running");
+    home.zrig(&fourth, &["stop"]).says("stopped");
+
+    // Two windows ask in the place of the folder, and the slower one ends no host.
+    fs::rename(&fourth, home.0.join("spare")).unwrap();
+    let fourth = home.folder("fourth");
+    let (first, second) = (home.terminal(&fourth, &[]), home.terminal(&fourth, &[]));
+    for window in [&first, &second] {
+        window.until("Type yes to do so");
+        window.keys("yes\r");
+        window.until("Press Enter to go on");
+    }
+    first.keys("\r");
+    first.until("The provider exited");
+    second.keys("\r");
+    second.until("has changed since somebody was asked");
+    state("running");
 }
 
 /// RIG-SES-003: nobody waits without a word for a host that cannot open the session.
