@@ -11,9 +11,9 @@ use zrig_core::{Sync, offered};
 use crate::app::{NEVER, REQUEST_DWELL, RETRY, note_rows};
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    Can, Here, Entry, Page, Row, Style, effect_words, item_heading, message_dispatch, operation_rows,
-    option_rows, pending, reason_words, receipt_words, request_rows, resolution_rows,
-    state_banners, text_status, timeline, tool_name, tool_status, unknown_sandbox,
+    Can, Entry, Here, Page, Row, Style, effect_words, item_heading, message_dispatch,
+    operation_rows, option_rows, pending, reason_words, receipt_words, request_rows,
+    resolution_rows, state_banners, text_status, timeline, tool_name, tool_status, unknown_sandbox,
     unknown_sandbox_rows, unsupported_rows,
 };
 use crate::text::{self, Measure};
@@ -247,7 +247,13 @@ impl Plain {
         } else {
             let mut can = Can::of(&self.client, "`interrupt` tries again.");
             can.says_unknown_sandbox = true;
-            state_banners(page, &self.here, self.client.state(), self.client.sync(), can)
+            state_banners(
+                page,
+                &self.here,
+                self.client.state(),
+                self.client.sync(),
+                can,
+            )
         };
         if !loading {
             // Warnings about the run stay, so being current again is its own news.

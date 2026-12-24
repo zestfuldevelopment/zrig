@@ -144,7 +144,7 @@ fn a_label_cannot_disguise_what_an_option_does() {
 
 fn plain_after(state: State, lines: &[&str]) -> (String, Vec<ClientFrame>) {
     let printed = Instant::now();
-    let mut printer = Plain::new(client(), 80);
+    let mut printer = Plain::new(client(), 80).here(started());
     let mut rows = Vec::new();
     for frame in join(state) {
         rows.extend(print(&mut printer, frame, printed).0);

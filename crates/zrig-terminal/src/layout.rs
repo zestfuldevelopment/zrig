@@ -658,13 +658,7 @@ pub(crate) fn state_banners(
     out
 }
 
-pub(crate) fn banners(
-    page: Page,
-    here: &Here,
-    state: &State,
-    sync: &Sync,
-    can: Can,
-) -> Vec<Row> {
+pub(crate) fn banners(page: Page, here: &Here, state: &State, sync: &Sync, can: Can) -> Vec<Row> {
     let mut out = state_banners(page, here, state, sync, can);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
