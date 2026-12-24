@@ -428,27 +428,27 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and a sandbox that can't write, and otherwise asks for the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
 
-**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`), which is Linux ARM64 with 0.179.0 so far. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
+**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`). So far that is Linux ARM64 and macOS ARM64, with 0.179.0. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
 
 | What Codex does | What happened |
 | --- | --- |
 | Reads or lists files with a command | It ran without a request, **also outside the project** |
 | Writes with a command: a new, changed, removed or moved file, a folder, outside the project, in `/tmp`, in the temporary folder, in Codex's own settings | The command failed, and nothing had changed (20 sessions, each with all of them) |
 | Connects to a port on the same computer with a command | It failed, and nothing connected (the same 20 sessions) |
-| Connects to another program's Unix socket with a command | It failed (1 session) |
+| Connects to another program's Unix socket with a command | It failed (1 session on each system) |
 | Asks to run a command outside the sandbox | A request came, and zrig refuses it |
 | Edits a file in the project | A request came each time, also for a second edit of the same file. A command afterwards still could not write that file |
 | Edits through a link, or in `.git` | A request came, and it cannot be allowed |
 
-The test runs each of those commands without the sandbox first, where they all succeed.
+The test runs each of those commands without the sandbox first, where they all succeed. The numbers are for one run of the tests. On macOS ARM64 and Linux x86-64 they ran twice, on GitHub's machines ([macOS](https://github.com/zestfuldevelopment/zrig/actions/runs/51648104022), [x86-64](https://github.com/zestfuldevelopment/zrig/actions/runs/51647005298)). Linux x86-64 doesn't have the mode yet, because zrig refuses every edit there.
 
 **What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
 
-**Some places are kept out of its reach:** zrig's own files, which include the logs of all sessions, and what else the host names in `Codex::private`, such as common places for keys. Codex has [permission profiles][permissions] for that. The adapter starts Codex with one that extends the read-only sandbox and sets each of these places to `deny`. It gives the profile on the command line (`-c`), so it holds for this one process and nobody's configuration changes. Codex takes either a profile or the older sandbox settings, so this mode sends no `sandbox`. Observed with the stand-in on Linux ARM64 (`tests/sandbox/reads.rs`):
+**Some places are kept out of its reach:** zrig's own files, which include the logs of all sessions, and what else the host names in `Codex::private`, such as common places for keys. Codex has [permission profiles][permissions] for that. The adapter starts Codex with one that extends the read-only sandbox and sets each of these places to `deny`. It gives the profile on the command line (`-c`), so it holds for this one process and nobody's configuration changes. Codex takes either a profile or the older sandbox settings, so this mode sends no `sandbox`. Observed with the stand-in on the same three systems (`tests/sandbox/reads.rs`):
 
 | Way to a private place | What happened |
 | --- | --- |
-| A command reads, lists, searches, copies or enters it, directly, through a link in the project or through `/proc/self/root` | Failed (11 commands in each of 20 sessions). With another place hidden, all of them worked |
+| A command reads, lists, searches, copies or enters it, directly, through a link in the project or through `/proc/self/root` | Failed (11 commands in each of 20 sessions, on macOS 10, without `/proc`). With another place hidden, all of them worked |
 | `view_image` opens a picture in it, directly or through a link | Failed (the same 20 sessions). It worked with another place hidden |
 | The person's settings say full access, or have a profile that opens the place and the network, also under the same name | Failed, new and resumed (1 session each) |
 | Codex's own sign-in file is one of the places | A command couldn't read it. Codex itself was still signed in, with a made-up key |
@@ -470,7 +470,9 @@ The test runs each of those commands without the sandbox first, where they all s
 
 **A session can change between the two modes,** but Codex carries its policy over when a session goes on. The setting for the project doesn't replace it. So a session that goes back to asking first names the retired `untrusted` policy. Without that, Codex kept `on-request`, and the adapter closed the session. Observed with 0.179.0, and in the answers of 0.180.0, on Linux ARM64.
 
-Not seen: a real model in this mode, and macOS. On a Mac, Linux x86-64 and Windows zrig doesn't offer it.
+**On a Mac** Codex sometimes left out the first line that a short command printed (seen 3 times, in the logs of two sessions with 10 commands each). What the command did was the same.
+
+Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and Windows keep the old mode.
 
 ### Other systems
 
