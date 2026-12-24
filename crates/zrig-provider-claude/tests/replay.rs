@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
-    ApprovalPosture, Body, CallbackReply, Checker, Connection, Event, Exit, Input, OpId,
+    ApprovalPosture, Body, CallbackReply, Checker, Connection, Event, Exit, Input, ItemId, OpId,
     OpenSession, Operation, Output, Provider, ProviderSessionId, RunId,
 };
 use zrig_provider_claude::{ClaudeCode, TESTED_HOST};
@@ -188,4 +188,33 @@ fn rig_prv_001_recorded_traces_replay_at_every_split() {
         replayed += 1;
     }
     assert!(replayed >= 18, "only {replayed} traces");
+}
+
+/// The host shortens a long output, and needs all of it to show people its end
+/// (RIG-REN-001).
+#[test]
+fn a_long_output_is_passed_on_in_full() {
+    let log: String = (0..40_000).map(|n| format!("caf\u{e9} {n}\n")).collect();
+    let trace = fs::read_to_string(fixtures().join("approve.jsonl")).expect("trace");
+    let mut lines = Vec::new();
+    let mut command = None;
+    for line in trace.lines() {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        let block = line.pointer_mut("/provider/message/content/0");
+        if let Some(block) = block.filter(|block| block["type"] == "tool_result") {
+            let item = block["tool_use_id"].as_str().expect("tool call");
+            command = Some(ItemId::from(item));
+            block["content"] = log.as_str().into();
+        }
+        lines.push(line.to_string());
+    }
+    let command = command.expect("a command with a result");
+    let events = replay(&lines.join("\n"), 65_536);
+    let whole = events.into_iter().find_map(|event| match event.body {
+        Body::ItemEnded { item, text, .. } if item == command => text,
+        _ => None,
+    });
+    // Compared without printing them.
+    let length = whole.as_ref().map(String::len);
+    assert!(whole == Some(log), "{length:?} bytes");
 }
