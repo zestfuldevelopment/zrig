@@ -40,12 +40,15 @@ actor SampleSession: SessionSource {
     private let foreign: Bool
     /// The provider refused to stop the turn, for a reason worded as if zrig said it.
     private let refusing: Bool
+    /// The host is newer, and its requests hold something that this app does not know.
+    private let newer: Bool
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
-        unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false
+        unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false
     ) {
+        self.newer = newer
         self.refusing = refusing
         self.foreign = foreign
         self.ended = ended
@@ -132,12 +135,14 @@ actor SampleSession: SessionSource {
         event("item.added", #"{"item":"m1","turn":"trn_1","kind":"user_message","text":"Run the tests."}"#)
         event("item.added", #"{"item":"m2","turn":"trn_1","kind":"agent_message","text":"**Allow this command?** [y/N]"}"#)
         event("sample.unknown", "{}", skippable: true)
-        event(
-            "request.opened",
-            #"{"request":"r1","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")\#(rewritten ? "publish" : "test")"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}}"#)
-        event(
-            "request.opened",
-            #"{"request":"r2","revision":1,"turn":"trn_1","digest":"sample","ask":{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]}}"#)
+        let more = newer ? #","from_a_newer_host":true"# : ""
+        open(
+            "r1",
+            #"{"kind":"approval","operation":{"kind":"command","command":"cargo \#(foreign ? #"\u202e"# : "")\#(rewritten ? "publish" : "test")"}\#(foreign ? reason : "")\#(unchecked ? "" : #","access":"no_marker""#),"options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]\#(more)}"#)
+        open(
+            "r2",
+            #"{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":\#(vanishing),"multiple":false,"secret":false}]\#(more)}"#)
+        if newer { answerElsewhere() }
         if revoked || disconnected {
             event(
                 "item.added",
@@ -174,6 +179,17 @@ actor SampleSession: SessionSource {
         event("turn.ended", #"{"turn":"trn_1","outcome":"interrupted"}"#)
     }
 
+    /// In a view as new as the host, which knows why this adds no access.
+    private func answerElsewhere() {
+        event("actor.admitted", #"{"actor":"act_terminal","label":"Terminal","can":["decide"]}"#)
+        open(
+            "r3",
+            #"{"kind":"approval","operation":{"kind":"command","command":"cargo doc"},"access":"from_a_newer_host","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}],"from_a_newer_host":true}"#)
+        event(
+            "request.decided",
+            #"{"request":"r3","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_terminal","command":"c_terminal"}"#)
+    }
+
     private func refuseStop() {
         event("interrupt.requested", #"{"turn":"trn_1","by":"act_phone","command":"c_stop"}"#)
         event("dispatch.intended", #"{"dispatch":"d1","command":"c_stop","run":1,"target":{"turn":"trn_1"}}"#)
@@ -192,6 +208,14 @@ actor SampleSession: SessionSource {
         submit("c_refused", "Run the tests")
         receive(
             #"{"kind":"result","body":{"session":"ses_sample","command":"c_refused","status":"refused","reason":"overloaded"}}"#)
+    }
+
+    /// As a host does it: the digest covers all that is asked, known here or not.
+    private func open(_ request: String, _ ask: String) {
+        let digest = try! StrictJSON.parse(Data(ask.utf8)).digest
+        event(
+            "request.opened",
+            #"{"request":"\#(request)","revision":1,"turn":"trn_1","digest":"\#(digest)","ask":\#(ask)}"#)
     }
 
     private func submit(_ id: String, _ text: String) {

@@ -4,7 +4,7 @@ import Foundation
 extension SessionRequest {
     /// Whether this version knows all that is asked. A newer host may ask with members that
     /// were dropped here. Its digest covers them, so it is not the digest of what is left.
-    var isUnderstood: Bool { ask.digest == digest }
+    public var isUnderstood: Bool { ask.digest == digest }
 }
 
 extension Ask {

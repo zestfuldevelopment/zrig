@@ -71,6 +71,9 @@ struct ZrigApp: App {
         if arguments.contains("--sample-unchecked") {
             return SampleSession(unchecked: true)
         }
+        if arguments.contains("--sample-newer-host") {
+            return SampleSession(newer: true)
+        }
         if arguments.contains("--sample-foreign") {
             return SampleSession(foreign: true)
         }
