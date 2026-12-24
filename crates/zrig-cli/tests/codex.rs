@@ -594,10 +594,19 @@ fn end(process: i32) {
     rustix::process::kill_process(id, rustix::process::Signal::KILL).unwrap();
 }
 
-/// Kills Codex while it runs a command that prints nothing. Returns whether the command got to
-/// its end, and whether the session says that something may go on.
+/// Longer than the host lets pass between two looks while a turn runs.
 #[cfg(unix)]
-async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
+const SEEN: Duration = Duration::from_millis(if cfg!(target_os = "macos") {
+    6000
+} else {
+    1500
+});
+
+/// Kills Codex while it runs a command that prints nothing, `after` the command has started.
+/// Returns whether the command got to its end, and whether the session says that something
+/// may go on.
+#[cfg(unix)]
+async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bool) {
     use std::os::unix::fs::PermissionsExt;
     let model = Model::start();
     let place = Place::new(&format!("quiet-{name}"), &model);
@@ -613,7 +622,7 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
     fs::write(
         &quiet,
         // What ends it has to reach what the command's shell has started, too.
-        "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 6; /usr/bin/touch late'\n",
+        "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n",
     )
     .unwrap();
     fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
@@ -628,6 +637,7 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let started = Instant::now();
+    tokio::time::sleep(after).await;
     let (_, codex) = place.host_and_codex();
     end(codex);
     view.until("the end of the run", |view, _| {
@@ -636,7 +646,7 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
     })
     .await;
     let state = format!("{:?}", view.replica.as_ref().unwrap().state());
-    let left = Duration::from_secs(8).saturating_sub(started.elapsed());
+    let left = Duration::from_secs(12).saturating_sub(started.elapsed());
     tokio::time::sleep(left).await;
     let says_so = state.contains("may still be running");
     (project.join("late").exists(), says_so)
@@ -645,6 +655,9 @@ async fn codex_is_killed(name: &str, config: &str) -> (bool, bool) {
 /// RIG-LIFE-001, RIG-AUTH-003: if Codex itself is killed, the command that it was running
 /// ends too, whatever the person's settings give to commands. On a Mac it goes on unless the
 /// host ends it. The host finds it by where it hangs, and not by its environment.
+///
+/// It can end only what it has seen there. A command that has only just started may go on,
+/// and then the session says so.
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "needs codex installed"]
@@ -657,14 +670,18 @@ async fn no_command_goes_on_after_codex_was_killed() {
         "include_only = [\"PATH\"]",
     ]
     .map(policy);
-    let (plain, core, none, only) = tokio::join!(
-        codex_is_killed("plain", ""),
-        codex_is_killed("core", &core),
-        codex_is_killed("none", &none),
-        codex_is_killed("only", &only),
+    let (plain, core, none, only, at_once) = tokio::join!(
+        codex_is_killed("plain", "", SEEN),
+        codex_is_killed("core", &core, SEEN),
+        codex_is_killed("none", &none, SEEN),
+        codex_is_killed("only", &only, SEEN),
+        codex_is_killed("at-once", "", Duration::ZERO),
     );
-    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}");
+    println!("got to its end, and said so: {plain:?} {core:?} {none:?} {only:?}, {at_once:?}");
     assert_eq!([plain, core, none, only], [(false, false); 4]);
+    // It never goes on without a word.
+    let (got_to_its_end, says_so) = at_once;
+    assert!(!got_to_its_end || says_so);
 }
 
 /// Codex has an MCP server that ignores that its input closes. Returns whether that goes on.

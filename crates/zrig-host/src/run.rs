@@ -210,10 +210,21 @@ impl<B: Bridge> Run<B> {
 
     /// Call this before the exit is seen if what the provider has started may not all have
     /// ended. `names` are those of their programs, as far as the host has them.
-    pub fn leaves_something(&mut self, names: &[String]) {
-        let mut text = String::from(
-            "Something that the provider has started may still be running. zrig did not end it.",
+    pub fn has_ended_apart(&mut self, names: &[String]) {
+        self.says(
+            "zrig has ended programs that were still running apart from the provider.",
+            names,
         );
+    }
+
+    pub fn leaves_something(&mut self, names: &[String]) {
+        let text =
+            "Something that the provider has started may still be running. zrig did not end it.";
+        self.says(text, names);
+    }
+
+    fn says(&mut self, what: &str, names: &[String]) {
+        let mut text = String::from(what);
         if !names.is_empty() {
             text = format!("{text} By name: {}.", names.join(", "));
         }

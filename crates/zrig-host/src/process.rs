@@ -43,7 +43,12 @@ const LAST_OUTPUT: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(1);
 
 /// How much longer than a provider may take to exit, a stop waits for its thread.
-const STOP_MARGIN: Duration = Duration::from_secs(6);
+/// On Unix, ending what a provider has started can take eight seconds of this.
+const STOP_MARGIN: Duration = Duration::from_secs(12);
+
+/// The provider's exit code, the names of what was ended outside its session, and an
+/// error if something may still be running.
+type Finished = (Option<i32>, Option<Vec<String>>, Result<(), Vec<String>>);
 
 /// Windows has no looks, see [`Provided::look`].
 #[cfg(windows)]
@@ -468,7 +473,7 @@ where
         }
         if exited && !reading {
             // Nothing that it leaves behind goes on.
-            let (code, left) = child.finish().await;
+            let (code, apart, left) = child.finish().await;
             #[cfg(unix)]
             let left = left.and_then(|()| {
                 let sign = run.session().and_then(|it| setup.provider.sign(it));
@@ -476,6 +481,9 @@ where
                 if is_there { Err(Vec::new()) } else { Ok(()) }
             });
             latest(&reports.latest).left = left.is_err();
+            if let Some(names) = apart {
+                run.has_ended_apart(&names);
+            }
             if let Err(names) = left {
                 run.leaves_something(&names);
             }
@@ -730,19 +738,20 @@ impl Provided {
     }
 
     /// Stops what the provider has left behind once it has exited, and only then collects
-    /// its exit status. Returns its code, if it has one, and what of the rest may still be
-    /// running.
-    async fn finish(&mut self) -> (Option<i32>, Result<(), Vec<String>>) {
+    /// its exit status. Returns its code, if it has one, the names of what it has ended
+    /// outside the provider's session, and what of the rest may still be running.
+    async fn finish(&mut self) -> Finished {
         if !self.by_itself {
             self.kill();
         }
         // It has exited, so nothing waits for this thread but the end of the run.
         let whole = self.whole.take();
-        let left = whole.map_or(Ok(()), |mut it| it.end_all(self.by_itself));
+        let ended = whole.map(|mut it| it.end_all(self.by_itself));
+        let (apart, left) = ended.map_or((None, Ok(())), |it| (it.apart, it.left));
         // Its own group, also if nobody could look.
         self.kill();
         let status = self.process.wait().await.ok();
-        (status.and_then(|status| status.code()), left)
+        (status.and_then(|status| status.code()), apart, left)
     }
 
     /// Does nothing once the exit status was collected.
@@ -793,13 +802,13 @@ impl Provided {
     }
 
     /// Stops what the provider has left behind once it has exited. Returns its exit code,
-    /// and whether the rest was ended too.
-    async fn finish(&mut self) -> (Option<i32>, Result<(), Vec<String>>) {
+    /// and whether the rest was ended too. Windows does not say what that was.
+    async fn finish(&mut self) -> Finished {
         // What is closing down gets a moment. This ends once nothing is left in the job.
         let _ = timeout(GRACE, self.job.wait()).await;
         let is_all = self.job.start_kill().map_err(|_| Vec::new());
         let status = self.job.inner_mut().wait().await.ok();
-        (status.and_then(|status| status.code()), is_all)
+        (status.and_then(|status| status.code()), None, is_all)
     }
 
     fn kill(&mut self) {

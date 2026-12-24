@@ -997,6 +997,10 @@ enum Killed {
     AfterABug,
 }
 
+/// What zrig says if it has ended something outside the provider's session.
+const ENDED_APART: &str =
+    "zrig has ended programs that were still running apart from the provider.";
+
 /// A killed provider takes its children with it.
 #[tokio::test]
 async fn nothing_of_a_killed_provider_goes_on() {
@@ -1055,6 +1059,11 @@ async fn nothing_of_a_provider_that_has_exited_goes_on() {
             (ended.reason.clone(), ended.exit_code),
             (Some(RunEnd::Exited), Some(0))
         );
+        // All that it leaves is in its session, and zrig says nothing of that.
+        assert!(
+            !format!("{state:?}").contains(ENDED_APART),
+            "{does}: {state:?}"
+        );
         // The host itself goes on.
         if !falls_silent(test.root.path()).await {
             goes_on.push(does);
@@ -1104,6 +1113,13 @@ async fn nothing_that_a_provider_has_started_goes_on_far_away_from_it() {
             let state = view.replica.as_ref().unwrap().state();
             assert!(
                 !format!("{state:?}").contains("may still be running"),
+                "{does} {killed}: {state:?}"
+            );
+            // It says what it has ended outside the provider's session, by name. A server
+            // has only a group of its own, in that session.
+            let said = format!("{ENDED_APART} By name: ");
+            assert!(
+                format!("{state:?}").contains(&said) == does.starts_with("distant"),
                 "{does} {killed}: {state:?}"
             );
             if !falls_silent(test.root.path()).await {
@@ -1237,6 +1253,7 @@ async fn a_terminal_that_a_command_has_given_somebody_stays() {
     let _ = rustix::process::kill_process_group(pane, rustix::process::Signal::KILL);
     assert!(goes_on, "{state}");
     assert!(!command_ran_on, "{state}");
+    assert!(state.contains(ENDED_APART), "{state}");
     let said = "may still be running. zrig did not end it. By name: ";
     assert!(state.contains(said), "{state}");
     test.stop().await;

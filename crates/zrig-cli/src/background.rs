@@ -33,8 +33,11 @@ const WITH_PHONE: &str = "--phone";
 /// How long the scripted provider waits before each step: long enough for a
 /// person to put a phone away in the middle of a turn.
 const PACE: Duration = Duration::from_millis(3000);
-/// How long a host may take to appear or to go.
+/// How long a host may take to appear.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long it may take to go. Its provider gets time to end, and so does what that has
+/// started.
+const GOING: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(50);
 /// How long a running host may take to see that it is asked for another run.
 const NOTICE: Duration = Duration::from_secs(2);
@@ -363,6 +366,10 @@ fn start_with(
         // A view of one that is asked to stop would only show how it ends.
         let was_ending = is_ending;
         is_ending = host.as_ref().is_some_and(|host| host.stop);
+        if is_ending && !was_ending {
+            // Going takes longer than appearing, see [`GOING`].
+            until = Instant::now() + patience * 2;
+        }
         if let Some(host) = host.as_ref().filter(|host| host.ready && !host.stop) {
             if host.serves != wanted.serves {
                 return Ok(Started::Another);
@@ -726,7 +733,7 @@ pub fn stops(directory: &Path) -> io::Result<u64> {
 /// Asks the host of `directory` to stop, and waits until it has. False if none runs. Also
 /// ends every start that has begun before.
 pub fn stop(directory: &Path) -> io::Result<bool> {
-    stop_within(directory, PATIENCE)
+    stop_within(directory, GOING)
 }
 
 fn stop_within(directory: &Path, patience: Duration) -> io::Result<bool> {
@@ -755,13 +762,13 @@ pub fn make_way(
                      started or changed. Try again";
         return Err(io::Error::other(words));
     }
-    until_ended(directory, &host.id, PATIENCE)
+    until_ended(directory, &host.id, GOING)
 }
 
 /// If the host of `directory` has been asked to stop, waits until it has ended.
 pub fn let_it_end(directory: &Path) -> io::Result<()> {
     match hold::current(directory)? {
-        Some(host) if host.stop => until_ended(directory, &host.id, PATIENCE),
+        Some(host) if host.stop => until_ended(directory, &host.id, GOING),
         _ => Ok(()),
     }
 }

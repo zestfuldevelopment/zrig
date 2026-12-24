@@ -32,8 +32,12 @@ const LONGEST: Duration = Duration::from_secs(2);
 /// What is closing down when its provider has exited by itself may take this long.
 const GRACE: Duration = Duration::from_secs(1);
 
-/// What is asked to end may take this long before it is made to.
+/// What is asked to end may take this long before it is made to, in the provider's session.
 const ASKED: Duration = Duration::from_secs(1);
+
+/// The same for what is apart from it, such as an editor or a browser that a command has
+/// opened. That can be the person's to see, and may have something to save.
+const ASKED_APART: Duration = Duration::from_secs(5);
 
 /// Between two looks while something ends.
 const PAUSE: Duration = Duration::from_millis(10);
@@ -53,6 +57,15 @@ fn of_this_process() -> io::Result<&'static str> {
     let random = String::from(crate::listen::random()?);
     // With a word in front, so that nobody takes it for a number.
     Ok(NAME.get_or_init(|| format!("run-{}", &random[..32])))
+}
+
+/// What became of what a run had started, with the names of the programs as far as zrig
+/// has them.
+pub(crate) struct Ended {
+    /// There is something here if zrig has ended anything outside the provider's session.
+    pub apart: Option<Vec<String>>,
+    /// An error if something may still be running.
+    pub left: Result<(), Vec<String>>,
 }
 
 /// Everything that one run has started.
@@ -121,14 +134,14 @@ impl Whole {
         !self.record.last.is_empty()
     }
 
-    /// Ends what the run takes with it. Says what may still be running, by the names of
-    /// the programs as far as zrig has them. It blocks for as long as that takes. With
+    /// Ends what the run takes with it. It blocks for as long as that takes. With
     /// `gently`, the processes first get a moment to end by themselves.
-    pub fn end_all(&mut self, gently: bool) -> Result<(), Vec<String>> {
+    pub fn end_all(&mut self, gently: bool) -> Ended {
         let number = self.number();
-        end(number, &mut self.record, gently);
+        let apart = end(number, &mut self.record, gently);
         let variable = Variable::Is(format!("{NAME}={}", self.mark.0));
-        left(Some((number, self.since, &self.record)), &variable)
+        let left = left(Some((number, self.since, &self.record)), &variable);
+        Ended { apart, left }
     }
 }
 
@@ -143,22 +156,23 @@ impl Drop for Whole {
 }
 
 /// Ends what the run takes with it. Each is first asked to end, so that for example an
-/// editor can save what it holds, and then made to.
-fn end(leader: i32, record: &mut Record, gently: bool) {
+/// editor can save what it holds, and then made to. Returns the names of what it ended
+/// outside the provider's session, if there was any.
+fn end(leader: i32, record: &mut Record, gently: bool) -> Option<Vec<String>> {
     // Who is chosen stays chosen, also when the parent that it hung on has ended.
     let mut chosen = HashSet::new();
-    let mut until_gone = |longest: Duration, act: &mut dyn FnMut(&Process)| {
+    let mut until_gone = |longest: Duration, act: &mut dyn FnMut(&[&Process])| {
         let until = Instant::now() + longest;
         loop {
             let Ok(look) = system::look() else { return };
             record.note(&look, leader);
             chosen.extend(record.found(&look, leader).ended.iter().map(Process::key));
             let still = look.all().filter(|one| chosen.contains(&one.key()));
-            let mut still = still.peekable();
-            if still.peek().is_none() {
+            let still: Vec<&Process> = still.collect();
+            if still.is_empty() {
                 return;
             }
-            still.for_each(&mut *act);
+            act(&still);
             if Instant::now() > until {
                 return;
             }
@@ -168,13 +182,33 @@ fn end(leader: i32, record: &mut Record, gently: bool) {
     if gently {
         until_gone(GRACE, &mut |_| {});
     }
+    let asked_at = Instant::now();
     let mut asked = HashSet::new();
-    until_gone(ASKED, &mut |one| {
-        if asked.insert(one.key()) {
-            system::signal(one, Signal::TERM);
+    let mut apart = None;
+    until_gone(ASKED_APART + LONGEST, &mut |still| {
+        let new = still.iter().filter(|one| !asked.contains(&one.key()));
+        let new = new.filter(|one| one.session != leader);
+        let new: Vec<i32> = new.map(|one| one.id).collect();
+        if !new.is_empty() {
+            // Before they are told to end: afterwards nobody can say what they were.
+            let names: &mut Vec<String> = apart.get_or_insert_default();
+            names.extend(system::names(&new));
+        }
+        for one in still {
+            let has_to = if one.session == leader {
+                ASKED
+            } else {
+                ASKED_APART
+            };
+            let is_new = asked.insert(one.key());
+            if asked_at.elapsed() >= has_to {
+                system::signal(one, Signal::KILL);
+            } else if is_new {
+                system::signal(one, Signal::TERM);
+            }
         }
     });
-    until_gone(LONGEST, &mut |one| system::signal(one, Signal::KILL));
+    apart.map(shown)
 }
 
 /// What may still be running of a run, or of all runs if only their names are known. `Ok`
@@ -762,14 +796,22 @@ mod tests {
     }
 
     /// A shell that does `on_term` when it is asked to end, as the end of a run finds it
-    /// once its provider is gone.
-    fn end_one_that(on_term: &str) -> String {
+    /// once its provider is gone. With `in_the_session`, it is in the provider's. Returns
+    /// what it has said, what zrig says it has ended, and how long that took.
+    fn end_one_that(
+        on_term: &str,
+        in_the_session: bool,
+    ) -> (String, Option<Vec<String>>, Duration) {
         let directory = tempfile::tempdir().unwrap();
         let said = directory.path().join("said");
         let script = format!(
             "trap '{on_term}' TERM; echo ready >> \"$0\"; while :; do /bin/sleep 0.05; done"
         );
-        let mut command = Command::new("/bin/sh");
+        // `setsid` gives the shell a session of its own, which then counts as the provider's.
+        let mut command = Command::new(if in_the_session { "setsid" } else { "/bin/sh" });
+        if in_the_session {
+            command.arg("/bin/sh");
+        }
         let command = command.args(["-c", &script]).arg(&said);
         let mut child = command.spawn().unwrap();
         while !said.exists() {
@@ -786,21 +828,34 @@ mod tests {
             parents_own: true,
             leads: false,
         });
-        // No session has this number.
-        end(i32::MAX, &mut record, false);
+        // No session has the other number.
+        let leader = if in_the_session { id } else { i32::MAX };
+        let at = Instant::now();
+        let apart = end(leader, &mut record, false);
+        let took = at.elapsed();
         let status = child.wait().unwrap();
         assert!(!status.success() || on_term.contains("exit 0"), "{status}");
-        std::fs::read_to_string(&said).unwrap()
+        (std::fs::read_to_string(&said).unwrap(), apart, took)
     }
 
     #[test]
     fn what_ends_is_asked_first_and_then_made_to() {
-        assert_eq!(
-            end_one_that("echo saved >> \"$0\"; exit 0"),
-            "ready\nsaved\n"
-        );
-        // It goes on after being asked.
-        assert_eq!(end_one_that("echo asked >> \"$0\""), "ready\nasked\n");
+        let (said, apart, _) = end_one_that("echo saved >> \"$0\"; exit 0", false);
+        assert_eq!(said, "ready\nsaved\n");
+        assert!(apart.is_some_and(|names| names.contains(&"sh".to_owned())));
+        // It goes on after being asked, and gets five seconds.
+        let (said, _, took) = end_one_that("echo asked >> \"$0\"", false);
+        assert_eq!(said, "ready\nasked\n");
+        assert!(took >= ASKED_APART, "{took:?}");
+    }
+
+    /// What is in the provider's session gets one second, and zrig says nothing of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_in_the_providers_session_is_ended_sooner() {
+        let (said, apart, took) = end_one_that("echo asked >> \"$0\"", true);
+        assert_eq!((&said[..], apart), ("ready\nasked\n", None));
+        assert!(took >= ASKED && took < ASKED_APART, "{took:?}");
     }
 
     /// A provider can exit before the host has had a look at it.
