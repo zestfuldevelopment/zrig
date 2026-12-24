@@ -294,14 +294,19 @@ pub struct Here {
 
 impl Here {
     /// The way to a new provider run. Not every host is one that the commands
-    /// end, and the new provider starts without what the last one knew.
-    fn way_to_start_over(&self) -> Option<String> {
+    /// reach, and the new provider starts without what the last one knew. A run that has
+    /// `ended` makes room for another in the same host. One that hangs does not.
+    fn way_to_start_over(&self, ended: bool) -> Option<String> {
         let (stop, start) = self.start_over.as_ref()?;
+        let (stop, start) = (text::inline(stop), text::inline(start));
+        let steps = if ended {
+            format!("leave, then run `{start}` again")
+        } else {
+            format!("leave, run `{stop}`, then `{start}`")
+        };
         Some(format!(
-            "If `zrig` started this host, you can start over: leave, run `{}`, then `{}`. The \
-             new start doesn't know this conversation.",
-            text::inline(stop),
-            text::inline(start)
+            "If `zrig` started this host, you can start over: {steps}. The new start doesn't \
+             know this conversation."
         ))
     }
 }
@@ -323,7 +328,7 @@ fn run_banners(
                 if current {
                     let mut words =
                         "! The provider has not finished starting. It may still do so.".to_string();
-                    if let Some(way) = here.way_to_start_over() {
+                    if let Some(way) = here.way_to_start_over(false) {
                         words = format!("{words} {way}");
                     }
                     page.say(out, Style::Alert, &words);
@@ -358,7 +363,7 @@ fn run_banners(
                     page.quote(out, "  ", &text::lines(detail), true);
                 }
                 // Heard from a view that is not current, it may be long done.
-                if current && let Some(way) = here.way_to_start_over() {
+                if current && let Some(way) = here.way_to_start_over(true) {
                     page.say(out, Style::Alert, &format!("! {way}"));
                 }
             }

@@ -552,7 +552,7 @@ pub fn shown(folder: &Path, home: Option<&Path>) -> String {
 }
 
 /// A name can hold characters that move the cursor or turn the text around.
-fn harmless(text: &str) -> String {
+pub fn harmless(text: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')

@@ -14,11 +14,13 @@ use zrig_client::connect::Target;
 use zrig_core::{Session, Signal, Sync, Task};
 use zrig_host::demo::{self, Scripted};
 use zrig_host::host::{Host, Input, Limits, stored_events};
-use zrig_host::process::{Hosted, Setup};
+use zrig_host::process::{Hosted, Over, Runs, Setup};
+use zrig_host::program::Exactly;
 use zrig_host::run;
 use zrig_proto::*;
 use zrig_provider::{
-    ApprovalPosture, CapabilityRecord, Event, OpId, OpenSession, Operation as Does, RunId,
+    ApprovalPosture, CapabilityRecord, Event, OpId, OpenSession, Operation as Does,
+    ProviderSessionId, RunId,
 };
 use zrig_provider_fake::process::Act;
 use zrig_store::{FsDisk, StoreError};
@@ -48,6 +50,7 @@ fn the_provider() {
             // Longer than any test takes.
             ask.unwrap().delay = 3_600_000_000;
         }
+        "opens another" => plan.resumes_instead = Some("another".into()),
         script => assert_eq!(script, "whole"),
     }
     let code = demo::play(plan, Some(record)).unwrap();
@@ -62,6 +65,8 @@ enum Script {
     Silent,
     /// It runs its first command and never gets to the request.
     StaysBusy,
+    /// It is asked to go on with a session, and opens another one.
+    OpensAnother,
 }
 
 /// Starts the host in a directory, which can have a session already. Waits for the
@@ -100,6 +105,7 @@ async fn start_from<B: run::Bridge>(
     let record = root.join("record").to_str().unwrap().to_owned();
     let name = match script {
         Script::Whole => "whole",
+        Script::OpensAnother => "opens another",
         Script::Silent => "silent",
         Script::StaysBusy => "stays busy",
     };
@@ -107,17 +113,22 @@ async fn start_from<B: run::Bridge>(
         ("ZRIG_TEST_RECORD".into(), record),
         ("ZRIG_TEST_SCRIPT".into(), name.into()),
     ];
+    let mut args: Vec<_> = HELPER.map(Into::into).to_vec();
+    if script == Script::OpensAnother {
+        // The adapter adds the session, which this program must not take for an option.
+        args.push("--".into());
+    }
     let setup = Setup {
         provider: Scripted {
             program,
-            args: HELPER.map(Into::into).to_vec(),
+            args,
             env,
             confirms: script != Script::Silent,
         },
         bridge,
         open: OpenSession {
             cwd: root.to_owned(),
-            resume: None,
+            resume: (script == Script::OpensAnother).then(|| ProviderSessionId("scripted".into())),
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
         },
@@ -587,6 +598,96 @@ async fn a_bug_in_an_adapter_does_not_keep_the_host_from_stopping() {
         assert_eq!(run.reason, Some(RunEnd::Lost), "{bug:?}");
         assert_eq!(counted(root.path(), "started"), 1, "{bug:?}");
     }
+}
+
+/// RIG-LIFE-001, RIG-AUTH-003: a yes is for one start, after one run and with one program.
+#[tokio::test]
+async fn a_yes_starts_only_the_run_that_it_was_given_for() {
+    let root = tempfile::tempdir().unwrap();
+    let program = root.path().join(if cfg!(windows) { "p.exe" } else { "p" });
+    put_copy(&program);
+    let bridge = |run: RunId, record: &CapabilityRecord| {
+        let bug = match run.0 {
+            1 => Bug::AtTheFirstMessage,
+            _ => Bug::Never,
+        };
+        Panics::new(Bridge::new(run, record), bug)
+    };
+    let (hosted, session) = start_from(root.path(), Script::Whole, bridge, program.clone()).await;
+    let runs = hosted.runs();
+    let mut view = Remote::attach(Target::local(&root.path().join("s")).unwrap(), session);
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let exactly = |path: &Path| Exactly::of(Some(path));
+    // One is live, so there is nothing to agree to.
+    assert_eq!(runs.over(), None);
+    assert!(!runs.start_after(1, exactly(&program)));
+    view.submit("c1", "Hello.");
+    let over = over(&runs, 1).await;
+    assert_eq!(
+        (over.reason, over.program.as_deref()),
+        (RunEnd::Lost, Some(program.as_path()))
+    );
+
+    // Updated after somebody has said yes.
+    let old = exactly(over.program.as_deref().unwrap());
+    put_copy(&program);
+    assert!(!runs.start_after(2, old.clone()), "it is of another run");
+    assert!(runs.start_after(1, old.clone()));
+    assert!(!runs.start_after(1, old), "it was used");
+    let over = self::over(&runs, 2).await;
+    assert_eq!(over.reason, RunEnd::NotStarted);
+    let said = over.said.as_deref().unwrap();
+    assert!(said.contains("when somebody agreed to start it"), "{said}");
+    view.until("why nothing was started", |replica, _| {
+        let run = replica.state().run.as_ref();
+        let why = run.and_then(|run| run.detail.as_deref());
+        why.is_some_and(|why| why.contains("when somebody agreed to start it"))
+    })
+    .await;
+    assert_eq!(counted(root.path(), "started"), 1);
+
+    // With the new one named, from any thread.
+    let yes = exactly(over.program.as_deref().unwrap());
+    let asks = runs.clone();
+    assert!(
+        std::thread::spawn(move || asks.start_after(2, yes))
+            .join()
+            .unwrap()
+    );
+    view.until("the next run", |replica, _| is_ready(replica.state(), 3))
+        .await;
+    assert_eq!(runs.over(), None);
+    hosted.stop().await.unwrap();
+    let run = stored(root.path()).await.run.unwrap();
+    assert_eq!((run.id, run.status), (3, RunStatus::Ended));
+    assert_eq!(counted(root.path(), "started"), 2);
+}
+
+/// RIG-LIFE-001: whoever is asked about another run hears why the last one ended.
+#[tokio::test]
+async fn a_warning_right_before_the_end_is_handed_on() {
+    let root = tempfile::tempdir().unwrap();
+    let (hosted, _) = start(root.path(), Script::OpensAnother, Bridge::new).await;
+    let over = over(&hosted.runs(), 1).await;
+    assert_eq!(over.reason, RunEnd::Exited);
+    let said = over.said.as_deref();
+    assert_eq!(said, Some("the provider did not resume the session"));
+    hosted.stop().await.unwrap();
+}
+
+/// Until this run has ended.
+async fn over(runs: &Runs, run: u64) -> Over {
+    timeout(Duration::from_secs(20), async {
+        loop {
+            match runs.over() {
+                Some(over) if over.run == run => return over,
+                _ => sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await
+    .expect("the run ends")
 }
 
 /// `demo::serve_until` starts this program as the provider with arguments that a test

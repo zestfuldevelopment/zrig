@@ -1,10 +1,12 @@
 //! Runs the provider's process for a host.
 
+use std::fmt;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -25,7 +27,7 @@ use zrig_store::Disk;
 use crate::find::Folders;
 use crate::host::{self, Host, HostError};
 use crate::logic;
-use crate::program::Program;
+use crate::program::{Exactly, Program};
 use crate::run::{Act, Bridge, Limits, Run, Seen};
 use crate::serve::{Inputs, Server};
 
@@ -66,8 +68,85 @@ pub struct Hosted {
     orders: mpsc::UnboundedSender<Order>,
     thread: Option<JoinHandle<()>>,
     done: Option<oneshot::Receiver<()>>,
+    latest: Shared,
     /// How long a stop waits for the provider's thread.
     patience: Duration,
+}
+
+/// How the last run ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Over {
+    pub run: u64,
+    pub reason: RunEnd,
+    pub exit_code: Option<i64>,
+    /// Why, as far as the host knows. If it does not, [`Run::warning`], which may still be
+    /// about something else.
+    pub said: Option<String>,
+    /// What this host found as the provider's program when it started the run. Another
+    /// process may look in other folders.
+    pub program: Option<PathBuf>,
+}
+
+/// What the provider's thread and those who ask for runs both know.
+#[derive(Default)]
+struct Latest {
+    /// Set once the host has been told of the end, until another run is asked for.
+    over: Option<Over>,
+    /// The program that the next run was agreed to with. Any will do if there is none.
+    agreed: Option<Exactly>,
+    /// Of the run that is live or that ended last.
+    program: Option<PathBuf>,
+    /// [`Run::warning`] of the run that ends now.
+    warning: Option<String>,
+}
+
+type Shared = Arc<Mutex<Latest>>;
+
+/// Nothing is ever left half done in there, not even by a panic.
+fn latest(shared: &Shared) -> MutexGuard<'_, Latest> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks a host for another run. It doesn't keep the host going.
+#[derive(Clone)]
+pub struct Runs {
+    inputs: Inputs<logic::Run>,
+    start: Start,
+    latest: Shared,
+}
+
+impl fmt::Debug for Runs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Runs").finish_non_exhaustive()
+    }
+}
+
+impl Runs {
+    /// Nothing happens if a run is live or if the host has stopped.
+    fn start(&self) {
+        let start = logic::Run::Start(self.start.clone());
+        self.inputs.send(host::Input::Provider(start));
+    }
+
+    /// How the last run ended. `None` while one is live or about to start.
+    pub fn over(&self) -> Option<Over> {
+        latest(&self.latest).over.clone()
+    }
+
+    /// Asks for the run that somebody agreed to after `run` had ended, with exactly this
+    /// program. False if that is not how things are any more: another run has been asked
+    /// for since. If the program is another one by then, the run ends without a start.
+    pub fn start_after(&self, run: u64, program: Exactly) -> bool {
+        let mut latest = latest(&self.latest);
+        if latest.over.take_if(|over| over.run == run).is_none() {
+            return false;
+        }
+        latest.agreed = Some(program);
+        // Under the lock, so that nobody else asks in between. The host has the end of the
+        // last run already.
+        self.start();
+        true
+    }
 }
 
 impl Hosted {
@@ -77,6 +156,24 @@ impl Hosted {
         directory: &Path,
         loopback: bool,
         setup: Setup<P, F>,
+    ) -> io::Result<Self>
+    where
+        D: Disk + Send + 'static,
+        P: Provider + Send + 'static,
+        B: Bridge,
+        F: FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
+    {
+        Self::start_agreed(host, directory, loopback, setup, None).await
+    }
+
+    /// Like [`Hosted::start`]. The first run starts only with the program that was
+    /// `agreed` to, if one is named.
+    pub async fn start_agreed<D, P, B, F>(
+        host: Host<Session, D>,
+        directory: &Path,
+        loopback: bool,
+        setup: Setup<P, F>,
+        agreed: Option<Exactly>,
     ) -> io::Result<Self>
     where
         D: Disk + Send + 'static,
@@ -94,7 +191,14 @@ impl Hosted {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let inputs = server.inputs();
+        let latest = Arc::new(Mutex::new(Latest {
+            agreed,
+            ..Latest::default()
+        }));
+        let reports = Reports {
+            inputs: server.inputs(),
+            latest: Arc::clone(&latest),
+        };
         let start = Start {
             label: setup.label.clone(),
             directory: None,
@@ -107,7 +211,7 @@ impl Hosted {
         let thread = std::thread::Builder::new()
             .name("zrig-provider".into())
             .spawn(move || {
-                runtime.block_on(provide(setup, received, inputs));
+                runtime.block_on(provide(setup, received, reports));
                 // On Windows, a read that a child of the provider holds up may still be
                 // going on. Dropping the runtime would wait for it.
                 runtime.shutdown_background();
@@ -119,6 +223,7 @@ impl Hosted {
             orders,
             thread: Some(thread),
             done: Some(done),
+            latest,
             patience,
         };
         hosted.start_run();
@@ -127,8 +232,16 @@ impl Hosted {
 
     /// Asks for a run. Nothing happens if one is live.
     pub fn start_run(&self) {
-        let start = logic::Run::Start(self.start.clone());
-        self.server.inputs().send(host::Input::Provider(start));
+        self.runs().start();
+    }
+
+    /// For whoever asks for a run later, from any thread.
+    pub fn runs(&self) -> Runs {
+        Runs {
+            inputs: self.server.inputs(),
+            start: self.start.clone(),
+            latest: Arc::clone(&self.latest),
+        }
     }
 
     /// The host, for its port and for admissions and revocations.
@@ -160,11 +273,45 @@ impl Hosted {
     }
 }
 
+/// Tells the host what a run does, and everybody else when it has ended.
+struct Reports {
+    inputs: Inputs<logic::Run>,
+    latest: Shared,
+}
+
+impl Reports {
+    /// Returns whether the host is still there.
+    fn send(&self, run: u64, signal: Signal) -> bool {
+        let over = match &signal {
+            Signal::Ended {
+                reason,
+                exit_code,
+                detail,
+            } => Some((reason.clone(), *exit_code, detail.clone())),
+            _ => None,
+        };
+        let input = host::Input::Provider(logic::Run::Signal { run, signal });
+        let host_goes_on = self.inputs.send(input);
+        // After the host has it: whoever sees this may ask for the next run at once.
+        if let Some((reason, exit_code, detail)) = over {
+            let mut latest = latest(&self.latest);
+            latest.over = Some(Over {
+                run,
+                reason,
+                exit_code,
+                said: detail.or_else(|| latest.warning.take()),
+                program: latest.program.clone(),
+            });
+        }
+        host_goes_on
+    }
+}
+
 /// One run after another, until the host stops.
 async fn provide<P, B, F>(
     mut setup: Setup<P, F>,
     mut orders: mpsc::UnboundedReceiver<Order>,
-    inputs: Inputs<logic::Run>,
+    reports: Reports,
 ) where
     P: Provider,
     B: Bridge,
@@ -178,7 +325,7 @@ async fn provide<P, B, F>(
         // Out here, so that it is still known after a panic.
         let mut stopping = false;
         let host_goes_on = {
-            let run = provide_run(&mut setup, run, &mut orders, &inputs, &mut stopping);
+            let run = provide_run(&mut setup, run, &mut orders, &reports, &mut stopping);
             let mut provided = pin!(run);
             // A bug in an adapter must not leave a run that never ends.
             std::future::poll_fn(|cx| {
@@ -194,7 +341,7 @@ async fn provide<P, B, F>(
                 exit_code: None,
                 detail: Some("zrig had an internal error, so the provider was stopped.".into()),
             };
-            inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
+            reports.send(run, signal)
         });
         if stopping || !host_goes_on {
             return;
@@ -207,7 +354,7 @@ async fn provide_run<P, B, F>(
     setup: &mut Setup<P, F>,
     number: u64,
     orders: &mut mpsc::UnboundedReceiver<Order>,
-    inputs: &Inputs<logic::Run>,
+    reports: &Reports,
     stopping: &mut bool,
 ) -> bool
 where
@@ -215,11 +362,17 @@ where
     B: Bridge,
     F: FnMut(RunId, &CapabilityRecord) -> B,
 {
-    let report = |signal| {
-        let run = number;
-        inputs.send(host::Input::Provider(logic::Run::Signal { run, signal }))
+    let report = |signal| reports.send(number, signal);
+    let agreed = {
+        let mut latest = latest(&reports.latest);
+        latest.over = None;
+        latest.warning = None;
+        latest.agreed.take()
     };
-    let (mut child, program) = match launch(&setup.provider, &setup.open) {
+    let mut found = None;
+    let launched = launch(&setup.provider, &setup.open, agreed, &mut found);
+    latest(&reports.latest).program = found;
+    let (mut child, program) = match launched {
         Ok(launched) => launched,
         Err(detail) => {
             return report(Signal::Ended {
@@ -253,6 +406,9 @@ where
                 Act::Reply { .. } => {}
                 Act::Kill => child.kill(),
                 Act::Report(signal) => {
+                    if matches!(signal, Signal::Ended { .. }) {
+                        latest(&reports.latest).warning = run.warning().map(Into::into);
+                    }
                     if !report(signal) {
                         // The host has stopped, so nobody can steer it any more.
                         child.kill();
@@ -355,7 +511,13 @@ fn task_run(task: &Task) -> u64 {
     }
 }
 
-fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Provided, Program), String> {
+/// Notes in `found` which program it is. It is not started if somebody `agreed` to another.
+fn launch(
+    provider: &impl Provider,
+    open: &OpenSession,
+    agreed: Option<Exactly>,
+    found: &mut Option<PathBuf>,
+) -> Result<(Provided, Program), String> {
     if provider.needs_callback() {
         return Err("This host cannot run a provider that calls back yet.".into());
     }
@@ -363,9 +525,17 @@ fn launch(provider: &impl Provider, open: &OpenSession) -> Result<(Provided, Pro
         return Err("This host can only run a provider that has a process.".into());
     };
     let folders = Folders::from_env(&spec.cwd);
-    let found = folders.find(&spec.program);
-    let program = found.map_err(|error| format!("Cannot start the provider. {error}"))?;
+    let program = folders.find(&spec.program);
+    let program = program.map_err(|error| format!("Cannot start the provider. {error}"))?;
+    *found = Some(program.clone());
     let noted = Program::note(&program);
+    if agreed.is_some_and(|agreed| !noted.is(&agreed)) {
+        return Err(format!(
+            "{} is not the program that was there when somebody agreed to start it. It may \
+             have been updated in between, so nothing was started.",
+            program.display()
+        ));
+    }
     match spawn(&program, &spec, &folders) {
         Ok(child) => Ok((child, noted)),
         Err(error) => Err(format!("Cannot start {}: {error}", program.display())),

@@ -4,7 +4,7 @@ use std::fs::{self, File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use zrig_host::program::Program;
+use zrig_host::program::{Exactly, Program};
 
 fn written(directory: &Path, name: &str, text: &str) -> PathBuf {
     let path = directory.join(name);
@@ -39,6 +39,22 @@ fn reading_and_starting_a_program_does_not_change_it() {
     fs::hard_link(&path, root.path().join("other name")).unwrap();
     written(root.path(), "other", "two");
     assert!(!program.has_changed());
+}
+
+/// A yes from before the program was there is for no program, also not for the first one
+/// that turns up.
+#[test]
+fn a_yes_names_only_a_program_that_was_there() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("program");
+    let without = [Exactly::of(None), Exactly::of(Some(&path))];
+    let missing = Program::note(&path);
+    written(root.path(), "program", "one");
+    let there = Program::note(&path);
+    assert!(there.is(&Exactly::of(Some(&path))));
+    for yes in &without {
+        assert!(!there.is(yes) && !missing.is(yes), "{yes:?}");
+    }
 }
 
 #[test]

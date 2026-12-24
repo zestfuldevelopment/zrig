@@ -15,7 +15,8 @@ use zrig_store::{FsDisk, StoreError};
 
 use crate::host::{self, Host, HostError, Ids};
 use crate::listen;
-use crate::process::{Hosted, Setup};
+use crate::process::{Hosted, Runs, Setup};
+use crate::program::Exactly;
 use crate::run::Bridge;
 
 /// What the phone may do.
@@ -41,6 +42,8 @@ pub struct Started {
     pub session: SessionId,
     /// If it was asked for.
     pub phone: Option<Phone>,
+    /// Starts another run after the last one has ended.
+    pub runs: Runs,
 }
 
 #[derive(Debug)]
@@ -88,6 +91,24 @@ where
     B: Bridge,
     F: FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
 {
+    serve_agreed(directory, phone, setup, None, stop, ready)
+}
+
+/// Like [`serve_until`]. The first run starts only with the program that was `agreed` to,
+/// if one is named.
+pub fn serve_agreed<P, B, F>(
+    directory: &Path,
+    phone: bool,
+    setup: Setup<P, F>,
+    agreed: Option<Exactly>,
+    stop: impl Future,
+    ready: impl FnOnce(&Started),
+) -> Result<(), Error>
+where
+    P: Provider + Send + 'static,
+    B: Bridge,
+    F: FnMut(RunId, &CapabilityRecord) -> B + Send + 'static,
+{
     let disk = match FsDisk::open(directory) {
         Ok(disk) => disk,
         Err(StoreError::InUse(_)) => return Err(Error::InUse),
@@ -95,7 +116,7 @@ where
     };
     // A killed host leaves its own behind, and nobody shall take it for this one's.
     let _ = std::fs::remove_file(directory.join(listen::ENDPOINT_FILE));
-    let served = serve_from(disk, directory, phone, setup, stop, ready);
+    let served = serve_from(disk, directory, phone, setup, agreed, stop, ready);
     served.map_err(|Failure(error)| Error::Other(error))
 }
 
@@ -104,6 +125,7 @@ fn serve_from<P, B, F>(
     directory: &Path,
     phone: bool,
     setup: Setup<P, F>,
+    agreed: Option<Exactly>,
     stop: impl Future,
     ready: impl FnOnce(&Started),
 ) -> Result<(), Failure>
@@ -127,14 +149,19 @@ where
     let failed: Option<HostError> = runtime.block_on(async {
         // Before anyone can know of this host, so that a stop is never missed.
         let signal = asked_to_stop()?;
-        let mut hosted = Hosted::start(host, &directory, phone, setup).await?;
+        let mut hosted = Hosted::start_agreed(host, &directory, phone, setup, agreed).await?;
         let phone = key.map(|(device_id, key)| Phone {
             port: hosted.server().port(),
             device_id,
             key,
             session: session.clone(),
         });
-        ready(&Started { session, phone });
+        let runs = hosted.runs();
+        ready(&Started {
+            session,
+            phone,
+            runs,
+        });
         tokio::select! {
             failed = hosted.failed() => return Ok::<_, Failure>(Some(failed)),
             () = signal => {}

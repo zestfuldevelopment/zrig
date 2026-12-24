@@ -98,10 +98,14 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet: 
 | --- | --- |
 | `run.rs` | One run without I/O or clock. It decides what to write, report and stop, and when. |
 | `process.rs` | Starts the process, moves the bytes and says what time it is |
-| `program.rs` | Says whether the file of the running program was replaced |
+| `program.rs` | Says whether the file of the running program was replaced, and names the one that somebody agreed to |
 | `logic.rs` | Connects the session logic of `zrig-core` to the host |
 
 **One start for each run (RIG-SES-001).** Only the session logic starts a run, and only when none is live. Another view, or asking twice, starts nothing.
+
+**Another run after the last one has ended (RIG-LIFE-001).** The host goes on without a provider, so that the session can still be read. It starts no other run by itself. A person gets one by starting `zrig` again: that asks the running host. A view that only connects again asks for nothing, or a provider that always fails would be started again and again. The new run knows nothing of the conversation so far.
+
+**Each start needs a yes of its own (RIG-AUTH-003).** Between two starts, the provider's settings and the program itself can change. So a yes names the program's file (path, size, time of writing and number on the disk) as it was before the question, and for another run in the same host also the run that has ended. The host compares the file right before it starts the program. If it is another one, or if there was none, the run ends without a start and says why. If another run has been asked for since, the yes has no effect. The folder and the mode cannot change through `zrig` while a host runs. What this does not notice: a change in files that the program loads by itself, such as the real program behind a script, and in the provider's own settings between the yes and the start. On Windows also a file of the same size and with the same time of writing, if it takes the place of the old one within about 15 seconds: Windows then gives it the old time of creation too. The demo needs no yes, because it starts no real provider.
 
 **A dispatch is `sent` once its bytes are written and flushed,** never before. If the write fails, it is not reported as sent. The provider can answer before the host has seen that its own write is done, so a view may show the answer while the message is `pending` for a moment.
 
