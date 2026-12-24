@@ -9,7 +9,7 @@ use zrig_host::process::Setup;
 use zrig_host::run::Limits;
 use zrig_host::service::{Error, Started, serve_until};
 use zrig_provider::{ApprovalPosture, OpenSession, current_host};
-use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
+use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION};
 
 use crate::sessions::{Mode, Session};
 
@@ -35,7 +35,12 @@ pub fn rules(provider: &str, mode: Mode) -> String {
     let here = current_host();
     // Only the provider itself can say which version it is, and it has not started yet.
     let (provider, tested) = match provider {
-        CODEX => ("Codex", (here == TESTED_HOST).then_some(TESTED_VERSION)),
+        CODEX => (
+            "Codex",
+            TESTED_HOSTS
+                .contains(&here.as_str())
+                .then_some(TESTED_VERSION),
+        ),
         other => (other, None),
     };
     let edits = match tested {

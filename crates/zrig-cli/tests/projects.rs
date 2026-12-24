@@ -462,7 +462,7 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     let home = Home::new("words");
     let said = home.start(&home.folder("app"), &[]);
     let here = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let words = if here == "linux-aarch64" {
+    let words = if ["linux-aarch64", "macos-aarch64"].contains(&here.as_str()) {
         "You approve each edit that Codex asks for, if zrig has checked your version".to_owned()
     } else {
         format!(

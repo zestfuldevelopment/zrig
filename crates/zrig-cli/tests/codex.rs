@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use zrig_client::connect::Target;
 use zrig_core::Replica;
 use zrig_proto::*;
-use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
+use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
 pub fn actor(name: &str) -> ActorId {
     ActorId::new(name).unwrap()
@@ -316,8 +316,8 @@ fn asks(replica: &Replica) -> bool {
 #[ignore = "needs codex installed"]
 async fn two_projects_of_one_name_are_never_mixed_up() {
     check_version();
-    if zrig_provider::current_host() != TESTED_HOST {
-        eprintln!("left out: Codex's requests can only be allowed on {TESTED_HOST}");
+    if !TESTED_HOSTS.contains(&zrig_provider::current_host().as_str()) {
+        eprintln!("left out: Codex's requests can only be allowed on {TESTED_HOSTS:?}");
         return;
     }
     let model = Model::start();
@@ -452,7 +452,7 @@ async fn a_person_works_with_codex_through_the_host() {
     .await;
 
     view.submit("edit", EDIT);
-    if zrig_provider::current_host() == TESTED_HOST {
+    if TESTED_HOSTS.contains(&zrig_provider::current_host().as_str()) {
         view.until("the question about the file", |view, _| {
             let requests = &view.state().requests;
             requests
@@ -501,7 +501,7 @@ async fn a_person_works_with_codex_through_the_host() {
         assert!(!project.join("hello.txt").exists());
     }
 
-    if zrig_provider::current_host() == TESTED_HOST {
+    if TESTED_HOSTS.contains(&zrig_provider::current_host().as_str()) {
         view.submit("wait", WAIT);
         view.until("the third turn", |view, _| {
             view.state().turns.len() == 3 && ended(view, 3).is_none()
