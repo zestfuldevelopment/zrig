@@ -55,10 +55,11 @@ pub struct Limits {
     pub interrupt: u64,
     /// How long the provider may take to exit after it was asked to.
     pub exit: u64,
-    /// The most text that an item keeps, in bytes. The rest is left out, and the
-    /// item says so.
+    /// The most text that an item keeps, in bytes. That is its beginning while it goes on.
+    /// Once it has ended, that is its beginning and its end, and between them how much was
+    /// left out.
     pub item: usize,
-    /// The most that a run may add to the session, in bytes of JSON. The provider is
+    /// The most that a run may have in the session, in bytes of JSON. The provider is
     /// then stopped. A session that is too large for one frame can't be attached to.
     pub run: usize,
 }
@@ -143,8 +144,9 @@ pub struct Run<B> {
     warning: Option<String>,
     stopping: bool,
     kill_at: Option<u64>,
-    /// How much text each open item has.
-    items: BTreeMap<Name, usize>,
+    /// What each open item has said.
+    items: BTreeMap<Name, Said>,
+    /// How much of this run is in the session, in bytes of JSON.
     added: usize,
     /// It has said too much. Only its end and news about dispatches still count.
     cut_off: bool,
@@ -501,9 +503,9 @@ impl<B: Bridge> Run<B> {
         }
     }
 
-    /// Shortens what an item says beyond the limit. `None` if nothing is left.
+    /// What the session gets of what an item says. `None` if that is nothing.
     fn shorten(&mut self, signal: Signal) -> Option<Signal> {
-        let limit = self.limits.item;
+        let most = self.limits.item;
         match signal {
             Signal::ItemStarted {
                 item,
@@ -512,8 +514,9 @@ impl<B: Bridge> Run<B> {
                 text,
                 operation,
             } => {
-                let text = cut(text, limit);
-                self.items.insert(item, text.len());
+                let mut said = Said::default();
+                let text = said.add(text, most).unwrap_or_default();
+                self.items.insert(item, said);
                 Some(Signal::ItemStarted {
                     item,
                     turn,
@@ -523,12 +526,7 @@ impl<B: Bridge> Run<B> {
                 })
             }
             Signal::ItemOutput { item, text } => {
-                let had = self.items.entry(item).or_default();
-                if *had > limit {
-                    return None;
-                }
-                let text = cut(text, limit - *had);
-                *had += text.len();
+                let text = self.items.entry(item).or_default().add(text, most)?;
                 Some(Signal::ItemOutput { item, text })
             }
             Signal::ItemEnded {
@@ -538,17 +536,26 @@ impl<B: Bridge> Run<B> {
                 text,
                 exit_code,
             } => {
-                self.items.remove(&item);
+                let said = self.items.remove(&item).unwrap_or_default();
+                let shown = said.shown;
+                let text = match text {
+                    Some(text) => Some(ends(text, most)),
+                    // What came in pieces stays as it is, unless some of it was left out.
+                    None => said.start.is_some().then(|| said.text(most)),
+                };
+                if text.is_some() {
+                    self.added -= shown;
+                }
                 Some(Signal::ItemEnded {
                     item,
                     outcome,
                     stopped_by,
-                    text: text.map(|text| cut(text, limit)),
+                    text,
                     exit_code,
                 })
             }
             Signal::Notice { text } => Some(Signal::Notice {
-                text: cut(text, limit),
+                text: ends(text, most),
             }),
             signal => Some(signal),
         }
@@ -616,11 +623,103 @@ fn exit_code(input: &Input) -> Option<i64> {
     }
 }
 
-/// At most `limit` bytes of the text, and a remark if that is not all of it.
-fn cut(mut text: String, limit: usize) -> String {
-    if text.len() > limit {
-        text.truncate(text.floor_char_boundary(limit));
-        text.push_str("\n[The rest was left out because it is too long.]");
+/// What an open item has said.
+#[derive(Default)]
+struct Said {
+    /// All of it, in bytes.
+    total: usize,
+    /// What the session shows of it, in bytes of JSON.
+    shown: usize,
+    /// Its beginning, once not all of it can stay.
+    start: Option<String>,
+    /// What follows. Of a very long text it is only the end, but more than can stay.
+    rest: String,
+}
+
+impl Said {
+    /// Returns what people see of the next piece while the item goes on. That ends after
+    /// `most` bytes of the whole text.
+    fn add(&mut self, mut text: String, most: usize) -> Option<String> {
+        let before = self.total;
+        self.total += text.len();
+        self.rest.push_str(&text);
+        if self.start.is_none() && self.total > most {
+            // The end is worth more. In a build log it has the errors.
+            let rest = self.rest.split_off(line_before(&self.rest, most / 4));
+            self.start = Some(std::mem::replace(&mut self.rest, rest));
+        }
+        // Seldom, because everything that stays is moved.
+        if self.rest.len() > 2 * most {
+            let gone = self.rest.ceil_char_boundary(self.rest.len() - most);
+            self.rest.drain(..gone);
+        }
+        if before > most {
+            return None;
+        }
+        if self.total > most {
+            text.truncate(text.floor_char_boundary(most - before));
+            // This may be the last word. If the host dies now, nobody knows the end.
+            text.push_str("\n[More came after this. It's left out here.]");
+        }
+        self.shown += json(&text);
+        Some(text)
+    }
+
+    /// All of it, or its beginning and its end.
+    fn text(self, most: usize) -> String {
+        let Some(start) = self.start else {
+            return self.rest;
+        };
+        let least = self.rest.len().saturating_sub(most - start.len());
+        let end = &self.rest[line_after(&self.rest, least)..];
+        // The provider may have left out a part before this one was cut.
+        let left_out = match self.total - start.len() - end.len() {
+            1 => "At least 1 byte is".into(),
+            bytes => format!("At least {} bytes are", with_commas(bytes)),
+        };
+        let next = if start.ends_with('\n') { "" } else { "\n" };
+        format!("{start}{next}[{left_out} left out here.]\n{end}")
+    }
+}
+
+/// All of a text, or its beginning and its end if it is longer than `most` bytes.
+fn ends(text: String, most: usize) -> String {
+    if text.len() <= most {
+        return text;
+    }
+    let mut said = Said::default();
+    said.add(text, most);
+    said.text(most)
+}
+
+/// Where the beginning of a text ends that may have `most` bytes. That is after a whole
+/// line if one ends nearby, and never inside a character.
+fn line_before(text: &str, most: usize) -> usize {
+    let at = text.floor_char_boundary(most);
+    let line = text[..at].rfind('\n').map(|line| line + 1);
+    line.filter(|line| at - line <= at / 8).unwrap_or(at)
+}
+
+/// The same for where the end of a text begins.
+fn line_after(text: &str, least: usize) -> usize {
+    let at = text.ceil_char_boundary(least);
+    // A line may begin right here.
+    let from = at.saturating_sub(1);
+    let line = text.as_bytes()[from..].iter().position(|b| *b == b'\n');
+    let line = line.map(|line| from + line + 1);
+    line.filter(|line| line - at <= (text.len() - at) / 8)
+        .unwrap_or(at)
+}
+
+/// With a comma before every three digits.
+fn with_commas(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
     }
     text
 }
@@ -629,15 +728,12 @@ fn cut(mut text: String, limit: usize) -> String {
 fn size(signal: &Signal) -> usize {
     /// Names, IDs and the like.
     const REST: usize = 256;
-    fn json(value: &impl serde::Serialize) -> usize {
-        serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
-    }
     match signal {
         Signal::ItemStarted {
             text, operation, ..
         } => REST + json(text) + json(operation),
         Signal::ItemOutput { text, .. } => json(text),
-        // It replaces what the item has, but the log keeps both.
+        // It replaces what the item had, which no longer counts.
         Signal::ItemEnded { text, .. } => text.as_ref().map_or(0, json),
         Signal::RequestOpened { ask, .. } => REST + json(ask),
         Signal::Notice { text } | Signal::Limit { text, .. } => REST + json(text),
@@ -652,4 +748,8 @@ fn size(signal: &Signal) -> usize {
         | Signal::Dispatch { .. }
         | Signal::Ended { .. } => REST,
     }
+}
+
+fn json(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |json| json.len())
 }
