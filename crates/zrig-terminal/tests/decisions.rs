@@ -685,7 +685,8 @@ fn read(state: &State) -> [String; 2] {
 fn rig_cmd_003_a_turn_that_goes_on_after_an_interrupt_says_so() {
     use DispatchStatus::*;
     const END: &str = "If `zrig` started this host, you can end it: leave, then run `zrig stop`. \
-                       Commands that are running may go on.";
+                       Commands that are running may go on. \
+                       A new start doesn't know this conversation.";
     let requested = "! Interrupt requested, not acknowledged; the turn has not ended.";
     let silent = "! The turn is still running. The provider has not acknowledged the interrupt.";
     let refused = "! Interrupt refused by the provider; the turn has not ended.";

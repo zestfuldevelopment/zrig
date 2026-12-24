@@ -4,7 +4,7 @@ zrig · connected · working · ‹Fake provider›
   got it; the turn has not ended.
   Ctrl-C tries again. If `zrig` started this host, you can end
    it: leave, then run `zrig stop`. Commands that are running
-  may go on.
+  may go on. A new start doesn't know this conversation.
 ! Dispatches unresolved: 1. They are not sent again.
 the provider's reason:
 │ The command deletes files

@@ -210,7 +210,8 @@ fn rig_cmd_003_the_way_to_end_a_turn_is_the_one_the_view_was_handed() {
                     Some(stop) => {
                         let way = format!(
                             "If `zrig` started this host, you can end it: leave, then run \
-                             `{stop}`. Commands that are running may go on."
+                             `{stop}`. Commands that are running may go on. A new start doesn't \
+                             know this conversation."
                         );
                         let way = if offered {
                             format!("{again} {way}")

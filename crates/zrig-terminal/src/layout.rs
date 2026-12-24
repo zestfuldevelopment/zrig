@@ -315,7 +315,7 @@ impl Here {
         let (stop, _) = self.start_over.as_ref()?;
         Some(format!(
             "If `zrig` started this host, you can end it: leave, then run `{}`. Commands that \
-             are running may go on.",
+             are running may go on. A new start doesn't know this conversation.",
             text::inline(stop)
         ))
     }

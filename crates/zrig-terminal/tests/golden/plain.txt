@@ -56,7 +56,7 @@ output:
   got it; the turn has not ended.
   `interrupt` tries again. If `zrig` started this host, you
   can end it: leave, then run `zrig stop`. Commands that are
-  running may go on.
+  running may go on. A new start doesn't know this conversation.
 ! Dispatches unresolved: 1. They are not sent again.
 request 1: unresolved whether the provider has it; it is not
   sent again
