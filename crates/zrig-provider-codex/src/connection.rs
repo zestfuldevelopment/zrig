@@ -687,14 +687,14 @@ impl CodexConnection {
         }));
     }
 
-    /// Within the sandbox only where probes showed that an allowed operation stayed in
-    /// the sandbox. Under other policies Codex uses the same request, with no
-    /// marker, to ask to run a command outside it.
     /// With this policy, Codex asked before it started anything.
     fn asks_first(&self) -> bool {
         self.policy.as_deref() == Some("untrusted")
     }
 
+    /// Within the sandbox only where probes showed that an allowed operation stayed in
+    /// the sandbox. Under other policies Codex uses the same request, with no
+    /// marker, to ask to run a command outside it.
     fn access(&self, subject: &Subject, params: &Value) -> Access {
         const PLAIN: &[&str] = &[
             "availableDecisions",

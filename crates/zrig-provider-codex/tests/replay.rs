@@ -1218,27 +1218,31 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
 }
 
 /// A command goes on after its turn. For a status that the adapter does not know, it has
-/// ended, and nobody knows how.
+/// ended, and nobody knows how. The policy makes no difference.
 #[test]
 fn rig_cmd_003_a_command_ends_as_its_status_says() {
     let interrupted = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
         "turn": {"id": "turn-1", "status": "interrupted"}}});
-    for (status, expected) in [
+    let cases = [
         ("completed", ItemEnd::Completed),
         ("failed", ItemEnd::Failed),
         ("declined", ItemEnd::NotRun),
         ("paused", ItemEnd::Ended),
-    ] {
-        let mut connection = running(1, TESTED_VERSION);
-        let ended = json!({"method": "item/completed", "params": {"threadId": "thread-1",
-            "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
-                "status": status}}});
-        let (events, _) = feed(&mut *connection, &[interrupted.clone(), ended]);
-        let ends = events.iter().filter_map(|event| match event {
-            Body::ItemEnded { end, .. } => Some(*end),
-            _ => None,
-        });
-        assert_eq!(ends.collect::<Vec<_>>(), [expected], "{status}");
+    ];
+    for policy in ["untrusted", "on-request"] {
+        for (status, expected) in cases {
+            let posture = ApprovalPosture::ProviderDefault;
+            let mut connection = running_as(1, TESTED_VERSION, posture, policy, "workspaceWrite");
+            let ended = json!({"method": "item/completed", "params": {"threadId": "thread-1",
+                "turnId": "turn-1", "item": {"id": "command-1", "type": "commandExecution",
+                    "status": status}}});
+            let (events, _) = feed(&mut *connection, &[interrupted.clone(), ended]);
+            let ends = events.iter().filter_map(|event| match event {
+                Body::ItemEnded { end, .. } => Some(*end),
+                _ => None,
+            });
+            assert_eq!(ends.collect::<Vec<_>>(), [expected], "{policy}, {status}");
+        }
     }
 }
 
