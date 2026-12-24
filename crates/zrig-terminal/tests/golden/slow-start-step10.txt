@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider is starting.
+! This session doesn't say which mode it runs in.
 ! unsupported event ×3 ‹run.delayed›
-
 
 
 

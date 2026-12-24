@@ -1,6 +1,6 @@
 zrig · connected · idle · ‹Fake provider› · ‹~/work/kiwi›
 ! The provider is starting.
-
+Asks before each edit.
 
 
 

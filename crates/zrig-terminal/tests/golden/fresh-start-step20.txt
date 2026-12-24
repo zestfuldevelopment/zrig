@@ -1,4 +1,5 @@
 zrig · connected · idle · ‹Fake provider›
+! Edits files and runs commands in its sandbox without asking.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 you:
 │ Call the project Kiwi.
@@ -14,7 +15,6 @@ you:
 │ It is called Kiwi.
 assistant:
 │ Thank you. Before that I didn't know it.
-
 
 
 

@@ -1,4 +1,5 @@
 === 01-empty
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
 > you can now: say
 === 02-streaming
@@ -23,15 +24,20 @@ in directory:
 > you can now: interrupt · answer 1
 === 04-gap
 ! GAP: events are missing. Actions are off until they arrive.
+Asks before each edit.
 > you can now: nothing
 === 05-catching-up
 ! CATCHING UP: newer state has not arrived. Actions are off.
+Asks before each edit.
 === 06-disconnected
 ! DISCONNECTED: this is the last state received. Nothing can
   be sent. Trying to reconnect.
+Asks before each edit.
 === 07-decided
 ! CATCHING UP: newer state has not arrived. Actions are off.
+Asks before each edit.
 * State is current again.
+Asks before each edit.
 request 1:
   answered by ‹Phone›:
   (allow once)
@@ -46,12 +52,15 @@ output:
   │ running 3 tests
 > you can now: interrupt
 === 08-interrupt-requested
+Asks before each edit.
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
 > you can now: nothing
 === 09-interrupt-acknowledged
+Asks before each edit.
 ! Interrupt acknowledged; the turn has not ended.
 === 10-unresolved
+Asks before each edit.
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn has not ended.
   `interrupt` tries again. If `zrig` started this host, you
@@ -66,6 +75,7 @@ request 1: unresolved whether the provider has it; it is not
 ! If `zrig` started this host, you can start over: leave, then
    run `zrig` again. The new start doesn't know this
   conversation.
+Asks before each edit.
 ! The turn was lost: what it did last is unknown. Check what
   it changed.
 ! Interrupt unresolved: it is not known whether the provider
@@ -76,6 +86,7 @@ tool [outcome unresolved] command
 > you can now: nothing
 === 12-unsupported
 * State is current again.
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
 ! unsupported event ×3 · actions off ‹example.new-event›
 === 13-questions
@@ -107,6 +118,7 @@ in directory:
    allowed. The host declines it.
 > you can now: interrupt
 === 15-no-sandbox
+Asks before each edit.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 ! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
 == request 4 ==
@@ -128,6 +140,7 @@ diff:
   to answer: answer 4 <choice>
 > you can now: interrupt · answer 4
 === 16-closed-and-tried-again
+Asks before each edit.
 ! Interrupt requested, not acknowledged; the turn has not
   ended.
   Earlier attempts: 1 refused.
@@ -138,6 +151,7 @@ request 1: the provider closed the request; that does not show
 === 17-revoked
 ! REVOKED: this client's access was removed. Nothing can be
   sent. This is the last state received.
+Asks before each edit.
 ! Interrupt requested, not acknowledged; the turn had not
   ended.
   Earlier attempts: 1 refused.

@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! It is not known whether the provider has a sandbox.
 ! unsupported event ×1 · actions off ‹session.created›
 ! unsupported event ×2 · actions off ‹run.starting›
@@ -20,7 +21,6 @@ command:
   withdrawn without an answer: the provider closed it
 ! ‹Fake provider› was started again here. It doesn't know anything
   above this line.
-
 
 
 

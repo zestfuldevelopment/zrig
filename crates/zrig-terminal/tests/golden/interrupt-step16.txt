@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn has not ended.
   Earlier attempts: 1 acknowledged, 1 refused.
@@ -23,7 +24,6 @@ approval request:
 command:
 │ make install
   withdrawn without an answer: someone asked to stop the turn
-
 == your answer to the approval ==
   [1] (allow once)
   [2] (deny)

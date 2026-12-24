@@ -2,6 +2,7 @@ zrig · connected · idle · ‹Fake provider›
 ! The provider exited.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! The mode ‹something new› isn't known to this version of zrig.
 you:
 │ Call the project Kiwi.
 assistant:
@@ -16,7 +17,6 @@ you:
 │ It is called Kiwi.
 assistant:
 │ Thank you. Before that I didn't know it.
-
 
 
 

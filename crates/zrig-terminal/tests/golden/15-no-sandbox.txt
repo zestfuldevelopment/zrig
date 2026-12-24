@@ -1,7 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+Asks before each edit.
 ! NO SANDBOX: whatever is allowed runs with your own access.
 ! UNTESTED provider version ‹9.9.9› on ‹linux-aarch64›
-│ I will remove it.
 approval needed:
 the provider's reason:
 │ The command deletes files

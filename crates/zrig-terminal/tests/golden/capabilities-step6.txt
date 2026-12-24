@@ -1,7 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! UNTESTED provider version ‹1.3.0› on ‹linux-aarch64›
-command:
 │ make install
 approval needed (2 of 4):
 file change:

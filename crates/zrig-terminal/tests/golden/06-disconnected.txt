@@ -1,6 +1,7 @@
 zrig · disconnected · was waiting for an answer · ‹Fake provide…
 ! DISCONNECTED: this is the last state received. Nothing can
   be sent. Trying to reconnect.
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
@@ -14,7 +15,6 @@ command:
 in directory:
 │ /work/demo
 ! It is not known whether the provider has a sandbox.
-
 == your answer to the approval ==
   [1] (allow once)
   [2] (deny)

@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Fake provider› · ‹~/work/kiwi›
 ! The provider is starting.
+! This session doesn't say which mode it runs in.
 you:
 │ Call the project Kiwi.
 assistant:
@@ -14,7 +15,6 @@ assistant:
 │ Thank you. Before that I didn't know it.
 ! ‹Fake provider› was started again here. It doesn't know anything
   above this line.
-
 
 
 

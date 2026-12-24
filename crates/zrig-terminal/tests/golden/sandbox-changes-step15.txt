@@ -1,7 +1,7 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! The provider may approve actions itself, without asking.
+! This session doesn't say which mode it runs in.
 ! NO SANDBOX: whatever is allowed runs with your own access.
-│ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
 approval needed (2 of 5):
 command:

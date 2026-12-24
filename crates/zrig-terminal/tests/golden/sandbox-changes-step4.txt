@@ -1,4 +1,5 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 approval needed (1 of 5):
 command:
 │ make install
@@ -20,7 +21,6 @@ command:
 ! This version of zrig does not know what allowing it adds to the
   provider's access, so it cannot be allowed here. A newer version may
   be able to allow it.
-
 
 
 

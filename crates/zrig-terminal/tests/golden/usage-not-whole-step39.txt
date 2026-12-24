@@ -2,7 +2,7 @@ zrig · connected · idle · ‹Fake provider›
 ! The provider was lost; it may still be running.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
-
+! This session doesn't say which mode it runs in.
 
 
 

@@ -1,5 +1,6 @@
 zrig · connected · working · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 you:
 │ Remove the build directory
 assistant:
@@ -17,7 +18,6 @@ in directory:
   (allow once)
   │ Allow once
   the provider has not confirmed it
-
 
 
 

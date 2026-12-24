@@ -1,6 +1,6 @@
 zrig · connected · idle · ‹Demo› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
-
+! This session doesn't say which mode it runs in.
 
 
 

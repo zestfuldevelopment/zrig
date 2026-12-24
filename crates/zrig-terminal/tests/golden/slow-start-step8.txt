@@ -2,8 +2,8 @@ zrig · connected · idle · ‹Fake provider›
 ! The provider exited with code 0.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! This session doesn't say which mode it runs in.
 ! unsupported event ×2 ‹run.delayed›
-
 
 
 

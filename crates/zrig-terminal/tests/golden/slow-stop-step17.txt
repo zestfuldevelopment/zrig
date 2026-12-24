@@ -1,11 +1,11 @@
 zrig · connected · working · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt requested, not acknowledged; the turn has not ended.
   Earlier attempts: 1 acknowledged.
 question:
 question 1 of 1:
 │ Go on?
   withdrawn without an answer: someone asked to stop the turn
-
 
 
 

@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! It is not known whether the provider has a sandbox.
 ! This turn was lost, and zrig doesn't know what it did last. Check
   your files. ‹Fake provider› doesn't remember this conversation, so say
@@ -7,7 +8,6 @@ zrig · connected · waiting for an answer · ‹Fake provider›
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 2. They are not sent again.
-  withdrawn without an answer: someone asked to stop the turn
 approval request:
 command:
 │ make install

@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! It is not known whether the provider has a sandbox.
 approval needed (1 of 2):
 file change:
@@ -21,7 +22,6 @@ moved to:
 diff:
 │
 ! It is not known whether the provider has a sandbox.
-
 
 
 == your answer to the approval (1 of 2) ==

@@ -1,11 +1,11 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 notice:
 │ The provider reports that a limit is reached.
 notice:
 │ The provider reports that a limit is reached.
 assistant:
 │ It went on.
-
 
 
 

@@ -1,4 +1,5 @@
 zrig · connected · idle · ‹Scripted provider›
+Asks before each edit.
 ! Interrupt acknowledged; the turn was interrupted.
 you:
 │ run the tests
@@ -23,7 +24,6 @@ assistant:
 │ I'll run the tests first.
 tool [completed] command
   │ make test
-
 
 
 

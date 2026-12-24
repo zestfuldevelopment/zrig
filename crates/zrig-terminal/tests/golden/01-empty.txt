@@ -1,6 +1,6 @@
 zrig · connected · idle · ‹Fake provider›
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
-
 
 
 

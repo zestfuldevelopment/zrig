@@ -1,4 +1,5 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 tool [completed · exit 0] command
   │ make
 tool [failed · exit 2] command
@@ -13,7 +14,6 @@ tool [stopped, cause unknown] command
   │ make lint
 tool [stopped, cause unknown] command
   │ make fuzz
-
 
 
 

@@ -1,5 +1,5 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
-│ +b
+! This session doesn't say which mode it runs in.
 approval needed (3 of 8):
 ! This version of zrig does not know all of this request, so it cannot
    be answered here. A newer version can answer it.

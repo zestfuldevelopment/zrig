@@ -1,10 +1,10 @@
 zrig · connected · working · ‹Fake provider›
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
 you:
 │ Clean the build directory.
 assistant (streaming):
 │ I will remo
-
 
 
 

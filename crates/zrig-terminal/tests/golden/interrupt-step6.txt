@@ -1,5 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! It is not known whether the provider has a sandbox.
 ! Interrupt requested, not acknowledged; the turn has not ended.
 approval request:
@@ -14,7 +15,6 @@ approval needed:
 command:
 │ make install
 ! It is not known whether the provider has a sandbox.
-
 
 
 

@@ -3,8 +3,8 @@ zrig · connected · idle · ‹Fake provider›
   │ The provider stopped.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! This session doesn't say which mode it runs in.
 ! unsupported event ×3 ‹run.delayed›
-
 
 
 

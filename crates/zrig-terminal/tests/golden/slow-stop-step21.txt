@@ -1,4 +1,5 @@
 zrig · connected · working · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt refused by the provider; the turn has not ended.
   Earlier attempts: 1 acknowledged, 1 unresolved.
   Ctrl-C tries again. If `zrig` started this host, you can end it:
@@ -8,7 +9,6 @@ question:
 question 1 of 1:
 │ Go on?
   withdrawn without an answer: someone asked to stop the turn
-
 
 
 

@@ -1,7 +1,7 @@
 zrig · connected · working · ‹Fake provider›
+Asks before each edit.
 ! It is not known whether the provider has a sandbox.
 ! Interrupt acknowledged; the turn has not ended.
-you:
 │ Clean the build directory.
 assistant:
 │ I will remove it.

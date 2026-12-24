@@ -3,12 +3,12 @@ zrig · connected · idle · ‹Fake provider›
   │ The provider stopped.
 ! If `zrig` started this host, you can start over: leave, then run
   `zrig` again. The new start doesn't know this conversation.
+! This session doesn't say which mode it runs in.
 ! The turn was lost: what it did last is unknown. Check what it
   changed.
 ! Interrupt unresolved: it is not known whether the provider got it;
   the turn was lost.
 ! Dispatches unresolved: 3. They are not sent again.
-command:
 │ make install
   answered by you:
   (deny)

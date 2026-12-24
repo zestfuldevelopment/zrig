@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! Interrupt acknowledged; the turn was interrupted; tools may still be
    running.
-  │ make
 tool [failed · exit 2] command
   │ make test
 tool [stopped by a person · exit 0] command

@@ -1,8 +1,8 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider is starting.
+! This session doesn't say which mode it runs in.
 notice:
 │ The provider is signed out.
-
 
 
 

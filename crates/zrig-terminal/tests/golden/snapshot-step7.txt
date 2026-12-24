@@ -1,5 +1,6 @@
 zrig · connected · idle · ‹Long session› · ‹Fake provider›
 ! It is not known who decides approvals in this run.
+! This session doesn't say which mode it runs in.
 ! UNTESTED provider version ‹1.2.0› on ‹linux-aarch64›
 ! The turn failed.
 ! unsupported event ×2 ‹future.note›
@@ -25,7 +26,6 @@ command:
   (deny)
   │ Deny
   the provider has not confirmed it
-
 
 
 > _

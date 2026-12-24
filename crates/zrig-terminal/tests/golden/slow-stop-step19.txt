@@ -1,4 +1,5 @@
 zrig · connected · working · ‹Fake provider›
+! This session doesn't say which mode it runs in.
 ! The turn is still running. The provider has not acknowledged the
   interrupt.
   Earlier attempts: 1 acknowledged.
@@ -9,7 +10,6 @@ question:
 question 1 of 1:
 │ Go on?
   withdrawn without an answer: someone asked to stop the turn
-
 
 
 
