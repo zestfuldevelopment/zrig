@@ -316,6 +316,18 @@ fn rig_auth_003_the_mode_line_for_a_run_that_states_none() {
     the_line_stays(None, &mode_words("none"));
 }
 
+/// The longest of these lines wraps in a narrow window, and no word of it is cut.
+#[test]
+fn rig_ren_001_the_mode_line_wraps_in_a_narrow_window() {
+    let mut state = waiting();
+    state.requests.clear();
+    state.run.as_mut().unwrap().mode = Some(RunMode::ReadsAndEdits);
+    let mut app = app(state, (40, 24));
+    let screen = shown(&mut app, Instant::now());
+    let text = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(text.contains(&mode_words("reads_and_edits")), "{screen}");
+}
+
 /// Plain mode says that a warning is over, also where the mode line stays. It does not say
 /// so when there was none.
 #[test]

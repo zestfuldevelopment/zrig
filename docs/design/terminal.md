@@ -115,8 +115,8 @@ An approval is hard to take back, so it takes deliberate input.
 
   | Mode | Line |
   | --- | --- |
-  | `edits` | Asks before each edit. |
-  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before each edit. |
+  | `edits` | Asks before edits, except what your own rules or hooks allow. |
+  | `reads_and_edits` | Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow. |
   | `sandbox` | Edits files and runs commands in its sandbox without asking. |
   | Another word | The mode ‹…› isn't known to this version of zrig. |
   | None, although a run has started | This session doesn't say which mode it runs in. |

@@ -664,9 +664,9 @@ pub(crate) fn mode_rows(page: Page, state: &State) -> Vec<Row> {
 /// unless the mode is one that asks before it edits and adds nothing to read.
 fn mode_words(mode: Option<&RunMode>) -> (Style, String) {
     let words = match mode {
-        Some(RunMode::Edits) => return (Style::Chrome, "Asks before each edit.".into()),
+        Some(RunMode::Edits) => return (Style::Chrome, "Asks before edits, except what your own rules or hooks allow.".into()),
         Some(RunMode::ReadsAndEdits) => {
-            "! Reads files by itself, also outside the project. Asks before each edit.".into()
+            "! Reads files by itself, also outside the project. Asks before edits, except what your own rules or hooks allow.".into()
         }
         Some(RunMode::Sandbox) => {
             "! Edits files and runs commands in its sandbox without asking.".into()
