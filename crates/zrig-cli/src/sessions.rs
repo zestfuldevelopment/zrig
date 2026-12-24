@@ -100,6 +100,15 @@ impl About {
         })
     }
 
+    pub fn place(&self) -> Place {
+        let folder = &self.folder;
+        match Identity::of(folder) {
+            _ if !folder.is_dir() => Place::Nothing,
+            Ok(now) if !self.identity.may_be(&now) => Place::Another,
+            _ => Place::Same,
+        }
+    }
+
     /// Short, to compare two of them in one build of zrig. It is no protection against
     /// anybody: whoever can write a session's file is its owner.
     pub fn digest(&self) -> String {
@@ -128,12 +137,7 @@ pub enum Place {
 
 impl Session {
     pub fn place(&self) -> Place {
-        let folder = &self.about.folder;
-        match Identity::of(folder) {
-            _ if !folder.is_dir() => Place::Nothing,
-            Ok(now) if !self.about.identity.may_be(&now) => Place::Another,
-            _ => Place::Same,
-        }
+        self.about.place()
     }
 }
 
@@ -251,18 +255,17 @@ impl Sessions {
 
     /// Makes a session for `folder`, or returns the one that somebody else has just made.
     /// If a session cannot be read, the caller has asked whether it is this folder's.
-    pub fn make(
-        &self,
-        folder: &Path,
-        provider: &str,
-        program: Option<PathBuf>,
-    ) -> io::Result<Session> {
+    /// Fails if another folder has the path now than the one in `about`.
+    pub fn make(&self, about: &About) -> io::Result<Session> {
         let _alone = self.lock()?;
-        match self.find(folder)? {
+        match self.find(&about.folder)? {
             Found::Nothing { .. } => {}
             Found::Session(session) | Found::Replaced(session) => return Ok(session),
         }
-        let about = About::new(folder, provider, program)?;
+        if about.place() != Place::Same {
+            return Err(has_changed(&about.folder));
+        }
+        let about = about.clone();
         let random = zrig_host::listen::random()?.0;
         let name: String = random[..8]
             .iter()
@@ -345,17 +348,6 @@ impl Sessions {
         Err(has_changed(&session.about.folder))
     }
 
-    /// The session as it is now. Fails if another window has moved it to another folder
-    /// since: nobody gets there from the one that they are in.
-    pub fn unmoved(session: &Session) -> io::Result<Session> {
-        let now = Self::at(&session.directory)?;
-        let (old, new) = (&session.about, &now.about);
-        if (&old.folder, &old.identity) != (&new.folder, &new.identity) {
-            return Err(has_changed(&old.folder));
-        }
-        Ok(now)
-    }
-
     /// For the host that has taken `directory`. Nobody changes the session after that,
     /// and whoever has begun to do so before is done when this has the lock.
     ///
@@ -417,7 +409,7 @@ impl Sessions {
     }
 }
 
-fn has_changed(folder: &Path) -> io::Error {
+pub fn has_changed(folder: &Path) -> io::Error {
     io::Error::other(format!(
         "the session of {} or its folder has changed since somebody was asked, so nothing was \
          started or changed. Try again",
@@ -594,7 +586,8 @@ mod tests {
         }
 
         fn make(&self, folder: &Path) -> Session {
-            self.sessions.make(folder, "one", None).unwrap()
+            let about = About::new(folder, "one", None).unwrap();
+            self.sessions.make(&about).unwrap()
         }
 
         fn found(&self, folder: &Path) -> Found {
@@ -620,7 +613,8 @@ mod tests {
         assert_eq!(computer.found(&one), Found::Session(first.clone()));
         assert_eq!(computer.found(&two), Found::Session(second));
         // A second call makes no second session, whatever it asks for.
-        let again = computer.sessions.make(&one, "two", None).unwrap();
+        let about = About::new(&one, "two", None).unwrap();
+        let again = computer.sessions.make(&about).unwrap();
         assert_eq!(again, first);
         assert_eq!(first.directory.file_name().unwrap().len(), 16);
     }
@@ -732,7 +726,7 @@ mod tests {
         let before = fs::read(&file).unwrap();
         // A host starts while somebody else changes the session.
         let changing = sessions.lock().unwrap();
-        let host = crate::hold::Hold::take(&session.directory).unwrap();
+        let host = crate::hold::tests::take(&session.directory);
         let reading = {
             let directory = session.directory.clone();
             let agreed = session.about.digest();
@@ -771,6 +765,19 @@ mod tests {
         assert_eq!(computer.found(&folder), Found::Replaced(session.clone()));
         let kept = computer.sessions.move_to(&session, &folder).unwrap();
         assert_eq!(computer.found(&folder), Found::Session(kept));
+    }
+
+    /// Nobody has been asked about the folder that has the path now.
+    #[test]
+    fn no_session_is_made_for_a_folder_that_has_come_since() {
+        let computer = Computer::new();
+        let folder = computer.folder("a");
+        let about = About::new(&folder, "one", None).unwrap();
+        fs::rename(&folder, computer.folder("b").join("old")).unwrap();
+        computer.folder("a");
+        let why = computer.sessions.make(&about).unwrap_err().to_string();
+        assert!(why.contains("has changed since"), "{why}");
+        assert_eq!(computer.sessions.all().unwrap().0, []);
     }
 
     /// RIG-AUTH-003: the host compares, so nothing can come in between.

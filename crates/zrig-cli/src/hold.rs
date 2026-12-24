@@ -6,6 +6,11 @@
 //! and puts its ID in at once. So nobody reads what an earlier host has said as if it were
 //! from this one, and a request reaches only the host that it was meant for.
 //!
+//! The file also counts how often somebody has said stop. Each host hands the number on to
+//! the next one. Whoever starts a host notes it when they agree to that, and the host takes
+//! the directory only if the number is still the same. So a stop also ends every start that
+//! began before it, wherever that one is by then.
+//!
 //! The order of the locks: whoever has the one of [`crate::sessions`] may take the short
 //! one here, and nobody waits for another lock while they have the short one. A host takes
 //! its directory here first, then reads its session under that lock, and opens the store,
@@ -23,7 +28,7 @@ use serde::{Deserialize, Serialize};
 const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the host that runs now says about itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Host {
     pub id: String,
     /// Clients can find it.
@@ -32,6 +37,22 @@ pub struct Host {
     pub phone: bool,
     /// Somebody has asked it to stop.
     pub stop: bool,
+    /// What it was started for: the digest that it has compared with its session.
+    #[serde(default)]
+    pub serves: String,
+    /// How often somebody has said stop here, to this host or to any before it.
+    #[serde(default)]
+    pub stops: u64,
+}
+
+/// What becomes of a host that wants a directory.
+#[derive(Debug)]
+pub enum Taken {
+    Its(Hold),
+    /// Another host has it.
+    InUse,
+    /// Somebody has said stop since the start.
+    Stopped,
 }
 
 /// The directory belongs to this process until it drops this or ends.
@@ -43,11 +64,16 @@ pub struct Hold {
 }
 
 impl Hold {
-    /// `None` if another host has it.
-    pub fn take(directory: &Path) -> io::Result<Option<Self>> {
+    /// For a host that serves `serves`, and whose start noted `since` as the number of
+    /// stops.
+    pub fn take(directory: &Path, since: u64, serves: &str) -> io::Result<Taken> {
         let said = Said::open(directory, true)?.expect("it is made if it is missing");
+        let stops = said.last()?.map_or(0, |(last, _)| last.stops);
+        if stops != since {
+            return Ok(Taken::Stopped);
+        }
         let Some(alive) = free(&said.alive, true)? else {
-            return Ok(None);
+            return Ok(Taken::InUse);
         };
         let random = zrig_host::listen::random()?.0;
         let id: String = random[..16].iter().map(|b| format!("{b:02x}")).collect();
@@ -56,8 +82,10 @@ impl Hold {
             ready: false,
             phone: false,
             stop: false,
+            serves: serves.to_owned(),
+            stops,
         })?;
-        Ok(Some(Self {
+        Ok(Taken::Its(Self {
             directory: directory.to_owned(),
             id,
             _alive: alive,
@@ -92,9 +120,40 @@ pub fn last(directory: &Path) -> io::Result<Option<(Host, bool)>> {
     }
 }
 
-/// Asks this one host to stop. False if it has ended, whether another one runs or not.
-pub fn ask_to_stop(directory: &Path, id: &str) -> io::Result<bool> {
-    change(directory, id, |host| host.stop = true)
+/// How often somebody has said stop here.
+pub fn stops(directory: &Path) -> io::Result<u64> {
+    Ok(last(directory)?.map_or(0, |(host, _)| host.stops))
+}
+
+/// Says stop: to the host that runs, whose ID this returns, and to every start that has
+/// begun. In one step, so none of them can slip through.
+pub fn stop(directory: &Path) -> io::Result<Option<String>> {
+    let said = match Said::open(directory, true) {
+        Ok(said) => said.expect("it is made if it is missing"),
+        // Nothing has ever been started here.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (mut host, runs) = said.last()?.unwrap_or_default();
+    host.stop = true;
+    host.stops += 1;
+    said.write(&host)?;
+    Ok(runs.then_some(host.id))
+}
+
+/// The same, but only if nobody else has said stop since `since`, and only to the host with
+/// this ID. Returns the number of stops after it, or `None` if there was one in between.
+pub fn stop_one(directory: &Path, id: &str, since: u64) -> io::Result<Option<u64>> {
+    let mut asked = false;
+    change(directory, id, |host| {
+        asked = host.stops == since;
+        if asked {
+            host.stop = true;
+            host.stops += 1;
+        }
+    })?;
+    let now = stops(directory)?;
+    Ok((now == since + u64::from(asked)).then_some(now))
 }
 
 /// False if the host with this ID does not run.
@@ -227,21 +286,72 @@ pub(crate) mod tests {
         (Root { _files, _alone }, directory)
     }
 
+    /// As a host that somebody has started just now.
+    pub(crate) fn take(directory: &Path) -> Option<Hold> {
+        take_since(directory, stops(directory).unwrap())
+    }
+
+    pub(crate) fn take_since(directory: &Path, since: u64) -> Option<Hold> {
+        match Hold::take(directory, since, "").unwrap() {
+            Taken::Its(hold) => Some(hold),
+            Taken::InUse | Taken::Stopped => None,
+        }
+    }
+
+    /// RIG-SES-003: a stop reaches a start whose host is on its way, and also after other
+    /// hosts have come and gone.
+    #[test]
+    fn no_host_comes_from_a_start_before_the_last_stop() {
+        let (_root, directory) = directory();
+        let is_stopped = |since| {
+            let taken = Hold::take(&directory, since, "").unwrap();
+            assert!(matches!(taken, Taken::Stopped), "{taken:?}");
+        };
+        // Nobody has the directory yet.
+        assert_eq!(stop(&directory).unwrap(), None);
+        is_stopped(0);
+        let since = stops(&directory).unwrap();
+        let first = take_since(&directory, since).unwrap();
+        assert_eq!(stop(&directory).unwrap().as_ref(), Some(&first.id));
+        is_stopped(since);
+        drop(first);
+        is_stopped(since);
+        // The next one overwrites what the first one has said, but not this.
+        drop(take(&directory).unwrap());
+        is_stopped(since);
+        assert_eq!(stops(&directory).unwrap(), since + 1);
+        assert!(take_since(&directory, since + 1).is_some());
+    }
+
+    #[test]
+    fn a_stop_for_one_host_spares_the_others_and_never_hides_another_stop() {
+        let (_root, directory) = directory();
+        let first = take(&directory).unwrap();
+        assert_eq!(stop_one(&directory, "another", 0).unwrap(), Some(0));
+        assert!(!first.is_asked_to_stop().unwrap());
+        assert_eq!(stop_one(&directory, &first.id, 0).unwrap(), Some(1));
+        assert!(first.is_asked_to_stop().unwrap());
+        stop(&directory).unwrap();
+        assert_eq!(stop_one(&directory, &first.id, 1).unwrap(), None);
+        assert_eq!(stop_one(&directory, "another", 1).unwrap(), None);
+        assert_eq!(stops(&directory).unwrap(), 2);
+    }
+
     /// RIG-SES-003. Everything here can happen within one tick of any clock.
     #[test]
     fn what_a_killed_host_said_is_never_from_the_next_one() {
         let (_root, directory) = directory();
         assert_eq!(current(&directory).unwrap(), None);
         for _ in 0..50 {
-            let killed = Hold::take(&directory).unwrap().unwrap();
+            let killed = take(&directory).unwrap();
             killed.is_ready(true).unwrap();
-            assert!(ask_to_stop(&directory, &killed.id).unwrap());
+            assert_eq!(stop(&directory).unwrap().as_ref(), Some(&killed.id));
             assert!(killed.is_asked_to_stop().unwrap());
-            assert!(Hold::take(&directory).unwrap().is_none(), "it has it");
+            assert!(take(&directory).is_none(), "it has it");
             // Nothing is cleaned up, as after a kill.
             drop(killed);
             assert_eq!(current(&directory).unwrap(), None);
-            let next = Hold::take(&directory).unwrap().unwrap();
+            let next = take(&directory).unwrap();
             let host = current(&directory).unwrap().unwrap();
             assert_eq!(host.id, next.id);
             assert!(!host.ready && !host.phone && !host.stop, "{host:?}");
@@ -251,12 +361,20 @@ pub(crate) mod tests {
     #[test]
     fn a_request_reaches_only_the_host_that_it_is_for() {
         let (_root, directory) = directory();
-        let first = Hold::take(&directory).unwrap().unwrap();
+        let first = take(&directory).unwrap();
         let id = first.id.clone();
         drop(first);
-        assert!(!ask_to_stop(&directory, &id).unwrap(), "nobody runs");
-        let second = Hold::take(&directory).unwrap().unwrap();
-        assert!(!ask_to_stop(&directory, &id).unwrap(), "another one runs");
+        assert_eq!(
+            stop_one(&directory, &id, 0).unwrap(),
+            Some(0),
+            "nobody runs"
+        );
+        let second = take(&directory).unwrap();
+        assert_eq!(
+            stop_one(&directory, &id, 0).unwrap(),
+            Some(0),
+            "another runs"
+        );
         assert!(!second.is_asked_to_stop().unwrap());
     }
 
@@ -265,11 +383,11 @@ pub(crate) mod tests {
     fn half_a_file_keeps_nobody_from_the_host() {
         let (_root, directory) = directory();
         let half = |name| fs::write(directory.with_added_extension(name), "{\"id\":").unwrap();
-        let host = Hold::take(&directory).unwrap().unwrap();
+        let host = take(&directory).unwrap();
         half("host.new");
         #[cfg(unix)]
         let mut before = File::open(directory.with_added_extension("host")).unwrap();
-        assert!(ask_to_stop(&directory, &host.id).unwrap());
+        assert_eq!(stop(&directory).unwrap().as_ref(), Some(&host.id));
         assert!(host.is_asked_to_stop().unwrap());
         // The file that was there has not been touched, so it was never half written.
         #[cfg(unix)]
@@ -281,7 +399,7 @@ pub(crate) mod tests {
         // Such as after a power loss.
         half("host");
         assert_eq!(current(&directory).unwrap(), None);
-        assert!(Hold::take(&directory).unwrap().is_some());
+        assert!(take(&directory).is_some());
         assert_eq!(current(&directory).unwrap(), None);
     }
 
@@ -302,7 +420,7 @@ pub(crate) mod tests {
             let looking = [scope.spawn(look), scope.spawn(look)];
             for _ in 0..300 {
                 // A look never keeps a host from its directory.
-                let hold = Hold::take(&directory).unwrap().expect("nobody has it");
+                let hold = take(&directory).expect("nobody has it");
                 hold.is_ready(true).unwrap();
             }
             done.store(true, std::sync::atomic::Ordering::Relaxed);
