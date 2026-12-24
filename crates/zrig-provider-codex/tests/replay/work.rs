@@ -2,6 +2,7 @@
 //! tests. The adapter looks at the real folder, so it gets an empty one, and the tests
 //! and the recordings still see `/work`.
 
+use super::recording::renamed;
 use super::*;
 use std::path::Path;
 use zrig_provider::{CapabilityRecord, Connection, Output};
@@ -29,28 +30,6 @@ pub fn connect(codex: &Codex, run: RunId, open: &OpenSession) -> Box<dyn Connect
         connection: codex.connect(run, &open),
         real: real.to_str().expect("UTF-8 path").into(),
     })
-}
-
-/// Every text that is the folder `from`, or a path in it, names `to` instead.
-fn renamed(value: Value, from: &str, to: &str) -> Value {
-    let text = |text: String| match text.strip_prefix(from) {
-        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("{to}{rest}"),
-        _ => text,
-    };
-    match value {
-        Value::String(value) => Value::String(text(value)),
-        Value::Array(items) => {
-            let items = items.into_iter();
-            items.map(|item| renamed(item, from, to)).collect()
-        }
-        Value::Object(fields) => {
-            let fields = fields.into_iter();
-            fields
-                .map(|(name, field)| (text(name), renamed(field, from, to)))
-                .collect()
-        }
-        other => other,
-    }
 }
 
 /// Names the real folder in provider messages, one on each line. Twice gives the same

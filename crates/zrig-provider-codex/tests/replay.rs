@@ -18,12 +18,12 @@ use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
 #[path = "replay/links.rs"]
 mod links;
+#[path = "support/recording.rs"]
+mod recording;
 #[path = "replay/work.rs"]
 mod work;
 
-fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
-}
+use recording::{fixtures, with_sandbox_check};
 
 /// Where tests may write, with no link in the path. On Windows a drive is written as
 /// people write it.
@@ -51,32 +51,6 @@ fn connect(run: u64, resume: Option<&str>, approvals: ApprovalPosture) -> Box<dy
         trusted_workspace: false,
     };
     work::connect(&codex(), RunId(run), &open)
-}
-
-/// Adds the sandbox check to a recording from before the adapter sent it. The question
-/// and the reply come from `sandbox-starts`, which is another run. The files keep what
-/// was recorded.
-fn with_sandbox_check(trace: &str) -> String {
-    if trace.contains("command/exec") {
-        return trace.to_owned();
-    }
-    let other = fs::read_to_string(fixtures().join("sandbox-starts.jsonl")).expect("trace");
-    let mut check = other
-        .lines()
-        .filter(|line| line.contains("sandbox-check"))
-        .map(|line| serde_json::from_str::<Value>(line).expect("trace line"));
-    let (mut question, reply) = (check.next().expect("check"), check.next().expect("reply"));
-    let mut lines = Vec::new();
-    for line in trace.lines() {
-        lines.push(line.to_owned());
-        let line: Value = serde_json::from_str(line).expect("trace line");
-        let sandbox = &line["provider"]["result"]["sandbox"];
-        if sandbox.is_object() {
-            question["host"]["params"]["sandboxPolicy"] = sandbox.clone();
-            lines.extend([question.to_string(), reply.to_string()]);
-        }
-    }
-    lines.join("\n")
 }
 
 /// Replays one trace, delivering provider output `chunk` bytes at a time.
