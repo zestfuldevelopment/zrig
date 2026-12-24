@@ -10,6 +10,7 @@
 {"run":2,"type":"turn_started","turn":"turn-1"}
 {"run":2,"type":"item_started","turn":"turn-1","item":"item-1","kind":"user_message"}
 {"run":2,"type":"item_ended","item":"item-1","end":"completed","exit_code":null,"text":"synthetic text"}
+{"run":2,"type":"resumable","session":"thread-2"}
 {"run":2,"type":"item_started","turn":"turn-1","item":"item-2","kind":"message"}
 {"run":2,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":2,"type":"item_output","item":"item-2","text":"synthetic "}
