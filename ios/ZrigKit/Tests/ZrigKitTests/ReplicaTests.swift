@@ -173,6 +173,19 @@ func divergedSnapshot() throws {
     #expect(replica.cursor?.incarnation == IncarnationID("inc_2"))
 }
 
+@Test("RIG-CMD-002: the history counts every attach that does not confirm the position")
+func historyIsCounted() throws {
+    var replica = try waitingForApproval()
+    let first = replica.history
+    replica.disconnected()
+    _ = try attach(&replica, head: 6)
+    #expect(replica.history == first)
+    // The same incarnation, and a position the host does not have.
+    replica.disconnected()
+    _ = try attach(&replica, head: 6, next: "diverged")
+    #expect(replica.history == first + 1)
+}
+
 @Test("RIG-AUTH-002: a revoked close is terminal for the view")
 func revoked() throws {
     var replica = try waitingForApproval()

@@ -8,6 +8,7 @@ struct ZrigApp: App {
     #if DEBUG
         private static let vanishing = SampleSession(vanishing: true)
         @State private var withdrawTaps = 0
+        @State private var historyTaps = 0
 
         init() { MainThreadWatch.start() }
     #endif
@@ -25,15 +26,24 @@ struct ZrigApp: App {
                     if phase != .inactive { model.setActive(phase == .active) }
                 }
                 #if DEBUG
-                    // For the UI test: the question goes away when it asks.
+                    // For the UI tests: the question goes away, or comes again in
+                    // another history, when a test asks.
                     .overlay(alignment: .topLeading) {
                         if ProcessInfo.processInfo.arguments.contains("--sample-vanishing") {
-                            Button("Withdraw") {
-                                withdrawTaps += 1
-                                Task { await Self.vanishing.withdrawQuestion() }
+                            HStack {
+                                Button("Withdraw") {
+                                    withdrawTaps += 1
+                                    Task { await Self.vanishing.withdrawQuestion() }
+                                }
+                                .accessibilityIdentifier("sample-withdraw")
+                                .accessibilityValue("tapped \(withdrawTaps)")
+                                Button("New history") {
+                                    historyTaps += 1
+                                    Task { await Self.vanishing.changeHistory() }
+                                }
+                                .accessibilityIdentifier("sample-history")
+                                .accessibilityValue("tapped \(historyTaps)")
                             }
-                            .accessibilityIdentifier("sample-withdraw")
-                            .accessibilityValue("tapped \(withdrawTaps)")
                         }
                     }
                 #endif

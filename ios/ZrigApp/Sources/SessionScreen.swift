@@ -70,6 +70,9 @@ struct SessionScreen: View {
                     }
                 }
                 .padding()
+                // In another history the same request ID can be another question,
+                // so no card keeps what was chosen or typed on it.
+                .id(model.update.history)
             }
             .defaultScrollAnchor(.bottom)
             footer

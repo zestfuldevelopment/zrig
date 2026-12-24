@@ -83,10 +83,22 @@ actor SampleSession: SessionSource {
         publish()
     }
 
+    /// As after a host whose log was put back: the same request IDs, in a history
+    /// that the replica cannot tell is the same one.
+    func changeHistory() {
+        replica.unreadable()
+        started = false
+        sequence = 0
+        start()
+        publish()
+    }
+
     private func publish() {
         notices += replica.settled().filter { $0.outcome != .accepted }
         continuation?.yield(
-            SessionUpdate(view: replica.checkpoint(for: viewer), notices: notices, sending: sending))
+            SessionUpdate(
+                view: replica.checkpoint(for: viewer), notices: notices, sending: sending,
+                history: replica.history))
     }
 
     private func start() {
