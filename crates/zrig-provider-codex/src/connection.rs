@@ -437,24 +437,39 @@ impl CodexConnection {
                 sink.write(&json!({"method": "initialized"}));
                 self.request(sink, "account/read", json!({}), Sent::Account);
                 self.settling = vec![SETTINGS_CHECK, FEATURES_CHECK];
-                let cwd = self.open.cwd.to_string_lossy();
-                sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
-                    "params": {"cwd": cwd}}));
-                sink.write(
-                    &json!({"id": FEATURES_CHECK, "method": "experimentalFeature/list",
-                    "params": {"limit": 1_000}}),
-                );
+                if trial() == "" {
+                    let cwd = self.open.cwd.to_string_lossy();
+                    sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
+                        "params": {"cwd": cwd}}));
+                    sink.write(
+                        &json!({"id": FEATURES_CHECK, "method": "experimentalFeature/list",
+                        "params": {"limit": 1_000}}),
+                    );
+                }
+                if trial() == "without" {
+                    self.settling.clear();
+                }
             }
             // The reply also holds an email address and account IDs. Take only
             // the state.
-            Sent::Account => sink.emit(Body::SignIn {
-                state: match (result.get("account"), result.get("requiresOpenaiAuth")) {
-                    (Some(Value::Object(_)), _) => SignIn::SignedIn,
-                    (_, Some(Value::Bool(true))) => SignIn::SignedOut,
-                    (_, Some(Value::Bool(false))) => SignIn::NotRequired,
-                    _ => SignIn::Unknown,
-                },
-            }),
+            Sent::Account => {
+                sink.emit(Body::SignIn {
+                    state: match (result.get("account"), result.get("requiresOpenaiAuth")) {
+                        (Some(Value::Object(_)), _) => SignIn::SignedIn,
+                        (_, Some(Value::Bool(true))) => SignIn::SignedOut,
+                        (_, Some(Value::Bool(false))) => SignIn::NotRequired,
+                        _ => SignIn::Unknown,
+                    },
+                });
+                if trial() == "sequential" {
+                    let cwd = self.open.cwd.to_string_lossy();
+                    sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
+                        "params": {"cwd": cwd}}));
+                }
+                if trial() == "without" {
+                    self.open_thread(sink);
+                }
+            }
             Sent::Open { resumed } => match text(result, "/thread/id") {
                 Some(thread) => {
                     let asked = self.open.resume.as_ref();
@@ -530,6 +545,12 @@ impl CodexConnection {
             ["apps", "plugins", "image_generation"].iter().all(is_off)
         };
         if off {
+            if search && trial() == "sequential" {
+                sink.write(
+                    &json!({"id": FEATURES_CHECK, "method": "experimentalFeature/list",
+                    "params": {"limit": 1_000}}),
+                );
+            }
             if self.settling.is_empty() {
                 self.open_thread(sink);
             }
@@ -680,6 +701,14 @@ impl CodexConnection {
 
     fn failed_reply(&mut self, sink: &mut Sink, sent: Sent, error: &Value) {
         let message = text(error, "/message").unwrap_or_default().to_owned();
+        if matches!(sent, Sent::Account) && trial() == "sequential" {
+            let cwd = self.open.cwd.to_string_lossy();
+            sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
+                "params": {"cwd": cwd}}));
+        }
+        if matches!(sent, Sent::Account) && trial() == "without" {
+            self.open_thread(sink);
+        }
         match sent {
             Sent::Submit(op) | Sent::Interrupt(op) => {
                 sink.reject(op, Rejection::Provider, message);
@@ -1688,4 +1717,10 @@ mod tests {
         let refused = Limit::RefusedFileChange;
         assert_eq!(without(refused), (false, true, true, true, false));
     }
+}
+
+fn trial() -> &'static str {
+    static TRIAL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| std::env::var("ZRIG_TRIAL").unwrap_or_default());
+    &TRIAL
 }

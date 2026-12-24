@@ -55,7 +55,12 @@ use Who::{Child as InChild, Main};
 use stand_in::{Answer, command, leaving, text};
 
 /// Longer than any single step took in testing. A stuck step fails the test.
-const STEP: Duration = Duration::from_secs(60);
+const STEP: Duration = Duration::from_secs(30);
+
+fn now() -> String {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("{:.3}", since.expect("time").as_secs_f64() % 100_000.0)
+}
 
 /// Which agent made a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -275,12 +280,23 @@ fn errors(home: &Path) -> fs::File {
 /// What is left to tell about a Codex that sent nothing more: whether it still runs, and
 /// the end of what it wrote about errors. The folder and everything in it are made up.
 fn silent(child: &mut Child, home: &Path) -> String {
+    let pid = child.id().to_string();
+    for (program, args) in [
+        ("sample", vec![pid.as_str(), "3", "-mayDie"]),
+        ("lsof", vec!["-nP", "-p", pid.as_str()]),
+    ] {
+        if let Ok(out) = Command::new(program).args(&args).output() {
+            let out = String::from_utf8_lossy(&out.stdout);
+            let lines: Vec<_> = out.lines().take(700).collect();
+            eprintln!("=== {program} {pid}\n{}", lines.join("\n"));
+        }
+    }
     // A process that is ending has a moment to do so.
     std::thread::sleep(Duration::from_secs(1));
     let ended = child.try_wait();
     let said = fs::read(home.join(ERRORS)).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
-    let mut last: Vec<_> = said.lines().rev().take(40).collect();
+    let mut last: Vec<_> = said.lines().rev().take(300).collect();
     last.reverse();
     format!("process {ended:?}, its errors:\n{}", last.join("\n"))
 }
@@ -300,6 +316,7 @@ impl Codex {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(errors(home))
+            .env("RUST_LOG", "info,codex_app_server=debug,codex_login=debug")
             .spawn()
             .expect("codex starts")
     }
@@ -906,6 +923,9 @@ impl Adapted {
             for output in std::mem::take(&mut self.out) {
                 match output {
                     Output::Write(bytes) => {
+                        let line = String::from_utf8_lossy(&bytes);
+                        let line: String = line.chars().take(220).collect();
+                        eprintln!("T {} {} > {line}", now(), self.child.id());
                         if let Err(why) = self.input.write_all(&bytes) {
                             let left = silent(&mut self.child, &self.home);
                             panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
@@ -927,6 +947,9 @@ impl Adapted {
                 let left = silent(&mut self.child, &self.home);
                 panic!("Codex went silent ({why}): {events:?}\n{left}")
             });
+            let line = String::from_utf8_lossy(&bytes);
+            let line: String = line.chars().take(220).collect();
+            eprintln!("T {} {} < {line}", now(), self.child.id());
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }

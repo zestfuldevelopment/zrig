@@ -86,6 +86,9 @@ fn respond(stream: TcpStream, answer: &impl Fn(&Value) -> Answer) -> std::io::Re
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let mut stream = stream;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let at = at.expect("time").as_secs_f64() % 100_000.0;
+    eprintln!("T {at:.3} stand-in asked {}", first.trim_end());
     if first.starts_with("POST /backend-api/ps/mcp") {
         let call = serde_json::from_slice(&body).unwrap_or_default();
         answer(&json!({"asked_for": "apps"}));
