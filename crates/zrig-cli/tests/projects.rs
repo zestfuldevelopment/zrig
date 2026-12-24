@@ -2328,7 +2328,7 @@ fn an_older_session_does_not_silently_become_the_current_one() {
 
     // Its host still runs: a second provider must not start next to it.
     home.zrig(&folder, &[])
-        .refused(&[named, "may be one of ~/app", "`zrig stop`"]);
+        .refused(&[named, "It could be ~/app", "zrig stop \""]);
     let terminal = home.terminal(&folder, &["--yes"]);
     let shown = terminal.until("zrig stop");
     assert!(!shown.contains("Type yes"), "{shown}");
@@ -2449,7 +2449,7 @@ fn a_replaced_folder_leads_to_no_second_host() {
     fs::write(&file, "").unwrap();
     let named = file.to_str().unwrap();
     home.zrig(&folder, &[])
-        .refused(&[named, "may be one of", "`zrig stop`"]);
+        .refused(&[named, "can't tell which folder", "zrig stop \""]);
     let terminal = home.terminal(&folder, &["--yes"]);
     let shown = terminal.until("zrig stop");
     assert!(!shown.contains("Type yes"), "{shown}");
@@ -2565,6 +2565,8 @@ fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
             .find(|it| *it != first && *it != before);
         [first, second.unwrap()].map(|session| session.join("session.json"))
     };
+    let busy = home.folder("busy");
+    home.start(&busy, &[]);
     let content = fs::read_to_string(&file).unwrap();
     fs::write(&file, "").unwrap();
     let named = file.to_str().unwrap();
@@ -2577,9 +2579,10 @@ fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
         (&other, start.to_vec()),
         (&moved, vec!["move", away.to_str().unwrap()]),
     ];
+    let only_this = format!("zrig stop \"{}\"", file.parent().unwrap().display());
     for (folder, arguments) in &ways {
         home.zrig(folder, arguments)
-            .refused(&[named, "may be one of", "`zrig stop`"]);
+            .refused(&[named, "can't tell which folder", &only_this]);
         if arguments.first() != Some(&"move") {
             let arguments = [&["--yes"], &arguments[..]].concat();
             let arguments = match arguments.as_slice() {
@@ -2591,14 +2594,59 @@ fn no_way_in_starts_a_provider_next_to_a_host_that_may_be_of_the_folder() {
             assert!(!shown.contains("Type yes"), "{shown}");
         }
     }
-    assert_eq!(home.kept().len(), 3);
-    let terminal = home.terminal(&folder, &["stop"]);
-    terminal.until("Type yes to do so");
+    assert_eq!(home.kept().len(), 4);
+
+    // The command ends that host from any folder, and not the one of that folder.
+    let kept = file.parent().unwrap().to_str().unwrap().to_owned();
+    home.zrig(&busy, &["stop", &kept])
+        .refused(&["nobody can tell for which folder", "at a terminal"]);
+    let terminal = home.terminal(&busy, &["stop", &kept]);
+    let shown = terminal.until("Type yes to do so");
+    assert!(
+        shown.contains("nobody can tell for which folder"),
+        "{shown}"
+    );
     terminal.keys("yes\r");
     terminal.until("zrig: stopped");
+    let running: Vec<_> = home.list();
+    let running: Vec<_> = running
+        .iter()
+        .filter(|it| it.starts_with("running"))
+        .collect();
+    assert!(
+        running.len() == 1 && running[0].contains("~/busy"),
+        "{running:?}"
+    );
+    home.zrig(&busy, &["stop", &kept])
+        .says("no host is running");
+    home.zrig(&busy, &["stop"]).says("stopped");
     // Without a host it is a question again.
     home.zrig(&folder, &another(&program))
         .refused(&[named, "another folder", "at a terminal"]);
+    fs::write(&file, content).unwrap();
+}
+
+/// RIG-SES-001, RIG-CFG-002: a file that names its folder blocks only that one, also if a
+/// newer zrig has written it.
+#[test]
+fn a_session_that_names_its_folder_blocks_no_other_folder() {
+    let home = Home::new("named4");
+    let (folder, other) = (home.folder("app"), home.folder("other"));
+    home.start(&folder, &[]);
+    let file = home.kept()[0].join("session.json");
+    let content = fs::read_to_string(&file).unwrap();
+    let mut newer: serde_json::Value = serde_json::from_str(&content).unwrap();
+    newer["format"] = 2.into();
+    newer["mode"] = "of_a_newer_zrig".into();
+    newer["identity"] = "of a newer zrig".into();
+    newer["more"] = true.into();
+    fs::write(&file, newer.to_string()).unwrap();
+
+    home.start(&other, &[]);
+    home.zrig(&folder, &[])
+        .refused(&["a host still runs for this folder", "format 2"]);
+    home.zrig(&other, &["stop"]).says("stopped");
+    home.zrig(&folder, &["stop"]).says("stopped");
     fs::write(&file, content).unwrap();
 }
 
@@ -2618,7 +2666,7 @@ fn an_ended_run_gets_no_new_start_next_to_a_host_that_may_be_of_the_folder() {
 
     let terminal = home.terminal(&folder, &[]);
     let shown = terminal.until("zrig stop");
-    assert!(shown.contains("may be one of ~/app"), "{shown}");
+    assert!(shown.contains("It could be ~/app"), "{shown}");
     assert!(!shown.contains("Press Enter"), "{shown}");
     assert_eq!(home.runs(&first, "run.starting"), 1);
     fs::write(&file, content).unwrap();

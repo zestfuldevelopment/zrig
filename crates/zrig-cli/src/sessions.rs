@@ -605,6 +605,12 @@ impl Sessions {
         Ok(unreadable)
     }
 
+    /// Whether `path` is where the files of a session are kept, or a place for them.
+    pub fn keeps(&self, path: &Path) -> bool {
+        path.parent()
+            .is_some_and(|parent| is_same(parent, &self.root))
+    }
+
     /// Looks for `folder` itself too: a renamed one is still the same. Fails for nothing that
     /// cannot be read.
     pub fn of_folder(&self, folder: &Path) -> io::Result<OfFolder> {
