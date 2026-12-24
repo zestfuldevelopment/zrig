@@ -1,4 +1,5 @@
-//! A person stops a turn, and it may go on (ZRIG-96).
+//! A person stops a turn, and it may go on (ZRIG-96). They can also try it where nobody has
+//! checked whether the provider stops (ZRIG-83).
 //!
 //! The host with the real session logic, one run and the real bridge. The provider says
 //! what the test tells it. The test owns the clock, so nothing here waits.
@@ -40,10 +41,15 @@ const LIMIT: u64 = 10 * SECOND;
 fn checked() -> CapabilityRecord {
     let fake = Fake {
         confirms: true,
-        can_interrupt: true,
+        can_interrupt: Support::Supported,
         can_resume: true,
     };
     fake.capabilities()
+}
+
+/// The same provider in a version that nobody has checked.
+fn unchecked() -> CapabilityRecord {
+    checked().narrowed("9.9.9", "test")
 }
 
 /// One turn that runs, and a view of it.
@@ -64,6 +70,21 @@ impl Scene {
         Self::with(Silent {
             record: checked(),
             ..Silent::default()
+        })
+    }
+
+    /// With a provider that was seen to stop, and with one that nobody has checked. A view
+    /// can tell which one it has (RIG-PRV-004).
+    fn both() -> [Self; 2] {
+        use zrig_proto::Support::{Supported, Unknown};
+        [(checked(), Supported), (unchecked(), Unknown)].map(|(record, support)| {
+            let scene = Self::with(Silent {
+                record,
+                ..Silent::default()
+            });
+            let run = scene.state().run.as_ref().unwrap();
+            assert_eq!(run.capabilities["interrupt"], support);
+            scene
         })
     }
 
@@ -235,21 +256,22 @@ fn rejected(reason: Reason) -> Outcome {
 /// RIG-CMD-003: a provider that obeys is shown as stopped once it says so, not before.
 #[test]
 fn a_provider_that_obeys_is_shown_as_stopped() {
-    let mut scene = Scene::new();
-    let op = scene.stops("s1");
-    scene.wait_until(SECOND);
-    assert_eq!(scene.attempts(), [(DispatchStatus::Sent, false)]);
-    scene.hear(Body::OpAcknowledged { op, turn: None });
-    assert_eq!(scene.attempts(), [(DispatchStatus::Acknowledged, false)]);
-    assert_eq!(scene.turn().outcome, None);
-    scene.ends(TurnEnd::Interrupted);
-    assert_eq!(scene.turn().outcome, Some(TurnOutcome::Interrupted));
+    for mut scene in Scene::both() {
+        let op = scene.stops("s1");
+        scene.wait_until(SECOND);
+        assert_eq!(scene.attempts(), [(DispatchStatus::Sent, false)]);
+        scene.hear(Body::OpAcknowledged { op, turn: None });
+        assert_eq!(scene.attempts(), [(DispatchStatus::Acknowledged, false)]);
+        assert_eq!(scene.turn().outcome, None);
+        scene.ends(TurnEnd::Interrupted);
+        assert_eq!(scene.turn().outcome, Some(TurnOutcome::Interrupted));
 
-    // Nothing is due any more, also not for the next turn.
-    assert_eq!(scene.run.wake(), None);
-    scene.starts("t2");
-    scene.wait_until(HOUR);
-    assert_eq!(scene.told_late(), 0);
+        // Nothing is due any more, also not for the next turn.
+        assert_eq!(scene.run.wake(), None);
+        scene.starts("t2");
+        scene.wait_until(HOUR);
+        assert_eq!(scene.told_late(), 0);
+    }
 }
 
 /// RIG-CMD-003, RIG-OBS-001: nobody waits in vain. After ten seconds people are told once
@@ -260,12 +282,15 @@ fn a_provider_that_ignores_it_is_shown_as_still_running() {
     let (pending, sent) = (DispatchStatus::Pending, DispatchStatus::Sent);
     // Without receipts nobody expects an answer. With them one is missing, and after some
     // more time nobody knows whether the provider got it.
-    for (expects_receipts, before, after) in [
-        (false, sent, sent),
-        (true, pending, DispatchStatus::Unresolved),
+    let unresolved = DispatchStatus::Unresolved;
+    for (record, expects_receipts, before, after) in [
+        (checked(), false, sent, sent),
+        (checked(), true, pending, unresolved),
+        (unchecked(), false, sent, sent),
+        (unchecked(), true, pending, unresolved),
     ] {
         let mut scene = Scene::with(Silent {
-            record: checked(),
+            record,
             expects_receipts,
             ..Silent::default()
         });
@@ -308,45 +333,47 @@ fn a_provider_that_ignores_it_is_shown_as_still_running() {
 /// RIG-CMD-003: it has said no, so nobody has to wait before the next attempt.
 #[test]
 fn a_provider_that_answers_with_an_error_can_be_told_again_at_once() {
-    let mut scene = Scene::new();
-    let op = scene.stops("s1");
-    scene.hear(Body::OpRejected {
-        op,
-        reason: Rejection::Provider,
-        message: "Unknown method".into(),
-    });
-    assert_eq!(scene.attempts(), [(DispatchStatus::Refused, false)]);
-    let dispatch = scene.turn().interrupts[0].dispatch.as_ref().unwrap();
-    let detail = dispatch.detail.as_deref().unwrap();
-    assert!(detail.contains("Unknown method"), "{detail}");
-    assert_eq!(scene.turn().outcome, None);
-    assert!(scene.offers_stop("terminal"));
-    assert_eq!(scene.run.wake(), None);
-    scene.wait_until(HOUR);
-    assert_eq!(scene.told_late(), 0);
+    for mut scene in Scene::both() {
+        let op = scene.stops("s1");
+        scene.hear(Body::OpRejected {
+            op,
+            reason: Rejection::Provider,
+            message: "Unknown method".into(),
+        });
+        assert_eq!(scene.attempts(), [(DispatchStatus::Refused, false)]);
+        let dispatch = scene.turn().interrupts[0].dispatch.as_ref().unwrap();
+        let detail = dispatch.detail.as_deref().unwrap();
+        assert!(detail.contains("Unknown method"), "{detail}");
+        assert_eq!(scene.turn().outcome, None);
+        assert!(scene.offers_stop("terminal"));
+        assert_eq!(scene.run.wake(), None);
+        scene.wait_until(HOUR);
+        assert_eq!(scene.told_late(), 0);
+    }
 }
 
 /// RIG-CMD-003: a yes is not the end of the turn. If that does not come, people see both.
 #[test]
 fn a_provider_that_confirms_it_and_goes_on_is_shown_as_still_running() {
-    let mut scene = Scene::new();
-    let op = scene.stops("s1");
-    scene.hear(Body::OpAcknowledged { op, turn: None });
-    scene.wait_until(LIMIT - 1);
-    assert!(!scene.offers_stop("terminal"));
-    scene.wait_until(LIMIT);
-    let confirmed = DispatchStatus::Acknowledged;
-    assert_eq!(scene.attempts(), [(confirmed, true)]);
-    assert_eq!(scene.turn().outcome, None);
+    for mut scene in Scene::both() {
+        let op = scene.stops("s1");
+        scene.hear(Body::OpAcknowledged { op, turn: None });
+        scene.wait_until(LIMIT - 1);
+        assert!(!scene.offers_stop("terminal"));
+        scene.wait_until(LIMIT);
+        let confirmed = DispatchStatus::Acknowledged;
+        assert_eq!(scene.attempts(), [(confirmed, true)]);
+        assert_eq!(scene.turn().outcome, None);
 
-    // This time it does what it says.
-    let op = scene.stops("s2");
-    scene.hear(Body::OpAcknowledged { op, turn: None });
-    scene.ends(TurnEnd::Interrupted);
-    scene.wait_until(HOUR);
-    assert_eq!(scene.attempts(), [(confirmed, true), (confirmed, false)]);
-    assert_eq!(scene.turn().outcome, Some(TurnOutcome::Interrupted));
-    assert_eq!(scene.told_late(), 1);
+        // This time it does what it says.
+        let op = scene.stops("s2");
+        scene.hear(Body::OpAcknowledged { op, turn: None });
+        scene.ends(TurnEnd::Interrupted);
+        scene.wait_until(HOUR);
+        assert_eq!(scene.attempts(), [(confirmed, true), (confirmed, false)]);
+        assert_eq!(scene.turn().outcome, Some(TurnOutcome::Interrupted));
+        assert_eq!(scene.told_late(), 1);
+    }
 }
 
 /// RIG-CMD-002, RIG-CMD-003: a double tap and a second view make one attempt, the first
@@ -450,11 +477,7 @@ fn a_restart_during_an_attempt_sends_nothing() {
 fn a_provider_that_cannot_stop_is_never_told_to() {
     let mut never = checked();
     never.withdraw(Capability::Interrupt, "it has no such call");
-    for (record, now) in [
-        (never, None),
-        (checked(), Some(Support::Unsupported)),
-        (checked(), Some(Support::Unknown)),
-    ] {
+    for (record, now) in [(never, None), (checked(), Some(Support::Unsupported))] {
         let mut scene = Scene::with(Silent {
             record,
             ..Silent::default()
@@ -474,6 +497,24 @@ fn a_provider_that_cannot_stop_is_never_told_to() {
         assert_eq!(answers, [rejected(Reason::Unsupported)]);
         assert_eq!(scene.told.len(), told);
     }
+}
+
+/// RIG-CMD-003, RIG-PRV-004: since something changed in the run, nobody knows whether the
+/// provider still stops. That is no reason to keep a person from trying.
+#[test]
+fn a_provider_that_may_no_longer_stop_can_still_be_told_to() {
+    let mut scene = Scene::with(Silent {
+        record: checked(),
+        ..Silent::default()
+    });
+    let support = [(Capability::Interrupt, Support::Unknown)].into();
+    scene.hear(Body::CapabilitiesChanged { support });
+    let run = scene.state().run.as_ref().unwrap();
+    let shown = run.capabilities.get("interrupt");
+    assert_eq!(shown, Some(&zrig_proto::Support::Unknown), "views say so");
+    assert!(scene.offers_stop("terminal"));
+    scene.stops("s1");
+    assert_eq!(scene.told.len(), 1);
 }
 
 /// RIG-CMD-003: the provider ends the turn in the moment in which the time is over.

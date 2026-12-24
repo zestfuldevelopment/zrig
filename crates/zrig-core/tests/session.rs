@@ -864,10 +864,11 @@ fn access_is_written_only_when_it_changes() {
     assert_eq!(host.step(Input::Created).events, []);
 }
 
-/// RIG-PRV-004: support that is no longer certain counts as lost, because `unknown`
-/// would not block a decision.
+/// RIG-PRV-004: support for approvals that is no longer certain counts as lost, because
+/// `unknown` would not block a decision. An interrupt can still be tried, unless the
+/// provider is known not to support it.
 #[test]
-fn a_lost_capability_is_never_written_as_unknown() {
+fn support_that_is_no_longer_certain_blocks_decisions_and_no_interrupt() {
     let of = |support: &[(&str, Support)]| {
         let support = support.iter().cloned();
         support
@@ -876,22 +877,25 @@ fn a_lost_capability_is_never_written_as_unknown() {
     };
     let mut host = Host::new();
     use Support::{Supported, Unknown, Unsupported};
-    for (says, writes) in [
-        (
-            of(&[("interrupt", Unknown)]),
-            of(&[
-                ("command_approval", Unsupported),
-                ("interrupt", Unsupported),
-            ]),
-        ),
+    for (says, interrupt) in [
+        (of(&[("interrupt", Unknown)]), Some(Unknown)),
         (
             of(&[("interrupt", Supported), ("größe", Supported)]),
-            of(&[("command_approval", Unsupported), ("interrupt", Supported)]),
+            Some(Supported),
         ),
+        (of(&[]), None),
+        (of(&[("interrupt", Unsupported)]), Some(Unsupported)),
     ] {
         let step = host.signal(supports(says));
         assert_eq!(step.events.len(), 1);
-        assert_eq!(host.view.run.as_ref().unwrap().capabilities, writes);
+        let shown = &host.view.run.as_ref().unwrap().capabilities;
+        assert_eq!(shown.get("command_approval"), Some(&Unsupported));
+        assert_eq!(shown.get("interrupt"), interrupt.as_ref());
+        assert_eq!(shown.len(), 1 + usize::from(interrupt.is_some()));
+    }
+    // What is known not to work stays so until the adapter says something certain.
+    for says in [of(&[("interrupt", Unknown)]), of(&[])] {
+        assert_eq!(host.signal(supports(says)).events, []);
     }
     // The same report again is no news.
     let run = host.view.run.clone().unwrap();
@@ -1492,6 +1496,31 @@ fn a_tool_ends_as_the_provider_says() {
     }
 }
 
+/// RIG-CMD-003, RIG-PRV-004: a person can try to stop a turn of any provider, unless it is
+/// known not to support that. It does not matter that nobody has checked it.
+#[test]
+fn only_a_clear_no_blocks_an_interrupt() {
+    for (support, expected) in [
+        (None, Outcome::Accepted),
+        (Some(Support::Unknown), Outcome::Accepted),
+        (Some(Support::Supported), Outcome::Accepted),
+        (Some(Support::Unsupported), rejected(Reason::Unsupported)),
+    ] {
+        let mut host = Host::new();
+        host.start_again(Start::default());
+        let support = support.map(|support| ("interrupt".to_owned(), support));
+        host.signal(supports(support.into_iter().collect()));
+        host.signal(Signal::TurnStarted { turn: TURN });
+        let turn = host.view.turns.last().unwrap().id.clone();
+        let stop = CommandBody::Interrupt(Interrupt { turn });
+        let stop = host.command("phone", "cmd_1", stop);
+        let step = host.send("phone", &stop);
+        assert_eq!(reply(&step).0, &expected);
+        let sent = calls(&step).len();
+        assert_eq!(sent, usize::from(expected == Outcome::Accepted));
+    }
+}
+
 /// RIG-CMD-006: the attempt to stop stays visible, and so does what the tool still
 /// does. Nobody knows whether a tool that was cut off has had its effect.
 #[test]
@@ -1794,6 +1823,8 @@ enum Move {
     StopsAreLate,
     /// The provider no longer says what it supports.
     LosesSupport,
+    /// It says that nobody can interrupt it.
+    CannotStop,
     RunEnds,
     /// Whatever the provider says from now on is on its way until it arrives.
     Slows,
@@ -1804,7 +1835,7 @@ enum Move {
 
 use Move::*;
 
-const MOVES: [Move; 19] = [
+const MOVES: [Move; 20] = [
     Allow,
     Deny,
     Stop,
@@ -1820,6 +1851,7 @@ const MOVES: [Move; 19] = [
     StopNow,
     StopsAreLate,
     LosesSupport,
+    CannotStop,
     RunEnds,
     Slows,
     Arrives,
@@ -1850,7 +1882,7 @@ struct Race {
     on_its_way: VecDeque<Signal>,
     /// How the tool ended, once the host has heard it.
     tool_outcome: Option<ItemOutcome>,
-    /// The same for the turn, and whether the provider still supports an interrupt.
+    /// The same for the turn, and whether the provider is not known to lack an interrupt.
     turn_is_over: bool,
     stoppable: bool,
     /// Every attempt to stop the turn, and what the host has heard about it.
@@ -1902,7 +1934,8 @@ impl Race {
 
     fn is_possible(&self, next: Move) -> bool {
         match next {
-            Changes | AsksAgain | Widens | RefusesStop | LosesSupport | RunEnds => self.runs,
+            Changes | AsksAgain | Widens | RefusesStop => self.runs,
+            LosesSupport | CannotStop | RunEnds => self.runs,
             Closes => self.waits,
             ToolEnds => self.runs && !self.tool_ended,
             TurnEnds => self.runs && !self.turn_ended,
@@ -1992,6 +2025,15 @@ impl Race {
                 self.supports = false;
                 self.says(supports(BTreeMap::new()));
             }
+            CannotStop => {
+                let approvals = self.supports.then_some(Support::Supported);
+                let approvals = approvals.map(|support| ("command_approval", support));
+                let says = [("interrupt", Support::Unsupported)].into_iter();
+                let says = says
+                    .chain(approvals)
+                    .map(|(name, it)| (name.to_owned(), it));
+                self.says(supports(says.collect()));
+            }
             RunEnds => {
                 (self.runs, self.waits) = (false, false);
                 self.says(Signal::Ended {
@@ -2059,7 +2101,11 @@ impl Race {
             match &signal {
                 Signal::ItemEnded { outcome, .. } => self.tool_outcome = Some(outcome.clone()),
                 Signal::TurnEnded { .. } | Signal::Ended { .. } => self.turn_is_over = true,
-                Signal::Ready { capabilities, .. } => self.stoppable = !capabilities.is_empty(),
+                // That is certain, and stays when it says no more about it.
+                Signal::Ready { capabilities, .. } => {
+                    let says = capabilities.get("interrupt");
+                    self.stoppable &= says != Some(&Support::Unsupported);
+                }
                 Signal::Dispatch { dispatch, .. } => {
                     let mut attempts = self.attempts.iter_mut();
                     if let Some(attempt) = attempts.find(|a| a.dispatch == *dispatch) {
@@ -2239,8 +2285,17 @@ fn whatever_commits_first_counts() {
             &[Stop, StopsAreLate, TurnEnds, StopNow],
             rejected(Reason::TurnEnded),
         ),
+        // It may still stop, so a person can try.
         (
             &[Stop, StopsAreLate, LosesSupport, StopNow],
+            accepted.clone(),
+        ),
+        (
+            &[Stop, StopsAreLate, CannotStop, StopNow],
+            rejected(Reason::Unsupported),
+        ),
+        (
+            &[CannotStop, LosesSupport, Stop],
             rejected(Reason::Unsupported),
         ),
         // The phone was not connected when the provider changed its request.
@@ -2268,7 +2323,9 @@ fn whatever_commits_first_counts() {
         (&[TurnEnds, Stop], rejected(Reason::TurnEnded)),
         (&[TurnEnds, Changes, AllowNow], rejected(Reason::Withdrawn)),
         (&[LosesSupport, Allow], rejected(Reason::Unsupported)),
-        (&[LosesSupport, Stop], rejected(Reason::Unsupported)),
+        (&[LosesSupport, Stop], accepted.clone()),
+        (&[CannotStop, Allow], accepted.clone()),
+        (&[CannotStop, Stop], rejected(Reason::Unsupported)),
         (&[RunEnds, Allow], rejected(Reason::Withdrawn)),
         (&[Restart, Allow], rejected(Reason::Withdrawn)),
         (&[Restart, Stop], rejected(Reason::TurnEnded)),

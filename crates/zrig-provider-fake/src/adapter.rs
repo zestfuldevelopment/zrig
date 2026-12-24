@@ -21,28 +21,25 @@ fn probed() -> Probed {
 pub struct Fake {
     /// Whether the process confirms what it is sent.
     pub confirms: bool,
-    pub can_interrupt: bool,
+    /// `Unknown` stands for a version that nobody has checked.
+    pub can_interrupt: Support,
     pub can_resume: bool,
 }
 
 impl Provider for Fake {
     fn capabilities(&self) -> CapabilityRecord {
-        let supported = |capability| match capability {
+        let support = |capability| match capability {
             Capability::Interrupt => self.can_interrupt,
-            Capability::Resume => self.can_resume,
+            Capability::Resume if self.can_resume => Support::Supported,
             Capability::StreamText
             | Capability::CommandApproval
             | Capability::FileChangeApproval
             | Capability::Question
-            | Capability::Usage => true,
-            _ => false,
+            | Capability::Usage => Support::Supported,
+            _ => Support::Unsupported,
         };
         let entry = |capability| Entry {
-            support: if supported(capability) {
-                Support::Supported
-            } else {
-                Support::Unsupported
-            },
+            support: support(capability),
             stability: Stability::NotApplicable,
             evidence: Evidence::None,
             note: "scripted".into(),
@@ -734,7 +731,7 @@ impl Connection for Adapter {
                 let support = self.capabilities.support(Capability::Interrupt);
                 match active {
                     None => self.reject(out, op, Rejection::TurnNotActive),
-                    Some(_) if support != Support::Supported => {
+                    Some(_) if support == Support::Unsupported => {
                         self.reject(out, op, Rejection::Unsupported);
                     }
                     Some(turn) => {
