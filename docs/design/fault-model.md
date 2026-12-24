@@ -164,10 +164,12 @@ Not covered here: questions, file changes, and the translation in a real adapter
 
 `replica.rs` makes a history of random commits and sends it to a real replica, on an ordered link and on one that loses, repeats and reorders frames. The host can be restored to an older copy. After every frame, what the replica shows and offers is compared with a model that was written from [the session protocol](session-protocol.md) and not from the replica's code.
 
-- **What it offers:** exactly the actions that are possible. None after a contradiction, none from inside a commit, none on an ended or interrupted turn, and none that expand access or might.
+- **What it offers:** exactly the actions that are possible. None after a contradiction, none from inside a commit, none on an ended or interrupted turn, and none that expand access or might. In some histories the host is newer than the client. A request can have a member that the client does not know, and then no answer to it is offered. The sandbox can be in a state that the client does not know, which counts as unknown.
 - **What it notices:** the model notes every event and every end of a commit that the host has said, whether the client applied it or not. It then contradicts one of them. The client has to stop, and only an attach that the host answers without confirming the position starts a new history.
 - **What it sends:** commands again only after a confirmed attach, and new ones with the fence and incarnation on the screen.
 - **How it recovers:** a client that does what its status asks for gets back to live.
+
+The test fails if its seeds miss one of the situations that it lists, such as a request that the client does not know in full.
 
 Histories here are shorter than the 256 events that a replica has to remember, so that limit is not tested here.
 

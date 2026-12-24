@@ -1,6 +1,6 @@
-//! Counts breaches of each replica rule over a range of seeds.
+//! Counts breaches of each replica rule over a range of seeds, and what occurred.
 use std::collections::BTreeMap;
-use zrig_sim::replica::{self, Link};
+use zrig_sim::replica::{self, Counts, Link};
 
 fn main() {
     let args: Vec<u64> = std::env::args()
@@ -14,8 +14,13 @@ fn main() {
     for link in [Link::Ordered, Link::Faulty] {
         println!("== {link:?}");
         let mut found: BTreeMap<_, (u64, u64, String)> = BTreeMap::new();
+        let mut counts = Counts::new();
         for seed in from..to {
-            for (rule, detail) in replica::run(seed, link) {
+            let (breaches, seen) = replica::run(seed, link);
+            for (what, count) in seen {
+                *counts.entry(what).or_default() += count;
+            }
+            for (rule, detail) in breaches {
                 // Group by what happened, without IDs and numbers.
                 let line = detail.lines().next().unwrap_or_default();
                 let kind: String = line.chars().filter(|c| !c.is_ascii_digit()).collect();
@@ -27,6 +32,9 @@ fn main() {
             if std::env::var_os("TRAIL").is_some() {
                 println!("{detail}");
             }
+        }
+        for (what, count) in counts {
+            println!("{count:8} {what}");
         }
     }
 }
