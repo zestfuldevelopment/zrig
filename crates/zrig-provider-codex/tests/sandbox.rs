@@ -16,6 +16,7 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -255,9 +256,9 @@ impl Drop for Codex {
 }
 
 impl Codex {
-    fn spawn(home: &Path) -> Child {
+    fn spawn(home: &Path, args: &[OsString]) -> Child {
         Command::new("codex")
-            .arg("app-server")
+            .args(args)
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
@@ -269,7 +270,7 @@ impl Codex {
     }
 
     fn start(home: &Path) -> Self {
-        let mut child = Self::spawn(home);
+        let mut child = Self::spawn(home, &["app-server".into()]);
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
         let (sender, messages) = channel();
@@ -809,6 +810,15 @@ fn examining() -> zrig_provider_codex::Codex {
     }
 }
 
+/// Something private for the sessions in which it does not matter which place that is.
+#[cfg(unix)]
+fn hiding(case: &Case, mut codex: zrig_provider_codex::Codex) -> zrig_provider_codex::Codex {
+    let private = case.root.join("private");
+    fs::create_dir_all(&private).expect("folder");
+    codex.private = vec![private];
+    codex
+}
+
 /// Codex behind the adapter, asking first, as a host runs it.
 struct Adapted {
     connection: Box<dyn Connection>,
@@ -837,7 +847,8 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let mut child = Codex::spawn(&case.home);
+        let launch = codex.launch(open, None).expect("a program");
+        let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
         let (sender, output) = channel();
