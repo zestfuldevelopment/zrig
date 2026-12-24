@@ -255,7 +255,14 @@ impl Codex {
             .env_remove("CODEX_API_KEY")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(home.join("stderr.log"))
+                    .expect("log"),
+            )
+            .env("RUST_BACKTRACE", "1")
             .spawn()
             .expect("codex starts")
     }
@@ -800,6 +807,8 @@ struct Adapted {
     input: ChildStdin,
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
+    home: PathBuf,
+    seen: Vec<String>,
 }
 
 impl Drop for Adapted {
@@ -842,6 +851,8 @@ impl Adapted {
             input,
             output,
             out,
+            home: case.home.clone(),
+            seen: Vec::new(),
         }
     }
 
@@ -853,7 +864,12 @@ impl Adapted {
         loop {
             for output in std::mem::take(&mut self.out) {
                 match output {
-                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Write(bytes) => {
+                        let line = String::from_utf8_lossy(&bytes);
+                        self.seen
+                            .push(format!("> {}", line.chars().take(160).collect::<String>()));
+                        self.input.write_all(&bytes).expect("write");
+                    }
                     Output::Event(event) => {
                         done |= last(&event.body);
                         events.push(event.body);
@@ -866,7 +882,22 @@ impl Adapted {
                 return events;
             }
             let bytes = self.output.recv_timeout(STEP);
-            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            let bytes = bytes.unwrap_or_else(|why| {
+                std::thread::sleep(Duration::from_secs(2));
+                let ended = self.child.try_wait();
+                let said = fs::read_to_string(self.home.join("stderr.log")).unwrap_or_default();
+                let said: Vec<_> = said.lines().rev().take(60).collect();
+                for line in said.iter().rev() {
+                    println!("STDERR {line}");
+                }
+                for line in &self.seen {
+                    println!("SEEN {line}");
+                }
+                panic!("Codex went silent: {why:?}, process {ended:?}: {events:?}")
+            });
+            let line = String::from_utf8_lossy(&bytes);
+            self.seen
+                .push(format!("< {}", line.chars().take(160).collect::<String>()));
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
