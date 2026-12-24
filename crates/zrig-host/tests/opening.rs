@@ -147,7 +147,6 @@ impl Scene {
                 }
                 Act::CloseInput => self.process.close_input(micros),
                 Act::Kill => self.process.kill(micros),
-                Act::Reply { .. } => panic!("it has no callback"),
                 Act::Report(signal) => {
                     let signal = logic::Run::Signal { run: 1, signal };
                     self.world.input(Input::Provider(signal)).unwrap();
