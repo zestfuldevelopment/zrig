@@ -337,7 +337,11 @@ Observed with 0.179.0 on Linux ARM64, for a person whose settings allow the netw
 
 Recordings from before 2026-12-23 don't hold this field, because the probe dropped it. The tests play them as if Codex had reported `false`.
 
-**What stays open:** a session that leaves the policy to Codex runs commands without asking. With a named permission profile, or with full access, they keep the network, and the adapter can only say that the sandbox is unknown. zrig doesn't start such sessions yet. A session that asks first replaces both.
+**What stays open:** a session that leaves the policy to Codex runs commands without asking. With a named permission profile, or with full access, they would keep the network. Such a session therefore ends before its first turn, see below. A session that asks first replaces both.
+
+**No turn starts where commands would run unasked in a sandbox that may not hold.** If Codex reports any policy but `untrusted`, the adapter opens the session only if it knows that the sandbox is active: a tested version and system, a sandbox with limits, no network, and a command that started in it. Otherwise it closes the session, says which of these is missing, and sends nothing that was waiting. It goes by what Codex reports, so no mode can miss it. When Codex asks first, an unknown sandbox still only means that nothing can be allowed. Only the probe can switch this off (`Codex::examines`), because it has to look at versions that nobody has checked.
+
+**This doesn't keep the settings file unchanged.** Codex saves a project in a Git repository as trusted as soon as the session opens, also with full access or a named profile, and also if the adapter closes the session at once (3 of 3 runs each, 0.179.0 on Linux ARM64). A session that asks first sends its own trust setting, and then nothing was saved.
 
 **Only the network changes.** Folders that the person has added as `writable_roots` stay writable for commands in the sandbox (observed with 0.179.0 on Linux ARM64). When zrig asks first, that opens nothing: it refuses commands, and an edit there counts as outside the workspace.
 
