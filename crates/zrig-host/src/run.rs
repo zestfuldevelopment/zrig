@@ -50,6 +50,9 @@ pub struct Limits {
     /// How long a dispatch may go without news once the session is open. It is then
     /// unresolved, and what the provider says later still counts.
     pub news: u64,
+    /// How long a turn may go on after an interrupt. The session is then told, whatever
+    /// the provider has answered, and nothing else happens.
+    pub interrupt: u64,
     /// How long the provider may take to exit after it was asked to.
     pub exit: u64,
     /// The most text that an item keeps, in bytes. The rest is left out, and the
@@ -65,6 +68,7 @@ impl Default for Limits {
         Self {
             open: 30_000,
             news: 30_000,
+            interrupt: 10_000,
             exit: 5_000,
             item: 256 * 1024,
             run: 8 * 1024 * 1024,
@@ -125,6 +129,8 @@ pub struct Run<B> {
     held: BTreeSet<DispatchId>,
     /// When to give up waiting for news.
     waiting: BTreeMap<DispatchId, u64>,
+    /// Interrupts of turns that have not ended, and when to say so.
+    interrupts: BTreeMap<DispatchId, (Name, u64)>,
     /// Its program was replaced. What the adapter says about the sandbox is about the
     /// old one.
     doubted: bool,
@@ -159,6 +165,7 @@ impl<B: Bridge> Run<B> {
             delayed_at: None,
             held: BTreeSet::new(),
             waiting: BTreeMap::new(),
+            interrupts: BTreeMap::new(),
             doubted: false,
             approver: None,
             approvals: BTreeMap::new(),
@@ -198,6 +205,10 @@ impl<B: Bridge> Run<B> {
                 self.expect_news(dispatch.clone());
             } else {
                 self.held.insert(dispatch.clone());
+            }
+            if let Call::Interrupt { turn } = call {
+                let until = now.saturating_add(self.limits.interrupt);
+                self.interrupts.insert(dispatch.clone(), (*turn, until));
             }
         }
         let (operation, signals) = self.bridge.task(task);
@@ -287,7 +298,9 @@ impl<B: Bridge> Run<B> {
     /// When to call [`tick`](Self::tick), if nothing else happens before.
     pub fn wake(&self) -> Option<u64> {
         let news = self.waiting.values().copied();
-        news.chain(self.kill_at).chain(self.delayed_at).min()
+        let interrupts = self.interrupts.values().map(|(_, until)| *until);
+        let times = news.chain(interrupts);
+        times.chain(self.kill_at).chain(self.delayed_at).min()
     }
 
     pub fn tick(&mut self, now: u64) {
@@ -299,6 +312,15 @@ impl<B: Bridge> Run<B> {
         if self.delayed_at.is_some_and(|at| at <= now) {
             self.delayed_at = None;
             self.publish(Signal::Delayed);
+        }
+        let late = self
+            .interrupts
+            .iter()
+            .filter(|(_, (_, until))| *until <= now);
+        let late: Vec<DispatchId> = late.map(|(dispatch, _)| dispatch.clone()).collect();
+        for dispatch in late {
+            self.interrupts.remove(&dispatch);
+            self.publish(Signal::InterruptDelayed { dispatch });
         }
         let late = self.waiting.iter().filter(|(_, until)| **until <= now);
         let late: Vec<DispatchId> = late.map(|(dispatch, _)| dispatch.clone()).collect();
@@ -507,6 +529,18 @@ impl<B: Bridge> Run<B> {
         if self.ended {
             return;
         }
+        // Then there is no end of a turn left to wait for.
+        match &signal {
+            Signal::TurnEnded { turn, .. } => self.interrupts.retain(|_, (of, _)| of != turn),
+            Signal::Dispatch {
+                dispatch,
+                status: DispatchStatus::Refused,
+                ..
+            } => {
+                self.interrupts.remove(dispatch);
+            }
+            _ => {}
+        }
         if !matches!(signal, Signal::Dispatch { .. } | Signal::Ended { .. }) {
             if self.cut_off {
                 return;
@@ -533,6 +567,7 @@ impl<B: Bridge> Run<B> {
             Signal::Ended { .. } => {
                 self.ended = true;
                 self.waiting.clear();
+                self.interrupts.clear();
                 self.held.clear();
                 self.unsent.clear();
                 self.kill_at = None;
@@ -579,6 +614,7 @@ fn size(signal: &Signal) -> usize {
         Signal::TurnEnded { detail, .. } => json(detail),
         Signal::Ready { capabilities, .. } => REST + json(capabilities),
         Signal::Delayed
+        | Signal::InterruptDelayed { .. }
         | Signal::TurnStarted { .. }
         | Signal::RequestClosed { .. }
         | Signal::Dispatch { .. }
