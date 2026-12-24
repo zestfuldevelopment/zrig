@@ -50,6 +50,7 @@ const EDIT: &str = "write the file";
 const WAIT: &str = "think for long";
 const AGAIN: &str = "what did I ask before";
 const LIST: &str = "list the files";
+const LISTED: &str = "a-name-that-nobody-told-the-model.txt";
 const AWAY: &str = "think while I am away";
 
 /// In the place of the model. It holds back its answer to a prompt that starts with
@@ -130,6 +131,10 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
         }),
         Some(EDIT) => say("the file is there"),
         Some(LIST) if !told => stand_in::command("list", "ls"),
+        // Only from what the command has said.
+        Some(LIST) if last.is_some_and(|item| item["output"].to_string().contains(LISTED)) => {
+            say("I see the file")
+        }
         Some(LIST) => say("I was not allowed to"),
         Some(HELLO) => say("hello from the model"),
         Some(AGAIN) => say("I know it"),
@@ -401,8 +406,50 @@ fn answered(replica: &Replica, turns: usize, text: &str) -> bool {
     shows(replica, text) && ended(replica, turns).is_some()
 }
 
-/// RIG-AUTH-003. Codex asks before any command, also one that only reads. zrig refuses, and
-/// the turn goes on. The folder is in no Git repository.
+/// RIG-AUTH-003. In a new session Codex reads by itself, and nobody is asked. zrig starts it
+/// like that only where its adapter says so.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn codex_reads_by_itself_in_a_new_session() {
+    use zrig_provider::Provider;
+    check_version();
+    let model = Model::start();
+    let place = Place::new("reads", &model);
+    let project = place.state.path().join("plain");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(LISTED), "").unwrap();
+    place.zrig(&project, &["--provider", "codex"]);
+    let reads =
+        zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit);
+    let about = fs::read_to_string(place.session(&project).join("session.json")).unwrap();
+    assert_eq!(
+        about.contains("\"mode\":\"reads_and_edits\""),
+        reads,
+        "{about}"
+    );
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("list", LIST);
+    if !reads {
+        view.until("the answer after the refusal", |view, _| {
+            answered(view, 1, "I was not allowed to")
+        })
+        .await;
+        return;
+    }
+    view.until("what the command has said", |view, _| {
+        answered(view, 1, "I see the file")
+    })
+    .await;
+    let state = view.replica.as_ref().unwrap().state();
+    assert!(state.requests.is_empty(), "{:?}", state.requests);
+    let mut items = state.items.iter();
+    let command = items.find(|item| item.kind == ItemKind::Tool).unwrap();
+    assert_eq!(command.outcome, Some(ItemOutcome::Completed));
+}
+
+/// RIG-AUTH-003. In the older mode Codex asks before any command, also one that only reads.
+/// zrig refuses, and the turn goes on. The folder is in no Git repository.
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn a_refused_command_does_not_end_the_turn() {
@@ -411,7 +458,8 @@ async fn a_refused_command_does_not_end_the_turn() {
     let place = Place::new("list", &model);
     let project = place.state.path().join("plain");
     fs::create_dir_all(&project).unwrap();
-    place.zrig(&project, &["--provider", "codex"]);
+    fs::write(project.join(LISTED), "").unwrap();
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("list", LIST);
