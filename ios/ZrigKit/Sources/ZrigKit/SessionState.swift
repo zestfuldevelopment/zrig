@@ -90,6 +90,8 @@ public struct InterruptState: Equatable, Sendable, Codable {
     public var by: ActorID
     public var command: CommandID
     public var dispatch: DispatchState?
+    /// True once the host says that the turn still goes on some time after this. Otherwise nil.
+    public var delayed: Bool?
 }
 
 public struct DispatchState: Equatable, Sendable, Codable {

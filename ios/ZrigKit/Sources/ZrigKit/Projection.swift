@@ -95,6 +95,12 @@ extension SessionState {
             else { return false }
             turns[index].interrupts.append(InterruptState(by: e.by, command: e.command))
             withdrawRequests(of: e.turn, .interrupted)
+        case .interruptDelayed(let e):
+            guard let index = turns.lastIndex(where: { $0.id == e.turn }), turns[index].outcome == nil,
+                let attempt = turns[index].interrupts.firstIndex(where: { $0.dispatch?.id == e.dispatch }),
+                turns[index].interrupts[attempt].dispatch?.status != .refused
+            else { return false }
+            turns[index].interrupts[attempt].delayed = true
         case .itemAdded(let e):
             guard !items.contains(where: { $0.id == e.item }), hasTurn(e.turn) else { return false }
             items.append(
@@ -335,11 +341,11 @@ extension SessionState {
         if turn.outcome != nil { return .turnEnded }
         guard run?.status == .ready, run?.id == turn.run else { return .notReady }
         guard run?.capabilities["interrupt"] == .supported else { return .unsupported }
-        // Only after every earlier attempt failed is there a reason for another.
-        let failed = turn.interrupts.allSatisfy {
-            $0.dispatch?.status == .refused || $0.dispatch?.status == .unresolved
+        // Only if every earlier attempt failed or takes long is there a reason for another.
+        let another = turn.interrupts.allSatisfy {
+            $0.delayed == true || $0.dispatch?.status == .refused || $0.dispatch?.status == .unresolved
         }
-        return failed ? nil : .alreadyRequested
+        return another ? nil : .alreadyRequested
     }
 
     private func blockDecide(_ actor: ActorID, _ id: RequestID, _ revision: UInt64) -> Reason? {
