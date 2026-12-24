@@ -97,6 +97,10 @@ release build has no way to reach a host.
   the direction of text are spelled out, as `<U+202E>`, and in what is approved
   nothing is dropped. What is sent and compared is unchanged (RIG-AUTH-003).
   `fixtures/text/untrusted.json` holds the examples.
+- On an approval or tool card the operation is drawn in the order it is stored,
+  left to right, so that what is read is what runs. A right-to-left name or
+  sentence in it reads backwards there, which is hard to read. Messages, reasons
+  and questions keep their normal order.
 - The banner shows the run's label as the host sends it, so that whoever holds the
   phone can tell which provider is behind the session, such as a scripted one.
 - A message of only white space cannot be sent, as in the terminal.

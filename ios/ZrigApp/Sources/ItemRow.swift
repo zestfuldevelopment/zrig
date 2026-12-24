@@ -40,8 +40,22 @@ struct ItemRow: View {
     }
 }
 
-/// What a tool does or asks to do, shown exactly: nothing is left out, and what
-/// would not show is spelled out.
+/// A part of an operation, already spelled out by `Shown.exact`, drawn in the
+/// order it runs.
+private struct OperationText: View {
+    let shown: String
+
+    init(_ shown: String) { self.shown = shown }
+
+    var body: some View {
+        Text(verbatim: Shown.inStoredOrder(shown))
+            // What VoiceOver reads is without the marks that order the drawing.
+            .accessibilityLabel(Text(verbatim: shown))
+    }
+}
+
+/// What a tool does or asks to do, shown exactly: nothing is left out, what
+/// would not show is spelled out, and it reads in the order it runs.
 struct OperationView: View {
     let operation: ToolOperation
 
@@ -49,21 +63,21 @@ struct OperationView: View {
         VStack(alignment: .leading, spacing: 4) {
             switch operation {
             case .command(let command, let directory):
-                Text(verbatim: Shown.exact(command.text))
+                OperationText(Shown.exact(command.text))
                 if let directory {
-                    Text(verbatim: "in \(Shown.exact(directory.text))").foregroundStyle(.secondary)
+                    OperationText("in \(Shown.exact(directory.text))").foregroundStyle(.secondary)
                 }
             case .fileChange(let changes):
                 ForEach(changes, id: \.self) { change in
-                    Text(verbatim: "\(Shown.exact(change.change.text)) \(Shown.exact(change.path.text))").bold()
+                    OperationText("\(Shown.exact(change.change.text)) \(Shown.exact(change.path.text))").bold()
                     if let movedTo = change.movedTo {
-                        Text(verbatim: "moves to \(Shown.exact(movedTo.text))").bold()
+                        OperationText("moves to \(Shown.exact(movedTo.text))").bold()
                     }
-                    Text(verbatim: Shown.exact(change.diff.text))
+                    OperationText(Shown.exact(change.diff.text))
                 }
             case .tool(let name, let input):
-                Text(verbatim: Shown.exact(name.text)).bold()
-                Text(verbatim: Shown.exact(input.text))
+                OperationText(Shown.exact(name.text)).bold()
+                OperationText(Shown.exact(input.text))
             }
         }
         .font(.system(.footnote, design: .monospaced))
@@ -83,7 +97,7 @@ struct ToolCard: View {
                 case .command(_, let directory):
                     // The command itself is on the card already.
                     if let directory {
-                        Text(verbatim: "in \(Shown.exact(directory.text))").font(.system(.footnote, design: .monospaced))
+                        OperationText("in \(Shown.exact(directory.text))").font(.system(.footnote, design: .monospaced))
                     }
                 case let operation?: OperationView(operation: operation)
                 case nil: EmptyView()
@@ -112,7 +126,7 @@ struct ToolCard: View {
                 }
                 // All of it: a shortened command can hide what matters.
                 if case .command(let command, _) = item.operation {
-                    Text(verbatim: Shown.exact(command.text)).font(.system(.footnote, design: .monospaced))
+                    OperationText(Shown.exact(command.text)).font(.system(.footnote, design: .monospaced))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,7 +138,7 @@ struct ToolCard: View {
         .accessibilityIdentifier("tool-\(item.id)")
     }
 
-    private var titleText: some View { Text(verbatim: title).font(.subheadline.weight(.semibold)) }
+    private var titleText: some View { OperationText(title).font(.subheadline.weight(.semibold)) }
 
     private var statusText: some View {
         Text(verbatim: status).font(.caption).foregroundStyle(.secondary)

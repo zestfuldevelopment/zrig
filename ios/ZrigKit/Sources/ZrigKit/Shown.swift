@@ -34,6 +34,19 @@ public enum Shown {
         return line.count > limit ? "‹\(line.prefix(limit))…›" : "‹\(line)›"
     }
 
+    /// `shown`, to be drawn in the order it is stored, left to right, whatever
+    /// letters it holds: for what a person approves, where the order that is read
+    /// has to be the order that runs. `shown` comes from `exact`, which leaves
+    /// nothing from outside that could end this. For the screen only: what is
+    /// read aloud is `shown` itself.
+    public static func inStoredOrder(_ shown: String) -> String {
+        // A left-to-right mark, so that the line starts from the left, and an
+        // override, which ends with the line.
+        shown.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { "\u{200E}\u{202D}" + $0 }
+            .joined(separator: "\n")
+    }
+
     public static func exactLines(_ text: String) -> [String] { split(text, exact: true) }
 
     public static func lines(_ text: String) -> [String] { split(text, exact: false) }
