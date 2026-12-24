@@ -278,6 +278,11 @@ fn ask(roll: u64) -> Ask {
     if !(roll / 64).is_multiple_of(4) {
         options.push(option("deny", Deny, Scope::Once));
     }
+    if (roll / 512).is_multiple_of(8) {
+        // Sometimes the denial then has the ID of a grant.
+        let taken = options[(roll / 4096) as usize % options.len()].id.clone();
+        options.push(option(taken.as_str(), Deny, Scope::Once));
+    }
     Ask::Approval {
         operation: Operation::Command {
             command: format!("make {}", roll / 8 % 8),

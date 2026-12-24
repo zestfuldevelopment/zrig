@@ -46,7 +46,7 @@ const FAULTS: [&str; 31] = [
 ];
 
 /// What must occur with the real session logic.
-const SITUATIONS: [&str; 33] = [
+const SITUATIONS: [&str; 34] = [
     "answer left out, because the request changed",
     "client told: accepted",
     "client told: refused",
@@ -77,6 +77,7 @@ const SITUATIONS: [&str; 33] = [
     "request ended with its turn or run",
     "request refused by the host with a denial",
     "request repeated while an answer was on its way",
+    "request with a repeated option withdrawn",
     "request withdrawn after its answer was refused",
     "snapshot for a client past its limit",
     "unanswered command survived a crash",
