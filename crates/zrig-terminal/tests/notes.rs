@@ -232,3 +232,100 @@ fn rig_ren_001_that_the_request_ended_leaves_once_something_newer_appears() {
     assert!(!screen.contains(ENDED), "{screen}");
     assert!(screen.contains("answered by"), "{screen}");
 }
+
+/// Whether the note is on this screen, or anywhere in the conversation, which is
+/// read from its top to its end. Scrolls, and ends at the newest.
+fn somewhere(app: &mut App, at: Instant, what: &str) -> bool {
+    let mut read = shown(app, at);
+    let step = |app: &mut App, key| {
+        app.key(key, at);
+        shown(app, at)
+    };
+    for _ in 0..30 {
+        step(app, Key::PageUp);
+    }
+    read += &shown(app, at);
+    for _ in 0..30 {
+        read += &step(app, Key::PageDown);
+    }
+    read.contains(what)
+}
+
+/// The redraws around the moment the note leaves the foot, on a screen too low
+/// for the whole conversation, with `meanwhile` done just before it goes.
+fn handover(meanwhile: impl Fn(&mut App, Instant)) {
+    let (mut app, person) = lost((72, 20));
+    app.receive(snapshot(22, went_on(won())));
+    for millis in [0, 4_000, 4_900, 5_000, 5_100, 5_600, 60_000] {
+        let at = person.now + Duration::from_millis(millis);
+        if millis == 5_000 {
+            meanwhile(&mut app, at);
+        }
+        let screen = shown(&mut app, at);
+        if millis == 5_100 {
+            assert!(!screen.contains(&format!("* {LOST}")), "gone: {screen}");
+        }
+        assert!(
+            somewhere(&mut app, at, "was not applied"),
+            "{millis}: {screen}"
+        );
+    }
+}
+
+#[test]
+fn rig_ren_001_at_no_redraw_is_the_note_in_neither_place() {
+    handover(|_, _| {});
+}
+
+#[test]
+fn rig_ren_001_nor_when_the_terminal_is_resized_just_then() {
+    handover(|app, _| app.resize(48, 14));
+    handover(|app, _| app.resize(120, 50));
+}
+
+#[test]
+fn rig_ren_001_nor_when_the_person_has_scrolled_up_just_then() {
+    handover(|app, at| {
+        for _ in 0..4 {
+            app.key(Key::PageUp, at);
+        }
+    });
+}
+
+/// A newer note takes the place of an older one at the foot, and nothing has
+/// come after either of them in the conversation.
+#[test]
+fn rig_ren_001_a_note_pushed_off_the_foot_is_in_the_conversation() {
+    let mut app = app(ready(), (72, 12));
+    let now = Instant::now();
+    draw(&mut app, now);
+    let mut sent = Vec::new();
+    for message in ["one", "two"] {
+        for c in message.chars() {
+            app.key(Key::Char(c), now);
+        }
+        sent.extend(app.key(Key::Enter, now).send);
+    }
+    for command in &sent {
+        let reason = Reason::Overloaded;
+        app.receive(result(command, Outcome::Refused { reason }));
+    }
+    let screen = shown(&mut app, now);
+    assert!(screen.contains("And 1 more"), "{screen}");
+    assert_eq!(screen.matches("‹one›").count(), 1, "{screen}");
+    assert_eq!(screen.matches("‹two›").count(), 1, "{screen}");
+}
+
+/// A new history need not hold the question.
+#[test]
+fn rig_ren_001_a_lost_answer_stays_in_a_history_without_its_question() {
+    let (mut app, person) = lost((72, 40));
+    app.disconnected();
+    app.receive(welcome());
+    app.receive(on(2, attached(20, Next::Diverged)));
+    app.receive(on(2, snapshot(20, ready())));
+    draw(&mut app, person.now);
+    app.key(Key::Esc, later(person.now, 1));
+    let screen = shown(&mut app, later(person.now, 2));
+    row_of(&screen, LOST);
+}
