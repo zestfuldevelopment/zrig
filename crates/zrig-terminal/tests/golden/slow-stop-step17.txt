@@ -29,7 +29,7 @@ question 1 of 1:
 
 
 > (wait until this has finished)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 --- blocked ---
 {"kind":"submit","reason":"busy"}

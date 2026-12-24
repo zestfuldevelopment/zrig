@@ -253,6 +253,9 @@ fn replay(state: &State) -> Vec<HostFrame> {
     let starting = RunStarting {
         run: 1,
         label: "Fake provider".into(),
+        directory: None,
+        mode: None,
+        continues: false,
     };
     let started = RunReady {
         run: 1,
@@ -260,6 +263,7 @@ fn replay(state: &State) -> Vec<HostFrame> {
         sandbox: None,
         approver: Some(Approver::User),
         provider: None,
+        continues: false,
     };
     let mut bodies: Vec<EventBody> = vec![admitted("me"), starting.into(), started.into()];
     bodies.extend(state.requests.iter().map(|request| {
@@ -721,6 +725,9 @@ fn replayed(digest: &str) -> Vec<HostFrame> {
     let starting = RunStarting {
         run: 1,
         label: "Fake provider".into(),
+        directory: None,
+        mode: None,
+        continues: false,
     };
     let started = RunReady {
         run: 1,
@@ -728,6 +735,7 @@ fn replayed(digest: &str) -> Vec<HostFrame> {
         sandbox: None,
         approver: Some(Approver::User),
         provider: None,
+        continues: false,
     };
     let opened = RequestOpened {
         request: id("req-1"),
