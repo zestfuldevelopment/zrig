@@ -25,7 +25,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zrig_provider::{
     Answer, Ask, Body, ItemEnd, ItemKind, LaunchSpec, Operation, Provider, ProviderSessionId,
     Request,
@@ -227,9 +227,19 @@ fn usage_shape(dir: &Path, trace: &mut Trace) {
     }
     let mut found = BTreeSet::new();
     let mut totals = Vec::new();
+    // Its unit is not documented.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|t| t.as_secs());
+    let soon = now.map(|now| now..now + 8 * 24 * 60 * 60).expect("a clock");
+    let mut in_seconds = BTreeSet::new();
     for message in trace.0.iter().map(|line| &line["provider"]) {
         match message["type"].as_str() {
-            Some("rate_limit_event") => shape(message, "rate_limit_event", &mut found),
+            Some("rate_limit_event") => {
+                shape(message, "rate_limit_event", &mut found);
+                let resets = message["rate_limit_info"]["resetsAt"].as_u64();
+                in_seconds.insert(resets.map(|at| soon.contains(&at)));
+            }
             Some("result") => {
                 for name in ["usage", "modelUsage", "total_cost_usd"] {
                     shape(&message[name], &format!("result.{name}"), &mut found);
@@ -248,6 +258,7 @@ fn usage_shape(dir: &Path, trace: &mut Trace) {
     for field in found {
         observed!("{field}");
     }
+    observed!("resetsAt is within eight days when read as Unix seconds: {in_seconds:?}");
     if let [first, second] = totals.as_slice() {
         let grew = first.0.zip(second.0).map(|(a, b)| b > a);
         let dearer = first.2.zip(second.2).map(|(a, b)| b > a);
