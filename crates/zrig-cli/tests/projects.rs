@@ -562,8 +562,9 @@ fn reads_here() -> bool {
     zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
-const READS: [&str; 4] = [
+const READS: [&str; 5] = [
     "  Reading: without asking, also outside the project. All of it goes to OpenAI.",
+    "  Only zrig's own files and common places for keys are closed to it.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Codex knows AGENTS.md only if it opens it.",
     "  Your own Codex rules and hooks can let edits and commands through unasked.",
@@ -581,7 +582,7 @@ fn asks_first() -> String {
         &*format!("  Edits: {edits}"),
         "  Commands: zrig refuses them, so Codex can't read text files or the project's \
          AGENTS.md: put what it needs into your message. It can open any picture unasked.",
-        READS[3],
+        READS[4],
     ]
     .join("\n")
 }
@@ -602,7 +603,7 @@ fn the_words_before_the_start_are_true_on_this_computer() {
 
 /// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
 #[test]
-fn what_is_read_before_a_start_has_five_rows() {
+fn what_is_read_before_a_start_has_five_rows_and_a_question() {
     if !reads_here() {
         return;
     }
@@ -614,8 +615,8 @@ fn what_is_read_before_a_start_has_five_rows() {
     let shown = terminal.until("Press Enter to go on");
     let rows: Vec<&str> = shown.lines().map(str::trim_end).collect();
     assert!(rows[0].starts_with("zrig: start Codex in ~"), "{shown}");
-    assert_eq!(rows[1..5], READS, "{shown}");
-    assert!(rows[5].starts_with("  Program:"), "{shown}");
+    assert_eq!(rows[1..6], READS, "{shown}");
+    assert!(rows[6].starts_with("  Program:"), "{shown}");
     terminal.keys("\u{3}");
 }
 
@@ -877,6 +878,41 @@ fn a_named_mode_is_that_one_or_nothing_starts() {
         home.zrig(&folder, &["stop"]);
     }
     assert_eq!(home.runs(&home.kept()[0], "run.starting"), 1);
+}
+
+/// RIG-AUTH-003: a provider that reads by itself is kept out of the places for keys. So it
+/// can't work in one of them, and zrig says that before anything starts.
+#[test]
+fn nobody_reads_by_itself_in_a_place_for_keys() {
+    if !reads_here() {
+        return;
+    }
+    let home = Home::new("keys");
+    let me = home.folder("me");
+    let folder = me.join(".ssh").join("app");
+    fs::create_dir_all(&folder).unwrap();
+    let program = program();
+    let start = ["--provider", "codex", "--program", &program];
+    home.zrig(
+        &folder,
+        &[&start[..], &["--mode", "reads_and_edits"]].concat(),
+    )
+    .refused(&["one of the places for keys", "`--mode edits` can be used"]);
+    assert!(home.kept().is_empty());
+    let said = home.zrig(&folder, &start);
+    assert!(
+        said.good && said.err.contains(&asks_first()),
+        "{}",
+        said.err
+    );
+    assert_eq!(home.mode(), "edits");
+    home.zrig(&folder, &["stop"]).says("stopped");
+    // Nobody is asked about a mode that can't be had here.
+    let terminal = home.terminal(&folder, &[]);
+    let shown = terminal.until("Press Enter to go on");
+    assert!(!shown.contains(OTHER_WAY), "{shown}");
+    terminal.keys("no\r");
+    terminal.until("nothing was started or changed");
 }
 
 /// RIG-CFG-002, RIG-AUTH-003: this is what an older zrig meets in a session of this one. It

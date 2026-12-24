@@ -50,6 +50,8 @@ const EDIT: &str = "write the file";
 const WAIT: &str = "think for long";
 const AGAIN: &str = "what did I ask before";
 const LIST: &str = "list the files";
+const KEYS: &str = "look for keys";
+const SECRET: &str = "a-secret-that-is-made-up";
 const LISTED: &str = "a-name-that-nobody-told-the-model.txt";
 const AWAY: &str = "think while I am away";
 const QUIET: &str = "run something that prints nothing";
@@ -64,7 +66,7 @@ struct Model {
 }
 
 fn prompts(request: &Value) -> Vec<String> {
-    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, QUIET];
+    let known = [HELLO, EDIT, WAIT, AGAIN, AWAY, LIST, KEYS, QUIET];
     let items = request["input"].as_array().map_or(&[][..], Vec::as_slice);
     let texts = items
         .iter()
@@ -132,6 +134,18 @@ fn answer(prompts: &[String], request: &Value, count: usize, wait: &Mutex<Receiv
         }),
         Some(EDIT) => say("the file is there"),
         Some(LIST) if !told => stand_in::command("list", "ls"),
+        // The last one is zrig's own, through a link to where this test keeps it.
+        Some(KEYS) if !told => stand_in::command(
+            "keys",
+            "cat ~/plain.txt; cat ~/.ssh/made-up; cat ~/state/zrig/sessions/*/session.json",
+        ),
+        Some(KEYS) => {
+            let said = last.map(|item| item["output"].to_string());
+            let said = said.unwrap_or_default();
+            // Another file has to be there, or the command has shown nothing.
+            let words = [LISTED, SECRET, "reads_and_edits"].map(|words| said.contains(words));
+            say(&format!("plain, key, zrig: {words:?}"))
+        }
         // Only from what the command has said.
         Some(LIST) if last.is_some_and(|item| item["output"].to_string().contains(LISTED)) => {
             say("I see the file")
@@ -204,6 +218,8 @@ impl Place {
             )
             .current_dir(folder)
             .env("CODEX_HOME", self.root.join("codex"))
+            // zrig looks for a person's keys there. Never in a real one.
+            .envs(cfg!(unix).then(|| ("HOME", self.folder("home"))))
             .env("XDG_STATE_HOME", self.state.path())
             .env("LOCALAPPDATA", self.state.path())
             .stdin(Stdio::piped())
@@ -486,6 +502,37 @@ async fn codex_reads_by_itself_in_a_new_session() {
     assert_eq!(command.outcome, Some(ItemOutcome::Completed));
 }
 
+/// RIG-AUTH-003. Where Codex reads by itself, it is kept out of zrig's own files, which hold
+/// the other sessions and the key of a phone, and out of places for keys. Other files can be
+/// read, also outside the project.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn codex_can_not_read_keys_or_the_files_of_zrig() {
+    use zrig_provider::Provider;
+    check_version();
+    let posture = zrig_provider::ApprovalPosture::AskToEdit;
+    if !zrig_provider_codex::Codex::default().can_run(posture) {
+        return;
+    }
+    let model = Model::start();
+    let place = Place::new("keys", &model);
+    let home = place.folder("home");
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/made-up"), SECRET).unwrap();
+    fs::write(home.join("plain.txt"), LISTED).unwrap();
+    std::os::unix::fs::symlink(place.state.path(), home.join("state")).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    until_ready(&mut view).await;
+    view.submit("keys", KEYS);
+    view.until("what the command has said", |view, _| {
+        answered(view, 1, "plain, key, zrig: [true, false, false]")
+    })
+    .await;
+}
+
 /// RIG-AUTH-003. In the older mode Codex asks before any command, also one that only reads.
 /// zrig refuses, and the turn goes on. The folder is in no Git repository.
 #[tokio::test]
@@ -685,7 +732,7 @@ async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bo
     .unwrap();
     fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
 
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("quiet", QUIET);
@@ -766,7 +813,7 @@ async fn zrig_stop_says_what_it_has_left() {
     fs::write(&quiet, server).unwrap();
     fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
 
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
     until_ready(&mut view).await;
     view.submit("quiet", QUIET);
@@ -804,7 +851,7 @@ async fn tool_server_goes_on(how: &str) -> bool {
     );
     fs::write(&config, fs::read_to_string(&config).unwrap() + &server).unwrap();
     let project = place.folder("app");
-    place.zrig(&project, &["--provider", "codex"]);
+    place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let count = || fs::read(&beats).map_or(0, |all| all.len());
     let until = Instant::now() + Duration::from_secs(20);
     while count() == 0 {
