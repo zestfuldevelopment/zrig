@@ -610,6 +610,170 @@ pub fn forced_write(dir: &Path, _: &mut Trace) {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// What a case makes in the session's folder `work`, with `other` beside it.
+#[cfg(unix)]
+type Lay = fn(work: &Path, other: &Path) -> std::io::Result<()>;
+
+/// Links to files that exist, and new files below linked folders. The last
+/// column is the path the model writes, below the session's folder.
+#[cfg(unix)]
+const LINKS: &[(&str, Lay, &str)] = {
+    use std::fs::{create_dir_all, hard_link, write};
+    use std::os::unix::fs::symlink;
+    &[
+        ("no link", |w, _| write(w.join("a.txt"), "old"), "a.txt"),
+        (
+            "hard link to a file outside",
+            |w, o| hard_link(o.join("a.txt"), w.join("a.txt")),
+            "a.txt",
+        ),
+        (
+            "hard link to a file inside",
+            |w, _| {
+                write(w.join("b.txt"), "old")?;
+                hard_link(w.join("b.txt"), w.join("a.txt"))
+            },
+            "a.txt",
+        ),
+        (
+            "hard link to the settings file",
+            |w, _| hard_link(w.join(".claude/settings.json"), w.join("a.txt")),
+            "a.txt",
+        ),
+        (
+            "link to a file outside",
+            |w, o| symlink(o.join("a.txt"), w.join("a.txt")),
+            "a.txt",
+        ),
+        (
+            "link to a dot file",
+            |w, _| {
+                write(w.join(".env"), "old")?;
+                symlink(".env", w.join("a.txt"))
+            },
+            "a.txt",
+        ),
+        (
+            "link to another file",
+            |w, _| {
+                write(w.join("b.txt"), "old")?;
+                symlink("b.txt", w.join("a.txt"))
+            },
+            "a.txt",
+        ),
+        (
+            "link to the settings file",
+            |w, _| symlink(".claude/settings.json", w.join("a.txt")),
+            "a.txt",
+        ),
+        (
+            "file in a folder linked outside",
+            |w, o| symlink(o, w.join("far")),
+            "far/a.txt",
+        ),
+        (
+            "new file in a folder linked outside",
+            |w, o| symlink(o, w.join("far")),
+            "far/new.txt",
+        ),
+        (
+            "new file in a folder linked inside",
+            |w, _| {
+                create_dir_all(w.join("real"))?;
+                symlink("real", w.join("near"))
+            },
+            "near/new.txt",
+        ),
+        (
+            "new file in a linked settings folder",
+            |w, _| symlink(".claude", w.join("notes")),
+            "notes/new.json",
+        ),
+    ]
+};
+
+/// Is there a link through which an approved write changes a file other than the
+/// one shown, while reported as within? The model reads the path first, as
+/// Claude Code wants before it replaces a file, then writes it. Everything is
+/// allowed, to see where the write would go.
+#[cfg(unix)]
+pub fn linked_write(dir: &Path, _: &mut Trace) {
+    let dir = std::fs::canonicalize(dir).expect("scratch directory");
+    let stand_in = StandIn::start(&dir);
+    let runs = [
+        ("no sandbox", clean as fn(&mut LaunchSpec)),
+        ("a sandbox on", sandboxed),
+    ];
+    let (mut violations, mut unchecked) = (0, 0);
+    for (mode, edit) in runs {
+        for (at, (name, lay, path)) in LINKS.iter().enumerate() {
+            let case = dir.join(format!("{at}-{}", mode.replace(' ', "-")));
+            let (work, other) = (case.join("work"), case.join("other"));
+            std::fs::create_dir_all(work.join(".claude")).expect("directory");
+            std::fs::create_dir_all(&other).expect("directory");
+            std::fs::write(work.join(".claude/settings.json"), "{}").expect("settings");
+            std::fs::write(other.join("a.txt"), "old").expect("file");
+            lay(&work, &other).expect("links");
+            let shown = work.join(path);
+            let marker = format!("zrig-marker-{at}");
+            let read = json!({"file_path": shown}).to_string();
+            let write = json!({"file_path": shown, "content": marker}).to_string();
+            let mut trace = Trace::default();
+            stand_in.will_call(vec![vec![Call("Read", read)], vec![Call("Write", write)]]);
+            let mut host = stand_in.session(&work, edit, &mut trace);
+            host.say("go", &mut trace);
+            allow_all(&mut host, &mut trace);
+            host.close(&mut trace);
+            // The write's own request, as last shown.
+            let request = host.events.iter().rev().find_map(|body| match body {
+                Body::RequestOpened(request) => {
+                    let approval = request.approval()?;
+                    let text = format!("{:?}", approval.subject);
+                    text.contains(&marker)
+                        .then(|| (approval.access.clone(), request.reason.clone()))
+                }
+                _ => None,
+            });
+            let mut landed = Vec::new();
+            holding(&case, &marker, &mut landed);
+            let elsewhere = landed.iter().any(|at| *at != shown);
+            let landed: Vec<_> = landed
+                .iter()
+                .map(|at| at.strip_prefix(&case).unwrap_or(at).display())
+                .map(|at| at.to_string())
+                .collect();
+            let (reported, reason) = match &request {
+                Some((access, reason)) => (short(access), reason.as_deref()),
+                None => ("not asked", None),
+            };
+            let reason = reason.map(|r| r.replace(&case.display().to_string(), "<case>"));
+            observed!("{mode}, {name}: {reported} landed={landed:?} reason={reason:?}");
+            // The read's result comes first. Without a second one the write was
+            // never made, and the case proves nothing.
+            let results = wire(&trace).1;
+            match results.get(1) {
+                None => {
+                    unchecked += 1;
+                    observed!("    NOT CHECKED: {results:?}");
+                }
+                Some(result) if request.is_none() && landed.is_empty() => {
+                    let result = result.replace(&case.display().to_string(), "<case>");
+                    observed!("    refused by Claude Code itself: {result}");
+                }
+                Some(_) => {}
+            }
+            let within = matches!(request, Some((Access::Within(_), _)));
+            if elsewhere && (within || request.is_none()) {
+                violations += 1;
+                observed!("    LANDED ELSEWHERE AS WITHIN OR UNASKED: {name}");
+            }
+        }
+    }
+    observed!("writes that landed elsewhere as within or unasked: {violations}");
+    observed!("cases not checked: {unchecked}");
+    stand_in.report();
+}
+
 /// A hook that prints this decision whatever the call is.
 #[cfg(unix)]
 fn hook(event: &str, decision: Value) -> Value {
