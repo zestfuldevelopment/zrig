@@ -191,6 +191,13 @@ impl Provider for Plain {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        match self.does {
+            "reads by itself" => approvals == ApprovalPosture::AskToEdit,
+            // As an adapter that knows only the oldest one.
+            _ => approvals == ApprovalPosture::AskFirst,
+        }
+    }
     fn needs_callback(&self) -> bool {
         self.does == "callback"
     }
@@ -312,6 +319,7 @@ impl Test {
                 resume: (does == "resumes").then(|| "its session".into()),
                 approvals: match does {
                     "resumes" => ApprovalPosture::ProviderDefault,
+                    "reads by itself" | "must not read" => ApprovalPosture::AskToEdit,
                     _ => ApprovalPosture::AskFirst,
                 },
                 trusted_workspace: false,
@@ -661,6 +669,28 @@ async fn a_run_begins_with_what_its_adapter_is_told() {
         let run = test.stop().await.0.run.unwrap();
         assert_eq!((run.mode, run.continues.is_some()), (mode, continues));
     }
+}
+
+/// RIG-AUTH-003: only the adapter knows what a posture means for its provider.
+#[tokio::test]
+async fn nothing_starts_with_a_posture_that_the_adapter_does_not_name() {
+    for does in ["must not read", "resumes"] {
+        let test = Test::start(does).await;
+        let mut view = test.view();
+        view.until("the end", |replica, _| has_ended(replica.state(), 1))
+            .await;
+        let (state, heard) = test.stop().await;
+        let run = state.run.unwrap();
+        assert_eq!(run.reason, Some(RunEnd::NotStarted), "{does}");
+        assert!(run.detail.unwrap().contains("this session's mode"));
+        assert_eq!(heard, [""; 0]);
+    }
+    let test = Test::start("reads by itself").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let (state, _) = test.stop().await;
+    assert!(has_ended(&state, 1));
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.
