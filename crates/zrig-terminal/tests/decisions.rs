@@ -232,7 +232,7 @@ fn a_refusal_by_the_host_says_why_the_grant_was_not_offered() {
     state.requests[0].reason = Some(WithdrawReason::ExpandsAccess);
     let mut app = app(state, (80, 40));
     let screen = shown(&mut app, Instant::now());
-    assert!(screen.contains("does not say whether"), "{screen}");
+    assert!(screen.contains("cannot tell whether"), "{screen}");
     assert!(
         screen.contains("refused by the host: it might widen access"),
         "{screen}"
@@ -452,7 +452,9 @@ fn a_gap_blocks_actions_and_asks_once() {
     assert!(app.client().offered().is_empty());
     let screen = shown(&mut app, Instant::now());
     assert!(screen.contains("Events were lost on the way"), "{screen}");
-    assert!(app.key(Key::Interrupt, Instant::now()).detach);
+    // The turn was running when last heard, so the key sends nothing and stays.
+    let pressed = app.key(Key::Interrupt, Instant::now());
+    assert!(pressed.send.is_empty() && !pressed.detach);
 }
 
 #[test]
@@ -635,7 +637,7 @@ fn a_secret_question_cannot_be_answered() {
 }
 
 #[test]
-fn interrupt_names_the_turn_once_then_the_key_detaches() {
+fn interrupt_names_the_turn_once_then_the_key_stays() {
     let mut app = waiting_app();
     let now = Instant::now();
     let first = app.key(Key::Interrupt, now);
@@ -645,7 +647,8 @@ fn interrupt_names_the_turn_once_then_the_key_detaches() {
     );
     assert!(!first.detach);
     let second = app.key(Key::Interrupt, now + Duration::from_millis(5));
-    assert!(second.send.is_empty() && second.detach);
+    assert!(second.send.is_empty() && !second.detach);
+    assert!(app.key(Key::Detach, now + Duration::from_millis(10)).detach);
 }
 
 #[test]
@@ -967,7 +970,11 @@ fn rig_ren_001_lines_about_commands_do_not_push_the_request_off_the_screen() {
     }
     let lines = |screen: &str| screen.matches("Unknown outcome").count();
     assert_eq!(lines(&screen), 2, "{screen}");
-    assert!(!screen.contains("Refused"), "{screen}");
+    // The refused one has no line at the foot. The conversation has it, after
+    // the history that was replaced since.
+    let (conversation, foot) = screen.split_once("== your answer").expect(&screen);
+    assert!(!foot.contains("Refused"), "{screen}");
+    assert!(conversation.contains("Refused"), "{screen}");
     // The newest of the unknown ones.
     assert!(screen.contains("\u{2039}f\u{203a}"), "{screen}");
     assert!(

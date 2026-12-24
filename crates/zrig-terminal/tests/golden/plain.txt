@@ -58,8 +58,11 @@ request 1: unresolved whether the provider has it; it is not
 > you can now: interrupt
 === 11-provider-lost
 ! The provider was lost; it may still be running.
+! If `zrig` started this host, you can start over: leave, run
+  `zrig stop`, then `zrig`. The new start doesn't know this
+  conversation.
 ! The turn was lost: what it did last is unknown. Check what
-  it changed, then send your message again.
+  it changed.
 ! Interrupt unresolved: it is not known whether the provider
   got it; the turn was lost.
 request 1: the provider has not confirmed it
@@ -93,8 +96,8 @@ command:
 │ rm -r build
 in directory:
 │ /work/demo
-! The provider does not say whether this widens its access, so
-   it cannot be allowed. The host declines it.
+! zrig cannot tell whether this widens access, so it cannot be
+   allowed. The host declines it.
 > you can now: interrupt
 === 15-no-sandbox
 ! NO SANDBOX: whatever is allowed runs with your own access.

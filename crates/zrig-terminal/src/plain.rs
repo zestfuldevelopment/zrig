@@ -49,6 +49,8 @@ struct Listed {
     since: Option<Instant>,
     status: RequestStatus,
     receipt: &'static str,
+    /// To be printed again, with a word on why: the session was loaded again.
+    stale: bool,
 }
 
 pub struct Plain {
@@ -67,6 +69,9 @@ pub struct Plain {
     /// The last state shown was not current.
     behind: bool,
     said_loading: bool,
+    /// The session is being loaded again after requests were printed, and the
+    /// state is not current yet. No request is printed until it is.
+    reloading: bool,
 }
 
 fn texts(rows: Vec<Row>) -> Vec<String> {
@@ -90,6 +95,7 @@ impl Plain {
             been_live: false,
             behind: false,
             said_loading: false,
+            reloading: false,
         }
     }
 
@@ -115,6 +121,7 @@ impl Plain {
     /// Takes a frame from the host: rows to append and frames to send.
     pub fn receive(&mut self, frame: HostFrame) -> (Vec<String>, Vec<ClientFrame>) {
         let reaction = self.client.receive(frame);
+        self.reloading |= reaction.unconfirmed && !self.requests.is_empty();
         self.react(reaction)
     }
 
@@ -145,7 +152,8 @@ impl Plain {
         self.client.hear(&mut heard);
         let unsettled = self.client.unsettled();
         let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
-        let notes: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
+        let heard = heard.notes.into_iter().map(|(note, _)| note);
+        let notes: Vec<Note> = heard.chain(unknown).collect();
         let mut rows = Vec::new();
         if !pending(self.client.state()).is_empty() {
             let words = if *self.client.sync() == Sync::Live {
@@ -156,7 +164,7 @@ impl Plain {
             self.page.say(&mut rows, Style::Chrome, words);
         }
         for note in &notes {
-            note_rows(self.page, &self.client, note, &mut rows);
+            note_rows(self.page, &self.client, note, self.reloading, &mut rows);
         }
         texts(rows)
     }
@@ -180,12 +188,36 @@ impl Plain {
         texts(rows)
     }
 
+    /// Voids every number. A request that waits, or did when it was last
+    /// printed, is printed again now; another when there is news of it. One
+    /// that is gone is forgotten.
+    fn renumber(&mut self) {
+        let requests = &self.client.state().requests;
+        self.requests
+            .retain(|id, _| requests.iter().any(|r| r.id == *id));
+        for request in requests {
+            if let Some(listed) = self.requests.get_mut(&request.id) {
+                let waited = listed.status == RequestStatus::Pending;
+                listed.stale = waited || request.status == RequestStatus::Pending;
+                listed.number = 0;
+            }
+        }
+    }
+
     fn react(&mut self, reaction: Reaction) -> (Vec<String>, Vec<ClientFrame>) {
         if self.client.connecting() {
             return (Vec::new(), reaction.send);
         }
         let page = self.page;
         let mut head = Vec::new();
+        // What is heard with the frame that ends a reload is from before it.
+        let earlier = self.reloading;
+        // A request of the same name need not be the same request
+        // (RIG-AUTH-003), so no number given out before a reload stays.
+        if self.reloading && *self.client.sync() == Sync::Live {
+            self.reloading = false;
+            self.renumber();
+        }
         // While the history first loads, what it passes through is not news.
         self.been_live |= *self.client.sync() == Sync::Live;
         let loading = !self.been_live && matches!(self.client.sync(), Sync::CatchingUp { .. });
@@ -200,7 +232,8 @@ impl Plain {
         let state_now = if loading {
             Vec::new()
         } else {
-            state_banners(page, self.client.state(), self.client.sync())
+            let can_send = self.client.offered().contains(&Action::Submit);
+            state_banners(page, self.client.state(), self.client.sync(), can_send)
         };
         if !loading {
             // Warnings about the run stay, so being current again is its own news.
@@ -234,13 +267,16 @@ impl Plain {
         for entry in timeline(&state) {
             match entry {
                 Entry::Item(item) => self.item(&state, item, &mut out),
-                Entry::Request(request) => self.request(&state, request, &mut out),
+                Entry::Request(request) if !self.reloading => {
+                    self.request(&state, request, &mut out)
+                }
+                Entry::Request(_) => {}
             }
         }
 
         let mut notes = Vec::new();
-        for note in &reaction.notes {
-            note_rows(page, &self.client, note, &mut notes);
+        for (note, _) in &reaction.notes {
+            note_rows(page, &self.client, note, earlier, &mut notes);
         }
         if !notes.is_empty() {
             self.last_item = None;
@@ -368,26 +404,32 @@ impl Plain {
         let mut since = known.and_then(|k| k.since);
         let mut rows = Vec::new();
         let sandbox = state.run.as_ref().and_then(|r| r.sandbox.clone());
-        if known.is_none_or(|k| {
+        let changed = |k: &Listed| {
             k.revision != request.revision
                 || k.digest != request.digest
                 || (waiting && k.sandbox != sandbox)
-        }) {
-            if known.is_some() {
-                page.say(
-                    &mut rows,
-                    Style::Alert,
-                    "* A request changed. Read it again.",
-                );
+        };
+        // With its number voided, news of it is printed as of a new request.
+        let known = known.filter(|k| {
+            let news = changed(k) || k.status != request.status || k.receipt != receipt;
+            k.stale || k.number > 0 || !news
+        });
+        if known.is_none_or(|k| changed(k) || k.stale) {
+            if let Some(known) = known {
+                let words = if changed(known) {
+                    "* A request changed. Read it again."
+                } else {
+                    "* The session was loaded again. Read the request again."
+                };
+                page.say(&mut rows, Style::Alert, words);
             }
             self.listed += 1;
             number = self.listed;
             since = None;
             page.say(&mut rows, Style::Alert, &format!("== request {number} =="));
             let refused = self.client.unanswerable(request);
-            let run = state.run.as_ref();
             let refused = refused.as_ref();
-            rows.extend(request_rows(page, request, run, refused, "", true));
+            rows.extend(request_rows(page, request, state, refused, "", true));
             if waiting {
                 self.how_to_answer(request, number, &mut rows);
             } else {
@@ -417,6 +459,7 @@ impl Plain {
                 since,
                 status: request.status,
                 receipt,
+                stale: false,
             },
         );
         if !rows.is_empty() {

@@ -19,6 +19,8 @@
 
 `zrig` starts itself again in the background as the host (`zrig_host::demo::serve`), in a process group of its own, so that leaving the view or closing the terminal does not end the session. Its scripted provider waits 3 s before each step, long enough to leave in the middle of a turn. It always starts one and lets a second one end on finding the directory in use, which also takes over after a host that was killed. The session is in `$XDG_STATE_HOME/zrig/scripted`, or `~/.local/state/zrig/scripted`, and on Windows in `%LOCALAPPDATA%\zrig\scripted`. Beside it are `scripted.log`, the errors of the last host, and `scripted.provider.txt`, the scripted provider's own count. `zrig stop` creates `scripted.stop`; the host removes it and ends itself. While it runs, `phone.json` in the session directory, which only the user can open, holds the loopback port, the device name `phone`, its key and the session ID, on one line, for a phone on the same computer or its simulator. `zrig phone` prints its path only while a host holds the session, so files left by a killed host are not offered. The line at the top of the screen names the provider of the run.
 
+A host starts a provider only when it starts itself, and no view can start another run. So once a run has ended, however it ended, the view names the way to a new one: leave, run `zrig stop`, then `zrig` (RIG-LIFE-001). It also says that the new start doesn't know this conversation: the session is kept, and the new provider run begins without it. It says "if `zrig` started this host", because `zrig stop` ends no other, and it says it only while the view is current. A lost turn asks for the message again only while sending is offered.
+
 ## State and actions
 
 The view draws core's `State` and `Sync` and offers only the actions core's `Controls` lists, less those this client already has in flight. It derives no session state and does not filter actions of its own accord. It keeps scroll, focus, drafts, the choice not yet sent, and the commands sent and not yet answered.
@@ -33,7 +35,7 @@ The view draws core's `State` and `Sync` and offers only the actions core's `Con
 | termion | No Windows support. |
 | termwiz | A larger surface than this view needs. |
 
-Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation`, and character categories from `unicode-general-category`.
+Width comes from `unicode-width`, grapheme boundaries from `unicode-segmentation`, character categories from `unicode-general-category`, and direction classes, and nothing else, from `unicode-bidi` (MIT or Apache-2.0).
 
 ## Provider text
 
@@ -51,7 +53,8 @@ An approval is hard to take back, so it takes deliberate input.
 
 - Nothing is preselected. Full screen: `Tab` to the request, a number to choose, `Enter` to confirm. A new request never takes the keyboard by itself.
 - The whole request must have been written out, and 500 ms must have passed since its last unseen rows were; the choice must have been marked for 100 ms. So type-ahead and pasted keystrokes decide nothing, however slow the terminal. A key pressed before then is refused even if it is taken afterwards. A resize starts the reading again. This does not rely on bracketed paste, which crossterm does not provide on the Windows console API.
-- The whole request must have been scrolled into view.
+- The whole request must have been scrolled into view. Where the card of a request goes on below the screen, a line above the panel says so.
+- Some terminals reorder right-to-left letters, and what stands between them: a command that moves one Hebrew-named file to another can read with the two names swapped. So where an operation holds a character whose direction class is R, AL or AN, the card shows the whole operation a second time, with each such character and the marks on it written as `<U+XXXX>` (RIG-AUTH-003). Nothing in that copy can be reordered.
 - A key meant for an answer is never sent as a message. While a request waits, the message line takes no typing; what was written before it stays. When a request that was on screen stops waiting without an answer from here, because another device answered or stopped the turn, or after `Ctrl-C`, typing stays off until `Esc`. In plain mode a message needs `say`, so a stray line sends nothing.
 - The options are the ones `offered()` in core lists, numbered in that order. Each is shown with its effect and scope in our own words before the provider's label, so a label cannot disguise a grant.
 - A request that widens access, that does not say how its adapter knows it does not, or whose reason the run's sandbox does not bear out, cannot be allowed: the view says why, offers no choice and shows the host's refusal when it comes (RIG-AUTH-003). Where only a lasting grant was withheld, it says that too. No request is ever called safe.
@@ -76,6 +79,18 @@ A command is built by `Replica::command`, so it names the incarnation and the ac
 Each command that was not accepted gets a note of its own, by what the person did and without IDs. A refused one says that nothing happened, and why. An unknown one says to check before doing it again. A quoted message stays on one row, so no part of it can pass for a line of ours.
 
 In the full screen the notes never take what the request and the composer need: they get a quarter of the screen at most. Unknown outcomes come first, the newest of each kind first, and the rest are counted. A note goes when the person moves on (Esc, Tab, a number, or sending), and only if that key came 500 ms or more after the note was painted, as for an answer. So a key typed earlier takes nothing away, and a note that was never shown stays. Leaving writes out the notes still there and the commands still open.
+
+A note also leaves the foot by itself, so that it does not stay below the steps that came after it in the view of someone who only watches (RIG-REN-001). It goes once it has been on every screen for 5 seconds and a tool, a request or a message has appeared that is newer than the command it is about, even where the news came after it. It goes only where the conversation holds what it said, and stays there for this view: a lost answer under its question, a rejection or a refusal where it happened. The conversation shows it except while it is at the foot with nothing after it, where a second copy would read as a second event; so no redraw has it in neither place, also not one that a newer note pushed it off the foot. An unknown outcome stays at the foot until the person moves on, because it asks them to check. "The request you were answering is no longer waiting" goes the same way where the request shows how it ended; the other one-line notices stay. Leaving also writes out the notes that left by themselves. Plain mode only appends, so its lines already stand where they happened.
+
+Whenever the host does not confirm where the view was, after it has shown the session as current, the session is loaded again. Its history may be another one, so one rule holds, however the history came to be read again (RIG-EVT-005, RIG-AUTH-003): nothing from before counts, also where a name, a revision and the content are the same.
+
+- At the start of the reload the full screen closes an open request. If one was open or a message begun, typing is held back until `Esc`.
+- Until the state is current, or the host closes the session for good, lines about commands are not drawn and only `Ctrl-C`, `Ctrl-D` and `Ctrl-Q` are taken.
+- A close after which the host is reached again ends nothing: the reload goes on.
+- Once the new state is there, a line about a command from before names no request or step. A lost answer says that it was from before and quotes no answer. Its place is after everything that the loaded state holds: at the foot, and from there, like any such line, in the conversation. A reload cut off before what was shown is gone leaves the line as it was.
+- Plain mode voids every number. A request that waits, or did before, is printed again once, under a new one; another is printed again when there is news of it.
+
+A reconnect that the host confirms keeps all of it, unless a request's revision or digest changed meanwhile: then it is read and chosen again. The first load takes nothing back, and keys typed during it count.
 
 A message the host turned down goes back to the composer; if something else is being written there, it is kept and Enter on an empty line brings it back. One whose outcome is unknown does not go back, because sending it again could run it twice. Nothing in flight survives a restart of the client.
 
@@ -110,8 +125,10 @@ Input is read once the state is current, so a `say` or `interrupt` written in ad
 | `Esc` | Back to the composer |
 | `PgUp`, `PgDn` | Scroll |
 | `Ctrl-O` | Show or hide details: tool input and output, request revisions and IDs, the event position and the session ID |
-| `Ctrl-C` | Interrupt the turn; leave if there is nothing to interrupt |
+| `Ctrl-C` | Interrupt the turn. While a turn runs it never leaves: it says that the turn goes on. With no turn running, leave |
 | `Ctrl-Q`, `Ctrl-D` | Leave (detach). The session goes on |
+
+A view that closed on `Ctrl-C` would look like a turn that stopped (RIG-CMD-003), so while a turn runs only `Ctrl-Q` and `Ctrl-D` leave. That holds where no interrupt is offered, and while the state is not current and the last one heard had a turn running; it no longer holds once the host has closed for good. While the session is loaded, for the first time or again, over a connection that is there, what is at hand does not say whether a turn runs, so `Ctrl-C` stays then too and says so. Plain mode takes `Ctrl-C` as any program does and ends, and `zrig` says on standard error that the session goes on.
 
 ## Connecting a host
 
@@ -135,7 +152,7 @@ The implementation owns the socket. It says `hello`, answers `ping`, delivers th
 - In the full screen, the tests do not reach approval-like text from a provider, a paste, or a terminal that is slow to write.
 - On Windows, a `zrig` whose output is piped leaves the pipe open in the host it started, so a reader sees no end of input until the host stops.
 - Native terminal behaviour has been observed only on Linux ARM64 under tmux. macOS and Windows native terminals are untried; automated tests are headless.
-- Right-to-left text: a left-to-right mark keeps the gutter on the left, but a terminal that reorders text can still rearrange characters within a row. Not tried on such a terminal.
+- Right-to-left text: a left-to-right mark keeps the gutter on the left, but many terminals reorder Hebrew, Arabic and other right-to-left letters within a row. iTerm2, mintty, Konsole and terminals built on VTE, such as GNOME Terminal, do this by default according to their documentation or source; the terminal working group's survey says the same of Terminal.app. `zrig` does not try to switch it off: `CSI 8 l` does so in iTerm2 and mintty, but none of it was found in Konsole's source, Apple documents no switch, and `tmux` does not pass it on. Only an operation on an approval card is shown again in the order stored. The provider's reason, the labels of the choices, messages, tool cards and tool output can still be reordered. Read in documentation and source on 2026-12-24; not tried on any of these terminals.
 - Terminals disagree about some character widths. With wrapping off, an over-wide row loses its end rather than spilling. Operations and scopes are wrapped using the wider measure to avoid this; messages and tool output are not.
 - Plain output shown on a terminal is wrapped by us; a terminal that draws characters wider than assumed could still wrap a row and lose the gutter on the continuation.
 - Look-alike letters from other scripts are not flagged.

@@ -98,12 +98,12 @@ impl Page {
 
     /// Text to be approved: nothing dropped, and wrapped cautiously so that a
     /// terminal drawing some characters wider cannot cut off the end.
-    fn exact(&self, out: &mut Vec<Row>, value: &str) {
+    fn exact(&self, out: &mut Vec<Row>, lines: &[String]) {
         let page = Page {
             measure: Measure::Cautious,
             ..*self
         };
-        page.quote(out, "", &text::exact_lines(value), false);
+        page.quote(out, "", lines, false);
     }
 }
 
@@ -284,22 +284,29 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
     }
 }
 
+/// The way to a new provider run. Not every host is one that `zrig stop` ends,
+/// and the new provider starts without what the last one knew.
+const START_OVER: &str = "If `zrig` started this host, you can start over: leave, run \
+                          `zrig stop`, then `zrig`. The new start doesn't know this \
+                          conversation.";
+
 /// The state of the provider run and of the latest turn, where it is not the
-/// normal course of things.
-fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
+/// normal course of things. `can_send` is whether a message is offered now.
+fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool, can_send: bool) {
     if let Some(run) = &state.run {
         match run.status {
             RunStatus::Ready => {}
-            // Not every host is one that `zrig stop` ends, and the provider starts over
-            // without what it knew.
             RunStatus::Starting if run.delayed => {
-                let words = tense(
-                    current,
-                    "! The provider has not finished starting. It may still do so. If `zrig` \
-                     started this host, you can start over: leave, run `zrig stop`, then `zrig`.",
-                    "! The provider had not finished starting.",
-                );
-                page.say(out, Style::Alert, words);
+                if current {
+                    let words = format!(
+                        "! The provider has not finished starting. It may still do so. \
+                         {START_OVER}"
+                    );
+                    page.say(out, Style::Alert, &words);
+                } else {
+                    let words = "! The provider had not finished starting.";
+                    page.say(out, Style::Alert, words);
+                }
             }
             RunStatus::Starting => {
                 let words = tense(
@@ -325,6 +332,10 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
                 page.say(out, Style::Alert, &format!("! The provider {how}."));
                 if let Some(detail) = &run.detail {
                     page.quote(out, "  ", &text::lines(detail), true);
+                }
+                // Heard from a view that is not current, it may be long done.
+                if current {
+                    page.say(out, Style::Alert, &format!("! {START_OVER}"));
                 }
             }
         }
@@ -355,12 +366,18 @@ fn run_banners(page: Page, out: &mut Vec<Row>, state: &State, current: bool) {
     };
     match turn.outcome {
         Some(TurnOutcome::Failed) => page.say(out, Style::Alert, "! The turn failed."),
-        Some(TurnOutcome::Lost) => page.say(
-            out,
-            Style::Alert,
-            "! The turn was lost: what it did last is unknown. Check what it changed, then \
-             send your message again.",
-        ),
+        Some(TurnOutcome::Lost) => {
+            // A message is not asked for while it would be refused.
+            let again = if can_send {
+                ", then send your message again"
+            } else {
+                ""
+            };
+            let words = format!(
+                "! The turn was lost: what it did last is unknown. Check what it changed{again}."
+            );
+            page.say(out, Style::Alert, &words);
+        }
         _ => {}
     }
     if turn.outcome.is_some()
@@ -437,8 +454,7 @@ fn untested_rows(page: Page, out: &mut Vec<Row>, provider: Option<&RunProvider>)
         );
         return;
     };
-    let tested = |t: &Tested| t.version == *version && t.host == provider.host;
-    if !provider.tested.iter().any(tested) {
+    if !is_tested(provider) {
         page.line(
             out,
             Style::Alert,
@@ -492,16 +508,16 @@ pub(crate) fn unsupported_rows(page: Page, out: &mut Vec<Row>, event: &Unsupport
 
 /// Banners for the states a person must not mistake for normal. Unsupported
 /// events are listed separately, by [`unsupported_rows`].
-pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
+pub(crate) fn state_banners(page: Page, state: &State, sync: &Sync, can_send: bool) -> Vec<Row> {
     let mut out = Vec::new();
     sync_banner(page, &mut out, sync, received(state));
-    run_banners(page, &mut out, state, *sync == Sync::Live);
+    run_banners(page, &mut out, state, *sync == Sync::Live, can_send);
     unresolved_banner(page, &mut out, state);
     out
 }
 
-pub(crate) fn banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
-    let mut out = state_banners(page, state, sync);
+pub(crate) fn banners(page: Page, state: &State, sync: &Sync, can_send: bool) -> Vec<Row> {
+    let mut out = state_banners(page, state, sync, can_send);
     // A kind that blocks actions is never the one left out.
     let mut kinds: Vec<&Unsupported> = state.unsupported.iter().collect();
     kinds.sort_by_key(|u| u.skippable);
@@ -519,13 +535,51 @@ pub(crate) fn banners(page: Page, state: &State, sync: &Sync) -> Vec<Row> {
     out
 }
 
-/// What a tool does or asks to do. With `exact`, every byte is shown.
+/// What a tool does or asks to do. With `exact`, every byte is shown, and where
+/// a terminal could reorder some of them, shown again in the order stored.
 pub(crate) fn operation_rows(page: Page, out: &mut Vec<Row>, operation: &Operation, exact: bool) {
-    let show = |out: &mut Vec<Row>, value: &str| {
-        if exact {
-            page.exact(out, value);
-        } else {
-            page.quote(out, "  ", &text::lines(value), false);
+    if !exact {
+        return operation_as(page, out, operation, Shown::ToRead);
+    }
+    operation_as(page, out, operation, Shown::Exactly);
+    if may_be_reordered(operation) {
+        let why = "! Some terminals reorder these letters. In the order that runs:";
+        page.say(out, Style::Alert, why);
+        operation_as(page, out, operation, Shown::InStoredOrder);
+    }
+}
+
+/// Whether any part of `operation` holds a character that a terminal may move.
+fn may_be_reordered(operation: &Operation) -> bool {
+    let holds = |value: &str| value.chars().any(text::reorders);
+    match operation {
+        Operation::Command { command, directory } => {
+            holds(command) || directory.as_deref().is_some_and(holds)
+        }
+        Operation::FileChange { changes } => changes.iter().any(|c| {
+            holds(&c.change)
+                || holds(&c.path)
+                || holds(&c.diff)
+                || c.moved_to.as_deref().is_some_and(holds)
+        }),
+        Operation::Tool { name, input } => holds(name) || holds(input),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    ToRead,
+    Exactly,
+    InStoredOrder,
+}
+
+fn operation_as(page: Page, out: &mut Vec<Row>, operation: &Operation, shown: Shown) {
+    let exact = shown != Shown::ToRead;
+    let show = |out: &mut Vec<Row>, value: &str| match shown {
+        Shown::ToRead => page.quote(out, "  ", &text::lines(value), false),
+        Shown::Exactly => page.exact(out, &text::exact_lines(value)),
+        Shown::InStoredOrder => {
+            page.exact(out, &text::in_stored_order(&text::exact_lines(value)));
         }
     };
     match operation {
@@ -590,7 +644,7 @@ pub(crate) fn identity(request: &Request) -> String {
 pub(crate) fn request_rows(
     page: Page,
     request: &Request,
-    run: Option<&Run>,
+    state: &State,
     refused: Option<&Reason>,
     known: &str,
     current: bool,
@@ -601,6 +655,7 @@ pub(crate) fn request_rows(
         (Ask::Approval { .. }, _) => "approval request",
         (Ask::Question { .. }, _) => "question",
     };
+    let run = state.run.as_ref();
     let changed = if request.revision > 1 {
         " (changed)"
     } else {
@@ -629,7 +684,16 @@ pub(crate) fn request_rows(
             }
             // The basis given may be one that the run's sandbox no longer bears out.
             let stale = refused == Some(&Reason::ExpandsAccess);
-            grant_rows(page, &mut out, &request.ask, access, stale, options.len());
+            let asked_by = asking_run(state, request);
+            grant_rows(
+                page,
+                &mut out,
+                &request.ask,
+                access,
+                stale,
+                options.len(),
+                asked_by,
+            );
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
@@ -657,6 +721,63 @@ pub(crate) fn request_rows(
     out
 }
 
+/// The run that asked, where the state can tell: it holds the current run only.
+fn asking_run<'a>(state: &'a State, request: &Request) -> Option<&'a Run> {
+    let run = state.run.as_ref()?;
+    // What still waits is the current run's.
+    let of_it = request.status == RequestStatus::Pending
+        || request
+            .turn
+            .as_ref()
+            .is_some_and(|id| state.turns.iter().any(|t| t.id == *id && t.run == run.id));
+    of_it.then_some(run)
+}
+
+/// Why nothing allows an approval that comes with no basis for its access. It
+/// may be that the adapter has not checked this provider version, so say that
+/// where `run`, the one that asked, shows it.
+fn unknown_access_rows(page: Page, out: &mut Vec<Row>, run: Option<&Run>) {
+    // Someone else's name for something: clipped, and kept on one row, so that
+    // no row of ours begins in the middle of it.
+    let name = |text: &str| {
+        let room = 24.min(page.width - 8);
+        text::quoted_in(text, room, page.measure).replace(' ', "\u{a0}")
+    };
+    let words = match run.and_then(|r| r.provider.as_ref()) {
+        Some(RunProvider { version: None, .. }) => "! zrig does not know the provider's \
+             version, and cannot tell whether this widens access. The host declines it."
+            .to_string(),
+        Some(
+            provider @ RunProvider {
+                version: Some(version),
+                ..
+            },
+        ) if !is_tested(provider) => {
+            format!(
+                "! zrig has not checked version {} on {}, and cannot tell whether this widens \
+                 access. The host declines it.",
+                name(version),
+                name(&provider.host)
+            )
+        }
+        _ => "! zrig cannot tell whether this widens access, so it cannot be allowed. The \
+              host declines it."
+            .to_string(),
+    };
+    let from = out.len();
+    page.say(out, Style::Alert, &words);
+    for row in &mut out[from..] {
+        row.text = row.text.replace('\u{a0}', " ");
+    }
+}
+
+/// Whether this version was tested on this host.
+fn is_tested(provider: &RunProvider) -> bool {
+    let tested =
+        |t: &Tested| Some(&t.version) == provider.version.as_ref() && t.host == provider.host;
+    provider.tested.iter().any(tested)
+}
+
 /// Why a grant the provider asked for is not on offer. What is on offer is
 /// core's decision; this only says why.
 fn grant_rows(
@@ -666,6 +787,7 @@ fn grant_rows(
     access: &Option<Access>,
     stale: bool,
     asked: usize,
+    asked_by: Option<&Run>,
 ) {
     let offered = offered(ask);
     match access {
@@ -675,12 +797,7 @@ fn grant_rows(
             "! It would give the provider MORE ACCESS than it has now, so it cannot be \
              allowed. The host declines it.",
         ),
-        None => page.say(
-            out,
-            Style::Alert,
-            "! The provider does not say whether this widens its access, so it cannot be \
-             allowed. The host declines it.",
-        ),
+        None => unknown_access_rows(page, out, asked_by),
         Some(Access::Other(_)) => page.say(
             out,
             Style::Alert,
@@ -1073,6 +1190,14 @@ pub(crate) enum Entry<'a> {
     Request(&'a Request),
 }
 
+/// Where lines that the view keeps in the conversation belong.
+pub(crate) enum Spot {
+    /// Under what became of this request.
+    Request(RequestId),
+    /// After everything up to this sequence.
+    After(u64),
+}
+
 pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     let items = state.items.iter().map(|i| (i.sequence, Entry::Item(i)));
     let requests = state
@@ -1084,18 +1209,34 @@ pub(crate) fn timeline(state: &State) -> Vec<Entry<'_>> {
     entries.into_iter().map(|(_, e)| e).collect()
 }
 
-/// The whole conversation, and where `focus` sits inside it.
+/// The whole conversation with the lines `kept` in it, and where `focus` sits.
 pub(crate) fn transcript(
     page: Page,
     client: &Client,
     details: bool,
     focus: Option<&RequestId>,
+    kept: &[(Spot, Vec<Row>)],
 ) -> (Vec<Row>, Option<std::ops::Range<usize>>) {
     let mut rows = Vec::new();
     let mut at = None;
     let (state, me) = (client.state(), client.actor());
     let current = *client.sync() == Sync::Live;
+    // What was kept after `from` and before `to`, in the order it came.
+    let between = |rows: &mut Vec<Row>, from: u64, to: u64| {
+        for (spot, lines) in kept {
+            if matches!(spot, Spot::After(at) if (from..to).contains(at)) {
+                rows.extend_from_slice(lines);
+            }
+        }
+    };
+    let mut passed = 0;
     for entry in timeline(state) {
+        let sequence = match &entry {
+            Entry::Item(item) => item.sequence,
+            Entry::Request(request) => request.sequence,
+        };
+        between(&mut rows, passed, sequence);
+        passed = sequence;
         match entry {
             Entry::Item(item) => {
                 rows.extend(item_rows(page, state, me, item, details, current));
@@ -1103,19 +1244,24 @@ pub(crate) fn transcript(
             Entry::Request(request) => {
                 let start = rows.len();
                 let refused = client.unanswerable(request);
-                let run = state.run.as_ref();
                 let mut known = place(state, &request.id);
                 if details {
                     known.push_str(&identity(request));
                 }
                 let refused = refused.as_ref();
-                rows.extend(request_rows(page, request, run, refused, &known, current));
+                rows.extend(request_rows(page, request, state, refused, &known, current));
                 if focus == Some(&request.id) {
                     at = Some(start..rows.len());
                 }
                 rows.extend(resolution_rows(page, state, me, request, current));
+                for (spot, lines) in kept {
+                    if matches!(spot, Spot::Request(id) if *id == request.id) {
+                        rows.extend_from_slice(lines);
+                    }
+                }
             }
         }
     }
+    between(&mut rows, passed, u64::MAX);
     (rows, at)
 }

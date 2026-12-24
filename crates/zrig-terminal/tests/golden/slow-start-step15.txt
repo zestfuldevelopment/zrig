@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider has not finished starting. It may still do so. If
   `zrig` started this host, you can start over: leave, run `zrig stop`,
-  then `zrig`.
+  then `zrig`. The new start doesn't know this conversation.
 ! unsupported event ×3 ‹run.delayed›
 
 

@@ -29,7 +29,7 @@ tool [waiting for an answer] ‹ask›
   [2] ‹next›
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"decide","request":"req_1","revision":2}
 --- blocked ---

@@ -1,8 +1,8 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! It is not known who decides approvals in this run.
 │ make install
-! The provider does not say whether this widens its access, so it
-  cannot be allowed. The host declines it.
+! zrig cannot tell whether this widens access, so it cannot be
+  allowed. The host declines it.
   refused by the host: it might widen access
 approval request:
 command:
@@ -29,7 +29,7 @@ assistant:
   [3] (deny) ‹Deny›
   Press Tab to answer.
 > (press Tab to answer the request first)
-Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
+Ctrl-Q leave · Tab answer · Ctrl-O details
 --- offered ---
 {"kind":"decide","request":"req_5","revision":1}
 --- blocked ---

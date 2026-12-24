@@ -144,6 +144,73 @@ fn a_stopped_host_is_shown_and_found_again() {
     leave(&mut terminal);
 }
 
+/// Follows the step the view names when there is no provider, and sends again.
+fn start_over(home: &Home, mut terminal: Terminal) {
+    terminal.until("run `zrig stop`, then `zrig`.");
+    leave(&mut terminal);
+    home.stop();
+    let mut again = zrig(home, 100, 34);
+    again.until("> _");
+    again.press(&["run the tests", ENTER]);
+    again.until("make test");
+    leave(&mut again);
+}
+
+/// RIG-LIFE-001: the provider ends by itself before there is any turn.
+#[test]
+fn a_provider_that_exits_at_once_can_be_started_over() {
+    let home = Home::new("exits");
+    // The provider cannot open its record where a directory is, and exits.
+    let record = home.0.join("zrig").join("scripted.provider.txt");
+    fs::create_dir_all(&record).unwrap();
+    let mut terminal = zrig(&home, 100, 34);
+    terminal.until("The provider exited with code 1.");
+    terminal.press(&["hello", ENTER]);
+    terminal.until("Not sent");
+    // Whatever stopped it is put right, and leaving alone changes nothing.
+    fs::remove_dir(&record).unwrap();
+    leave(&mut terminal);
+    let same = zrig(&home, 100, 34);
+    same.until("The provider exited with code 1.");
+    start_over(&home, same);
+}
+
+/// RIG-LIFE-001: the provider is killed in the middle of a turn. Only Linux says
+/// which process it is without a tool that may be missing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_provider_that_is_killed_in_a_turn_can_be_started_over() {
+    let home = Home::new("killed");
+    let terminal = zrig(&home, 100, 34);
+    terminal.until("> _");
+    terminal.press(&["run the tests", ENTER]);
+    terminal.until("make test");
+    // The one process that was started to write this test's record.
+    let record = home.0.join("zrig").join("scripted.provider.txt");
+    let its_own = |entry: fs::DirEntry| {
+        let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+        let line = fs::read(entry.path().join("cmdline")).ok()?;
+        let mut words = line.split(|&b| b == 0);
+        words.nth(1).filter(|w| *w == b"--play-the-provider")?;
+        (words.next()? == record.as_os_str().as_encoded_bytes()).then_some(pid)
+    };
+    let found: Vec<u32> = fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| its_own(entry.ok()?))
+        .collect();
+    let [pid] = found[..] else {
+        panic!("one provider: {found:?}");
+    };
+    // The shell's own `kill`: these tests start no other program.
+    let killed = Command::new("sh")
+        .args(["-c", &format!("kill -KILL {pid}")])
+        .status();
+    assert!(killed.unwrap().success());
+    let screen = terminal.until("The turn was lost");
+    assert!(!screen.contains("send your message again"), "{screen}");
+    start_over(&home, terminal);
+}
+
 /// Line editing and echo are on again, which the screen cannot show.
 #[cfg(unix)]
 #[test]

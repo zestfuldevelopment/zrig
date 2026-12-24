@@ -23,9 +23,21 @@ pub enum Note {
 #[derive(Debug, Default)]
 pub struct Reaction {
     pub send: Vec<ClientFrame>,
-    pub notes: Vec<Note>,
+    /// What became of commands, each with the sequence of the newest step there
+    /// was when it was sent, if that step is part of this history.
+    pub notes: Vec<(Note, Option<u64>)>,
     /// Text of the messages the host turned down, to give back to their author.
     pub returned: Vec<String>,
+    /// The host did not confirm where this client was, so the session is loaded
+    /// again, and nothing from before holds for what comes.
+    pub unconfirmed: bool,
+}
+
+/// The sequence of the newest tool, request or message.
+pub(crate) fn newest(state: &State) -> u64 {
+    let items = state.items.iter().map(|i| i.sequence);
+    let requests = state.requests.iter().map(|r| r.sequence);
+    items.chain(requests).max().unwrap_or(0)
 }
 
 pub struct Client {
@@ -34,6 +46,8 @@ pub struct Client {
     /// The host has the position that the latest attach named.
     confirmed: bool,
     dropped: bool,
+    /// For each open command, the newest step there was when it was sent.
+    sent: Vec<(CommandId, u64)>,
     new_id: Box<dyn FnMut() -> CommandId>,
 }
 
@@ -46,6 +60,7 @@ impl Client {
             actor: None,
             confirmed: false,
             dropped: false,
+            sent: Vec::new(),
             new_id: Box::new(new_id),
         }
     }
@@ -185,6 +200,11 @@ impl Client {
         }
         if let Delivery::Attached { confirmed } = delivery {
             self.confirmed = confirmed;
+            out.unconfirmed = !confirmed;
+            if !confirmed {
+                // Where a command was sent has no meaning from here on.
+                self.sent.clear();
+            }
         }
         let again = self.replica.resend().into_iter();
         out.send.extend(again.map(ClientFrame::Command));
@@ -196,6 +216,8 @@ impl Client {
     /// person has to hear.
     pub(crate) fn hear(&mut self, out: &mut Reaction) {
         for Settled { command, outcome } in self.replica.settled() {
+            let sent = self.sent.iter().position(|(id, _)| *id == command.id);
+            let sent = sent.map(|at| self.sent.swap_remove(at).1);
             let note = match &outcome {
                 Some(Outcome::Accepted) => continue,
                 Some(Outcome::Rejected { reason }) => match (reason, &command.body) {
@@ -215,7 +237,7 @@ impl Client {
             {
                 out.returned.push(submit.text);
             }
-            out.notes.push(note);
+            out.notes.push((note, sent));
         }
     }
 
@@ -229,6 +251,7 @@ impl Client {
         if error.kind() != io::ErrorKind::InvalidInput {
             return None;
         }
+        self.sent.retain(|(id, _)| *id != command.id);
         match self.replica.forget(&command.id)?.body {
             CommandBody::Submit(submit) => Some(Some(submit.text)),
             _ => Some(None),
@@ -238,6 +261,8 @@ impl Client {
     fn command(&mut self, body: CommandBody) -> Option<ClientFrame> {
         let actor = self.actor.as_ref()?;
         let command = self.replica.command(actor, (self.new_id)(), body)?;
+        self.sent
+            .push((command.id.clone(), newest(self.replica.state())));
         Some(ClientFrame::Command(command))
     }
 
@@ -271,6 +296,14 @@ impl Client {
             digest,
             answer,
         }))
+    }
+
+    /// The turn that runs, as far as the last state says. None once the host has
+    /// closed for good: nothing more is coming, and leaving is all there is.
+    pub fn running_turn(&self) -> Option<&Turn> {
+        let over = matches!(self.sync(), Sync::Closed { reason } if reason.is_final());
+        let latest = self.state().turns.last().filter(|_| !over);
+        latest.filter(|turn| turn.outcome.is_none())
     }
 
     /// Interrupts the latest turn that can be interrupted.

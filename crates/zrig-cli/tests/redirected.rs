@@ -140,6 +140,37 @@ fn a_session_is_left_during_a_tool_call_and_continued() {
     assert_eq!(counted.matches("received").count(), 2, "{counted}");
 }
 
+/// RIG-CMD-003: plain mode takes `Ctrl-C` as any program does, and says that
+/// this ends the view and not the session.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_leaves_plain_mode_and_says_that_the_session_goes_on() {
+    let home = Home::new("signal");
+    let mut command = home.zrig(&[]);
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("you can now: say") {
+        line.clear();
+        assert!(out.read_line(&mut line).unwrap() > 0, "it ended");
+    }
+    // The shell's own `kill`: these tests start no other program.
+    let sent = Command::new("sh")
+        .args(["-c", &format!("kill -INT {}", child.id())])
+        .status();
+    assert!(sent.unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    // Read by lines, because the host holds the pipe of a test's `zrig` open.
+    let mut said = BufReader::new(child.stderr.take().unwrap());
+    let mut words = String::new();
+    while !words.contains("the session goes on") {
+        assert!(said.read_line(&mut words).unwrap() > 0, "{words}");
+    }
+    let mut again = Run::start(&home);
+    again.until("you can now: say");
+    again.detach();
+}
+
 #[test]
 fn input_written_in_advance_leaves_a_request_undecided() {
     let home = Home::new("undecided");

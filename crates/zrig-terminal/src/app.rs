@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use zrig_core::proto::*;
 use zrig_core::{Sync, offered};
 
-use crate::client::{Client, Note, Reaction};
+use crate::client::{Client, Note, Reaction, newest};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, identity,
+    MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
     option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
@@ -21,11 +21,19 @@ use crate::text::{self, Measure, width};
 pub const REQUEST_DWELL: Duration = Duration::from_millis(500);
 /// The same, for the highlighted choice.
 pub const SELECTION_DWELL: Duration = Duration::from_millis(100);
+/// A line at the foot is in sight this long, at least, before it goes by itself.
+const NOTE_DWELL: Duration = Duration::from_secs(5);
 
 const MIN_TRANSCRIPT: usize = 3;
 
 pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
 pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
+const LOST: &str = "Your answer was not applied: another came first.";
+const LOST_EARLIER: &str = "Before the session was loaded again, your answer was not applied: \
+                            another came first.";
+const ENDED: &str = "The request you were answering is no longer waiting.";
+const LOADING: &str = "The session is still loading, so it is not known whether a turn is running. \
+                       Ctrl-Q leaves; a running turn goes on.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -54,6 +62,47 @@ enum Notice {
     Say(&'static str),
     /// A message was not sent. The reason shown is the one that holds now.
     NotSent,
+    /// The request in focus ended, and the conversation says how.
+    Ended(Stay),
+    /// `Ctrl-C` did not leave because this turn runs. Said while it does, in the
+    /// words that hold now.
+    TurnRuns(TurnId),
+    /// `Ctrl-C` did not leave because the session is loading. Said while it is.
+    Loading,
+}
+
+/// Decides when a line at the foot goes without the person doing anything: it
+/// has been in sight for [`NOTE_DWELL`], and something newer has appeared. Only a
+/// line whose news the conversation also holds may go that way.
+#[derive(Clone, Copy, Debug)]
+struct Stay {
+    /// The sequence of the newest tool, request or message that the line is not
+    /// older than.
+    after: u64,
+    /// Since when it has been on every screen painted.
+    since: Option<Instant>,
+}
+
+impl Stay {
+    fn after(after: u64) -> Self {
+        Self { after, since: None }
+    }
+
+    /// Takes a screen painted at `at` with the line on it.
+    fn over(&mut self, at: Instant, newest: u64) -> bool {
+        let since = *self.since.get_or_insert(at);
+        newest > self.after && at.saturating_duration_since(since) >= NOTE_DWELL
+    }
+}
+
+/// Whether a line about a command is still at the foot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    Shown,
+    /// It went by itself, so it is still written out on leaving.
+    Left,
+    /// The person moved on from it.
+    Dismissed,
 }
 
 /// What became of a command, as the person is told.
@@ -61,6 +110,34 @@ struct Told {
     note: Note,
     /// When it was first painted.
     painted: Option<Instant>,
+    stay: Stay,
+    foot: Foot,
+    /// The session has been loaded again since. No request or step is now known
+    /// to be the one the note is about, whatever its name or number.
+    earlier: bool,
+}
+
+/// Whether the conversation shows how this request ended.
+fn ended(state: &State, id: &RequestId) -> bool {
+    state.requests.iter().any(|r| {
+        r.id == *id
+            && match r.status {
+                RequestStatus::Pending => false,
+                RequestStatus::Decided => r.decision.is_some(),
+                RequestStatus::Withdrawn => true,
+            }
+    })
+}
+
+/// Whether the conversation holds what this note says.
+fn held_by_conversation(state: &State, note: &Note, earlier: bool) -> bool {
+    match note {
+        // An earlier one is in the conversation as a line of its own.
+        Note::Lost(id) => earlier || ended(state, id),
+        Note::Rejected(_) | Note::Refused(..) => true,
+        // It asks for something to be checked.
+        Note::Unknown(_) => false,
+    }
 }
 
 /// What has been picked so far for the focused request.
@@ -122,11 +199,14 @@ pub struct App {
     details: bool,
     scroll: Scroll,
     notice: Option<Notice>,
-    /// What became of commands, one note each. A note goes only when the
-    /// person moves on, and only one that they have had time to see.
+    /// What became of commands, one note each. A note leaves the foot when the
+    /// person moves on, if they have had time to see it, or by its [`Stay`].
+    /// The conversation goes on saying it, unless the outcome is unknown.
     told: Vec<Told>,
     /// Which of them are in the screen being written.
     laid_told: Vec<usize>,
+    /// Whether the notice is in it.
+    laid_notice: bool,
     /// When the key being taken was typed.
     typed_at: Option<Instant>,
     presented: Option<Presented>,
@@ -137,6 +217,16 @@ pub struct App {
     /// One of those stopped waiting without an answer from here. Keys meant
     /// for it may still arrive, so none is taken as a message until Esc.
     held: bool,
+    /// The session is being loaded again, and the state is not current yet.
+    reloading: bool,
+    /// What was shown when that began is no longer at hand: it was emptied for
+    /// a replay, or replaced.
+    old_gone: bool,
+    /// The state has been current at least once. Before that, nothing has been
+    /// shown that a reload could take back.
+    been_live: bool,
+    /// Why typing is held back is that the session was loaded again.
+    reloaded: bool,
 }
 
 /// The question at `step`, if the request asks questions.
@@ -171,11 +261,16 @@ impl App {
             notice: None,
             told: Vec::new(),
             laid_told: Vec::new(),
+            laid_notice: false,
             typed_at: None,
             presented: None,
             laid_waiting: None,
             on_screen: Vec::new(),
             held: false,
+            reloading: false,
+            old_gone: false,
+            been_live: false,
+            reloaded: false,
         }
     }
 
@@ -200,22 +295,88 @@ impl App {
     }
 
     pub fn receive(&mut self, frame: HostFrame) -> Effect {
-        let shown = self.focused().map(|r| r.revision);
+        let shown = self.focused().map(|r| (r.revision, r.digest.clone()));
         let others: Vec<RequestId> = self
             .on_screen
             .iter()
             .filter(|id| !self.client.awaiting_decision(id))
             .cloned()
             .collect();
+        let at = self.client.cursor().cloned();
         let reaction = self.client.receive(frame);
+        let began = reaction.unconfirmed && !self.reloading;
+        if began && (self.been_live || self.focus.is_some()) {
+            self.begin_reload();
+        }
+        // The state is another one once it stands elsewhere.
+        self.old_gone |= self.reloading && self.client.cursor() != at.as_ref();
         let waiting = self.answerable();
-        if others.iter().any(|id| !waiting.contains(id)) {
+        // A reload has decided about typing at its beginning.
+        if !self.reloading && others.iter().any(|id| !waiting.contains(id)) {
             self.held = true;
         }
         self.on_screen.retain(|id| waiting.contains(id));
         let effect = self.react(reaction);
         self.check_focus(shown);
+        let sync = self.client.sync();
+        let live = *sync == Sync::Live;
+        // After any other close the host is reached again, and the reload goes
+        // on. After a final one no state is to come.
+        let over = matches!(sync, Sync::Closed { reason } if reason.is_final());
+        self.been_live |= live;
+        if self.reloading && (live || over) {
+            self.end_reload(live);
+        }
+        if matches!(self.notice, Some(Notice::Loading)) && !self.loading() {
+            self.notice = None;
+        }
         effect
+    }
+
+    /// Whether the session is being loaded, for the first time or again, over a
+    /// connection that is there. What is at hand then does not say whether a
+    /// turn runs.
+    fn loading(&self) -> bool {
+        (self.reloading || !self.been_live) && !matches!(self.client.sync(), Sync::Closed { .. })
+    }
+
+    /// The host did not confirm where this view was, so nothing from before
+    /// counts (RIG-AUTH-003, RIG-EVT-005). The open request is closed, no note
+    /// names a request or a step any more, and typing is held back if a request
+    /// was open or a message begun. Until the state is current, nothing more is
+    /// decided, and nothing typed is taken.
+    fn begin_reload(&mut self) {
+        self.reloading = true;
+        if self.focus.is_some() || !self.draft.is_empty() {
+            self.held = true;
+            self.reloaded = true;
+        }
+        // A notice about what was shown goes with it.
+        if self.focus.is_some() || matches!(self.notice, Some(Notice::Ended(_))) {
+            self.notice = None;
+        }
+        self.leave_request();
+    }
+
+    /// The state is current, or none is to come. What was said before is from
+    /// before only if what it was said of is gone (RIG-EVT-005).
+    fn end_reload(&mut self, live: bool) {
+        let gone = live || self.old_gone;
+        (self.reloading, self.old_gone) = (false, false);
+        // Nothing can be sent once the session is closed for good.
+        if !live {
+            (self.held, self.reloaded) = (false, false);
+        }
+        let newest = newest(self.client.state());
+        for told in &mut self.told {
+            // It comes back to the screen, so it has not been read yet.
+            (told.painted, told.stay.since) = (None, None);
+            if gone {
+                told.earlier = true;
+                // After all that the state holds, naming none of it.
+                told.stay.after = newest;
+            }
+        }
     }
 
     /// Asks again for what was lost, and says so: the new attach ends the gap
@@ -260,11 +421,18 @@ impl App {
         }
         if !reaction.notes.is_empty() {
             self.notice = None;
-            let notes = reaction.notes.into_iter();
-            self.told.extend(notes.map(|note| Told {
-                note,
-                painted: None,
-            }));
+            for (note, sent) in reaction.notes {
+                // The news of a command is older than whatever came after it was
+                // sent, also if it arrives later than those steps.
+                let after = sent.unwrap_or_else(|| newest(self.client.state()));
+                self.told.push(Told {
+                    earlier: false,
+                    note,
+                    painted: None,
+                    stay: Stay::after(after),
+                    foot: Foot::Shown,
+                });
+            }
         }
         Effect {
             send: reaction.send,
@@ -287,28 +455,34 @@ impl App {
         self.client.state().requests.iter().find(|r| r.id == *id)
     }
 
-    fn check_focus(&mut self, shown: Option<u64>) {
+    fn check_focus(&mut self, shown: Option<(u64, String)>) {
         if self.focus.is_none() {
             return;
         }
         match self.focused() {
             Some(r) if r.status == RequestStatus::Pending => {
-                if Some(r.revision) != shown {
+                let shown = shown.as_ref().map(|(revision, digest)| (*revision, digest));
+                if Some((r.revision, &r.digest)) != shown {
                     self.picking = Picking::default();
                     self.presented = None;
                     self.notice = Some(Notice::Say("The request changed. Read it again."));
                 }
             }
             _ => {
+                let state = self.client.state();
+                let shows = self.focus.as_ref().is_some_and(|id| ended(state, id));
+                let newest = newest(state);
                 self.leave_request();
                 // A note about our own command says more than this would, and
                 // so does the line shown while typing is held back.
                 if self.held {
                     self.notice = None;
-                } else if self.told.is_empty() {
-                    self.notice = Some(Notice::Say(
-                        "The request you were answering is no longer waiting.",
-                    ));
+                } else if !self.told.iter().any(|told| told.foot == Foot::Shown) {
+                    self.notice = Some(if shows {
+                        Notice::Ended(Stay::after(newest))
+                    } else {
+                        Notice::Say(ENDED)
+                    });
                 }
             }
         }
@@ -338,6 +512,9 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.reloading {
+            return;
+        }
         // Pasted text is only ever text: it cannot select or confirm.
         match &self.focus {
             None if self.shut().is_some() => self.notice = Some(Notice::NotSent),
@@ -377,6 +554,7 @@ impl App {
         self.leave_request();
         // Going to another request shows that the change was seen.
         self.held &= next.is_none();
+        self.reloaded &= self.held;
         self.focus = next;
         self.move_on();
     }
@@ -389,6 +567,11 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, now: Instant) -> Effect {
+        // While the session is loaded again, what is typed was meant for what
+        // stood there before. Only the keys that leave are taken.
+        if self.reloading && !matches!(key, Key::Detach | Key::Interrupt) {
+            return Effect::default();
+        }
         self.typed_at = Some(now);
         match key {
             Key::Detach => {
@@ -398,14 +581,21 @@ impl App {
                 };
             }
             Key::Interrupt => {
-                return match self.client.interrupt() {
-                    Some(frame) => Self::sending(Some(frame)),
-                    // Nothing to interrupt: leave, and the session goes on.
-                    None => Effect {
+                if let Some(frame) = self.client.interrupt() {
+                    return Self::sending(Some(frame));
+                }
+                // While a turn runs, or may, this key never leaves: a view that
+                // closed would look like a turn that stopped.
+                if self.loading() {
+                    self.notice = Some(Notice::Loading);
+                } else if let Some(turn) = self.client.running_turn() {
+                    self.notice = Some(Notice::TurnRuns(turn.id.clone()));
+                } else {
+                    return Effect {
                         detach: true,
                         ..Effect::default()
-                    },
-                };
+                    };
+                }
             }
             Key::Tab => self.next_request(),
             Key::Details => self.details = !self.details,
@@ -423,6 +613,7 @@ impl App {
             Key::Esc => {
                 self.leave_request();
                 self.held = false;
+                self.reloaded = false;
                 self.move_on();
             }
             _ if self.focus.is_some() => return self.request_key(key, now),
@@ -614,27 +805,33 @@ impl App {
     fn move_on(&mut self) {
         self.notice = None;
         let typed = self.typed_at;
-        self.told.retain(|told| {
+        for told in &mut self.told {
             let seen = typed.zip(told.painted);
-            !seen.is_some_and(|(typed, painted)| {
+            let seen = seen.is_some_and(|(typed, painted)| {
                 typed.saturating_duration_since(painted) >= REQUEST_DWELL
-            })
-        });
-        self.laid_told.clear();
+            });
+            if seen && told.foot == Foot::Shown {
+                told.foot = Foot::Dismissed;
+            }
+        }
     }
 
     /// What to write once the screen is gone: what the person was still being
-    /// told, and what nobody will learn now.
+    /// told or had not moved on from, and what nobody will learn now.
     pub fn leaving(&mut self) -> Vec<String> {
         let mut heard = Reaction::default();
         self.client.hear(&mut heard);
         let unsettled = self.client.unsettled();
         let unknown = unsettled.map(|c| Note::Unknown(c.body.clone()));
-        let still: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
+        let heard = heard.notes.into_iter().map(|(note, _)| note);
+        let still: Vec<Note> = heard.chain(unknown).collect();
         let page = Page::new(self.size.0, Measure::Normal);
         let mut rows = Vec::new();
-        for note in self.told.iter().map(|told| &told.note).chain(&still) {
-            note_rows(page, &self.client, note, &mut rows);
+        let told = self.told.iter().filter(|t| t.foot != Foot::Dismissed);
+        // Left in the middle of a reload, the old state may be gone already.
+        let told = told.map(|t| (&t.note, t.earlier || self.old_gone));
+        for (note, earlier) in told.chain(still.iter().map(|note| (note, self.old_gone))) {
+            note_rows(page, &self.client, note, earlier, &mut rows);
         }
         rows.into_iter()
             .map(|r| text::scrub(&r.text).into_owned())
@@ -645,12 +842,14 @@ impl App {
     /// are. Unknown outcomes come first, and the newest of each kind first.
     /// The rest are counted, and shown once these have gone.
     fn told_rows(&self, page: Page, most: usize) -> (Vec<Row>, Vec<usize>) {
-        let mut order: Vec<usize> = (0..self.told.len()).rev().collect();
+        let shown = |&i: &usize| !self.reloading && self.told[i].foot == Foot::Shown;
+        let mut order: Vec<usize> = (0..self.told.len()).rev().filter(shown).collect();
         order.sort_by_key(|&i| !matches!(self.told[i].note, Note::Unknown(_)));
         let (mut rows, mut laid) = (Vec::new(), Vec::new());
         for &i in &order {
             let mut block = Vec::new();
-            note_rows(page, &self.client, &self.told[i].note, &mut block);
+            let told = &self.told[i];
+            note_rows(page, &self.client, &told.note, told.earlier, &mut block);
             let count_line = usize::from(laid.len() + 1 < order.len());
             let space = most.saturating_sub(rows.len() + count_line);
             if block.len() > space {
@@ -675,10 +874,47 @@ impl App {
         (rows, laid)
     }
 
+    /// What to say when `Ctrl-C` did not leave, while that turn still runs.
+    fn turn_runs_words(&self, of: &TurnId) -> Option<&'static str> {
+        let turn = self.client.running_turn().filter(|turn| turn.id == *of)?;
+        if *self.client.sync() != Sync::Live {
+            return Some(
+                "* Nothing was sent. The turn was running when last heard. Ctrl-Q leaves this \
+                 view.",
+            );
+        }
+        let asked = !turn.interrupts.is_empty()
+            || self
+                .client
+                .unsettled()
+                .any(|c| matches!(&c.body, CommandBody::Interrupt(i) if i.turn == turn.id));
+        let offered = self.client.offered();
+        let offered = offered
+            .iter()
+            .any(|a| matches!(a, Action::Interrupt { .. }));
+        Some(if asked || offered {
+            "* The turn is still running. Ctrl-Q leaves while it goes on."
+        } else {
+            "* Nothing was sent: no interrupt is offered. The turn is still running, and \
+             Ctrl-Q leaves while it goes on."
+        })
+    }
+
     fn notice_rows(&self, page: Page, out: &mut Vec<Row>) {
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
+            Some(Notice::Ended(_)) => page.say(out, Style::Alert, &format!("* {ENDED}")),
+            Some(Notice::TurnRuns(turn)) => {
+                if let Some(words) = self.turn_runs_words(turn) {
+                    page.say(out, Style::Alert, words);
+                }
+            }
+            Some(Notice::Loading) => {
+                if self.loading() {
+                    page.say(out, Style::Alert, &format!("* {LOADING}"));
+                }
+            }
             Some(Notice::NotSent) => {
                 // While held, the line above has said it already.
                 let can = self.shut().is_none() && self.client.offered().contains(&Action::Submit);
@@ -712,6 +948,38 @@ impl App {
             None if self.shut().is_some() => "a request is waiting".into(),
             None => "sending is off".into(),
         }
+    }
+
+    /// What the conversation keeps of the lines about our commands: each one,
+    /// unless it is at the foot of this screen with nothing after it, where a
+    /// second copy would read as a second event. So no redraw has a line in
+    /// neither place.
+    fn record_rows(&self, page: Page) -> Vec<(Spot, Vec<Row>)> {
+        let state = self.client.state();
+        let newest = newest(state);
+        let mut kept = Vec::new();
+        for (i, told) in self.told.iter().enumerate() {
+            let at_foot = self.laid_told.contains(&i) && newest <= told.stay.after;
+            if self.reloading || at_foot {
+                continue;
+            }
+            let mut rows = Vec::new();
+            let spot = match &told.note {
+                // Its question shows the answer that counted. A new history
+                // need not hold the question.
+                Note::Lost(id) if !told.earlier && state.requests.iter().any(|r| r.id == *id) => {
+                    page.say(&mut rows, Style::Alert, &format!("  {LOST}"));
+                    Spot::Request(id.clone())
+                }
+                Note::Lost(_) | Note::Rejected(_) | Note::Refused(..) => {
+                    note_rows(page, &self.client, &told.note, told.earlier, &mut rows);
+                    Spot::After(told.stay.after)
+                }
+                Note::Unknown(_) => continue,
+            };
+            kept.push((spot, rows));
+        }
+        kept
     }
 
     /// The pending-request panel, the composer and the key hints.
@@ -776,7 +1044,11 @@ impl App {
             page.say(&mut out, Style::Chrome, &format!("  {hint}"));
         }
         if self.held && self.focus.is_none() {
-            let words = "* A request stopped waiting. Press Esc before you type.";
+            let words = if self.reloaded {
+                "* The session was loaded again. Press Esc before you type."
+            } else {
+                "* A request stopped waiting. Press Esc before you type."
+            };
             page.say(&mut out, Style::Alert, words);
         }
         let notes_at = out.len();
@@ -806,6 +1078,8 @@ impl App {
             .any(|a| matches!(a, Action::Interrupt { .. }))
         {
             "Ctrl-C interrupt · Ctrl-Q leave"
+        } else if self.loading() || self.client.running_turn().is_some() {
+            "Ctrl-Q leave"
         } else {
             "Ctrl-C/Ctrl-Q leave"
         };
@@ -867,6 +1141,7 @@ impl App {
     pub fn frame(&mut self) -> Screen {
         self.laid_waiting = None;
         self.laid_told.clear();
+        self.laid_notice = false;
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -881,7 +1156,8 @@ impl App {
             self.details,
         )];
         if let Some(sync) = sync {
-            head.extend(banners(page, state, sync));
+            let can_send = self.client.offered().contains(&Action::Submit);
+            head.extend(banners(page, state, sync, can_send));
         }
         let (mut controls, notes_at) = self.controls(page);
 
@@ -905,23 +1181,43 @@ impl App {
         let (lines, laid) = self.told_rows(page, spare.min((height / 4).max(3)));
         controls.splice(notes_at..notes_at, lines);
         self.laid_told = laid;
-        let room = height - head.len() - controls.len();
-        let (body, focused) = transcript(page, &self.client, self.details, self.focus.as_ref());
-        let last = body.len().saturating_sub(room);
-        let top = match (self.scroll.top, &focused) {
-            (Some(top), _) => top.min(last),
-            // Start at the request's first row if it would otherwise be cut.
-            (None, Some(block)) => last.min(block.start),
-            (None, None) => last,
+        self.laid_notice = true;
+        let mut room = height - head.len() - controls.len();
+        let kept = self.record_rows(page);
+        let focus = self.focus.as_ref();
+        let (body, focused) = transcript(page, &self.client, self.details, focus, &kept);
+        let chosen = self.scroll.top;
+        // Where the transcript starts when it has `room` rows.
+        let view = |room: usize| {
+            let last = body.len().saturating_sub(room);
+            let top = match (chosen, &focused) {
+                (Some(top), _) => top.min(last),
+                // Start at the request's first row if it would otherwise be cut.
+                (None, Some(block)) => last.min(block.start),
+                (None, None) => last,
+            };
+            (top, last)
         };
-        self.scroll.shown = top;
-        self.scroll.last = last;
-        self.scroll.page = room.saturating_sub(1);
-
         let request = self
             .focus
             .as_ref()
             .and_then(|id| state.requests.iter().find(|r| r.id == *id));
+        let (mut top, mut last) = view(room);
+        // A card that goes on below says so, before `Enter` has to.
+        // The line takes a row of the transcript, so that no row counts as read
+        // under it.
+        let cut = focused.as_ref().is_some_and(|b| b.end > top + room);
+        if cut && request.is_some() {
+            let mut more = Vec::new();
+            page.line(&mut more, Style::Alert, "* More below: PageDown.");
+            room = room.saturating_sub(more.len());
+            (top, last) = view(room);
+            controls.splice(0..0, more);
+        }
+        self.scroll.shown = top;
+        self.scroll.last = last;
+        self.scroll.page = room.saturating_sub(1);
+
         match (request, &focused) {
             (Some(request), Some(block)) => {
                 let step = self.picking.step;
@@ -981,8 +1277,29 @@ impl App {
     /// The last frame was written out at `at`. Time spent writing it is not
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
-        for i in self.laid_told.drain(..) {
-            self.told[i].painted.get_or_insert(at);
+        let state = self.client.state();
+        let newest = newest(state);
+        let laid = std::mem::take(&mut self.laid_told);
+        for (i, told) in self.told.iter_mut().enumerate() {
+            if !laid.contains(&i) {
+                told.stay.since = None;
+                continue;
+            }
+            told.painted.get_or_insert(at);
+            // Gone from the next screen, not from the one just written.
+            let held = held_by_conversation(state, &told.note, told.earlier);
+            let over = told.stay.over(at, newest) && held;
+            if over && told.foot == Foot::Shown {
+                told.foot = Foot::Left;
+            }
+        }
+        let laid = std::mem::take(&mut self.laid_notice);
+        if let Some(Notice::Ended(stay)) = &mut self.notice {
+            if !laid {
+                stay.since = None;
+            } else if stay.over(at, newest) {
+                self.notice = None;
+            }
         }
         if let Some(waiting) = self.laid_waiting.take() {
             self.on_screen = waiting;
@@ -1000,14 +1317,19 @@ impl App {
 }
 
 /// Says what happened to a command.
-pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<Row>) {
+/// `earlier` is whether the history has changed since the note was made.
+pub(crate) fn note_rows(
+    page: Page,
+    client: &Client,
+    note: &Note,
+    earlier: bool,
+    out: &mut Vec<Row>,
+) {
     match note {
+        // The question it was about is not one that can be looked up now.
+        Note::Lost(_) if earlier => page.say(out, Style::Alert, &format!("* {LOST_EARLIER}")),
         Note::Lost(id) => {
-            page.say(
-                out,
-                Style::Alert,
-                "* Your answer was not applied: another came first.",
-            );
+            page.say(out, Style::Alert, &format!("* {LOST}"));
             let state = client.state();
             if let Some(request) = state.requests.iter().find(|r| r.id == *id)
                 && let Some(decision) = &request.decision
