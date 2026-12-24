@@ -6,8 +6,7 @@
 //! ```
 
 use super::*;
-use std::net::TcpListener;
-use zrig_provider::{Level, OpId, Operation, ProviderSessionId};
+use zrig_provider::{Level, ProviderSessionId};
 
 const ALLOWED: &str = "\n[sandbox_workspace_write]\nnetwork_access = true\n";
 const OWN_POLICY: &str = "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n";
@@ -130,6 +129,8 @@ fn rig_auth_003_a_profile_that_keeps_the_network_is_noticed() {
 #[test]
 #[ignore = "needs codex installed"]
 fn rig_auth_003_a_command_reaches_nothing_although_the_settings_allow_it() {
+    use std::net::TcpListener;
+    use zrig_provider::{OpId, Operation};
     let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
     listener.set_nonblocking(true).expect("a listener");
     let port = listener.local_addr().expect("address").port();
