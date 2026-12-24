@@ -327,6 +327,7 @@ impl Test {
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
+            directory: (does == "resumes").then(|| "~/its folder".into()),
             // Short only where the provider never answers. Any other one may take its
             // time to start on a slow machine.
             limits: match does {
@@ -672,6 +673,11 @@ async fn a_run_begins_with_what_its_adapter_is_told() {
             .await;
         let run = test.stop().await.0.run.unwrap();
         assert_eq!((run.mode, run.continues.is_some()), (mode, continues));
+        // As the host was told, and not the path that the provider gets.
+        assert_eq!(
+            run.directory.as_deref(),
+            continues.then_some("~/its folder")
+        );
     }
 }
 

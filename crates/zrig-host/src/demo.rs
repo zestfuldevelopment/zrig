@@ -93,6 +93,7 @@ fn setup(directory: &Path, pace: Duration) -> io::Result<Setup<Scripted, Made>> 
             trusted_workspace: false,
         },
         label: "Scripted provider".into(),
+        directory: None,
         limits: run::Limits::default(),
     })
 }
