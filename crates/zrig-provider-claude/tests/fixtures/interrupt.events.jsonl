@@ -14,6 +14,7 @@
 {"run":1,"type":"item_output","item":"msg_synthetic_03:0","text":"AFTER"}
 {"run":1,"type":"item_ended","item":"msg_synthetic_03:0","end":"completed","exit_code":null,"text":"AFTER"}
 {"run":1,"type":"usage","turn":"1-t2","input_tokens":3210,"cached_input_tokens":200,"output_tokens":40}
+{"run":1,"type":"resumable","session":"00000000-0000-4000-8000-000000000001"}
 {"run":1,"type":"turn_ended","turn":"1-t2","end":"completed"}
 {"run":1,"type":"op_sent","op":"op-4"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"00000000-0000-4000-8000-000000000001"}

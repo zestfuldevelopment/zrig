@@ -35,6 +35,8 @@ mod agents;
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+#[path = "sandbox/resume.rs"]
+mod resume;
 #[path = "support/stand_in.rs"]
 mod stand_in;
 
@@ -112,6 +114,8 @@ struct Script {
     agents_offered: bool,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
+    /// Everything the model was sent last.
+    sent: String,
 }
 
 impl Script {
@@ -128,6 +132,7 @@ impl Script {
         } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
             self.child_thread = Some(thread.clone());
         }
+        self.sent = request["input"].to_string();
         let who = self.who(&thread);
         for item in request["input"].as_array().into_iter().flatten() {
             self.record(who, item);

@@ -98,7 +98,16 @@ impl Run {
         Self::connected(provider, &open)
     }
 
+    /// A run in which the adapter's hook reports, as it does at each prompt.
     fn connected(provider: ClaudeCode, open: &OpenSession) -> Self {
+        let mut run = Self::without_hooks(provider, open);
+        if open.approvals == ApprovalPosture::AskFirst {
+            run.hook(0, "UserPromptSubmit", None);
+        }
+        run
+    }
+
+    fn without_hooks(provider: ClaudeCode, open: &OpenSession) -> Self {
         let mut run = Self {
             connection: provider.connect(RunId(1), open),
             checker: Checker::default(),
@@ -116,6 +125,37 @@ impl Run {
         );
         run.take(out);
         run
+    }
+
+    /// What one of the adapter's hooks is told.
+    fn hook(&mut self, id: u64, event: &str, mode: Option<&str>) -> Value {
+        self.hook_for(id, event, mode, None)
+    }
+
+    fn hook_for(&mut self, id: u64, event: &str, mode: Option<&str>, call: Option<&str>) -> Value {
+        let mut arguments = json!({"zrig_event": event});
+        if let Some(call) = call {
+            arguments["zrig_call"] = json!(call);
+        }
+        if let Some(mode) = mode {
+            arguments["zrig_mode"] = json!(mode);
+        }
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "approve", "arguments": arguments}});
+        let mut out = Vec::new();
+        let body = body.to_string().into_bytes();
+        self.connection
+            .receive(Input::Callback { id, body }, &mut out);
+        let Some(Output::CallbackReply { id: to, reply }) = out.pop() else {
+            panic!("a hook is answered");
+        };
+        assert!(out.is_empty() && to == id, "and nothing else happens");
+        let CallbackReply::Json(reply) = reply else {
+            panic!("with JSON");
+        };
+        let reply: Value = serde_json::from_slice(&reply).expect("JSON");
+        let text = reply["result"]["content"][0]["text"].as_str();
+        serde_json::from_str(text.expect("text")).expect("a hook's answer")
     }
 
     fn reports(&mut self, subtype: &str, session: &str, version: &str, mode: &str) {
@@ -233,6 +273,13 @@ impl Run {
         let exit = Exit { code: Some(code) };
         self.connection.receive(Input::Exited(exit), &mut out);
         self.take(out);
+    }
+
+    /// What a refused request was told.
+    fn denial(&self, callback: u64) -> String {
+        let reply = self.replies.iter().find(|(id, _)| *id == callback);
+        let message = reply.and_then(|(_, body)| body.as_ref()?["message"].as_str());
+        message.expect("a refusal").to_owned()
     }
 
     fn denied(&self, callback: u64) -> bool {
@@ -418,7 +465,11 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
         );
         assert_eq!(
             spec.set_env,
-            [(TOKEN_VARIABLE.to_owned(), "secret-token".to_owned())]
+            [
+                ("CLAUDE_CODE_DISABLE_WORKFLOWS", "1"),
+                (TOKEN_VARIABLE, "secret-token"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
         assert!(!args.contains(&"--bare"));
         assert!(!args.iter().any(|a| a.contains("skip-permissions")));
@@ -429,6 +480,23 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             "user"
         };
         assert!(args.windows(2).any(|w| w == ["--setting-sources", sources]));
+        let added = args.iter().find_map(|a| a.strip_prefix("--settings="));
+        let added: Value = serde_json::from_str(added.expect("hooks")).expect("JSON");
+        let before = &added["hooks"]["PreToolUse"][0];
+        assert_eq!(
+            before["matcher"],
+            "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell|Monitor"
+        );
+        // A call that cannot be checked does not run.
+        assert_eq!(before["hooks"][0]["onFailure"], "block");
+        assert_eq!(before["hooks"][0]["timeout"], 60);
+        assert_eq!(
+            before["hooks"][0]["input"]["zrig_mode"],
+            "${permission_mode}"
+        );
+        // Plan mode is not to approve commands by itself.
+        assert_eq!(added["useAutoModeDuringPlan"], false);
+        assert_eq!(added.as_object().map(|settings| settings.len()), Some(2));
         assert!(!spec.pass_env.iter().any(|name| name == "CLAUDECODE"));
         // Each documented sign-in route needs its variables.
         for name in [
@@ -440,6 +508,18 @@ fn rig_plat_002_the_launch_is_explicit_and_keeps_the_token_out_of_arguments() {
             assert!(spec.pass_env.iter().any(|passed| passed == name), "{name}");
         }
     }
+    // Where the user's own settings are in charge, none of it is changed.
+    let mut own = open(false);
+    own.approvals = ApprovalPosture::ProviderDefault;
+    let spec = provider().launch(&own, Some(&callback)).expect("a command");
+    assert!(
+        !spec
+            .args
+            .iter()
+            .any(|a| a.to_string_lossy().starts_with("--settings="))
+    );
+    let set: Vec<&str> = spec.set_env.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(set, [TOKEN_VARIABLE]);
 }
 
 #[test]
@@ -461,6 +541,11 @@ fn rig_prv_001_sign_in_and_unprobed_versions() {
     let run = Run::start(TESTED_VERSION);
     assert!(run.connection.capabilities().is_probed());
     assert_eq!(provider().capabilities().unstated(), []);
+}
+
+/// The result Claude Code gives a call that a person denied.
+fn denied_result(id: &str) -> Value {
+    result_saying(id, None, "The user denied this request.")
 }
 
 fn result_of(id: &str, failed: bool) -> Value {
@@ -539,11 +624,16 @@ fn rig_cmd_003_an_unusable_interrupt_reply_proves_nothing() {
 
 #[test]
 fn rig_prv_003_a_refused_call_that_succeeds_is_not_declined() {
-    for (failed, expected) in [(true, ItemEnd::NotRun), (false, ItemEnd::Completed)] {
+    for (result, expected) in [
+        (denied_result("t1"), ItemEnd::NotRun),
+        // It failed with something else, so it may have run.
+        (result_of("t1", true), ItemEnd::Failed),
+        (result_of("t1", false), ItemEnd::Completed),
+    ] {
         let mut run = Run::start(TESTED_VERSION);
         let (_, request) = run.request("t1", &touch());
         run.answer(&request.id, "deny");
-        run.says(&result_of("t1", failed));
+        run.says(&result);
         assert_eq!(ended(&run), [expected]);
     }
 }
@@ -839,6 +929,249 @@ fn rig_prv_003_the_user_is_told_of_an_expansion_nobody_asked_about() {
     assert_eq!(notices(&run), Vec::<&str>::new());
 }
 
+fn agent_calls(run: &mut Run, id: &str, tool: &str, input: &Value) {
+    run.says(
+        &json!({"type": "assistant", "parent_tool_use_id": "agent", "message": {
+            "id": "s", "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}],
+        }}),
+    );
+}
+
+#[test]
+fn rig_auth_003_a_file_change_nobody_was_asked_about_is_said() {
+    let file = absolute("p/a.txt");
+    let edit = json!({"file_path": file, "old_string": "a", "new_string": "b"});
+    for (tool, input) in [("Write", write_to(&file)), ("Edit", edit)] {
+        let mut run = Run::start(TESTED_VERSION);
+        agent_calls(&mut run, "t", tool, &input);
+        run.says(&result_of("t", false));
+        assert!(matches!(notices(&run)[..],
+            [one] if one.starts_with("Claude Code changed a file without asking you.")
+                && one.ends_with(&file)));
+        // Every one, and the session's own as well as an agent's.
+        run.calls_tool("u", tool, &input);
+        run.says(&result_of("u", false));
+        assert_eq!(notices(&run).len(), 2);
+    }
+
+    // Not one that changed nothing, nor one that was put to the user.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("t", "Write", &write_to(&file));
+    run.says(&result_of("t", true));
+    run.calls_tool("u", "Write", &write_to(&file));
+    run.asks_tool("u", "Write", &write_to(&file));
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&result_of("u", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+#[test]
+fn rig_auth_003_an_agents_unasked_command_is_said_once() {
+    let mut run = Run::start(TESTED_VERSION);
+    // The session's own command that only reads is Claude Code's usual way.
+    run.calls("own", &json!({"command": "ls"}));
+    run.says(&result_of("own", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    // Nor one that the hook looked at: it runs unasked as the session's would.
+    agent_calls(&mut run, "seen", "Bash", &json!({"command": "ls"}));
+    run.hook_for(9, "PreToolUse", Some("default"), Some("seen"));
+    run.says(&result_of("seen", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    // Nor another tool that happens to take a `command`.
+    agent_calls(&mut run, "other", "mcp__db__run", &touch());
+    run.says(&result_of("other", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    // One that failed may have run or not. It is said once, as that, and does
+    // not use up the telling of one that did run.
+    for id in ["f", "g"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        run.says(&result_of(id, true));
+    }
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code did not ask you about an agent's command")
+            && one.contains("If it ran")));
+    for id in ["a", "b", "h"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        // And after one that ran, nothing more is said of a failed one.
+        run.says(&result_of(id, id == "h"));
+    }
+    assert!(matches!(notices(&run)[..],
+        [_, one] if one.starts_with("Claude Code ran an agent's command without asking you")
+            && one.ends_with("touch x")));
+}
+
+#[test]
+fn rig_auth_003_nothing_is_said_of_unasked_calls_that_the_users_own_settings_govern() {
+    let mode = ApprovalPosture::ProviderDefault;
+    let mut run = Run::started(provider(), mode, TESTED_VERSION, "acceptEdits");
+    let file = write_to(&absolute("p/a.txt"));
+    run.calls_tool("t", "Write", &file);
+    run.says(&result_of("t", false));
+    agent_calls(&mut run, "u", "Bash", &touch());
+    run.says(&result_of("u", false));
+    let ours = |one: &&&str| one.contains("without asking") || one.contains("did not ask");
+    assert_eq!(notices(&run).iter().filter(ours).count(), 0);
+}
+
+#[test]
+fn rig_auth_003_a_request_refused_unshown_leaves_no_mark() {
+    let mut run = Run::start(TESTED_VERSION);
+    let file = write_to(&absolute("p/.claude/settings.json"));
+    run.calls_tool("t", "Write", &file);
+    run.asks_tool("t", "Write", &write_to(&absolute("p/a.txt")));
+    assert_eq!(run.requests(), []);
+    run.says(&result_of("t", false));
+    let told = notices(&run);
+    assert!(
+        told.iter()
+            .any(|m| m.starts_with("Claude Code did not ask you about a change"))
+    );
+}
+
+#[test]
+fn rig_auth_003_a_network_prompt_does_not_count_as_asking_about_a_call() {
+    let mut run = Run::start(TESTED_VERSION);
+    let file = absolute("p/.claude/settings.json");
+    run.calls_tool("t", "Write", &write_to(&file));
+    run.asks_tool("t", "SandboxNetworkAccess", &json!({}));
+    run.says(&result_of("t", false));
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code did not ask you about a change")));
+}
+
+#[test]
+fn rig_auth_003_a_call_asked_in_one_turn_is_not_reported_after_it() {
+    let mut run = Run::start(TESTED_VERSION);
+    let input = write_to(&absolute("p/a.txt"));
+    let launch = json!({"description": "d", "prompt": "p", "run_in_background": true});
+    run.calls_tool("agent", "Agent", &launch);
+    run.says(&result_of("agent", false));
+    agent_calls(&mut run, "t", "Write", &input);
+    run.asks_tool("t", "Write", &input);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(
+        &json!({"type": "result", "subtype": "success", "is_error": false,
+        "session_id": "s", "result": "", "usage": {}, "modelUsage": {}}),
+    );
+    run.says(&result_of("t", false));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
+#[test]
+fn rig_auth_003_a_hook_insists_on_a_question_unless_claude_code_asks_or_refuses() {
+    let mut run = Run::start(TESTED_VERSION);
+    // Claude Code's own rules already ask here, and a command that only reads
+    // goes on running without a question. In `dontAsk` it refuses, which a
+    // question must not replace.
+    for mode in ["default", "plan", "dontAsk"] {
+        assert_eq!(run.hook(9, "PreToolUse", Some(mode)), json!({}), "{mode}");
+    }
+    for mode in [
+        Some("acceptEdits"),
+        Some("auto"),
+        Some("bypassPermissions"),
+        Some("new"),
+        Some("${permission_mode}"),
+        Some(""),
+        None,
+    ] {
+        let said = run.hook(9, "PreToolUse", mode);
+        let said = &said["hookSpecificOutput"];
+        assert_eq!(said["permissionDecision"], "ask", "{mode:?}");
+        assert_eq!(said["hookEventName"], "PreToolUse");
+    }
+    // At a prompt it decides nothing.
+    let at_prompt = run.hook(9, "UserPromptSubmit", Some("acceptEdits"));
+    assert_eq!(at_prompt, json!({}));
+    assert_eq!(run.requests(), []);
+}
+
+#[test]
+fn rig_auth_003_the_user_is_told_at_once_when_hooks_do_not_run() {
+    let mut run = Run::without_hooks(provider(), &open(false));
+    run.submit("go");
+    run.init("s", TESTED_VERSION);
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    run.calls("t", &touch());
+    run.calls("u", &touch());
+    assert!(matches!(notices(&run)[..],
+        [one] if one.starts_with("Claude Code's settings keep zrig's check from running")));
+}
+
+#[test]
+fn rig_auth_003_the_user_is_told_why_a_call_was_refused_by_the_check() {
+    // As Claude Code 2.1.356 words it for an error and for a late answer.
+    for how in ["failed", "timed out"] {
+        let said = format!(
+            "PreToolUse:Write hook error: [zrig/approve]: {how}; blocking because \
+             onFailure is \"block\""
+        );
+        let file = absolute("p/a.txt");
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls_tool("t", "Write", &write_to(&file));
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t", "is_error": true, "content": said}]}}),
+        );
+        // It did not run, so nothing is said of it running unasked.
+        assert!(matches!(notices(&run)[..],
+            [one] if one.starts_with("Claude Code could not get zrig's check")
+                && one.ends_with(&file)));
+    }
+
+    // Should a command's own output ever pass for it, nothing is left unsaid.
+    let said = "PreToolUse:Bash hook error: [zrig/approve]: said the command";
+    let mut run = Run::start(TESTED_VERSION);
+    for id in ["a", "b", "c"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+        let content = if id == "a" { said } else { "x" };
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": "agent", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": id == "a", "content": content}]}}),
+        );
+    }
+    let told = notices(&run);
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert!(told[0].starts_with("Claude Code could not get zrig's check"));
+    assert!(told[1].contains("If it ran"));
+    // The next surely ran.
+    assert!(told[2].starts_with("Claude Code ran an agent's command without asking you"));
+
+    // Nor is it said of a call a person was asked about, which had passed its
+    // hook, or of a tool the hook does not look at.
+    let said = "PreToolUse:Write hook error: [zrig/approve]: said the call";
+    let failed = |id: &str| {
+        json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": said}]}})
+    };
+    let mut run = Run::start(TESTED_VERSION);
+    let file = write_to(&absolute("p/a.txt"));
+    run.calls_tool("t", "Write", &file);
+    run.asks_tool("t", "Write", &file);
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&failed("t"));
+    run.calls_tool("u", "mcp__db__run", &touch());
+    run.says(&failed("u"));
+    assert_eq!(notices(&run), Vec::<&str>::new());
+
+    // Another hook's refusal, or a failed command, is not this.
+    let mut run = Run::start(TESTED_VERSION);
+    for (id, said) in [
+        ("a", "PreToolUse:Bash hook error: [./mine.sh]: no"),
+        ("b", "Exit code 1\nPreToolUse: [zrig/approve]"),
+    ] {
+        run.calls(id, &touch());
+        run.says(
+            &json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": said}]}}),
+        );
+    }
+    assert_eq!(notices(&run), Vec::<&str>::new());
+}
+
 #[test]
 fn rig_prv_003_a_refused_rewritten_path_is_explained() {
     let mut run = Run::start(TESTED_VERSION);
@@ -846,13 +1179,79 @@ fn rig_prv_003_a_refused_rewritten_path_is_explained() {
     let callback = run.asks_tool("t", "Write", &write_to(&absolute("home/a.txt")));
     assert!(run.denied(callback));
     assert_eq!(run.requests(), []);
+    // Claude Code gives the model the words of the refusal as the result.
+    let why = run.denial(callback);
+    assert_eq!(notices(&run), Vec::<&str>::new());
+    run.says(&result_saying("t", None, &why));
     let said = notices(&run);
     assert!(
         matches!(said[..], [one] if one.contains("`~/a.txt`") && one.contains("a.txt`, but")),
         "{said:?}"
     );
-    run.says(&result_of("t", true));
     assert_eq!(ended(&run), [ItemEnd::NotRun]);
+}
+
+fn result_saying(id: &str, parent: Option<&str>, content: &str) -> Value {
+    json!({"type": "user", "parent_tool_use_id": parent, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": content}]}})
+}
+
+#[test]
+fn rig_auth_003_a_mismatched_request_counts_only_where_the_result_gives_it_back() {
+    const WHY: &str = "zrig refused this without showing it: what Claude Code asked about \
+                       differs from the call.";
+    let echoed = format!("Exit code 1\n{WHY}");
+    for (content, end, told) in [
+        (WHY, ItemEnd::NotRun, vec![WHY]),
+        // The call ran all the same, as when the request was not Claude Code's.
+        // A command's own output starts with its exit code.
+        (echoed.as_str(), ItemEnd::Failed, vec![]),
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        run.calls("t", &touch());
+        run.asks("t", &json!({"command": "rm x"}));
+        assert_eq!(run.requests(), []);
+        assert_eq!(notices(&run), Vec::<&str>::new());
+        run.says(&result_saying("t", None, content));
+        assert_eq!(ended(&run), [end]);
+        assert_eq!(notices(&run), told);
+    }
+}
+
+#[test]
+fn rig_auth_003_what_was_asked_and_refused_outlasts_the_turn_for_an_open_call() {
+    const WHY: &str = "zrig refused this without showing it: what Claude Code asked about \
+                       differs from the call.";
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool(
+        "agent",
+        "Agent",
+        &json!({"prompt": "go", "run_in_background": true}),
+    );
+    run.says(&result_of("agent", false));
+    for id in ["refused", "mismatched", "allowed"] {
+        agent_calls(&mut run, id, "Bash", &touch());
+    }
+    run.asks("refused", &touch());
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "deny");
+    run.asks("mismatched", &json!({"command": "rm x"}));
+    run.asks("allowed", &touch());
+    let request = run.requests().pop().expect("a request");
+    run.answer(&request.id, "allow");
+    run.says(&finished());
+    assert_eq!(ended(&run), [ItemEnd::Completed; 0]);
+
+    // One call is still asked about only once.
+    let asked = run.requests().len();
+    let again = run.asks("allowed", &touch());
+    assert!(run.denied(again));
+    assert_eq!(run.requests().len(), asked);
+
+    let why = "The user denied this request.";
+    run.says(&result_saying("refused", Some("agent"), why));
+    run.says(&result_saying("mismatched", Some("agent"), WHY));
+    assert_eq!(ended(&run), [ItemEnd::NotRun, ItemEnd::NotRun]);
 }
 
 #[test]
@@ -1621,13 +2020,20 @@ fn rig_prv_003_after_a_settings_edit_nothing_is_known_to_stay_within() {
     run.calls_tool("w", "Write", &settings);
     assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
 
+    // A request that differs from it may not be Claude Code's, so it may be
+    // running.
+    let mut run = Run::start(TESTED_VERSION);
+    run.calls_tool("w", "Write", &settings);
+    run.asks_tool("w", "Write", &plain());
+    assert_eq!(judged(&mut run, "Write", &plain()), Access::Unknown);
+
     // Refused, so nothing changed.
     let mut run = Run::start(TESTED_VERSION);
     run.calls_tool("w", "Write", &settings);
     run.asks_tool("w", "Write", &settings);
     let request = run.requests().pop().expect("a request");
     run.answer(&request.id, "deny");
-    run.says(&result_of("w", true));
+    run.says(&denied_result("w"));
     assert_eq!(judged(&mut run, "Write", &plain()), outside());
 
     // Refused here but run all the same, as when a forged request stands in for
@@ -1722,4 +2128,145 @@ fn rig_prv_003_a_change_of_mode_replaces_open_approvals() {
         let run = Run::started(provider(), ApprovalPosture::AskFirst, TESTED_VERSION, mode);
         assert_eq!(approvers(&run), [by], "{mode}");
     }
+}
+
+/// Refuses the request for the call `t` in one of the ways zrig does, and gives
+/// the callback that was told so.
+fn refused_by(way: &str, run: &mut Run) -> u64 {
+    let interrupt = Operation::Interrupt {
+        turn: TurnId("1-t1".into()),
+    };
+    run.calls("t", &touch());
+    if way == "asked while interrupted" {
+        run.operate(interrupt);
+        return run.asks("t", &touch());
+    }
+    if way == "asked while closing" {
+        run.operate(Operation::Shutdown);
+        return run.asks("t", &touch());
+    }
+    if way == "mismatched" {
+        return run.asks("t", &json!({"command": "rm x"}));
+    }
+    let callback = run.asks("t", &touch());
+    let request = run.requests().pop().expect("a request");
+    match way {
+        "denied" => {
+            run.answer(&request.id, "deny");
+        }
+        "withdrawn" => {
+            run.operate(Operation::Withdraw {
+                request: request.id.clone(),
+            });
+        }
+        "closed" => {
+            run.operate(Operation::Shutdown);
+        }
+        _ => unreachable!("{way}"),
+    }
+    callback
+}
+
+#[test]
+fn rig_auth_003_a_call_is_not_run_only_where_zrig_refused_it_and_the_result_shows_it() {
+    for way in [
+        "asked while interrupted",
+        "asked while closing",
+        "mismatched",
+        "denied",
+        "withdrawn",
+        "closed",
+    ] {
+        let mut run = Run::start(TESTED_VERSION);
+        let callback = refused_by(way, &mut run);
+        let why = run.denial(callback);
+        run.says(&result_saying("t", None, &why));
+        assert_eq!(ended(&run), [ItemEnd::NotRun], "{way}");
+
+        // With any other error it may have run.
+        let mut run = Run::start(TESTED_VERSION);
+        refused_by(way, &mut run);
+        run.says(&result_saying("t", None, "Exit code 1\nboom"));
+        assert!(
+            matches!(ended(&run)[..], [ItemEnd::Failed | ItemEnd::Unresolved]),
+            "{way}"
+        );
+    }
+}
+
+#[test]
+fn rig_auth_003_a_second_request_does_not_change_what_became_of_a_call() {
+    // Refused, then asked about again: still refused with the same words.
+    let mut run = Run::start(TESTED_VERSION);
+    let callback = refused_by("denied", &mut run);
+    let why = run.denial(callback);
+    let again = run.asks("t", &touch());
+    assert!(run.denied(again));
+    run.says(&result_saying("t", None, &why));
+    assert_eq!(ended(&run), [ItemEnd::NotRun]);
+
+    // Allowed, then asked about again: the refusal of the second request is
+    // not one of the call.
+    let mut run = Run::start(TESTED_VERSION);
+    let (_, request) = run.request("t", &touch());
+    run.answer(&request.id, "allow");
+    let again = run.asks("t", &touch());
+    let why = run.denial(again);
+    run.says(&result_saying("t", None, &why));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+}
+
+#[test]
+fn rig_auth_003_a_request_that_was_only_closed_does_not_say_the_call_did_not_run() {
+    // The call ends with its request still open: it was let through elsewhere.
+    let mut run = Run::start(TESTED_VERSION);
+    run.request("t", &touch());
+    run.says(&result_of("t", true));
+    assert_eq!(ended(&run), [ItemEnd::Failed]);
+}
+
+fn resumable(run: &Run) -> Vec<&str> {
+    run.events
+        .iter()
+        .filter_map(|body| match body {
+            Body::Resumable { session } => Some(session.0.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_result(subtype: &str) -> Value {
+    json!({"type": "result", "subtype": subtype, "is_error": subtype != "success",
+        "session_id": "s", "result": "", "usage": {}, "modelUsage": {}})
+}
+
+#[test]
+fn rig_ses_003_a_new_session_can_be_resumed_once_a_turn_has_succeeded() {
+    let mut run = Run::start(TESTED_VERSION);
+    // Claude Code may not have written anything down yet.
+    run.calls("t", &touch());
+    run.says(&result_of("t", false));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
+    run.says(&turn_result("error_during_execution"));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
+    for id in ["u", "v"] {
+        run.calls(id, &touch());
+        run.says(&result_of(id, false));
+        run.says(&turn_result("success"));
+    }
+    assert_eq!(resumable(&run), ["s"]);
+}
+
+#[test]
+fn rig_ses_003_a_resumed_session_can_be_resumed_again_as_soon_as_it_is_ready() {
+    let mut run = Run::resumed_in("/work");
+    assert_eq!(resumable(&run), ["s"]);
+    run.says(&turn_result("success"));
+    assert_eq!(resumable(&run), ["s"]);
+    // Not another session's, which Claude Code was not asked for.
+    let mut run = Run::opened(provider(), ApprovalPosture::AskFirst, Some("s"));
+    run.submit("go");
+    run.init("other", TESTED_VERSION);
+    run.says(&turn_result("success"));
+    assert_eq!(resumable(&run), Vec::<&str>::new());
 }
