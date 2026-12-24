@@ -246,8 +246,21 @@ impl Session {
 pub struct Unreadable {
     /// Its file, and what is wrong.
     pub why: String,
+    /// A host can run in it all the same.
+    pub directory: PathBuf,
     /// Which folder it is for, if the file says at least that.
     folder: Option<PathBuf>,
+    identity: Option<Identity>,
+}
+
+impl Unreadable {
+    /// Whether `folder` is known not to be the one that it was for, although it can have the
+    /// same path.
+    pub fn is_not_of(&self, folder: &Path) -> bool {
+        let now = Identity::of(folder).ok();
+        now.zip(self.identity)
+            .is_some_and(|(now, its)| !its.may_be(&now))
+    }
 }
 
 /// The session that a person means with a folder.
@@ -312,10 +325,15 @@ impl Sessions {
             match fs::read(&file) {
                 Ok(content) => match read(&content) {
                     Ok(about) => sessions.push(Session { directory, about }),
-                    Err(why) => unreadable.push(Unreadable {
-                        why: format!("{}: {why}", file.display()),
-                        folder: folder_in(&content),
-                    }),
+                    Err(why) => {
+                        let (folder, identity) = folder_in(&content).unzip();
+                        unreadable.push(Unreadable {
+                            why: format!("{}: {why}", file.display()),
+                            directory,
+                            folder,
+                            identity: identity.flatten(),
+                        });
+                    }
                 },
                 // Not a session, or one that was not finished.
                 Err(error)
@@ -325,7 +343,9 @@ impl Sessions {
                     ) => {}
                 Err(error) => unreadable.push(Unreadable {
                     why: format!("{}: {error}", file.display()),
+                    directory,
                     folder: None,
+                    identity: None,
                 }),
             }
         }
@@ -491,6 +511,40 @@ impl Sessions {
     /// The session of `folder` as a person names it. The folder may be gone, or something
     /// else may be at its path. Fails if the path stands for more than one session.
     pub fn named(&self, folder: &Path) -> io::Result<Option<Named>> {
+        if folder.is_dir()
+            && let Found::Unreadable(why) = self.find(folder)?
+        {
+            return Err(io::Error::other(why));
+        }
+        self.named_if_readable(folder)
+    }
+
+    /// The sessions that cannot be read and do not say which folder they are for.
+    pub fn of_no_known_folder(&self) -> io::Result<Vec<Unreadable>> {
+        let (_, mut unreadable) = self.all()?;
+        unreadable.retain(|it| it.folder.is_none());
+        Ok(unreadable)
+    }
+
+    /// For somebody who wants to end whatever runs for `folder`: its current session, as far
+    /// as that can be read, and every one that cannot be. Which of them is current does not
+    /// matter then.
+    pub fn to_stop(&self, folder: &Path) -> io::Result<(Option<Named>, Vec<Unreadable>)> {
+        let whole = std::path::absolute(folder)?;
+        // As for one that can be read: a renamed folder is still the same one.
+        let now = Identity::of(folder).ok();
+        let now = now.filter(|now| now.created.is_some());
+        let (_, mut unreadable) = self.all()?;
+        unreadable.retain(|it| {
+            let noted = it.folder.as_ref();
+            noted.is_some_and(|it| *it == whole || is_same(it, &whole))
+                || (now.is_some() && it.identity == now)
+        });
+        Ok((self.named_if_readable(folder)?, unreadable))
+    }
+
+    /// The same as [`Self::named`], but one that cannot be read is passed over.
+    fn named_if_readable(&self, folder: &Path) -> io::Result<Option<Named>> {
         let mut meant = Vec::new();
         if folder.is_dir() {
             let found = self.find(folder)?;
@@ -498,8 +552,7 @@ impl Sessions {
             match found {
                 Found::Session(session) => meant.push(Named::Its(session)),
                 Found::Replaced(session) => meant.push(Named::Another(session)),
-                Found::Nothing { .. } => {}
-                Found::Unreadable(why) => return Err(io::Error::other(why)),
+                Found::Nothing { .. } | Found::Unreadable(_) => {}
             }
             let now = Identity::of(folder)?;
             // Without the time, another folder could have got the number. One that has made
@@ -703,14 +756,14 @@ fn read(content: &[u8]) -> Result<About, String> {
     serde_json::from_slice(content).map_err(unreadable)
 }
 
-/// The folder, if a file that cannot be used says at least that.
-fn folder_in(content: &[u8]) -> Option<PathBuf> {
-    #[derive(Deserialize)]
-    struct Place {
-        folder: PathBuf,
-    }
-    let place: Place = serde_json::from_slice(content).ok()?;
-    Some(place.folder)
+/// The folder, if a file that cannot be used says at least that, and what tells it from
+/// another one, if that can be read too.
+fn folder_in(content: &[u8]) -> Option<(PathBuf, Option<Identity>)> {
+    let about: serde_json::Value = serde_json::from_slice(content).ok()?;
+    let folder = about.get("folder")?.as_str()?.into();
+    let identity = about.get("identity").cloned();
+    let identity = identity.and_then(|it| serde_json::from_value(it).ok());
+    Some((folder, identity))
 }
 
 /// Whole or not at all, and for this user only.

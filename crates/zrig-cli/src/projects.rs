@@ -14,7 +14,7 @@ use crate::sessions::{
     About, Found, Mode, Named, Place, Session, Sessions, harmless, has_changed, is_among, is_wide,
     shown,
 };
-use crate::{Go, attach, background, providers, say_stopped};
+use crate::{Go, attach, background, providers};
 
 fn refused(words: impl Into<String>) -> io::Error {
     io::Error::other(words.into())
@@ -75,6 +75,7 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         (Found::Unreadable(why), _) => return Err(refused(why)),
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
+            is_the_newest(&session, &folder, &sessions)?;
             Next::Open(session)
         }
         (Found::Replaced(session), _) => {
@@ -160,6 +161,9 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
         ))?;
         not_by_accident(&folder)?;
     }
+    let unreadable = sessions.of_no_known_folder()?;
+    let unreadable: Vec<String> = unreadable.into_iter().map(|it| it.why).collect();
+    is_of_another_folder(&folder, &unreadable)?;
     background::let_it_end(&before.directory)?;
     // A faster window may have started another one.
     has_no_host(&before)?;
@@ -619,6 +623,30 @@ fn nothing_here(folder: &Path, around: Option<&Session>, gone: &[Session]) -> St
     words
 }
 
+/// A session that can't be read and names no folder could be a newer one of `folder`. Then
+/// `session` is an older one, so that is said before zrig goes on with it. Only if a host
+/// runs in such a session, a person has to say that it is of another folder: two providers
+/// must never work in one.
+fn is_the_newest(session: &Session, folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    let joins = background::goes_on(&session.directory)?;
+    for it in sessions.of_no_known_folder()? {
+        if !joins && background::running(&it.directory)? {
+            agreed(&format!(
+                "a host runs for a session that can't be read. {}\nIf that is a session of {}, \
+                 use `zrig stop` first. Is it one of another folder?",
+                it.why,
+                name(folder)
+            ))?;
+        } else {
+            eprintln!(
+                "zrig: a session can't be read. It could be a newer one of this folder. {}",
+                it.why
+            );
+        }
+    }
+    Ok(())
+}
+
 /// There must not be a second session for one folder, and only a person knows whose the
 /// unreadable ones are. Once the folder has a session, nobody is asked again.
 fn is_of_another_folder(folder: &Path, unreadable: &[String]) -> io::Result<()> {
@@ -797,12 +825,16 @@ fn chosen(folder: Option<&Path>) -> io::Result<PathBuf> {
 fn its_session(folder: Option<&Path>, otherwise: &str) -> io::Result<Session> {
     match background::sessions()?.named(&chosen(folder)?)? {
         Some(Named::Its(session)) => Ok(session),
-        Some(Named::Another(session)) => Err(refused(format!(
-            "{} If that one has another name now, go there. {otherwise}",
-            is_another(&session)
-        ))),
+        Some(Named::Another(session)) => Err(is_not_its(&session, otherwise)),
         None => Err(no_session(folder)),
     }
+}
+
+fn is_not_its(session: &Session, otherwise: &str) -> io::Error {
+    refused(format!(
+        "{} If that one has another name now, go there. {otherwise}",
+        is_another(session)
+    ))
 }
 
 fn is_another(session: &Session) -> String {
@@ -821,20 +853,81 @@ fn no_session(folder: Option<&Path>) -> io::Error {
 
 /// With `yes` also the host of a folder that another one has replaced. That is the only
 /// way to end it once its own folder is gone for good.
+///
+/// A session that can't be read is no reason to leave a host running, whether it is that
+/// host's or another one of the folder. It is named afterwards.
 pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
-    let session = if yes {
-        let (Named::Its(session) | Named::Another(session)) = background::sessions()?
-            .named(&chosen(folder)?)?
-            .ok_or_else(|| no_session(folder))?;
-        session
-    } else {
-        let otherwise = format!(
-            "`{}` ends the old folder's host and keeps its session",
-            stop_anyway(folder)
-        );
-        its_session(folder, &otherwise)?
+    let sessions = background::sessions()?;
+    let whole = chosen(folder)?;
+    let (named, unreadable) = sessions.to_stop(&whole)?;
+    let anyway = format!(
+        "`{}` ends the old folder's host and keeps its session",
+        stop_anyway(folder)
+    );
+    let session = match named {
+        Some(Named::Another(session)) if !yes => return Err(is_not_its(&session, &anyway)),
+        Some(Named::Its(session) | Named::Another(session)) => Some(session),
+        None => None,
     };
-    say_stopped(background::stop(&session.directory)?)
+    let mut has_run = false;
+    if let Some(session) = &session {
+        has_run |= background::stop(&session.directory)?;
+    }
+    for it in &unreadable {
+        if yes || !it.is_not_of(&whole) {
+            has_run |= background::stop(&it.directory)?;
+        } else if background::running(&it.directory)? {
+            eprintln!("zrig: a host still runs for another folder that had this name. {anyway}");
+        }
+    }
+    let one_is_left = stop_unclear(&sessions, &mut has_run)?;
+    if !has_run && session.is_none() {
+        return Err(match unreadable.first() {
+            Some(it) => refused(it.why.clone()),
+            None => no_session(folder),
+        });
+    }
+    let words = match (has_run, one_is_left) {
+        (true, _) => "stopped",
+        (false, true) => "no other host is running",
+        (false, false) => "no host is running",
+    };
+    writeln!(io::stdout(), "zrig: {words}")?;
+    for it in &unreadable {
+        eprintln!("zrig: a session of this folder can't be read. {}", it.why);
+    }
+    Ok(())
+}
+
+/// Nobody can tell which folder these sessions are for, so only a person can say that such
+/// a host has to end. True if one goes on.
+fn stop_unclear(sessions: &Sessions, has_run: &mut bool) -> io::Result<bool> {
+    let mut one_is_left = false;
+    for it in sessions.of_no_known_folder()? {
+        match background::running(&it.directory) {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(error) => {
+                eprintln!("zrig: {}: {error}", it.directory.display());
+                one_is_left = true;
+                continue;
+            }
+        }
+        let question = format!(
+            "a host runs for a session that can't be read, and nobody can tell for which \
+             folder. {}\nEnd it too?",
+            it.why
+        );
+        if let Err(why) = agreed(&question) {
+            if !somebody_is_there() {
+                eprintln!("zrig: {why}");
+            }
+            one_is_left = true;
+        } else {
+            *has_run |= background::stop(&it.directory)?;
+        }
+    }
+    Ok(one_is_left)
 }
 
 fn stop_anyway(folder: Option<&Path>) -> String {
