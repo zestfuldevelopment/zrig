@@ -48,9 +48,11 @@ pub const REVIEW_EVENTS: [&str; 4] = [
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
-/// The IDs of the questions whether everything that zrig switches off is off.
+/// The IDs of the questions whether everything that zrig switches off is off. The last one
+/// is about the person's MCP servers.
 const SETTINGS_CHECK: &str = "settings-check";
 const FEATURES_CHECK: &str = "features-check";
+const SERVERS_CHECK: &str = "servers-check";
 
 /// A request this adapter sent and the provider has not answered.
 enum Sent {
@@ -108,8 +110,13 @@ pub(crate) struct CodexConnection {
     sandbox: Option<String>,
     /// Whether commands in that sandbox can use the network, if Codex said so.
     network: Option<bool>,
-    /// The checks before a thread is opened that Codex has not answered.
+    /// The checks of what is switched off that Codex has not answered.
     settling: Vec<&'static str>,
+    /// The person's MCP servers, and whether each is on in their own settings.
+    servers: BTreeMap<String, bool>,
+    /// The thread is open, and Codex has not said yet that these servers are off in it.
+    /// Holds whether the session was resumed, and its sandbox.
+    serving: Option<(bool, Value)>,
     /// The name of the settings that Codex made that sandbox from, if they have one.
     profile: Option<String>,
     /// The sandbox check has been sent, and whether the session was resumed. The
@@ -210,9 +217,9 @@ impl Connection for CodexConnection {
         self.request(&mut sink, "initialize", params, Sent::Initialize);
     }
 
-    /// Codex owes the thread, and then the answer to the sandbox check if there is one.
+    /// Codex owes the thread, and then the answers to the checks after it.
     fn opening(&self) -> bool {
-        !self.closing && !self.ended && (self.thread.is_none() || self.checking.is_some())
+        !self.closing && !self.ended && (self.thread.is_none() || self.is_checking())
     }
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
@@ -224,7 +231,7 @@ impl Connection for CodexConnection {
             self.close(&mut sink);
             return sink.emit(Body::OpSent { op });
         }
-        let Some(thread) = self.thread.clone().filter(|_| self.checking.is_none()) else {
+        let Some(thread) = self.thread.clone().filter(|_| !self.is_checking()) else {
             return match operation {
                 Operation::Submit { text } => self.held.push((op, text)),
                 _ => sink.reject(op, Rejection::NotReady, "the session is not open yet"),
@@ -309,6 +316,8 @@ impl CodexConnection {
             sandbox: None,
             network: None,
             settling: Vec::new(),
+            servers: BTreeMap::new(),
+            serving: None,
             profile: None,
             checking: None,
             sandbox_starts: false,
@@ -405,7 +414,7 @@ impl CodexConnection {
             (None, Some(id)) if self.settling.iter().any(|check| *id == json!(check)) => {
                 self.settling.retain(|check| *id != json!(check));
                 if !self.closing {
-                    self.settled(sink, *id == json!(SETTINGS_CHECK), &message["result"]);
+                    self.settled(sink, id, &message["result"]);
                 }
             }
             (None, Some(id)) if self.checking.is_some() && *id == json!(SANDBOX_CHECK) => {
@@ -515,12 +524,16 @@ impl CodexConnection {
                     if self.closing {
                         return;
                     }
-                    if self.can_check_sandbox() {
-                        self.checking = Some(resumed);
-                        sink.write(&self.sandbox_check(&result["sandbox"]));
-                    } else {
-                        self.ready(sink, resumed);
+                    if self.reads_by_itself() {
+                        self.serving = Some((resumed, result["sandbox"].clone()));
+                        self.settling = vec![SERVERS_CHECK];
+                        return sink.write(
+                            &json!({"id": SERVERS_CHECK, "method": "mcpServerStatus/list",
+                            "params": {"threadId": thread, "detail": "toolsAndAuthOnly",
+                                "limit": 1_000}}),
+                        );
                     }
+                    self.check_sandbox(sink, resumed, &result["sandbox"]);
                 }
                 None => sink.malformed("thread reply without an ID"),
             },
@@ -538,34 +551,84 @@ impl CodexConnection {
         }
     }
 
-    /// One answer holds all the person's settings, which can include keys. Only one value
-    /// is looked at, and nothing of it is passed on. It also has the features as they were
-    /// written, but an older name can overrule those. The other answer has what holds.
-    fn settled(&mut self, sink: &mut Sink, search: bool, result: &Value) {
-        let is_off = |name: &&str| {
-            let mut all = result["data"].as_array().into_iter().flatten();
-            let feature = all.find(|feature| feature["name"] == **name);
-            feature.is_some_and(|feature| feature["enabled"] == false)
-        };
-        let off = if search {
-            result["config"]["web_search"] == "disabled"
-        } else {
-            ["apps", "plugins", "image_generation"].iter().all(is_off)
-        };
-        if off {
-            if self.settling.is_empty() {
-                self.open_thread(sink);
+    /// One answer holds all the person's settings, which can include keys. Only one value and
+    /// the names of the MCP servers are looked at. Nothing of it is passed on, except that
+    /// Codex gets those names back. It also has the features as they were written, but an
+    /// older name can overrule those. The other answer has what holds.
+    fn settled(&mut self, sink: &mut Sink, check: &Value, result: &Value) {
+        let message = if *check == json!(SERVERS_CHECK) {
+            // Servers can come from elsewhere too, so each one that Codex knows counts.
+            let is_off = |server: &Value| {
+                let tools = server["tools"].as_object();
+                server["runtimeStatus"] == "disabled" && tools.is_some_and(|tools| tools.is_empty())
+            };
+            let all = result["data"].as_array();
+            if result["nextCursor"].is_null() && all.is_some_and(|all| all.iter().all(is_off)) {
+                if let Some((resumed, sandbox)) = self.serving.take() {
+                    self.check_sandbox(sink, resumed, &sandbox);
+                }
+                return;
             }
-            return;
-        }
+            "zrig could not make sure that your MCP servers are off, so the session was closed. \
+             They can run without asking you, and could pass on what Codex reads by itself."
+        } else {
+            let is_off = |name: &&str| {
+                let mut all = result["data"].as_array().into_iter().flatten();
+                let feature = all.find(|feature| feature["name"] == **name);
+                feature.is_some_and(|feature| feature["enabled"] == false)
+            };
+            let off = if *check == json!(SETTINGS_CHECK) {
+                let servers = result["config"]["mcp_servers"].as_object();
+                let on = |(name, server): (&String, &Value)| {
+                    (name.clone(), server["enabled"] != json!(false))
+                };
+                self.servers = servers.into_iter().flatten().map(on).collect();
+                result["config"]["web_search"] == "disabled"
+            } else {
+                let features = [
+                    "apps",
+                    "plugins",
+                    "image_generation",
+                    "multi_agent_v2",
+                    "multi_env_copy_file",
+                ];
+                features.iter().all(is_off)
+            };
+            if off {
+                if self.settling.is_empty() {
+                    self.open_thread(sink);
+                }
+                return;
+            }
+            "zrig could not make sure that Codex's web search, apps, plugins, image generation and \
+             helper agents are off, so the session was closed. They can do things without asking \
+             you."
+        };
         sink.emit(Body::Notice {
             level: Level::Warning,
-            message: "zrig could not make sure that Codex's web search, apps, plugins and image \
-                      generation are off, so the session was closed. They can run without asking \
-                      you."
-                .into(),
+            message: message.into(),
         });
         self.close(sink);
+    }
+
+    /// In every mode but one, Codex reads without asking. What it can pass on without asking
+    /// then has to be off. A mode that comes later belongs here until it is shown to ask.
+    fn reads_by_itself(&self) -> bool {
+        self.open.approvals != ApprovalPosture::AskFirst
+    }
+
+    /// Codex owes an answer about the thread that it has opened.
+    fn is_checking(&self) -> bool {
+        self.serving.is_some() || self.checking.is_some()
+    }
+
+    fn check_sandbox(&mut self, sink: &mut Sink, resumed: bool, sandbox: &Value) {
+        if self.can_check_sandbox() {
+            self.checking = Some(resumed);
+            sink.write(&self.sandbox_check(sandbox));
+        } else {
+            self.ready(sink, resumed);
+        }
     }
 
     /// Why a session cannot open with what Codex reported.
@@ -676,7 +739,7 @@ impl CodexConnection {
     /// The thread that a later run can continue, once it is open and has something in it.
     fn resumable(&self) -> Option<ProviderSessionId> {
         let thread = self.thread.clone();
-        let thread = thread.filter(|_| self.stored && self.checking.is_none());
+        let thread = thread.filter(|_| self.stored && !self.is_checking());
         thread.map(ProviderSessionId)
     }
 
@@ -770,10 +833,25 @@ impl CodexConnection {
         if self.open.approvals == ApprovalPosture::AskToEdit {
             sink.emit(Body::Notice {
                 level: Level::Info,
-                message: "Codex reads files and pictures by itself, also outside the project. It \
-                          asks before each edit. Its commands and its picture tool can't open zrig's \
-                          own files or common places for keys. MCP servers can."
-                    .into(),
+                message: format!(
+                    "Codex reads files and pictures by itself, also outside the project. It asks \
+                     before each edit. Its commands and its picture tool can't open zrig's own \
+                     files or common places for keys.{}",
+                    match self.servers.values().filter(|on| **on).count() {
+                        0 => String::new(),
+                        1 => " Your MCP server is off in this session.".into(),
+                        some => format!(" Your {some} MCP servers are off in this session."),
+                    }
+                ),
+            });
+        }
+        if !self.reads_by_itself() && self.servers.values().any(|on| *on) {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message:
+                    "MCP servers that you've set up in Codex can run without asking you. What \
+                          they do is up to them."
+                        .into(),
             });
         }
         if self.sandbox_state() == Sandbox::Active {
@@ -904,6 +982,12 @@ impl CodexConnection {
             // follow. All its requests would be refused, so Codex works without agents.
             params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
             params["config"]["agents"] = json!({"enabled": false});
+        }
+        // They run outside the sandbox and can work without asking, so what Codex has read
+        // by itself could leave with them.
+        if self.reads_by_itself() && !self.servers.is_empty() {
+            let off = |name: &String| (name.clone(), json!({"enabled": false}));
+            params["config"]["mcp_servers"] = self.servers.keys().map(off).collect();
         }
         if self.open.approvals == ApprovalPosture::AskFirst {
             params["sandbox"] = json!("workspace-write");

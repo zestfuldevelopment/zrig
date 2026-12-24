@@ -93,6 +93,173 @@ fn rig_auth_003_each_run_that_reads_by_itself_says_so() {
     }
 }
 
+/// A session up to the answer about its thread, with these MCP servers in the person's own
+/// settings. Gives what Codex was asked for the thread, and what followed the answer.
+fn with_servers(
+    mode: ApprovalPosture,
+    resume: Option<&str>,
+    own: Value,
+) -> (Box<dyn Connection>, Value, Vec<Body>, Vec<Value>) {
+    let mut connection = connect(1, resume, mode);
+    connection.start(&mut Vec::new());
+    let text = "hello".into();
+    operate(&mut *connection, "early", Operation::Submit { text });
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    feed_only(&mut *connection, &agent);
+    let [mut settings, features] = all_off();
+    settings["result"]["config"]["mcp_servers"] = own;
+    feed_only(&mut *connection, &settings);
+    let (_, mut opens) = feed_only(&mut *connection, &features);
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    let as_agreed = if mode == AskToEdit {
+        AskToEdit
+    } else {
+        AskFirst
+    };
+    let (policy, sandbox) = agreed(as_agreed);
+    let (events, written) = feed_only(&mut *connection, &opened(policy, sandbox));
+    (connection, opens.remove(0), events, written)
+}
+
+/// Two that are on, also one with a dot in its name, and one that the person has off.
+fn own_servers() -> Value {
+    json!({"a.b": {"command": "own", "env": {"TOKEN": "SECRET"}},
+        "c": {"url": "http://SECRET", "enabled": true},
+        "d": {"command": "own", "enabled": false}})
+}
+
+/// An MCP server can run without asking and outside the sandbox. So wherever Codex reads by
+/// itself each one is off, and no turn starts before Codex has said so about this thread.
+#[test]
+fn rig_auth_003_mcp_servers_are_off_where_codex_reads_by_itself() {
+    for resume in [None, Some("thread-1")] {
+        for mode in [AskToEdit, ProviderDefault] {
+            let (mut connection, asked, events, written) =
+                with_servers(mode, resume, own_servers());
+            let off = json!({"enabled": false});
+            assert_eq!(
+                asked["params"]["config"]["mcp_servers"],
+                json!({"a.b": off, "c": off, "d": off}),
+                "{mode:?}"
+            );
+            assert!(events.is_empty() && connection.opening(), "{events:?}");
+            let [question] = &written[..] else {
+                panic!("{mode:?}: {written:?}")
+            };
+            assert!(is_servers_check(question), "{question}");
+            assert_eq!(question["params"]["threadId"], "thread-1");
+            // Nothing is open yet, for nobody.
+            let stop = Operation::Interrupt {
+                turn: "turn-1".into(),
+            };
+            let (events, _) = operate(&mut *connection, "stop", stop);
+            assert!(
+                matches!(events[..], [Body::OpRejected { .. }]),
+                "{events:?}"
+            );
+
+            let answer = servers_off(&["a.b", "c", "d"]);
+            let (events, written) = feed(&mut *connection, &[answer]);
+            assert!(asks_for_a_turn(&written), "{mode:?}: {written:?}");
+            assert!(!format!("{events:?}").contains("SECRET"), "{events:?}");
+        }
+        // Where it asks first, they stay as the person has them.
+        let (connection, asked, _, written) = with_servers(AskFirst, resume, own_servers());
+        assert!(connection.opening());
+        assert_eq!(asked["params"]["config"]["mcp_servers"], Value::Null);
+        assert!(!written.iter().any(is_servers_check), "{written:?}");
+    }
+}
+
+#[test]
+fn rig_auth_003_no_turn_starts_unless_every_mcp_server_is_off() {
+    let good = servers_off(&["a.b", "c", "d"]);
+    let mut answers = vec![
+        json!({"id": "servers-check"}),
+        json!({"id": "servers-check", "error": {"code": -32601, "message": "SECRET"}}),
+        json!({"id": "servers-check", "result": {}}),
+        json!({"id": "servers-check", "result": {"data": "SECRET"}}),
+    ];
+    let mut more = good.clone();
+    more["result"]["nextCursor"] = json!("SECRET");
+    answers.push(more);
+    // One that zrig didn't name counts as well.
+    let mut other = good.clone();
+    let all = other["result"]["data"].as_array_mut().expect("a list");
+    all.push(json!({"name": "SECRET", "runtimeStatus": "ready", "tools": {}}));
+    answers.push(other);
+    for at in 0..3 {
+        for status in [json!("ready"), json!("starting"), Value::Null] {
+            let mut answer = good.clone();
+            answer["result"]["data"][at]["runtimeStatus"] = status;
+            answers.push(answer);
+        }
+        for tools in [json!({"SECRET": {}}), Value::Null] {
+            let mut answer = good.clone();
+            answer["result"]["data"][at]["tools"] = tools;
+            answers.push(answer);
+        }
+    }
+    for mode in [AskToEdit, ProviderDefault] {
+        for answer in &answers {
+            let (mut connection, ..) = with_servers(mode, None, own_servers());
+            let mut out = Vec::new();
+            let bytes = format!("{answer}\n").into_bytes();
+            connection.receive(Input::Stdout(bytes), &mut out);
+            assert!(!connection.opening(), "{answer}");
+            assert!(out.contains(&Output::CloseInput), "{answer}");
+            assert!(!format!("{out:?}").contains("SECRET"), "{out:?}");
+            let (events, written) = split(out);
+            assert!(written.is_empty(), "{answer}: {written:?}");
+            let says = |body: &Body| {
+                matches!(body, Body::Notice { level: Level::Warning, message }
+                    if message.contains("could not make sure that your MCP servers are off"))
+            };
+            assert!(events.iter().any(says), "{answer}: {events:?}");
+        }
+    }
+}
+
+/// A session that isn't at this computer's terminal shows only what the adapter says.
+#[test]
+fn rig_auth_003_a_session_says_what_its_mcp_servers_may_do() {
+    let one = json!({"a": {"command": "own"}});
+    let none_on = json!({"a": {"command": "own", "enabled": false}});
+    for (own, reads, asks) in [
+        (own_servers(), Some("Your 2 MCP servers are off"), true),
+        (one, Some("Your MCP server is off"), true),
+        (none_on, None, false),
+        (json!({}), None, false),
+        (Value::Null, None, false),
+    ] {
+        for mode in [AskToEdit, AskFirst] {
+            let (mut connection, _, mut events, written) = with_servers(mode, None, own.clone());
+            if written.iter().any(is_servers_check) {
+                events.extend(feed_only(&mut *connection, &servers_off(&["a"])).0);
+            }
+            let starts = sandbox_check(json!({"exitCode": 0}));
+            events.extend(feed_only(&mut *connection, &starts).0);
+            let mut about = events.iter().filter_map(|body| match body {
+                Body::Notice { message, .. } if message.contains("MCP") => Some(message),
+                _ => None,
+            });
+            let expected = match mode {
+                AskToEdit => reads,
+                _ => asks.then_some("can run without asking you"),
+            };
+            let said = about.next();
+            assert_eq!(
+                said.is_some(),
+                expected.is_some(),
+                "{mode:?} {own}: {said:?}"
+            );
+            let fits = said.is_none_or(|said| said.contains(expected.unwrap_or_default()));
+            assert!(fits, "{mode:?} {own}: {said:?}");
+            assert_eq!(about.next(), None);
+        }
+    }
+}
+
 /// Neither mode opens with the settings of the other, so none turns into the other.
 #[test]
 fn rig_auth_003_each_mode_opens_only_with_its_own_settings() {
@@ -355,14 +522,13 @@ fn rig_auth_003_what_is_private_is_named_when_codex_starts() {
         args.map(|arg| arg.to_str().expect("UTF-8").to_owned())
             .collect::<Vec<_>>()
     };
-    let plain = ["app-server", "--listen", "stdio://"];
-    for mode in [AskFirst, ProviderDefault] {
-        assert_eq!(args(&["/state"], mode), plain);
-    }
+    let plain = args(&["/state"], AskFirst);
+    assert!(!plain.concat().contains("/state"), "{plain:?}");
+    assert_eq!(args(&["/state"], ProviderDefault), plain);
     let given = args(&["/state", "/a \"b\"\\c"], AskToEdit);
-    assert_eq!(given[..3], plain);
+    assert_eq!(given[..plain.len()], plain);
     assert_eq!(
-        given[3..],
+        given[plain.len()..],
         [
             "-c",
             r#"default_permissions="zrig-reads""#,
@@ -429,7 +595,7 @@ fn rig_auth_003_a_missing_answer_does_not_mean_closed() {
         let text = "hello".into();
         operate(&mut *connection, "early", Operation::Submit { text });
         let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
-        feed_exactly(&mut *connection, &agent);
+        feed(&mut *connection, &[agent]);
         feed_exactly(&mut *connection, &opened("on-request", "readOnly"));
         let mut answer = result.clone();
         answer["id"] = json!("sandbox-check");
