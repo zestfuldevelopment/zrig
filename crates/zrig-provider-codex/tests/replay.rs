@@ -1435,6 +1435,120 @@ fn rig_ses_003_resuming_another_session_closes_without_a_turn() {
     assert!(written.is_empty(), "{written:?}");
 }
 
+/// Where a later run can go on.
+fn resumable(events: &[Body]) -> Vec<&str> {
+    let said = events.iter().filter_map(|body| match body {
+        Body::Resumable { session } => Some(session.0.as_str()),
+        _ => None,
+    });
+    said.collect()
+}
+
+#[test]
+fn rig_ses_003_a_new_session_can_be_resumed_once_its_first_message_is_saved() {
+    let mut connection = connect(1, None, ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    let (events, _) = feed(
+        &mut *connection,
+        &[agent, opened("untrusted", "workspaceWrite")],
+    );
+    let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+    assert!(events.iter().any(ready), "{events:?}");
+    assert!(resumable(&events).is_empty(), "{events:?}");
+
+    let turn = |method: &str, id: &str| {
+        json!({"method": method, "params": {"threadId": "thread-1",
+            "turn": {"id": id, "status": "completed"}}})
+    };
+    let message = |method: &str, id: &str, turn: &str| {
+        json!({"method": method, "params": {"threadId": "thread-1", "turnId": turn,
+            "item": {"id": id, "type": "userMessage", "content": []}}})
+    };
+    // Until the message is complete, Codex would open the session without it.
+    let early = [
+        turn("turn/started", "turn-1"),
+        message("item/started", "message-1", "turn-1"),
+    ];
+    let (events, _) = feed(&mut *connection, &early);
+    assert!(resumable(&events).is_empty(), "too soon: {events:?}");
+    let complete = [message("item/completed", "message-1", "turn-1")];
+    let (events, _) = feed(&mut *connection, &complete);
+    assert_eq!(resumable(&events), ["thread-1"]);
+    let later = [
+        turn("turn/completed", "turn-1"),
+        turn("turn/started", "turn-2"),
+        message("item/started", "message-2", "turn-2"),
+        message("item/completed", "message-2", "turn-2"),
+    ];
+    let (events, _) = feed(&mut *connection, &later);
+    assert!(resumable(&events).is_empty(), "said again: {events:?}");
+}
+
+#[test]
+fn rig_ses_003_a_resumed_session_can_be_resumed_again_at_once() {
+    let mut connection = connect(1, Some("thread-1"), ApprovalPosture::AskFirst);
+    connection.start(&mut Vec::new());
+    let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+    let turn = json!({"method": "turn/started",
+        "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+    let messages = [agent, opened("untrusted", "workspaceWrite"), turn];
+    let (events, _) = feed(&mut *connection, &messages);
+    assert!(
+        matches!(
+            events[..],
+            [
+                ..,
+                Body::SessionReady { resumed: true, .. },
+                Body::Resumable { .. },
+                _,
+                Body::TurnStarted { .. }
+            ]
+        ),
+        "{events:?}"
+    );
+    assert_eq!(resumable(&events), ["thread-1"]);
+}
+
+/// The host keeps the ID it asked for, so a run that could not go on must name no other.
+#[test]
+fn rig_ses_003_a_run_that_could_not_resume_names_no_session() {
+    let error = |message: &str| json!({"id": 3, "error": {"code": -32600, "message": message}});
+    for (reply, notices) in [
+        (opened("untrusted", "workspaceWrite"), 1),
+        (error("no rollout found for thread id thread-a"), 1),
+        (error("thread thread-a already has an active writer"), 2),
+    ] {
+        let mut connection = connect(1, Some("thread-a"), ApprovalPosture::AskFirst);
+        connection.start(&mut Vec::new());
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        feed(&mut *connection, &[agent]);
+        // Closing the input is the point here, which `feed` does not expect.
+        let mut out = Vec::new();
+        connection.receive(Input::Stdout(format!("{reply}\n").into_bytes()), &mut out);
+        assert!(out.contains(&Output::CloseInput), "{reply}");
+        let late = json!({"method": "turn/started",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+        connection.receive(Input::Stdout(format!("{late}\n").into_bytes()), &mut out);
+        connection.receive(Input::Exited(Exit { code: Some(0) }), &mut out);
+        let (events, _) = split(out);
+        let said = |body: &&Body| matches!(body, Body::Notice { .. });
+        assert_eq!(events.iter().filter(said).count(), notices, "{events:?}");
+        assert!(resumable(&events).is_empty(), "{events:?}");
+        let end = events.last();
+        assert!(
+            matches!(
+                end,
+                Some(Body::RunEnded {
+                    resumable: None,
+                    ..
+                })
+            ),
+            "{events:?}"
+        );
+    }
+}
+
 #[test]
 fn rig_rec_003_an_unusable_reply_leaves_the_outcome_unknown() {
     let error = json!({"code": 1, "message": "no"});

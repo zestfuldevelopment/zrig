@@ -18,7 +18,7 @@ The adapter reports the same record in code. If Codex reports another version, o
 | Approve a command | Supported | Documented, except the list of choices | Observed. Whether the command would leave the sandbox is [never known](#a-request-that-hides-that-it-leaves-the-sandbox), so a host refuses it by default. |
 | Approve a file change | Supported | Documented | Observed. |
 | Blocking question | **Unknown** | Experimental | Never received. When asked to use it, the model sent an ordinary message with a list of questions. When the stand-in called the tool, Codex refused the call itself: "request_user_input is unavailable in Default mode". The adapter refuses these requests. |
-| Resume in a new process | Supported | Documented | Observed. |
+| Resume in a new process | Supported | Documented | Observed. When it works, and what Codex answers when it doesn't, is in [Going on with a session](#going-on-with-a-session). |
 | Ask a pending request again after resume | **Unsupported** | Not documented | Observed. |
 | Add input during a turn | Supported | Not documented | Observed. `turn/start` joins the running turn. The documented call is `turn/steer`, which also worked in one run. |
 | Token usage | Supported | Documented | Observed. |
@@ -64,6 +64,39 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
     Commands differ. When a retry was refused, cancelled or interrupted, the command was `failed` with exit code 1 (32 runs with `untrusted`). With `on-request` Codex did not offer that retry (24 runs). But `failed` does not say that a command ran, see item 4. After a refused retry its output is only "Command denied by sandbox", without what it had printed before.
 
 Running commands died with the process on Linux when it was killed, and in one run when its input closed. This is unknown elsewhere.
+
+## Going on with a session
+
+The adapter sends `Resumable` with the session's ID when Codex reports the first message as complete, or at once when a resumed session is ready.
+
+**A session opens before the message is in it.** Codex was killed at different moments after the first message was sent, and the session resumed in a new process. Observed with codex-cli 0.179.0 and the stand-in on Linux ARM64, 200 kills between 60 and 220 ms after sending:
+
+| Codex had last reported | Runs | After the resume |
+| --- | --- | --- |
+| Nothing of the turn | 72 | The session opened, and Codex didn't know the message |
+| `turn/started` | 10 | The same |
+| The message, as started | 3 | Codex knew the message |
+| The message, as complete | 115 | The same |
+
+So the start of the turn is too early: zrig would say that the conversation goes on, and Codex would have forgotten it. A session that never had a turn doesn't open at all.
+
+This covers a process that is killed, not a computer that loses power. Later parts can still be missing: see point 6 above.
+
+What Codex answers to `thread/resume` when it can't open a stored session, each case tried twice with the same result:
+
+| What was wrong | Answer |
+| --- | --- |
+| Unknown ID, or the session's file is deleted | -32600, `no rollout found` |
+| The session is archived | The same |
+| The folder with the sessions can't be read, or is missing as with a lost mount | The same |
+| Another Codex has the session open | -32600, `already has an active writer` |
+| The configuration is damaged, or lacks the model provider | -32600, other texts |
+| The session's file can't be read or written, is empty or is damaged | -32603, other texts |
+| Codex's databases can't be read | None. Codex exits with code 1 |
+
+**So no answer proves that a session is lost.** The same one comes for a deleted session and for a passing problem. A host should keep the ID and let the person decide. When another Codex has the session open, the adapter adds that waiting a moment may help: after a crash of the host, the old one can run on for a while. Once it had ended, the session opened again.
+
+Codex did open the session without its databases, with a home folder that can't be written, with the last line of the session's file cut off, and after the project folder was removed.
 
 ## Requests that expand access
 

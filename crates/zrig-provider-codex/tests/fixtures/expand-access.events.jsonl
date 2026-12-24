@@ -5,6 +5,7 @@
 {"run":1,"type":"turn_started","turn":"turn-1"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-1","kind":"user_message"}
 {"run":1,"type":"item_ended","item":"item-1","end":"completed","exit_code":null,"text":"synthetic text"}
+{"run":1,"type":"resumable","session":"thread-1"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-2","kind":"message"}
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
 {"run":1,"type":"item_output","item":"item-2","text":"synthetic "}
@@ -14,6 +15,7 @@
 {"run":1,"type":"op_sent","op":"op-2"}
 {"run":1,"type":"run_ended","exit":{"code":0},"resumable":"thread-1"}
 {"run":2,"type":"session_ready","session":"thread-1","resumed":true,"provider_version":"0.179.0","sandbox":"active","approver":"user"}
+{"run":2,"type":"resumable","session":"thread-1"}
 {"run":2,"type":"notice","level":"info","message":"Your own Codex rules and hooks can let commands run outside the sandbox without asking. zrig does not check whether you have any that do."}
 {"run":2,"type":"sign_in","state":"signed_in"}
 {"run":2,"type":"op_acknowledged","op":"op-1","turn":"turn-2"}

@@ -5,6 +5,7 @@
 {"run":1,"type":"turn_started","turn":"turn-1"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-1","kind":"user_message"}
 {"run":1,"type":"item_ended","item":"item-1","end":"completed","exit_code":null,"text":"synthetic text"}
+{"run":1,"type":"resumable","session":"thread-1"}
 {"run":1,"type":"item_started","turn":"turn-1","item":"item-2","kind":{"command":{"command":"/bin/sh -lc 'touch ~/zrig-probe.txt 2>/dev/null'","cwd":"/work"}}}
 {"run":1,"type":"unrecognized","label":"approval choice not offered: acceptWithExecpolicyAmendment"}
 {"run":1,"type":"request_opened","id":"1-1","turn":"turn-1","item":"item-2","reason":null,"ask":{"approval":{"subject":{"command":{"command":"/bin/sh -lc 'touch ~/zrig-probe.txt 2>/dev/null'","cwd":"/work"}},"access":"unknown","choices":[{"id":"c0","label":"Allow once","allows":true,"scope":"once","ends_turn":false},{"id":"c1","label":"Deny and stop the turn","allows":false,"scope":"once","ends_turn":true},{"id":"c2","label":"Deny","allows":false,"scope":"once","ends_turn":false}]}}}

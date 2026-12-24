@@ -101,7 +101,8 @@ pub(crate) struct CodexConnection {
     started: BTreeSet<TurnId>,
     /// The thread's running token total at the last update.
     tokens: Option<u64>,
-    /// The thread has had a turn, so Codex should be able to resume it.
+    /// Codex has saved the first message, so it can go on with this thread. It opens the
+    /// thread a little sooner, but then knows nothing of the message.
     stored: bool,
     /// Open items and the turn each belongs to.
     items: BTreeMap<ItemId, (TurnId, ItemKind)>,
@@ -240,6 +241,9 @@ impl Connection for CodexConnection {
         }
     }
 }
+
+/// Codex says this about a thread that another Codex has open. There is no code for it.
+const STILL_OPEN: &str = "already has an active writer";
 
 impl CodexConnection {
     pub(crate) fn new(
@@ -509,6 +513,20 @@ impl CodexConnection {
         });
     }
 
+    /// The thread that a later run can continue, once it is open and has something in it.
+    fn resumable(&self) -> Option<ProviderSessionId> {
+        let thread = self.thread.clone();
+        let thread = thread.filter(|_| self.stored && self.checking.is_none());
+        thread.map(ProviderSessionId)
+    }
+
+    /// Said once a run, because the thread stays the same.
+    fn tell_resumable(&self, sink: &mut Sink) {
+        if let Some(session) = self.resumable() {
+            sink.emit(Body::Resumable { session });
+        }
+    }
+
     fn ready(&mut self, sink: &mut Sink, resumed: bool) {
         let Some(thread) = self.thread.clone() else {
             return;
@@ -520,6 +538,9 @@ impl CodexConnection {
             sandbox: self.sandbox_state(),
             approver: self.approver(),
         });
+        if self.stored {
+            self.tell_resumable(sink);
+        }
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
                 level: Level::Info,
@@ -555,10 +576,20 @@ impl CodexConnection {
                 state: SignIn::Unknown,
             }),
             Sent::Initialize | Sent::Open { .. } => {
+                let still_open = message.contains(STILL_OPEN);
                 sink.emit(Body::Notice {
                     level: Level::Warning,
                     message,
                 });
+                if still_open {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message: "Another Codex still has this conversation open. After a crash \
+                                  the old one can run on for a while. Wait a moment, then start \
+                                  zrig again."
+                            .into(),
+                    });
+                }
                 self.close(sink);
             }
         }
@@ -932,7 +963,6 @@ impl CodexConnection {
         }
         match (method, turn, item) {
             ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
-                self.stored = true;
                 self.turns.push(turn.clone());
                 self.started.insert(turn.clone());
                 self.told_of_another = false;
@@ -960,9 +990,14 @@ impl CodexConnection {
                 sink.emit(Body::ItemStarted { turn, item, kind });
             }
             // May arrive after the turn has ended.
-            ("item/completed", _, Some(item)) if self.items.remove(&item).is_some() => {
+            ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
+                let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
                 sink.emit(item_ended(item, &params["item"], self.asks_first()));
+                let said = matches!(ended, Some((_, ItemKind::UserMessage)));
+                if said && !std::mem::replace(&mut self.stored, true) {
+                    self.tell_resumable(sink);
+                }
             }
             (
                 "item/agentMessage/delta"
@@ -1147,11 +1182,7 @@ impl CodexConnection {
                 end: TurnEnd::Lost,
             });
         }
-        let resumable = self
-            .thread
-            .clone()
-            .filter(|_| self.stored && self.checking.is_none())
-            .map(ProviderSessionId);
+        let resumable = self.resumable();
         sink.emit(Body::RunEnded { exit, resumable });
     }
 }
