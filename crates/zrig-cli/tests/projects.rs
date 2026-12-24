@@ -2367,6 +2367,40 @@ fn a_repaired_file_leads_to_no_second_host() {
     assert_eq!(running(), 1);
 }
 
+/// RIG-SES-001: whichever one comes first, a stop that fails for one session still reaches
+/// the host of the other, and it is not said that all went well.
+#[test]
+fn a_stop_that_fails_for_one_session_still_reaches_the_other() {
+    let home = Home::new("halfway");
+    let folder = home.folder("app");
+    let files = two_sessions(&home, &folder);
+    let [first, second] = files.clone().map(|file| {
+        let session = file.parent().unwrap().to_owned();
+        (session.with_added_extension("host"), file)
+    });
+    let stop_without = |host: &Path, other: &str| {
+        let kept = host.with_added_extension("kept");
+        fs::rename(host, &kept).unwrap();
+        // Nothing can be said there.
+        fs::create_dir(host).unwrap();
+        let said = home.zrig(&folder, &["stop"]);
+        assert!(!said.good && !said.out.contains("stopped"), "{}", said.out);
+        let list = home.list();
+        let its = list.iter().find(|it| it.contains(other)).unwrap();
+        assert!(its.starts_with("stopped"), "{list:?}");
+        fs::remove_dir(host).unwrap();
+        fs::rename(kept, host).unwrap();
+    };
+    stop_without(&first.0, "session 2");
+
+    // Now the older one runs.
+    let content = fs::read_to_string(&second.1).unwrap();
+    fs::write(&second.1, "").unwrap();
+    assert!(home.zrig(&folder, &["--program", &program()]).good);
+    fs::write(&second.1, content).unwrap();
+    stop_without(&second.0, "session 1");
+}
+
 /// RIG-SES-003: the same if the older session was for another folder with this name.
 #[cfg(unix)]
 #[test]

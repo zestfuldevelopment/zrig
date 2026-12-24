@@ -926,14 +926,26 @@ pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
         hosts.insert(&it.directory, it.is_not_of(&whole));
     }
     let (mut has_run, mut another_runs) = (false, false);
+    // One that does not end must not keep the others from being asked.
+    let mut failed = None;
     for (directory, is_anothers) in &hosts {
-        if yes || !is_anothers {
-            has_run |= stop_host(directory)?;
+        let (said, what) = if yes || !is_anothers {
+            (stop_host(directory), &mut has_run)
         } else {
-            another_runs |= background::running(directory)?;
+            (background::running(directory), &mut another_runs)
+        };
+        match said {
+            Ok(it) => *what |= it,
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
         }
     }
-    let one_is_left = stop_unclear(&sessions, &mut has_run)?;
+    let one_is_left = stop_unclear(&sessions, &mut has_run);
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    let one_is_left = one_is_left?;
     if !has_run {
         match (&named, unreadable.first()) {
             (Some(Named::Another(session)), _) if !yes => return Err(is_not_its(session, &anyway)),
