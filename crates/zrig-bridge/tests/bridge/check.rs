@@ -166,6 +166,9 @@ impl<'a> Told<'a> {
                     self.notices.push("signed out".to_owned());
                 }
             }
+            Body::LimitReached { .. } => self
+                .notices
+                .push("The provider reports that a limit is reached.".to_owned()),
             Body::Notice { message, .. } => self.notices.push(message.clone()),
             Body::Unrecognized { label } => self.notices.push(label.clone()),
             Body::Malformed { detail } => self.notices.push(detail.clone()),
