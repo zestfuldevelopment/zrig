@@ -305,6 +305,26 @@ final class SampleShellTests: XCTestCase {
         XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "one\ntwo\nthree")
         attach(app, named: "largest-text-landscape")
+
+        // On its side the card is laid out anew, so the line has to be read again,
+        // and it can be. There is room for it, though not for much more.
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5), app.debugDescription)
+        let across = transcript.frame
+        XCTAssertGreaterThan(across.height, 60, app.debugDescription)
+        for _ in 0..<60 where !(allow.exists && allow.isEnabled) {
+            // The line is at the button's foot, which goes just above the transcript's.
+            let off = allow.exists ? allow.frame.maxY - across.maxY + 12 : -across.height
+            // The first few points of a drag do not scroll.
+            let far = min(abs(off) + 10, across.height - 6)
+            let up = off > 0 ? far : -far
+            let from = corner.withOffset(CGVector(dx: across.midX, dy: across.midY + up / 2))
+            drag(from: from, to: from.withOffset(CGVector(dx: 0, dy: -up)))
+        }
+        XCTAssertTrue(
+            allow.exists && allow.isEnabled,
+            "Allow never became available on its side: button \(allow.exists ? allow.frame : .zero), "
+                + "transcript \(across)\n" + app.debugDescription)
+        attach(app, named: "largest-text-landscape-allow")
     }
 
     /// With the keyboard up there is least room: the box full, and words above the
