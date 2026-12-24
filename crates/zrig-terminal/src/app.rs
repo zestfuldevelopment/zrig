@@ -11,7 +11,7 @@ use zrig_core::{Sync, offered};
 
 use crate::client::{Client, Note, Reaction};
 use crate::layout::{
-    MIN_WIDTH, Page, Row, Style, actor_name, answer_rows, banners, effect_words, identity,
+    MIN_WIDTH, Page, Row, Spot, Style, actor_name, answer_rows, banners, effect_words, identity,
     option_rows, pending, place, reason_words, status_line, transcript,
 };
 use crate::text::{self, Measure, width};
@@ -21,11 +21,15 @@ use crate::text::{self, Measure, width};
 pub const REQUEST_DWELL: Duration = Duration::from_millis(500);
 /// The same, for the highlighted choice.
 pub const SELECTION_DWELL: Duration = Duration::from_millis(100);
+/// A line at the foot is in sight this long, at least, before it goes by itself.
+const NOTE_DWELL: Duration = Duration::from_secs(5);
 
 const MIN_TRANSCRIPT: usize = 3;
 
 pub(crate) const RETRY: &str = "Could not send. It will be retried on reconnect.";
 pub(crate) const NEVER: &str = "Too large to send; nothing happened.";
+const LOST: &str = "Your answer was not applied: another came first.";
+const ENDED: &str = "The request you were answering is no longer waiting.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Key {
@@ -54,6 +58,42 @@ enum Notice {
     Say(&'static str),
     /// A message was not sent. The reason shown is the one that holds now.
     NotSent,
+    /// The request in focus ended, and the conversation says how.
+    Ended(Stay),
+}
+
+/// Decides when a line at the foot goes without the person doing anything: it
+/// has been in sight for [`NOTE_DWELL`], and something newer has appeared. Only a
+/// line whose news the conversation also holds may go that way.
+#[derive(Clone, Copy, Debug)]
+struct Stay {
+    /// The sequence of the newest tool, request or message that the line is not
+    /// older than.
+    after: u64,
+    /// Since when it has been on every screen painted.
+    since: Option<Instant>,
+}
+
+impl Stay {
+    fn after(after: u64) -> Self {
+        Self { after, since: None }
+    }
+
+    /// Takes a screen painted at `at` with the line on it.
+    fn over(&mut self, at: Instant, newest: u64) -> bool {
+        let since = *self.since.get_or_insert(at);
+        newest > self.after && at.saturating_duration_since(since) >= NOTE_DWELL
+    }
+}
+
+/// Whether a line about a command is still at the foot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    Shown,
+    /// It went by itself, so it is still written out on leaving.
+    Left,
+    /// The person moved on from it.
+    Dismissed,
 }
 
 /// What became of a command, as the person is told.
@@ -61,6 +101,37 @@ struct Told {
     note: Note,
     /// When it was first painted.
     painted: Option<Instant>,
+    stay: Stay,
+    foot: Foot,
+}
+
+/// The sequence of the newest tool, request or message.
+fn newest(state: &State) -> u64 {
+    let items = state.items.iter().map(|i| i.sequence);
+    let requests = state.requests.iter().map(|r| r.sequence);
+    items.chain(requests).max().unwrap_or(0)
+}
+
+/// Whether the conversation shows how this request ended.
+fn ended(state: &State, id: &RequestId) -> bool {
+    state.requests.iter().any(|r| {
+        r.id == *id
+            && match r.status {
+                RequestStatus::Pending => false,
+                RequestStatus::Decided => r.decision.is_some(),
+                RequestStatus::Withdrawn => true,
+            }
+    })
+}
+
+/// Whether the conversation holds what this note says.
+fn held_by_conversation(state: &State, note: &Note) -> bool {
+    match note {
+        Note::Lost(id) => ended(state, id),
+        Note::Rejected(_) | Note::Refused(..) => true,
+        // It asks for something to be checked.
+        Note::Unknown(_) => false,
+    }
 }
 
 /// What has been picked so far for the focused request.
@@ -122,11 +193,16 @@ pub struct App {
     details: bool,
     scroll: Scroll,
     notice: Option<Notice>,
-    /// What became of commands, one note each. A note goes only when the
-    /// person moves on, and only one that they have had time to see.
+    /// What became of commands, one note each. A note leaves the foot when the
+    /// person moves on, if they have had time to see it, or by its [`Stay`].
+    /// The conversation goes on saying it, unless the outcome is unknown.
     told: Vec<Told>,
     /// Which of them are in the screen being written.
     laid_told: Vec<usize>,
+    /// Whether the notice is in it.
+    laid_notice: bool,
+    /// The newest sequence there was when each answer was sent.
+    answered_at: Vec<(RequestId, u64)>,
     /// When the key being taken was typed.
     typed_at: Option<Instant>,
     presented: Option<Presented>,
@@ -171,6 +247,8 @@ impl App {
             notice: None,
             told: Vec::new(),
             laid_told: Vec::new(),
+            laid_notice: false,
+            answered_at: Vec::new(),
             typed_at: None,
             presented: None,
             laid_waiting: None,
@@ -260,11 +338,21 @@ impl App {
         }
         if !reaction.notes.is_empty() {
             self.notice = None;
-            let notes = reaction.notes.into_iter();
-            self.told.extend(notes.map(|note| Told {
-                note,
-                painted: None,
-            }));
+            for note in reaction.notes {
+                // A lost answer is older than whatever came after it was sent,
+                // also if the news arrives later than those steps.
+                let sent = match &note {
+                    Note::Lost(id) => self.answered_at.iter().rfind(|(r, _)| r == id),
+                    _ => None,
+                };
+                let after = sent.map_or_else(|| newest(self.client.state()), |&(_, at)| at);
+                self.told.push(Told {
+                    note,
+                    painted: None,
+                    stay: Stay::after(after),
+                    foot: Foot::Shown,
+                });
+            }
         }
         Effect {
             send: reaction.send,
@@ -300,15 +388,20 @@ impl App {
                 }
             }
             _ => {
+                let state = self.client.state();
+                let shows = self.focus.as_ref().is_some_and(|id| ended(state, id));
+                let newest = newest(state);
                 self.leave_request();
                 // A note about our own command says more than this would, and
                 // so does the line shown while typing is held back.
                 if self.held {
                     self.notice = None;
-                } else if self.told.is_empty() {
-                    self.notice = Some(Notice::Say(
-                        "The request you were answering is no longer waiting.",
-                    ));
+                } else if !self.told.iter().any(|told| told.foot == Foot::Shown) {
+                    self.notice = Some(if shows {
+                        Notice::Ended(Stay::after(newest))
+                    } else {
+                        Notice::Say(ENDED)
+                    });
                 }
             }
         }
@@ -604,6 +697,8 @@ impl App {
         if frame.is_none() {
             return self.refuse("Not sent. Answering is off.");
         }
+        let sent = newest(self.client.state());
+        self.answered_at.push((request.id.clone(), sent));
         self.leave_request();
         self.move_on();
         Self::sending(frame)
@@ -614,17 +709,19 @@ impl App {
     fn move_on(&mut self) {
         self.notice = None;
         let typed = self.typed_at;
-        self.told.retain(|told| {
+        for told in &mut self.told {
             let seen = typed.zip(told.painted);
-            !seen.is_some_and(|(typed, painted)| {
+            let seen = seen.is_some_and(|(typed, painted)| {
                 typed.saturating_duration_since(painted) >= REQUEST_DWELL
-            })
-        });
-        self.laid_told.clear();
+            });
+            if seen && told.foot == Foot::Shown {
+                told.foot = Foot::Dismissed;
+            }
+        }
     }
 
     /// What to write once the screen is gone: what the person was still being
-    /// told, and what nobody will learn now.
+    /// told or had not moved on from, and what nobody will learn now.
     pub fn leaving(&mut self) -> Vec<String> {
         let mut heard = Reaction::default();
         self.client.hear(&mut heard);
@@ -633,7 +730,8 @@ impl App {
         let still: Vec<Note> = heard.notes.into_iter().chain(unknown).collect();
         let page = Page::new(self.size.0, Measure::Normal);
         let mut rows = Vec::new();
-        for note in self.told.iter().map(|told| &told.note).chain(&still) {
+        let told = self.told.iter().filter(|t| t.foot != Foot::Dismissed);
+        for note in told.map(|t| &t.note).chain(&still) {
             note_rows(page, &self.client, note, &mut rows);
         }
         rows.into_iter()
@@ -645,7 +743,8 @@ impl App {
     /// are. Unknown outcomes come first, and the newest of each kind first.
     /// The rest are counted, and shown once these have gone.
     fn told_rows(&self, page: Page, most: usize) -> (Vec<Row>, Vec<usize>) {
-        let mut order: Vec<usize> = (0..self.told.len()).rev().collect();
+        let shown = |&i: &usize| self.told[i].foot == Foot::Shown;
+        let mut order: Vec<usize> = (0..self.told.len()).rev().filter(shown).collect();
         order.sort_by_key(|&i| !matches!(self.told[i].note, Note::Unknown(_)));
         let (mut rows, mut laid) = (Vec::new(), Vec::new());
         for &i in &order {
@@ -679,6 +778,7 @@ impl App {
         match &self.notice {
             None => {}
             Some(Notice::Say(words)) => page.say(out, Style::Alert, &format!("* {words}")),
+            Some(Notice::Ended(_)) => page.say(out, Style::Alert, &format!("* {ENDED}")),
             Some(Notice::NotSent) => {
                 // While held, the line above has said it already.
                 let can = self.shut().is_none() && self.client.offered().contains(&Action::Submit);
@@ -712,6 +812,34 @@ impl App {
             None if self.shut().is_some() => "a request is waiting".into(),
             None => "sending is off".into(),
         }
+    }
+
+    /// What the conversation keeps of the lines about our commands: each once
+    /// something has come after it, or it has left the foot. Before that it
+    /// would stand twice in sight and read as two.
+    fn record_rows(&self, page: Page) -> Vec<(Spot, Vec<Row>)> {
+        let newest = newest(self.client.state());
+        let mut kept = Vec::new();
+        for told in &self.told {
+            if told.foot == Foot::Shown && newest <= told.stay.after {
+                continue;
+            }
+            let mut rows = Vec::new();
+            let spot = match &told.note {
+                // Its question shows the answer that counted.
+                Note::Lost(id) => {
+                    page.say(&mut rows, Style::Alert, &format!("  {LOST}"));
+                    Spot::Request(id.clone())
+                }
+                Note::Rejected(_) | Note::Refused(..) => {
+                    note_rows(page, &self.client, &told.note, &mut rows);
+                    Spot::After(told.stay.after)
+                }
+                Note::Unknown(_) => continue,
+            };
+            kept.push((spot, rows));
+        }
+        kept
     }
 
     /// The pending-request panel, the composer and the key hints.
@@ -867,6 +995,7 @@ impl App {
     pub fn frame(&mut self) -> Screen {
         self.laid_waiting = None;
         self.laid_told.clear();
+        self.laid_notice = false;
         let (cols, height) = self.size;
         let page = Page::new(cols, Measure::Normal);
         let state = self.client.state();
@@ -905,8 +1034,11 @@ impl App {
         let (lines, laid) = self.told_rows(page, spare.min((height / 4).max(3)));
         controls.splice(notes_at..notes_at, lines);
         self.laid_told = laid;
+        self.laid_notice = true;
         let room = height - head.len() - controls.len();
-        let (body, focused) = transcript(page, &self.client, self.details, self.focus.as_ref());
+        let kept = self.record_rows(page);
+        let focus = self.focus.as_ref();
+        let (body, focused) = transcript(page, &self.client, self.details, focus, &kept);
         let last = body.len().saturating_sub(room);
         let top = match (self.scroll.top, &focused) {
             (Some(top), _) => top.min(last),
@@ -981,8 +1113,28 @@ impl App {
     /// The last frame was written out at `at`. Time spent writing it is not
     /// time the person had to read it.
     pub fn painted(&mut self, at: Instant) {
-        for i in self.laid_told.drain(..) {
-            self.told[i].painted.get_or_insert(at);
+        let state = self.client.state();
+        let newest = newest(state);
+        let laid = std::mem::take(&mut self.laid_told);
+        for (i, told) in self.told.iter_mut().enumerate() {
+            if !laid.contains(&i) {
+                told.stay.since = None;
+                continue;
+            }
+            told.painted.get_or_insert(at);
+            // Gone from the next screen, not from the one just written.
+            let over = told.stay.over(at, newest) && held_by_conversation(state, &told.note);
+            if over && told.foot == Foot::Shown {
+                told.foot = Foot::Left;
+            }
+        }
+        let laid = std::mem::take(&mut self.laid_notice);
+        if let Some(Notice::Ended(stay)) = &mut self.notice {
+            if !laid {
+                stay.since = None;
+            } else if stay.over(at, newest) {
+                self.notice = None;
+            }
         }
         if let Some(waiting) = self.laid_waiting.take() {
             self.on_screen = waiting;
@@ -1003,11 +1155,7 @@ impl App {
 pub(crate) fn note_rows(page: Page, client: &Client, note: &Note, out: &mut Vec<Row>) {
     match note {
         Note::Lost(id) => {
-            page.say(
-                out,
-                Style::Alert,
-                "* Your answer was not applied: another came first.",
-            );
+            page.say(out, Style::Alert, &format!("* {LOST}"));
             let state = client.state();
             if let Some(request) = state.requests.iter().find(|r| r.id == *id)
                 && let Some(decision) = &request.decision
