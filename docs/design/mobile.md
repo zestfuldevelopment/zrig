@@ -191,6 +191,13 @@ by a count of taps that a debug build keeps on sample data. A tap that arrives a
 does nothing fails the test, and one test plants such a Send to show that. Every
 tap made again is printed and listed in the CI job summary.
 
+A field has let the keyboard go by itself while a test typed (ZRIG-91), cause
+unknown. So on sample data a debug build records each loss of focus with the call
+stack that took it, and each update of the screen. A failed UI test prints the
+record, and the next such failure names the caller. A failed test with a loss
+that no release explains is named on a `ZRIG-FOCUS` line in the job's summary,
+and CI keeps its record for three days.
+
 `ZRIG_HOST=<program> ios/scripts/host-test.sh [milliseconds]` also runs the disconnect,
 reconnect and answer test against a host on the same Mac. The program takes a
 new directory and prints the port, device ID, key and session. The test expects the

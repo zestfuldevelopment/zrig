@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """The UI tests' times, and the app's pauses during them (RIG-REN-001).
 
-    python3 -I ios/scripts/ui_record.py <xcodebuild log> <log show, ndjson>
+    python3 -I ios/scripts/ui_record.py <xcodebuild log> <log show, ndjson> [<file>]
 
 Prints a ZRIG-TIME line for each test and a ZRIG-STALL line for each pause that
 MainThreadWatch reported, with the test it began in. It judges nothing. A record
 with no launch of the app in it says so: no pause would then show nothing.
+
+A failed test whose record holds a loss of focus that no release explains gets a
+ZRIG-FOCUS line, and its record goes to <file> (ZRIG-91).
 """
 import datetime, json, re, sys
 
 CASE = re.compile(r"Test Case '-\[\S+ (\w+)\]' (started|passed|failed|skipped)(?: \(([\d.]+) seconds\))?")
+HISTORY = re.compile(r"ZRIG-HISTORY: -\[\S+ (\w+)\]: (.*)")
 BEGAN = re.compile(r"Start Test at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})")
 
 
@@ -57,10 +61,34 @@ def pauses(lines):
     return launches, sorted(found.values())
 
 
+def losses(record):
+    """The losses of focus in a sample's record that no release of the app explains."""
+    lost, released = 0, False
+    for entry in record.strip().removeprefix("[").removesuffix("]").split("]["):
+        what = entry.partition(" ")[2]
+        if what == "let go":
+            released = True
+        elif what.endswith("focus true"):
+            released = False
+        elif what.startswith(("focus false", "answer focus false")) and not released:
+            lost += 1
+    return lost
+
+
+def lost_focus(lines):
+    """(name, losses, line) for each failed test whose record holds such a loss."""
+    records = ((HISTORY.match(line), line) for line in lines)
+    return [(match[1], losses(match[2]), line.rstrip("\n")) for match, line in records if match and losses(match[2])]
+
+
 def report(test_lines, pause_lines):
+    test_lines = list(test_lines)
     ran = tests(test_lines)
     launches, found = pauses(pause_lines)
-    out = []
+    out = [
+        f"ZRIG-FOCUS: {name} failed, and its record holds {count} loss(es) of focus that no release explains"
+        for name, count, _ in lost_focus(test_lines)
+    ]
     for name, _, outcome, seconds in ran:
         took = "" if seconds is None else f" after {seconds:.0f} s"
         out.append(f"ZRIG-TIME: {name} {outcome}{took}")
@@ -82,4 +110,9 @@ def report(test_lines, pause_lines):
 
 if __name__ == "__main__":
     with open(sys.argv[1], errors="replace") as test_log, open(sys.argv[2], errors="replace") as pause_log:
-        print("\n".join(report(test_log, pause_log)))
+        lines = list(test_log)
+        print("\n".join(report(lines, pause_log)))
+    lost = lost_focus(lines)
+    if lost and len(sys.argv) > 3:
+        with open(sys.argv[3], "w") as kept:
+            kept.writelines(line + "\n" for _, _, line in lost)

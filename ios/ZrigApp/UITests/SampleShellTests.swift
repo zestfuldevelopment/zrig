@@ -159,6 +159,8 @@ final class SampleShellTests: XCTestCase {
         // The record a failure would print holds what was really sent.
         let record = history(app)
         XCTAssertTrue(record.contains(" send[keep]") && record.contains(" send[keep this]"), record)
+        // And it names who let go, for the day a field lets go by itself (ZRIG-91).
+        XCTAssertTrue(record.contains(" focus false, ") && record.contains("resignFirstResponder"), record)
     }
 
     /// At the largest text size the words above and below the transcript scroll

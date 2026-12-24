@@ -35,6 +35,20 @@ private func keepAsTyped(_ field: some Typed) {
         /// The model records what the message box held.
         @Entry var recordTyping: (String) -> Void = { _ in }
     }
+
+    /// What tells why a field let the keyboard go (ZRIG-91): whether it could still
+    /// be typed in, whether it was still on screen, and who called. Nothing but the
+    /// call stack names the caller.
+    @MainActor
+    private func whyFocusWasLost(_ field: UIView, enabled: Bool) -> String {
+        let callers = Thread.callStackSymbols.dropFirst(2).prefix(24).map { line in
+            // "3   UIKitCore   0x… name + 12": the library and the name.
+            let parts = line.split(separator: " ")
+            let name = parts.dropFirst(3).dropLast(2).joined(separator: " ").prefix(80)
+            return "\(parts.dropFirst().first ?? "?") \(name)"
+        }
+        return "enabled \(enabled), on screen \(field.window != nil), from \(callers.joined(separator: " < "))"
+    }
 #endif
 
 /// The message box: it grows with its text, and scrolls past eight lines.
@@ -128,7 +142,9 @@ private struct GrowingText: UIViewRepresentable {
             }
 
             func textViewDidBeginEditing(_ view: UITextView) { record("focus true") }
-            func textViewDidEndEditing(_ view: UITextView) { record("focus false") }
+            func textViewDidEndEditing(_ view: UITextView) {
+                record("focus false, \(whyFocusWasLost(view, enabled: view.isEditable))")
+            }
         #endif
     }
 }
@@ -193,7 +209,9 @@ struct AnswerField: UIViewRepresentable {
             }
 
             func textFieldDidBeginEditing(_ field: UITextField) { record("answer focus true") }
-            func textFieldDidEndEditing(_ field: UITextField) { record("answer focus false") }
+            func textFieldDidEndEditing(_ field: UITextField) {
+                record("answer focus false, \(whyFocusWasLost(field, enabled: field.isEnabled))")
+            }
         #endif
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {

@@ -49,6 +49,26 @@ class Report(unittest.TestCase):
             "ZRIG-STALL: 2 launches watched, 3 pauses over 2 s, the longest 24.0 s",
         ])
 
+    def test_a_loss_of_focus_that_no_release_explains_is_said_and_kept(self):
+        def history(name, *entries):
+            record = "".join(f"[{number} {entry}]" for number, entry in enumerate(entries))
+            return f"ZRIG-HISTORY: -[ZrigAppUITests.SampleShellTests {name}]: {record}"
+
+        caller = "focus false, enabled true, on screen true, from UIKitCore -[UITextView resignFirstResponder]"
+        lines = [
+            history("testReleased", "focus true", "send[a]", "let go", "update 2", caller),
+            history("testLost", "focus true", "draft[a]", caller, "send[a]"),
+            # A release explains one loss, and not a later one.
+            history("testLostLater", "focus true", "let go", caller, "answer focus true", "answer " + caller),
+            history("testNeverFocused", "screen appears"),
+        ]
+        self.assertEqual(
+            [(name, count) for name, count, _ in ui_record.lost_focus(lines)],
+            [("testLost", 1), ("testLostLater", 1)])
+        self.assertEqual(
+            ui_record.report(lines, [said("10:00:01", "watching")])[0],
+            "ZRIG-FOCUS: testLost failed, and its record holds 1 loss(es) of focus that no release explains")
+
     def test_no_pause_is_said_only_of_a_watched_app(self):
         self.assertEqual(
             ui_record.report([], [said("10:00:01", "watching")]),
