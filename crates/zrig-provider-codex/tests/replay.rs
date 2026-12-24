@@ -25,7 +25,9 @@ mod recording;
 #[path = "replay/work.rs"]
 mod work;
 
-use recording::{all_off, fixtures, with_network, with_sandbox_check, with_settings_check};
+use recording::{
+    all_off, fixtures, servers_off, with_network, with_sandbox_check, with_settings_check,
+};
 
 /// Where tests may write, with no link in the path. On Windows a drive is written as
 /// people write it.
@@ -496,7 +498,19 @@ fn rig_auth_003_nothing_counts_as_tested_before_codex_has_said_its_version() {
     }
 }
 
+/// Only the question about the person's MCP servers is answered and left out.
 fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
+    let (mut events, mut written) = feed_only(connection, message);
+    if written.last().is_some_and(is_servers_check) {
+        written.pop();
+        let (more, sent) = feed_only(connection, &servers_off(&[]));
+        events.extend(more);
+        written.extend(sent);
+    }
+    (events, written)
+}
+
+fn feed_only(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
     let mut out = Vec::new();
     connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
     split(out)
@@ -505,6 +519,10 @@ fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>,
 fn is_settings_check(message: &Value) -> bool {
     let method = message["method"].as_str().unwrap_or_default();
     ["config/read", "experimentalFeature/list"].contains(&method)
+}
+
+fn is_servers_check(message: &Value) -> bool {
+    message["method"] == json!("mcpServerStatus/list")
 }
 
 fn is_sandbox_check(message: &Value) -> bool {
@@ -2345,8 +2363,18 @@ fn rig_auth_003_settings_reported_before_the_session_opens_count_too() {
                 assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
                 assert!(written.is_empty(), "{written:?}");
             }
+            // The question about the MCP servers comes first, where there is one.
+            let answers = match approvals {
+                ApprovalPosture::AskFirst => vec![],
+                _ => vec![servers_off(&[])],
+            };
             let checked = sandbox_check(json!({"exitCode": 0}));
-            let (events, _) = feed(&mut *connection, &[checked]);
+            let answers = if opens { answers } else { vec![] };
+            let answers = [answers, vec![checked]].concat();
+            let mut events = Vec::new();
+            for answer in answers {
+                events.extend(feed_only(&mut *connection, &answer).0);
+            }
             let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
             assert_eq!(events.iter().any(ready), opens, "{early}: {events:?}");
         }
@@ -2547,7 +2575,8 @@ fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<V
 /// unless Codex says that each of them is.
 #[test]
 fn rig_auth_003_no_session_opens_with_a_tool_that_asks_nobody() {
-    let modes = [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault];
+    use ApprovalPosture::{AskFirst, AskToEdit, ProviderDefault};
+    let modes = [AskFirst, AskToEdit, ProviderDefault];
     for (mode, resume) in modes
         .into_iter()
         .flat_map(|m| [(m, None), (m, Some("thread-1"))])
@@ -2677,6 +2706,8 @@ fn rig_auth_003_every_session_starts_with_these_tools_off() {
                 "features.plugins=false",
                 "features.image_generation=false",
                 "features.connectors=false",
+                "features.multi_agent_v2=false",
+                "features.multi_env_copy_file=false",
             ];
             let mut expected = vec!["app-server", "--listen", "stdio://"];
             expected.extend(off.into_iter().flat_map(|off| ["-c", off]));
@@ -2794,7 +2825,7 @@ fn rig_auth_003_a_session_that_does_not_ask_needs_a_sandbox_that_holds() {
             let mut connection = work::connect(&codex, RunId(1), &open);
             connection.start(&mut Vec::new());
             let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
-            feed_exactly(&mut *connection, &agent);
+            feed(&mut *connection, &[agent]);
             // The person was quicker than Codex.
             let submit = |text: &str| Operation::Submit { text: text.into() };
             operate(&mut *connection, "early", submit("hi"));

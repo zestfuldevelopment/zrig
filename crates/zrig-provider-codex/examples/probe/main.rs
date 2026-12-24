@@ -1007,6 +1007,8 @@ const KEEP: &[&str] = &[
     "version",
     "willRetry",
     "timeoutMs",
+    "detail",
+    "limit",
 ];
 
 /// Codex answers with all the person's settings. Only what zrig looks at may be kept.
@@ -1017,6 +1019,29 @@ fn settings(message: &Value) -> Value {
         return json!({"id": id, "result": {"config": {"web_search": found}}});
     }
     let all = message["result"]["data"].as_array().into_iter().flatten();
+    if id == "servers-check" {
+        // Their names and tools are the person's own.
+        let kept: Vec<_> = all
+            .map(|server| {
+                let none = server["tools"]
+                    .as_object()
+                    .is_some_and(|tools| tools.is_empty());
+                let tools = if none {
+                    json!({})
+                } else {
+                    json!({"synthetic": {}})
+                };
+                json!({"runtimeStatus": server["runtimeStatus"], "tools": tools})
+            })
+            .collect();
+        let next = &message["result"]["nextCursor"];
+        let next = if next.is_null() {
+            Value::Null
+        } else {
+            json!("synthetic")
+        };
+        return json!({"id": id, "result": {"data": kept, "nextCursor": next}});
+    }
     let kept: Vec<_> = all
         .filter(|feature| {
             recording::FEATURES
@@ -1048,7 +1073,8 @@ impl Reducer {
             {
                 return None;
             }
-            if message["id"] == "settings-check" || message["id"] == "features-check" {
+            let checks = ["settings-check", "features-check", "servers-check"];
+            if checks.iter().any(|check| message["id"] == *check) {
                 line["provider"] = settings(message);
                 return Some(line);
             }

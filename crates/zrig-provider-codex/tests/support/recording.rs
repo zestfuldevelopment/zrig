@@ -35,7 +35,13 @@ pub fn with_sandbox_check(trace: &str) -> String {
 }
 
 /// The features that zrig switches off.
-pub const FEATURES: [&str; 3] = ["apps", "plugins", "image_generation"];
+pub const FEATURES: [&str; 5] = [
+    "apps",
+    "plugins",
+    "image_generation",
+    "multi_agent_v2",
+    "multi_env_copy_file",
+];
 
 /// Codex's answers when everything that zrig switches off is off.
 pub fn all_off() -> [Value; 2] {
@@ -44,6 +50,13 @@ pub fn all_off() -> [Value; 2] {
         json!({"id": "settings-check", "result": {"config": {"web_search": "disabled"}}}),
         json!({"id": "features-check", "result": {"data": features}}),
     ]
+}
+
+/// Codex's answer about the MCP servers in a thread, when each of them is off.
+pub fn servers_off(names: &[&str]) -> Value {
+    let one = |name| json!({"name": name, "runtimeStatus": "disabled", "tools": {}});
+    let all: Vec<_> = names.iter().map(one).collect();
+    json!({"id": "servers-check", "result": {"data": all, "nextCursor": null}})
 }
 
 /// Adds the questions about these to a recording from before the adapter sent them, and
@@ -60,11 +73,23 @@ pub fn with_settings_check(trace: &str) -> String {
     ];
     let answers = all_off().map(|answer| json!({"provider": answer}));
     let mut lines = Vec::new();
+    let mut asks_first = false;
     for line in trace.lines() {
         lines.push(line.to_owned());
         let line: Value = serde_json::from_str(line).expect("trace line");
+        if line["open"].is_object() {
+            asks_first = line["open"]["ask_first"] == true;
+        }
         if line["host"]["method"] == "account/read" {
             lines.extend(questions.iter().chain(&answers).map(Value::to_string));
+        }
+        let opened = &line["provider"]["result"];
+        if !asks_first && opened["thread"].is_object() && opened["sandbox"].is_object() {
+            let question = json!({"host": {"id": "servers-check",
+                "method": "mcpServerStatus/list", "params": {"threadId": opened["thread"]["id"],
+                    "detail": "toolsAndAuthOnly", "limit": 1000}}});
+            let answer = json!({"provider": servers_off(&[])});
+            lines.extend([question.to_string(), answer.to_string()]);
         }
     }
     lines.join("\n")
