@@ -4,7 +4,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::{Arc, OnceLock};
@@ -290,12 +290,12 @@ fn start_with(
     wanted: &Wanted,
     agreed: bool,
     patience: Duration,
-    mut spawn: impl FnMut() -> io::Result<Child>,
+    mut spawn: impl FnMut() -> io::Result<(Child, File)>,
 ) -> io::Result<Started> {
     let mut until = Instant::now() + patience;
     let mut is_ending = false;
     let mut was_slower = false;
-    let mut child: Option<Child> = None;
+    let mut child: Option<(Child, File)> = None;
     loop {
         // This process's own one, or one that somebody else has started.
         let last = hold::last(directory)?;
@@ -322,13 +322,14 @@ fn start_with(
         if (!agreed || was_slower) && (host.is_none() || is_ending) {
             return Ok(Started::NeedsYes);
         }
-        let ended = child.as_mut().map(Child::try_wait).transpose()?.flatten();
-        if let Some(status) = ended {
+        if let Some((process, log)) = &mut child
+            && let Some(status) = process.try_wait()?
+        {
             if status.success() {
                 return Err(io::Error::other(STOPPED));
             }
             if status.code() != Some(IN_USE.into()) {
-                let said = fs::read_to_string(log_file(directory)).unwrap_or_default();
+                let said = read_again(log).unwrap_or_default();
                 let why = said.lines().last().unwrap_or("it did not say why");
                 return Err(io::Error::other(format!("the host did not start: {why}")));
             }
@@ -377,18 +378,41 @@ fn ask_for_a_run(directory: &Path, ended: &Ended, program: Exactly) -> io::Resul
     Ok(())
 }
 
-/// If another one is faster, this one ends with [`IN_USE`].
-fn spawn(directory: &Path, parent: &Path, arguments: &[OsString]) -> io::Result<Child> {
-    let log = File::create(log_file(directory))?;
+/// A log for one start. The next one takes its name and not its content, or a window could
+/// not say why its host did not start if another one starts at that moment.
+fn new_log(directory: &Path) -> io::Result<File> {
+    let log = log_file(directory);
+    let new = log.with_added_extension(std::process::id().to_string());
+    let _ = fs::remove_file(&new);
+    let mut options = File::options();
+    let file = options
+        .read(true)
+        .append(true)
+        .create_new(true)
+        .open(&new)?;
+    fs::rename(new, log)?;
+    Ok(file)
+}
+
+fn read_again(log: &mut File) -> io::Result<String> {
+    log.rewind()?;
+    let mut said = String::new();
+    log.read_to_string(&mut said)?;
+    Ok(said)
+}
+
+/// If another one is faster, this one ends with [`IN_USE`]. What it says is in the file.
+fn spawn(directory: &Path, parent: &Path, arguments: &[OsString]) -> io::Result<(Child, File)> {
+    let log = new_log(directory)?;
     let mut command = Command::new(env::current_exe()?);
     command
         .args(arguments)
         .current_dir(parent)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(log);
+        .stderr(log.try_clone()?);
     apart(&mut command);
-    command.spawn()
+    Ok((command.spawn()?, log))
 }
 
 /// Keeps Ctrl-C in the terminal, and closing it, away from the host.
@@ -675,13 +699,41 @@ mod tests {
     }
 
     /// A process that ends like this, in the place of a host.
-    fn ends_with(code: u8) -> io::Result<Child> {
+    fn ends_with(code: u8) -> io::Result<(Child, File)> {
         let code = format!("exit {code}");
-        if cfg!(windows) {
+        let child = if cfg!(windows) {
             Command::new("cmd").args(["/c", &code]).spawn()
         } else {
             Command::new("sh").args(["-c", &code]).spawn()
-        }
+        };
+        Ok((child?, tempfile::tempfile()?))
+    }
+
+    /// RIG-SES-003: another window starts a host between the end of this one and the look
+    /// at what it said.
+    #[test]
+    fn why_a_host_did_not_start_survives_the_next_start() {
+        let (_root, directory) = directory();
+        let mut next = None;
+        let wanted = wanted(&directory, false);
+        let ended = start_with(&directory, &wanted, true, PATIENCE, || {
+            let mut log = new_log(&directory)?;
+            log.write_all(b"at first\nthis is why\n")?;
+            let mut other = new_log(&directory)?;
+            other.write_all(b"of the next one")?;
+            next = Some(other);
+            Ok((ends_with(1)?.0, log))
+        });
+        let why = ended.unwrap_err().to_string();
+        assert_eq!(why, "the host did not start: this is why");
+        let kept = fs::read_to_string(log_file(&directory)).unwrap();
+        assert_eq!(kept, "of the next one");
+        let names = fs::read_dir(directory.parent().unwrap()).unwrap();
+        let logs = names.filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy().contains(".log")
+        });
+        assert_eq!(logs.count(), 1);
     }
 
     /// RIG-SES-003.
