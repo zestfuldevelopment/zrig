@@ -1,5 +1,6 @@
 //! The commands for the sessions of a person's folders.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -11,8 +12,8 @@ use zrig_terminal::Here;
 
 use crate::background::{NoPhone, Offer, Started, Yes};
 use crate::sessions::{
-    About, Found, Mode, Named, Place, Session, Sessions, harmless, has_changed, is_among, is_wide,
-    shown,
+    About, Found, Mode, Named, OfFolder, Place, Session, Sessions, harmless, has_changed, is_among,
+    is_wide, shown,
 };
 use crate::{Go, attach, background, providers};
 
@@ -75,12 +76,14 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
         (Found::Unreadable(why), _) => return Err(refused(why)),
         (Found::Session(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
-            is_the_newest(&session, &folder, &sessions)?;
+            let joins = background::goes_on(&session.directory)?;
+            is_the_newest(joins, &folder, &sessions)?;
             Next::Open(session)
         }
         (Found::Replaced(session), _) => {
             keeps_its_provider(&session, go.provider.as_deref())?;
             not_among_our_files(&folder, &sessions)?;
+            is_the_newest(false, &folder, &sessions)?;
             let host = if background::running(&session.directory)? {
                 " Its host still runs in the old one and is ended then."
             } else {
@@ -296,6 +299,13 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool) -> io::Result<()> {
     };
     // Without a terminal, a session whose provider has ended is only shown.
     let is_start = !runs || ended.is_some() && !is_anothers && somebody_is_there();
+    if is_start && !only_read {
+        let own = match &next {
+            Next::Open(session) | Next::Take(session) => Some(session),
+            Next::Make(_) | Next::Another(..) => None,
+        };
+        no_other_host(own, folder, &sessions)?;
+    }
     let change = match &next {
         // A host that goes on keeps its mode.
         Next::Open(session) | Next::Take(session) if !runs && !only_read => {
@@ -624,11 +634,10 @@ fn nothing_here(folder: &Path, around: Option<&Session>, gone: &[Session]) -> St
 }
 
 /// A session that can't be read and names no folder could be a newer one of `folder`. Then
-/// `session` is an older one, so that is said before zrig goes on with it. Only if a host
-/// runs in such a session, a person has to say that it is of another folder: two providers
-/// must never work in one.
-fn is_the_newest(session: &Session, folder: &Path, sessions: &Sessions) -> io::Result<()> {
-    let joins = background::goes_on(&session.directory)?;
+/// the one that was found is an older one, so that is said before zrig goes on with it. Only
+/// if a host runs in such a session, a person has to say that it is of another folder: two
+/// providers must never work in one. Nobody is asked who `joins` a host that runs already.
+fn is_the_newest(joins: bool, folder: &Path, sessions: &Sessions) -> io::Result<()> {
     for it in sessions.of_no_known_folder()? {
         if !joins && background::running(&it.directory)? {
             agreed(&format!(
@@ -643,6 +652,30 @@ fn is_the_newest(session: &Session, folder: &Path, sessions: &Sessions) -> io::R
                 it.why
             );
         }
+    }
+    Ok(())
+}
+
+/// Two providers must never work in one folder. The current session's own host ends by itself
+/// if another one is chosen, but not if a file could not be read for a while, or if the folder
+/// has been renamed since.
+fn no_other_host(own: Option<&Session>, folder: &Path, sessions: &Sessions) -> io::Result<()> {
+    for it in sessions.of_folder(folder)?.sessions {
+        if own.is_some_and(|own| own.directory == it.directory)
+            || !background::running(&it.directory)?
+        {
+            continue;
+        }
+        let (which, stop) = if it.is_not_of(folder) {
+            ("the folder that had this name", stop_anyway(None))
+        } else {
+            ("this folder", "zrig stop".into())
+        };
+        return Err(refused(format!(
+            "a host still runs for {which}, that of session {} of {}. End it first: `{stop}`",
+            it.about.number,
+            name(&it.about.folder)
+        )));
     }
     Ok(())
 }
@@ -859,33 +892,50 @@ fn no_session(folder: Option<&Path>) -> io::Error {
 pub fn stop(folder: Option<&Path>, yes: bool) -> io::Result<()> {
     let sessions = background::sessions()?;
     let whole = chosen(folder)?;
-    let (named, unreadable) = sessions.to_stop(&whole)?;
+    let named = sessions.named_if_readable(&whole)?;
+    let OfFolder {
+        sessions: all,
+        unreadable,
+    } = sessions.of_folder(&whole)?;
     let anyway = format!(
         "`{}` ends the old folder's host and keeps its session",
         stop_anyway(folder)
     );
-    let session = match named {
-        Some(Named::Another(session)) if !yes => return Err(is_not_its(&session, &anyway)),
-        Some(Named::Its(session) | Named::Another(session)) => Some(session),
-        None => None,
-    };
-    let mut has_run = false;
-    if let Some(session) = &session {
-        has_run |= background::stop(&session.directory)?;
+    // The path of a folder that is gone can lead through a link. Then only `named` has it.
+    // Each of them once, because every stop is counted.
+    let mut hosts = BTreeMap::new();
+    for session in named.iter().map(Named::session).chain(&all) {
+        hosts.insert(&session.directory, session.is_not_of(&whole));
     }
     for it in &unreadable {
-        if yes || !it.is_not_of(&whole) {
-            has_run |= background::stop(&it.directory)?;
-        } else if background::running(&it.directory)? {
-            eprintln!("zrig: a host still runs for another folder that had this name. {anyway}");
+        hosts.insert(&it.directory, it.is_not_of(&whole));
+    }
+    let (mut has_run, mut another_runs) = (false, false);
+    for (directory, is_anothers) in &hosts {
+        if yes || !is_anothers {
+            has_run |= background::stop(directory)?;
+        } else {
+            another_runs |= background::running(directory)?;
         }
     }
     let one_is_left = stop_unclear(&sessions, &mut has_run)?;
-    if !has_run && session.is_none() {
-        return Err(match unreadable.first() {
-            Some(it) => refused(it.why.clone()),
-            None => no_session(folder),
-        });
+    if !has_run {
+        match (&named, unreadable.first()) {
+            (Some(Named::Another(session)), _) if !yes => return Err(is_not_its(session, &anyway)),
+            (Some(_), _) => {}
+            (None, Some(it)) => {
+                let its = if another_runs {
+                    &*format!(" {anyway}")
+                } else {
+                    ""
+                };
+                return Err(refused(format!("{}{its}", it.why)));
+            }
+            (None, None) => return Err(no_session(folder)),
+        }
+    }
+    if another_runs {
+        eprintln!("zrig: a host still runs for another folder that had this name. {anyway}");
     }
     let words = match (has_run, one_is_left) {
         (true, _) => "stopped",

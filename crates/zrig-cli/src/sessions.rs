@@ -114,6 +114,12 @@ impl Identity {
         Ok(Self { number, created })
     }
 
+    /// Whether `folder` is known to be another one, although it can have the same path. If
+    /// it is no folder at all, the one that was meant is gone.
+    fn is_not_of(&self, folder: &Path) -> bool {
+        folder.is_dir() && Self::of(folder).is_ok_and(|now| !self.may_be(&now))
+    }
+
     /// Compares what both of them know.
     fn may_be(&self, other: &Self) -> bool {
         let agree =
@@ -220,6 +226,11 @@ impl Session {
         self.about.place()
     }
 
+    /// Whether `folder` is known to be another one, although it can have the same path.
+    pub fn is_not_of(&self, folder: &Path) -> bool {
+        self.about.identity.is_not_of(folder)
+    }
+
     /// Whether it is the current one of its folder, if `all` has every session there.
     pub fn is_current_of(&self, all: &[Session]) -> bool {
         let its = all.iter().filter(|it| it.about.folder == self.about.folder);
@@ -254,13 +265,16 @@ pub struct Unreadable {
 }
 
 impl Unreadable {
-    /// Whether `folder` is known not to be the one that it was for, although it can have the
-    /// same path.
     pub fn is_not_of(&self, folder: &Path) -> bool {
-        let now = Identity::of(folder).ok();
-        now.zip(self.identity)
-            .is_some_and(|(now, its)| !its.may_be(&now))
+        self.identity.is_some_and(|its| its.is_not_of(folder))
     }
+}
+
+/// Every session of one folder, whichever of them is the current one, and also those of
+/// another folder that had its path.
+pub struct OfFolder {
+    pub sessions: Vec<Session>,
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// The session that a person means with a folder.
@@ -273,7 +287,7 @@ pub enum Named {
 }
 
 impl Named {
-    fn session(&self) -> &Session {
+    pub fn session(&self) -> &Session {
         let (Self::Its(session) | Self::Another(session)) = self;
         session
     }
@@ -526,25 +540,28 @@ impl Sessions {
         Ok(unreadable)
     }
 
-    /// For somebody who wants to end whatever runs for `folder`: its current session, as far
-    /// as that can be read, and every one that cannot be. Which of them is current does not
-    /// matter then.
-    pub fn to_stop(&self, folder: &Path) -> io::Result<(Option<Named>, Vec<Unreadable>)> {
+    /// Looks for `folder` itself too: a renamed one is still the same. Fails for nothing that
+    /// cannot be read.
+    pub fn of_folder(&self, folder: &Path) -> io::Result<OfFolder> {
         let whole = std::path::absolute(folder)?;
-        // As for one that can be read: a renamed folder is still the same one.
+        // Without the time, another folder could have got the number.
         let now = Identity::of(folder).ok();
         let now = now.filter(|now| now.created.is_some());
-        let (_, mut unreadable) = self.all()?;
-        unreadable.retain(|it| {
-            let noted = it.folder.as_ref();
-            noted.is_some_and(|it| *it == whole || is_same(it, &whole))
-                || (now.is_some() && it.identity == now)
-        });
-        Ok((self.named_if_readable(folder)?, unreadable))
+        let is_its = |noted: &Path, identity: Option<Identity>| {
+            *noted == whole || is_same(noted, &whole) || (now.is_some() && identity == now)
+        };
+        let (mut sessions, mut unreadable) = self.all()?;
+        sessions.retain(|it| is_its(&it.about.folder, Some(it.about.identity)));
+        unreadable
+            .retain(|it| (it.folder.as_ref()).is_some_and(|noted| is_its(noted, it.identity)));
+        Ok(OfFolder {
+            sessions,
+            unreadable,
+        })
     }
 
     /// The same as [`Self::named`], but one that cannot be read is passed over.
-    fn named_if_readable(&self, folder: &Path) -> io::Result<Option<Named>> {
+    pub fn named_if_readable(&self, folder: &Path) -> io::Result<Option<Named>> {
         let mut meant = Vec::new();
         if folder.is_dir() {
             let found = self.find(folder)?;
