@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider›
 ! The provider was lost; it may still be running.
-! If `zrig` started this host, you can start over: leave, run
-  `zrig stop`, then `zrig`. The new start doesn't know this
+! If `zrig` started this host, you can start over: leave, then
+   run `zrig` again. The new start doesn't know this
   conversation.
 ! The turn was lost: what it did last is unknown. Check what
   it changed.

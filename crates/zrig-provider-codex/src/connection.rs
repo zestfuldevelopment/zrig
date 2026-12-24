@@ -2,7 +2,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+
+use crate::READS;
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -34,8 +36,23 @@ const IGNORED: &[&str] = &[
     "turn/moderationMetadata",
 ];
 
+/// Codex sends these only if somebody other than the user reviews a request, whatever the
+/// session's own settings say. An app's settings and an organisation's rules can cause it.
+pub const REVIEW_EVENTS: [&str; 4] = [
+    "item/autoApprovalReview/started",
+    "item/autoApprovalReview/completed",
+    "autoApprovalReview/strictReviewRequired",
+    "guardianWarning",
+];
+
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
+
+/// The IDs of the questions whether everything that zrig switches off is off. The last one
+/// is about the person's MCP servers.
+const SETTINGS_CHECK: &str = "settings-check";
+const FEATURES_CHECK: &str = "features-check";
+const SERVERS_CHECK: &str = "servers-check";
 
 /// A request this adapter sent and the provider has not answered.
 enum Sent {
@@ -75,6 +92,10 @@ enum Reply {
 
 pub(crate) struct CodexConnection {
     run: RunId,
+    /// See [`Codex::examines`](crate::Codex::examines).
+    examines: bool,
+    /// See [`Codex::private`](crate::Codex::private).
+    private: Vec<PathBuf>,
     open: OpenSession,
     capabilities: CapabilityRecord,
     host: String,
@@ -87,16 +108,33 @@ pub(crate) struct CodexConnection {
     /// The approval policy and sandbox Codex says are in force.
     policy: Option<String>,
     sandbox: Option<String>,
+    /// Whether commands in that sandbox can use the network, if Codex said so.
+    network: Option<bool>,
+    /// The checks of what is switched off that Codex has not answered.
+    settling: Vec<&'static str>,
+    /// The person's MCP servers, and whether each is on in their own settings.
+    servers: BTreeMap<String, bool>,
+    /// The thread is open, and Codex has not said yet that these servers are off in it.
+    /// Holds whether the session was resumed, and its sandbox.
+    serving: Option<(bool, Value)>,
+    /// The name of the settings that Codex made that sandbox from, if they have one.
+    profile: Option<String>,
     /// The sandbox check has been sent, and whether the session was resumed. The
     /// session is not ready until the check is answered.
     checking: Option<bool>,
     /// A command started in the sandbox when the session opened.
     sandbox_starts: bool,
+    /// That command could open something private.
+    reads_private: bool,
     /// Everything Codex reported that decides what is asked and what is allowed.
     settings: [Value; 4],
     turns: Vec<TurnId>,
     /// Every turn started in this run.
     started: BTreeSet<TurnId>,
+    /// Turns that Codex has named in its answer to a message and that have not begun, with
+    /// the interrupts for them. Codex refuses an interrupt until it says that the turn has
+    /// begun.
+    coming: BTreeMap<TurnId, Vec<OpId>>,
     /// The thread's running token total at the last update.
     tokens: Option<u64>,
     /// Codex has saved the first message, so it can go on with this thread. It opens the
@@ -104,6 +142,10 @@ pub(crate) struct CodexConnection {
     stored: bool,
     /// Open items and the turn each belongs to.
     items: BTreeMap<ItemId, (TurnId, ItemKind)>,
+    /// The edits that Codex has asked about, and whether an answer that allows was sent.
+    asked: BTreeMap<ItemId, bool>,
+    /// Every item that Codex sent a request about, also one that was refused at once.
+    requested: BTreeSet<ItemId>,
     /// Ended turns, items and requests. One that is announced again stays ended.
     over: BTreeSet<String>,
     pending: Vec<Pending>,
@@ -112,6 +154,8 @@ pub(crate) struct CodexConnection {
     /// The person knows that another conversation runs beside this one. Said once a turn.
     told_of_another: bool,
     closing: bool,
+    /// Settings that Codex reported before it said which conversation is this one.
+    early_settings: Vec<Value>,
     ended: bool,
 }
 
@@ -173,9 +217,9 @@ impl Connection for CodexConnection {
         self.request(&mut sink, "initialize", params, Sent::Initialize);
     }
 
-    /// Codex owes the thread, and then the answer to the sandbox check if there is one.
+    /// Codex owes the thread, and then the answers to the checks after it.
     fn opening(&self) -> bool {
-        !self.closing && !self.ended && (self.thread.is_none() || self.checking.is_some())
+        !self.closing && !self.ended && (self.thread.is_none() || self.is_checking())
     }
 
     fn operate(&mut self, op: OpId, operation: Operation, out: &mut Vec<Output>) {
@@ -187,7 +231,7 @@ impl Connection for CodexConnection {
             self.close(&mut sink);
             return sink.emit(Body::OpSent { op });
         }
-        let Some(thread) = self.thread.clone().filter(|_| self.checking.is_none()) else {
+        let Some(thread) = self.thread.clone().filter(|_| !self.is_checking()) else {
             return match operation {
                 Operation::Submit { text } => self.held.push((op, text)),
                 _ => sink.reject(op, Rejection::NotReady, "the session is not open yet"),
@@ -197,8 +241,9 @@ impl Connection for CodexConnection {
             Operation::Submit { text } => self.submit(&mut sink, &thread, op, &text),
             Operation::Interrupt { turn } => {
                 if self.turns.contains(&turn) {
-                    let params = json!({"threadId": thread, "turnId": turn});
-                    self.request(&mut sink, "turn/interrupt", params, Sent::Interrupt(op));
+                    self.interrupt(&mut sink, &thread, op, &turn);
+                } else if let Some(waiting) = self.coming.get_mut(&turn) {
+                    waiting.push(op);
                 } else {
                     sink.reject(op, Rejection::TurnNotActive, "that turn is not running");
                 }
@@ -249,12 +294,17 @@ impl CodexConnection {
         open: OpenSession,
         capabilities: CapabilityRecord,
         host: String,
+        examines: bool,
+        private: Vec<PathBuf>,
     ) -> Self {
         Self {
             run,
+            examines,
+            private,
             stored: open.resume.is_some(),
             open,
-            capabilities,
+            // Nothing counts as observed before Codex has said its version.
+            capabilities: capabilities.narrowed("unknown", &host),
             host,
             framer: LineFramer::new(LINE_LIMIT),
             next_rpc_id: 1,
@@ -264,18 +314,28 @@ impl CodexConnection {
             thread: None,
             policy: None,
             sandbox: None,
+            network: None,
+            settling: Vec::new(),
+            servers: BTreeMap::new(),
+            serving: None,
+            profile: None,
             checking: None,
             sandbox_starts: false,
+            reads_private: false,
             settings: Default::default(),
             turns: Vec::new(),
             started: BTreeSet::new(),
+            coming: BTreeMap::new(),
             tokens: None,
             items: BTreeMap::new(),
+            asked: BTreeMap::new(),
+            requested: BTreeSet::new(),
             over: BTreeSet::new(),
             pending: Vec::new(),
             held: Vec::new(),
             told_of_another: false,
             closing: false,
+            early_settings: Vec::new(),
             ended: false,
         }
     }
@@ -327,6 +387,15 @@ impl CodexConnection {
             return sink.reject(op, Rejection::InvalidAnswer, message);
         }
         sink.write(&json!({"id": pending.rpc_id, "result": {"decision": decision}}));
+        if decision != "decline"
+            && decision != "cancel"
+            && let Some(allowed) = pending
+                .item
+                .as_ref()
+                .and_then(|item| self.asked.get_mut(item))
+        {
+            *allowed = true;
+        }
         pending.state = Reply::Sent {
             op: Some(op),
             close,
@@ -342,6 +411,12 @@ impl CodexConnection {
         ) {
             (Some(method), Some(id)) => self.server_request(sink, method, id, params),
             (Some(method), None) => self.notification(sink, method, params),
+            (None, Some(id)) if self.settling.iter().any(|check| *id == json!(check)) => {
+                self.settling.retain(|check| *id != json!(check));
+                if !self.closing {
+                    self.settled(sink, id, &message["result"]);
+                }
+            }
             (None, Some(id)) if self.checking.is_some() && *id == json!(SANDBOX_CHECK) => {
                 let resumed = self.checking.take() == Some(true);
                 if !self.closing {
@@ -395,7 +470,14 @@ impl CodexConnection {
                 }
                 sink.write(&json!({"method": "initialized"}));
                 self.request(sink, "account/read", json!({}), Sent::Account);
-                self.open_thread(sink);
+                self.settling = vec![SETTINGS_CHECK, FEATURES_CHECK];
+                let cwd = self.open.cwd.to_string_lossy();
+                sink.write(&json!({"id": SETTINGS_CHECK, "method": "config/read",
+                    "params": {"cwd": cwd}}));
+                sink.write(
+                    &json!({"id": FEATURES_CHECK, "method": "experimentalFeature/list",
+                    "params": {"limit": 1_000}}),
+                );
             }
             // The reply also holds an email address and account IDs. Take only
             // the state.
@@ -423,12 +505,12 @@ impl CodexConnection {
                     self.settings = settings(result, "sandbox");
                     self.policy = text(result, "/approvalPolicy").map(str::to_owned);
                     self.sandbox = text(result, "/sandbox/type").map(str::to_owned);
-                    let agreed = [
-                        &self.settings[0],
-                        &self.settings[1]["type"],
-                        &self.settings[2],
-                    ] == ["untrusted", "workspaceWrite", "user"];
-                    if self.open.approvals == ApprovalPosture::AskFirst && !agreed {
+                    self.network = result
+                        .pointer("/sandbox/networkAccess")
+                        .and_then(Value::as_bool);
+                    self.profile = profile(result);
+                    let agreed = limits(self.open.approvals).is_none() || self.keeps_limits();
+                    if self.settings[2] != "user" || !agreed {
                         sink.emit(Body::Notice {
                             level: Level::Warning,
                             message: self.refusal().into(),
@@ -436,35 +518,137 @@ impl CodexConnection {
                         return self.close(sink);
                     }
                     self.thread = Some(thread.to_owned());
-                    if self.can_check_sandbox() {
-                        self.checking = Some(resumed);
-                        sink.write(
-                            &json!({"id": SANDBOX_CHECK, "method": "command/exec", "params": {
-                                "command": ["true"],
-                                "cwd": self.open.cwd.to_string_lossy(),
-                                "sandboxPolicy": result["sandbox"],
-                                "timeoutMs": 3_000,
-                            }}),
-                        );
-                    } else {
-                        self.ready(sink, resumed);
+                    for params in std::mem::take(&mut self.early_settings) {
+                        self.notification(sink, "thread/settings/updated", &params);
                     }
+                    if self.closing {
+                        return;
+                    }
+                    if self.reads_by_itself() {
+                        self.serving = Some((resumed, result["sandbox"].clone()));
+                        self.settling = vec![SERVERS_CHECK];
+                        return sink.write(
+                            &json!({"id": SERVERS_CHECK, "method": "mcpServerStatus/list",
+                            "params": {"threadId": thread, "detail": "toolsAndAuthOnly",
+                                "limit": 1_000}}),
+                        );
+                    }
+                    self.check_sandbox(sink, resumed, &result["sandbox"]);
                 }
                 None => sink.malformed("thread reply without an ID"),
             },
-            Sent::Submit(op) => sink.emit(Body::OpAcknowledged {
-                op,
-                turn: text(result, "/turn/id").map(TurnId::from),
-            }),
+            Sent::Submit(op) => {
+                let turn = text(result, "/turn/id").map(TurnId::from);
+                if let Some(turn) = &turn
+                    && !self.started.contains(turn)
+                    && !self.over.contains(&format!("turn {}", turn.0))
+                {
+                    self.coming.entry(turn.clone()).or_default();
+                }
+                sink.emit(Body::OpAcknowledged { op, turn });
+            }
             Sent::Interrupt(op) => sink.emit(Body::OpAcknowledged { op, turn: None }),
         }
     }
 
-    /// Why a session that should ask first cannot open with what Codex reported.
+    /// One answer holds all the person's settings, which can include keys. Only one value and
+    /// the names of the MCP servers are looked at. Nothing of it is passed on, except that
+    /// Codex gets those names back. It also has the features as they were written, but an
+    /// older name can overrule those. The other answer has what holds.
+    fn settled(&mut self, sink: &mut Sink, check: &Value, result: &Value) {
+        let message = if *check == json!(SERVERS_CHECK) {
+            // Servers can come from elsewhere too, so each one that Codex knows counts.
+            let is_off = |server: &Value| {
+                let tools = server["tools"].as_object();
+                server["runtimeStatus"] == "disabled" && tools.is_some_and(|tools| tools.is_empty())
+            };
+            let all = result["data"].as_array();
+            if result["nextCursor"].is_null() && all.is_some_and(|all| all.iter().all(is_off)) {
+                if let Some((resumed, sandbox)) = self.serving.take() {
+                    self.check_sandbox(sink, resumed, &sandbox);
+                }
+                return;
+            }
+            "zrig could not make sure that your MCP servers are off, so the session was closed. \
+             They can run without asking you, and could pass on what Codex reads by itself."
+        } else {
+            let is_off = |name: &&str| {
+                let mut all = result["data"].as_array().into_iter().flatten();
+                let feature = all.find(|feature| feature["name"] == **name);
+                feature.is_some_and(|feature| feature["enabled"] == false)
+            };
+            let off = if *check == json!(SETTINGS_CHECK) {
+                let servers = result["config"]["mcp_servers"].as_object();
+                let on = |(name, server): (&String, &Value)| {
+                    (name.clone(), server["enabled"] != json!(false))
+                };
+                self.servers = servers.into_iter().flatten().map(on).collect();
+                result["config"]["web_search"] == "disabled"
+            } else {
+                let features = [
+                    "apps",
+                    "plugins",
+                    "image_generation",
+                    "multi_agent_v2",
+                    "multi_env_copy_file",
+                ];
+                features.iter().all(is_off)
+            };
+            if off {
+                if self.settling.is_empty() {
+                    self.open_thread(sink);
+                }
+                return;
+            }
+            "zrig could not make sure that Codex's web search, apps, plugins, image generation and \
+             helper agents are off, so the session was closed. They can do things without asking \
+             you."
+        };
+        sink.emit(Body::Notice {
+            level: Level::Warning,
+            message: message.into(),
+        });
+        self.close(sink);
+    }
+
+    /// In every mode but one, Codex reads without asking. What it can pass on without asking
+    /// then has to be off. A mode that comes later belongs here until it is shown to ask.
+    fn reads_by_itself(&self) -> bool {
+        self.open.approvals != ApprovalPosture::AskFirst
+    }
+
+    /// Codex owes an answer about the thread that it has opened.
+    fn is_checking(&self) -> bool {
+        self.serving.is_some() || self.checking.is_some()
+    }
+
+    fn check_sandbox(&mut self, sink: &mut Sink, resumed: bool, sandbox: &Value) {
+        if self.can_check_sandbox() {
+            self.checking = Some(resumed);
+            sink.write(&self.sandbox_check(sandbox));
+        } else {
+            self.ready(sink, resumed);
+        }
+    }
+
+    /// Why a session cannot open with what Codex reported.
     fn refusal(&self) -> &'static str {
-        let asks = self.settings[0] == "untrusted" && self.settings[2] == "user";
-        if !asks || self.sandbox.as_deref() != Some("readOnly") {
-            return "Codex did not agree to ask before running commands, so the session was closed.";
+        if self.settings[2] != "user" {
+            return "Codex did not agree that you decide about its requests, so the session was \
+                    closed.";
+        }
+        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        let policy = limits(self.open.approvals).map(|(policy, _)| policy);
+        if self.policy.as_deref() != policy {
+            return if reads {
+                "Codex did not agree to ask before each edit, so the session was closed."
+            } else {
+                "Codex did not agree to ask before running commands, so the session was closed."
+            };
+        }
+        if reads || self.sandbox.as_deref() != Some("readOnly") {
+            return "Codex did not agree to the sandbox that zrig asked for, so the session was \
+                    closed.";
         }
         // Codex does this on Windows until a sandbox is chosen in its settings.
         if self.host.starts_with("windows") {
@@ -489,12 +673,45 @@ impl CodexConnection {
         self.host.starts_with("macos")
     }
 
+    /// Where Codex reads by itself, the command has to read the workspace and none of the
+    /// private places. Without a sandbox named here, Codex uses the one that the process
+    /// was started with, which is the only one that can leave them out.
+    fn sandbox_check(&self, sandbox: &Value) -> Value {
+        // Opens each and enters it if it is a folder. It never reads or prints what is there.
+        const OPENS: &str = "(: <\"$0\") && cd \"$0\" || exit 1; \
+                             for p; do (: <\"$p\") && exit 3; (cd \"$p\") && exit 3; done; exit 0";
+        let cwd = self.open.cwd.to_string_lossy();
+        let mut params = json!({"command": ["true"], "cwd": cwd, "timeoutMs": 3_000});
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            let private = self.private.iter().map(|place| place.to_string_lossy());
+            let command = ["sh".into(), "-c".into(), OPENS.into(), cwd.clone()];
+            params["command"] = command.into_iter().chain(private).collect();
+        } else {
+            params["sandboxPolicy"] = sandbox.clone();
+        }
+        json!({"id": SANDBOX_CHECK, "method": "command/exec", "params": params})
+    }
+
+    /// Codex can only leave out what is there, under its real path. With a link in it, no
+    /// command starts. And what is not there would pass the check.
+    fn can_hide_private(&self) -> bool {
+        let can = |place: &PathBuf| {
+            place.to_str().is_some()
+                && !self.open.cwd.starts_with(place)
+                && (place.canonicalize()).is_ok_and(|real| is_itself(place, &real))
+        };
+        !self.private.is_empty() && self.private.iter().all(can)
+    }
+
     /// Codex reports a sandbox even where it cannot start. Its own warning only says
     /// that `bwrap` is missing, whether or not commands run.
     fn checked(&mut self, sink: &mut Sink, resumed: bool, message: &Value) {
         let exit = message.pointer("/result/exitCode").and_then(Value::as_i64);
         self.sandbox_starts = exit == Some(0);
-        self.ready(sink, resumed);
+        self.reads_private = exit == Some(3);
+        if !self.ready(sink, resumed) {
+            return;
+        }
         let message = match exit {
             Some(0) => return,
             // The time ran out.
@@ -522,7 +739,7 @@ impl CodexConnection {
     /// The thread that a later run can continue, once it is open and has something in it.
     fn resumable(&self) -> Option<ProviderSessionId> {
         let thread = self.thread.clone();
-        let thread = thread.filter(|_| self.stored && self.checking.is_none());
+        let thread = thread.filter(|_| self.stored && !self.is_checking());
         thread.map(ProviderSessionId)
     }
 
@@ -533,10 +750,61 @@ impl CodexConnection {
         }
     }
 
-    fn ready(&mut self, sink: &mut Sink, resumed: bool) {
-        let Some(thread) = self.thread.clone() else {
-            return;
+    /// Why no turn may start: Codex would run commands without asking, and nothing shows
+    /// that its sandbox holds them. It depends on what Codex reports, and not on what the
+    /// host asked for, so that no way to open a session can miss it.
+    fn unheld(&self) -> Option<String> {
+        if self.examines || self.asks_first() {
+            return None;
+        }
+        if self.open.approvals == ApprovalPosture::AskToEdit && !self.can_hide_private() {
+            return Some(
+                "Codex would read files here without asking, and zrig could not keep it away from \
+                 zrig's own files and your keys. So the session was closed before the first turn."
+                    .into(),
+            );
+        }
+        if self.sandbox_state() == Sandbox::Active {
+            return None;
+        }
+        let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
+        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        let why = if reads && self.reads_private {
+            "a test command could open zrig's own files or your keys".into()
+        } else if !limited {
+            "Codex is set to work without a sandbox that zrig knows".into()
+        } else if self.network == Some(true) {
+            "its sandbox lets commands use the network".into()
+        } else if self.network.is_none() {
+            "Codex did not say whether commands can use the network".into()
+        } else if !self.holds(Limit::Sandbox) {
+            let version = self.version.as_deref().unwrap_or("of an unknown version");
+            format!(
+                "zrig has not checked the sandbox of Codex {version} on {}",
+                self.host
+            )
+        } else {
+            "zrig could not see its sandbox start on this computer".into()
         };
+        Some(format!(
+            "Codex would run commands here without asking, and {why}. So the session was closed \
+             before the first turn."
+        ))
+    }
+
+    /// False if the session was closed instead.
+    fn ready(&mut self, sink: &mut Sink, resumed: bool) -> bool {
+        let Some(thread) = self.thread.clone() else {
+            return false;
+        };
+        if let Some(message) = self.unheld() {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message,
+            });
+            self.close(sink);
+            return false;
+        }
         sink.emit(Body::SessionReady {
             session: Some(ProviderSessionId(thread.clone())),
             resumed,
@@ -547,17 +815,58 @@ impl CodexConnection {
         if self.stored {
             self.tell_resumable(sink);
         }
+        let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
+        if limited && self.network != Some(false) {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: if self.network == Some(true) {
+                    "Codex lets commands use the network, so zrig cannot tell what they reach, and \
+                     you cannot approve anything in this session."
+                } else {
+                    "Codex did not say whether commands can use the network, so you cannot approve \
+                     anything in this session."
+                }
+                .into(),
+            });
+        }
+        // What `zrig` says before a start reaches only the person at that terminal.
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message: format!(
+                    "Codex reads files and pictures by itself, also outside the project. It asks \
+                     before each edit. Its commands and its picture tool can't open zrig's own \
+                     files or common places for keys.{}",
+                    match self.servers.values().filter(|on| **on).count() {
+                        0 => String::new(),
+                        1 => " Your MCP server is off in this session.".into(),
+                        some => format!(" Your {some} MCP servers are off in this session."),
+                    }
+                ),
+            });
+        }
+        if !self.reads_by_itself() && self.servers.values().any(|on| *on) {
+            sink.emit(Body::Notice {
+                level: Level::Info,
+                message:
+                    "MCP servers that you've set up in Codex can run without asking you. What \
+                          they do is up to them."
+                        .into(),
+            });
+        }
         if self.sandbox_state() == Sandbox::Active {
             sink.emit(Body::Notice {
                 level: Level::Info,
-                message: "Your own Codex rules and hooks can let commands run outside the sandbox \
-                          without asking. zrig does not check whether you have any that do."
+                message: "Your own Codex rules and hooks can let commands and edits through \
+                          without asking, also outside the sandbox. zrig does not check whether \
+                          you have any that do."
                     .into(),
             });
         }
         for (op, text) in std::mem::take(&mut self.held) {
             self.submit(sink, &thread, op, &text);
         }
+        true
     }
 
     /// The reply proves neither success nor failure.
@@ -606,6 +915,22 @@ impl CodexConnection {
         self.request(sink, "turn/start", params, Sent::Submit(op));
     }
 
+    fn interrupt(&mut self, sink: &mut Sink, thread: &str, op: OpId, turn: &TurnId) {
+        let params = json!({"threadId": thread, "turnId": turn});
+        self.request(sink, "turn/interrupt", params, Sent::Interrupt(op));
+    }
+
+    /// Interrupts that were never sent, so they had no effect.
+    fn never_began(sink: &mut Sink, waiting: impl IntoIterator<Item = OpId>) {
+        for op in waiting {
+            sink.reject(
+                op,
+                Rejection::TurnNotActive,
+                "not sent: that turn had not begun",
+            );
+        }
+    }
+
     fn close(&mut self, sink: &mut Sink) {
         if std::mem::replace(&mut self.closing, true) {
             return;
@@ -613,6 +938,8 @@ impl CodexConnection {
         for (op, _) in std::mem::take(&mut self.held) {
             sink.reject(op, Rejection::NotReady, "closed before the session opened");
         }
+        let coming = std::mem::take(&mut self.coming);
+        Self::never_began(sink, coming.into_values().flatten());
         // `cancel` also interrupts the turn, so the model does not carry on.
         for pending in &mut self.pending {
             if !matches!(pending.state, Reply::Sent { .. }) {
@@ -627,28 +954,60 @@ impl CodexConnection {
     }
 
     fn open_thread(&mut self, sink: &mut Sink) {
-        let mut params = json!({"cwd": self.open.cwd.to_string_lossy()});
+        // Otherwise Codex can have a subagent decide, by a setting of the user's own or by
+        // itself: since 0.180.0 that is its default for some sessions. So every session
+        // names the user, whatever else it leaves to Codex.
+        //
+        // With the network a command in the sandbox can reach more than the workspace. The
+        // user's own configuration can allow it, so zrig switches it off, for its own
+        // sessions only. A named permission profile is not affected, but a session that
+        // asks first uses none. `sandbox_state` looks at what Codex then reports.
+        let mut params = json!({
+            "cwd": self.open.cwd.to_string_lossy(),
+            "approvalsReviewer": "user",
+            "config": {},
+        });
         // Without the trust setting, a writable sandbox in a Git repository makes
         // Codex save the project as trusted in the user's configuration.
         //
         // Codex asks before each command in a project marked untrusted. The policy
         // named `untrusted` did the same and is retired. The sandbox was not
         // carried over on resume, so send both settings each time.
-        if self.open.approvals == ApprovalPosture::AskFirst {
+        //
+        // To let it read by itself, the policy is named: then it asks only about what its
+        // sandbox does not allow. In one that cannot write, that is every edit.
+        if limits(self.open.approvals).is_some() {
             let cwd = self.open.cwd.to_string_lossy();
             // An agent asks in a conversation of its own, which the adapter does not
             // follow. All its requests would be refused, so Codex works without agents.
-            params["config"] = json!({
-                "projects": {cwd: {"trust_level": "untrusted"}},
-                "agents": {"enabled": false},
-            });
+            params["config"]["projects"] = json!({cwd: {"trust_level": "untrusted"}});
+            params["config"]["agents"] = json!({"enabled": false});
+        }
+        // They run outside the sandbox and can work without asking, so what Codex has read
+        // by itself could leave with them.
+        if self.reads_by_itself() && !self.servers.is_empty() {
+            let off = |name: &String| (name.clone(), json!({"enabled": false}));
+            params["config"]["mcp_servers"] = self.servers.keys().map(off).collect();
+        }
+        if self.open.approvals == ApprovalPosture::AskFirst {
             params["sandbox"] = json!("workspace-write");
-            // Codex documents that some accounts have a subagent approve by default.
-            params["approvalsReviewer"] = json!("user");
+        }
+        if self.open.approvals == ApprovalPosture::AskToEdit {
+            params["approvalPolicy"] = json!("on-request");
+            // This names a read-only sandbox without the private places, see
+            // `Codex::hides`. Codex takes either this or the older settings.
+            params["config"]["default_permissions"] = json!(READS);
+        } else {
+            params["config"]["sandbox_workspace_write"] = json!({"network_access": false});
         }
         match self.open.resume.clone() {
             Some(session) => {
                 params["threadId"] = json!(session);
+                // The policy is carried over, also from a run that read by itself. The
+                // setting of the project does not replace it then, and this does.
+                if self.open.approvals == ApprovalPosture::AskFirst {
+                    params["approvalPolicy"] = json!("untrusted");
+                }
                 params["excludeTurns"] = json!(true);
                 self.request(sink, "thread/resume", params, Sent::Open { resumed: true });
             }
@@ -657,6 +1016,9 @@ impl CodexConnection {
     }
 
     fn server_request(&mut self, sink: &mut Sink, method: &str, rpc_id: &Value, params: &Value) {
+        if let Some(item) = text(params, "/itemId").filter(|_| self.is_ours(params)) {
+            self.requested.insert(ItemId::from(item));
+        }
         // The input is closed, so there is no way to reply. Codex is exiting.
         if self.closing {
             return sink.unrecognized(format!("request during shutdown: {method}"));
@@ -731,6 +1093,9 @@ impl CodexConnection {
             Subject::FileChange { changes } => files(changes).cloned().collect(),
             _ => Vec::new(),
         };
+        if let (Subject::FileChange { .. }, Some(item)) = (&subject, &item) {
+            self.asked.entry(item.clone()).or_insert(false);
+        }
         self.pending.push(Pending {
             id: id.clone(),
             item: item.clone(),
@@ -763,9 +1128,31 @@ impl CodexConnection {
         self.policy.as_deref() == Some("untrusted")
     }
 
-    /// Within the sandbox only where probes showed that an allowed operation stayed in
-    /// the sandbox. Under other policies Codex uses the same request, with no
-    /// marker, to ask to run a command outside it.
+    /// Codex asks before it starts an edit. Without a sandbox that can write, that also
+    /// holds where commands run unasked.
+    fn asks_before_edits(&self) -> bool {
+        let reads = Some(self.reported()) == limits(ApprovalPosture::AskToEdit);
+        self.asks_first() || reads
+    }
+
+    /// The policy and the sandbox that Codex says are in force.
+    fn reported(&self) -> (&str, &str) {
+        let [policy, sandbox] = [&self.policy, &self.sandbox].map(|said| said.as_deref());
+        (policy.unwrap_or_default(), sandbox.unwrap_or_default())
+    }
+
+    /// Codex reports exactly what the posture of this session needs.
+    fn keeps_limits(&self) -> bool {
+        let hides = self.open.approvals != ApprovalPosture::AskToEdit
+            || self.profile.as_deref() == Some(READS);
+        hides && limits(self.open.approvals) == Some(self.reported())
+    }
+
+    /// Within the limits only where probes showed that an allowed operation stayed in
+    /// them. For a command nothing shows that: Codex uses the same request, with no marker,
+    /// to ask to run one outside the sandbox. An edit writes only the files that it names.
+    /// Where the sandbox cannot write, Codex makes an allowed one outside it, so only the
+    /// checks of the paths keep it in the workspace.
     fn access(&self, subject: &Subject, params: &Value) -> Access {
         const PLAIN: &[&str] = &[
             "availableDecisions",
@@ -806,18 +1193,13 @@ impl CodexConnection {
             Subject::Command { .. } => false,
             Subject::FileChange { changes } => {
                 self.holds(Limit::FileChange)
-                    && self.sandbox.as_deref() == Some("workspaceWrite")
+                    && self.keeps_limits()
                     && files(changes).all(|path| self.is_plain_workspace_path(path))
             }
             Subject::OtherTool { .. } => false,
         };
         match &self.version {
-            Some(version)
-                if self.sandbox_state() == Sandbox::Active
-                    && self.asks_first()
-                    && plain
-                    && inside =>
-            {
+            Some(version) if self.sandbox_state() == Sandbox::Active && plain && inside => {
                 Access::Within(Basis::ProbedCase(Probed {
                     provider_version: version.clone(),
                     host: self.host.clone(),
@@ -833,11 +1215,14 @@ impl CodexConnection {
     }
 
     /// Codex names the sandbox, probes showed that these two hold, and a command
-    /// started in it. The setting without one was never probed, so it is unknown.
+    /// started in it. The setting without one was never probed, so it is unknown. So is
+    /// one that lets commands use the network, or does not say.
     fn sandbox_state(&self) -> Sandbox {
         match self.sandbox.as_deref() {
             Some("workspaceWrite" | "readOnly")
-                if self.holds(Limit::Sandbox) && self.sandbox_starts =>
+                if self.holds(Limit::Sandbox)
+                    && self.sandbox_starts
+                    && self.network == Some(false) =>
             {
                 Sandbox::Active
             }
@@ -845,12 +1230,13 @@ impl CodexConnection {
         }
     }
 
-    /// Codex documents the setting. Probes saw only `user`, and then every request
-    /// came to the host.
+    /// Whom Codex names for the session. Probes saw only `user`, and then every request
+    /// came to the host. No session opens or stays open if Codex names anyone else for it.
+    /// An app can have a reviewer of its own, and Codex's answer does not show that. The
+    /// first of the [`REVIEW_EVENTS`] then closes the session, maybe after a decision.
     fn approver(&self) -> Approver {
         match self.settings[2].as_str() {
             Some("user") if self.holds(Limit::Approver) => Approver::User,
-            Some("auto_review" | "guardian_subagent") => Approver::Provider,
             _ => Approver::Unknown,
         }
     }
@@ -946,9 +1332,35 @@ impl CodexConnection {
         }
     }
 
+    /// Somebody other than the user reviews what Codex asks for.
+    fn reviewed(&mut self, sink: &mut Sink, message: Option<&str>) {
+        if let Some(message) = message {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: message.to_owned(),
+            });
+        }
+        if !self.closing {
+            sink.emit(Body::Notice {
+                level: Level::Warning,
+                message: "Codex let a reviewer of its own decide instead of you, so the session \
+                          was closed. It may already have allowed something."
+                    .into(),
+            });
+            self.close(sink);
+        }
+    }
+
     fn notification(&mut self, sink: &mut Sink, method: &str, params: &Value) {
         if IGNORED.contains(&method) {
             return;
+        }
+        // Also for another conversation, and before this one is open.
+        if REVIEW_EVENTS.contains(&method) {
+            return self.reviewed(sink, text(params, "/message"));
+        }
+        if method == "thread/settings/updated" && self.thread.is_none() && !self.closing {
+            return self.early_settings.push(params.clone());
         }
         if self.is_from_another(params) {
             return self.tell_of_another(sink);
@@ -974,13 +1386,24 @@ impl CodexConnection {
             if method.ends_with("/completed") {
                 self.over.insert(ended);
             }
+            if method == "turn/completed"
+                && let Some(waiting) = turn.as_ref().and_then(|turn| self.coming.remove(turn))
+            {
+                Self::never_began(sink, waiting);
+            }
         }
         match (method, turn, item) {
             ("turn/started", Some(turn), _) if !self.turns.contains(&turn) => {
                 self.turns.push(turn.clone());
                 self.started.insert(turn.clone());
                 self.told_of_another = false;
-                sink.emit(Body::TurnStarted { turn });
+                let waiting = self.coming.remove(&turn).unwrap_or_default();
+                sink.emit(Body::TurnStarted { turn: turn.clone() });
+                if let Some(thread) = self.thread.clone() {
+                    for op in waiting {
+                        self.interrupt(sink, &thread, op, &turn);
+                    }
+                }
             }
             ("turn/completed", Some(turn), _) if self.turns.contains(&turn) => {
                 self.turns.retain(|open| *open != turn);
@@ -993,6 +1416,9 @@ impl CodexConnection {
                             .map_or_else(|| format!("turn status {status:?}"), str::to_owned),
                     },
                 };
+                if end == TurnEnd::Interrupted {
+                    self.edits_stopped(sink, &turn);
+                }
                 sink.emit(Body::TurnEnded { turn, end });
             }
             ("item/started", Some(turn), Some(item))
@@ -1002,12 +1428,34 @@ impl CodexConnection {
                 self.items
                     .insert(item.clone(), (turn.clone(), kind.clone()));
                 sink.emit(Body::ItemStarted { turn, item, kind });
+                if let Some(message) = self.picture_elsewhere(&params["item"]) {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message,
+                    });
+                }
             }
             // May arrive after the turn has ended.
             ("item/completed", _, Some(item)) if self.items.contains_key(&item) => {
                 let ended = self.items.remove(&item);
                 self.too_late(|pending| pending.item.as_ref() == Some(&item));
-                sink.emit(item_ended(item, &params["item"], self.asks_first()));
+                let refused_is_nothing =
+                    self.asks_before_edits() && self.holds(Limit::RefusedFileChange);
+                let warning = self
+                    .unasked(&item, ended.as_ref(), &params["item"])
+                    .or_else(|| self.led_elsewhere(&item, ended.as_ref()));
+                sink.emit(item_ended(
+                    item,
+                    &params["item"],
+                    self.version.is_some(),
+                    refused_is_nothing,
+                ));
+                if let Some(message) = warning {
+                    sink.emit(Body::Notice {
+                        level: Level::Warning,
+                        message,
+                    });
+                }
                 let said = matches!(ended, Some((_, ItemKind::UserMessage)));
                 if said && !std::mem::replace(&mut self.stored, true) {
                     self.tell_resumable(sink);
@@ -1033,12 +1481,17 @@ impl CodexConnection {
                 // The host has been told what holds for this run, and may have shown
                 // requests on that basis.
                 let now = settings(&params["threadSettings"], "sandboxPolicy");
-                if now != self.settings && !self.closing {
+                let same = profile(&params["threadSettings"]) == self.profile
+                    || self.open.approvals != ApprovalPosture::AskToEdit;
+                if !(same && now == self.settings) && !self.closing {
+                    let message = if same && now[..3] == self.settings[..3] {
+                        "Codex changed the folder it works in, so the session was closed."
+                    } else {
+                        "Codex changed its approval or sandbox settings, so the session was closed."
+                    };
                     sink.emit(Body::Notice {
                         level: Level::Warning,
-                        message: "Codex changed its approval or sandbox settings, so the session \
-                                  was closed."
-                            .into(),
+                        message: message.into(),
                     });
                     self.close(sink);
                 }
@@ -1102,7 +1555,11 @@ impl CodexConnection {
                         .to_owned(),
                 });
             }
-            ("warning" | "configWarning" | "guardianWarning" | "deprecationNotice", ..) => {
+            // zrig itself uses this older name, see `OFF`. The person can do nothing about it.
+            ("deprecationNotice", ..)
+                if text(params, "/summary")
+                    .is_some_and(|summary| summary.starts_with("`[features].connectors`")) => {}
+            ("warning" | "configWarning" | "deprecationNotice", ..) => {
                 let message = text(params, "/message").or_else(|| text(params, "/summary"));
                 sink.emit(Body::Notice {
                     level: Level::Warning,
@@ -1125,10 +1582,141 @@ impl CodexConnection {
         }
     }
 
+    /// What to say about an edit that Codex made in a session that asks first, without a
+    /// request for it. Probes saw that only with a hook of the user's own. Codex does not
+    /// say what allowed it. A refused edit changed nothing, and one that an interrupt cut
+    /// off may only have been waiting to ask, so neither is mentioned.
+    fn unasked(
+        &self,
+        id: &ItemId,
+        shown: Option<&(TurnId, ItemKind)>,
+        item: &Value,
+    ) -> Option<String> {
+        if item["type"] != "fileChange" || !self.asks_before_edits() || self.requested.contains(id)
+        {
+            return None;
+        }
+        let mut message = match text(item, "/status") {
+            Some("completed") => "Codex made this edit without asking you",
+            Some("failed") => {
+                "Codex tried this edit without asking you, and may have made a part of it"
+            }
+            _ => return None,
+        }
+        .to_owned();
+        let paths: Vec<&str> = match shown {
+            Some((_, ItemKind::FileChange { changes })) => {
+                files(changes).map(String::as_str).collect()
+            }
+            _ => Vec::new(),
+        };
+        let inside = |path: &&str| {
+            self.in_workspace(path)
+                .is_some_and(|path| !path.components().any(|part| part == Component::ParentDir))
+        };
+        let (inside, outside): (Vec<&str>, Vec<&str>) = paths.iter().copied().partition(inside);
+        let in_git = |path: &&str| {
+            let parts = self
+                .in_workspace(path)
+                .into_iter()
+                .flat_map(Path::components);
+            { parts }.any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+        };
+        let in_git: Vec<&str> = inside.iter().copied().filter(in_git).collect();
+        message += &some_of(": ", &paths);
+        message += ". A hook of your own may have allowed it.";
+        if !outside.is_empty() {
+            message += &some_of(" Outside the project: ", &outside);
+            message += ".";
+        }
+        if !in_git.is_empty() {
+            message += &some_of(" In .git: ", &in_git);
+            message += ".";
+        }
+        if let Some(why) = inside.iter().find_map(|path| self.leads_elsewhere(path)) {
+            message += " ";
+            message += why;
+        }
+        Some(message)
+    }
+
+    /// What to say about a picture that Codex opens, unless it is surely in the workspace.
+    /// Codex does not ask for one, in any mode.
+    fn picture_elsewhere(&self, item: &Value) -> Option<String> {
+        if item["type"] != "imageView" {
+            return None;
+        }
+        let path = text(item, "/path").unwrap_or_default();
+        let real = Path::new(path).canonicalize();
+        let place = match (real, self.open.cwd.canonicalize()) {
+            (Ok(real), Ok(workspace)) if real.starts_with(&workspace) => return None,
+            (Ok(_), Ok(_)) => "This picture is outside the project",
+            _ => "zrig can't tell whether this picture is in the project",
+        };
+        Some(format!(
+            "{place}, and Codex opens it without asking: {path}"
+        ))
+    }
+
+    /// What to say if a path of an allowed edit leads elsewhere now. It did not when it was
+    /// allowed. Between that check and the write something can put a link in its place, and
+    /// where the sandbox cannot write, Codex makes the edit outside it. So this comes too
+    /// late to stop it, but the person can look.
+    fn led_elsewhere(&self, id: &ItemId, shown: Option<&(TurnId, ItemKind)>) -> Option<String> {
+        let Some((_, ItemKind::FileChange { changes })) = shown else {
+            return None;
+        };
+        if self.asked.get(id) != Some(&true) {
+            return None;
+        }
+        let paths: Vec<&str> = files(changes).map(String::as_str).collect();
+        let why = paths.iter().find_map(|path| self.leads_elsewhere(path))?;
+        let paths = some_of("", &paths);
+        Some(format!(
+            "zrig looked again after this edit: {paths}. {why} It was not so when you allowed the \
+             edit. Check what was changed."
+        ))
+    }
+
     fn too_late(&mut self, ended: impl Fn(&Pending) -> bool) {
         for pending in self.pending.iter_mut().filter(|pending| ended(pending)) {
             if matches!(pending.state, Reply::Awaited) {
                 pending.state = Reply::TooLate;
+            }
+        }
+    }
+
+    /// Codex does not say how an edit ended that was open when its turn was interrupted.
+    /// Probes showed that it writes nothing more then, and that one it had asked about
+    /// first had not begun unless it was allowed. A command goes on, so it stays open.
+    fn edits_stopped(&mut self, sink: &mut Sink, turn: &TurnId) {
+        if !self.holds(Limit::RefusedFileChange) {
+            return;
+        }
+        let edits = self
+            .items
+            .iter()
+            .filter(|(_, (of, kind))| of == turn && matches!(kind, ItemKind::FileChange { .. }));
+        let edits: Vec<ItemId> = edits.map(|(item, _)| item.clone()).collect();
+        for item in edits {
+            let ended = self.items.remove(&item);
+            let warning = self.led_elsewhere(&item, ended.as_ref());
+            let refused = self.asks_before_edits() && self.asked.get(&item) == Some(&false);
+            sink.emit(Body::ItemEnded {
+                item,
+                end: if refused {
+                    ItemEnd::NotRun
+                } else {
+                    ItemEnd::Ended
+                },
+                exit_code: None,
+                text: None,
+            });
+            if let Some(message) = warning {
+                sink.emit(Body::Notice {
+                    level: Level::Warning,
+                    message,
+                });
             }
         }
     }
@@ -1171,6 +1759,8 @@ impl CodexConnection {
                 "the provider exited before the session opened",
             );
         }
+        let coming = std::mem::take(&mut self.coming);
+        Self::never_began(sink, coming.into_values().flatten());
         for sent in std::mem::take(&mut self.sent).into_values() {
             if let Sent::Submit(op) | Sent::Interrupt(op) = sent {
                 sink.emit(Body::OpUnresolved { op });
@@ -1226,6 +1816,28 @@ fn files(changes: &[FileChange]) -> impl Iterator<Item = &String> {
         .iter()
         .flat_map(|change| [Some(&change.path), change.moved_to.as_ref()])
         .flatten()
+}
+
+/// The policy and the sandbox that a posture needs, as Codex reports them. None if the
+/// user's own settings decide.
+fn limits(approvals: ApprovalPosture) -> Option<(&'static str, &'static str)> {
+    match approvals {
+        ApprovalPosture::AskFirst => Some(("untrusted", "workspaceWrite")),
+        ApprovalPosture::AskToEdit => Some(("on-request", "readOnly")),
+        ApprovalPosture::ProviderDefault => None,
+    }
+}
+
+/// The first few paths after `before`, and how many more there are. Nothing without any.
+fn some_of(before: &str, paths: &[&str]) -> String {
+    const SHOWN: usize = 3;
+    let more = paths.len().saturating_sub(SHOWN);
+    let shown = paths[..paths.len() - more].join(", ");
+    match (paths.len(), more) {
+        (0, _) => String::new(),
+        (_, 0) => format!("{before}{shown}"),
+        _ => format!("{before}{shown} and {more} more"),
+    }
 }
 
 /// Whether `real`, which a folder resolved to, is the path it was given with, to the
@@ -1300,11 +1912,22 @@ fn item_kind(item: &Value) -> ItemKind {
             cwd: text(item, "/cwd").map(str::to_owned),
         },
         Some("fileChange") => file_change(&item["changes"]),
+        // Codex opens it without asking, also outside the workspace.
+        Some("imageView") => ItemKind::OtherTool {
+            name: "imageView".into(),
+            input: own("/path"),
+        },
         other => ItemKind::OtherTool {
             name: other.unwrap_or("unknown").to_owned(),
             input: String::new(),
         },
     }
+}
+
+/// The name of the settings that the sandbox comes from. OpenAI may still change this
+/// field. Without it, no session opens that reads by itself.
+fn profile(from: &Value) -> Option<String> {
+    text(from, "/activePermissionProfile/id").map(str::to_owned)
 }
 
 /// `null` for a part that is missing.
@@ -1352,7 +1975,10 @@ fn file_change(changes: &Value) -> ItemKind {
     }
 }
 
-fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
+/// `has_version`: Codex has said its version, which it does before it does anything.
+/// `refused_is_nothing`: it was seen with this version, on this system and with this policy
+/// that a refused edit had changed nothing.
+fn item_ended(id: ItemId, item: &Value, has_version: bool, refused_is_nothing: bool) -> Body {
     let final_text = text(item, "/text").or_else(|| text(item, "/aggregatedOutput"));
     Body::ItemEnded {
         item: id,
@@ -1362,10 +1988,12 @@ fn item_ended(id: ItemId, item: &Value, asks_first: bool) -> Body {
             Some("failed") => ItemEnd::Failed,
             // Otherwise Codex can start a change and ask only when the sandbox stops it.
             // Refused then, it is `declined` too, with a part of it done.
-            Some("declined") if !asks_first && item["type"] == "fileChange" => ItemEnd::Ended,
+            Some("declined") if !refused_is_nothing && item["type"] == "fileChange" => {
+                ItemEnd::Ended
+            }
             // The answer or an interrupt came before it ran. A command that failed in the
             // sandbox and was not allowed a second try is `failed`.
-            Some("declined") => ItemEnd::NotRun,
+            Some("declined") if has_version => ItemEnd::NotRun,
             Some(_) => ItemEnd::Ended,
         },
         exit_code: item["exitCode"].as_i64(),
@@ -1435,7 +2063,8 @@ mod tests {
                 .limits
                 .retain(|limit| Some(*limit) != without);
             let (version, host) = (record.provider_version.clone(), record.host.clone());
-            let mut run = CodexConnection::new(RunId(1), open.clone(), record, host);
+            let mut run =
+                CodexConnection::new(RunId(1), open.clone(), record, host, false, Vec::new());
             let mut out = Vec::new();
             let mut sink = Sink {
                 run: RunId(1),
@@ -1449,6 +2078,7 @@ mod tests {
             });
             run.policy = Some("untrusted".into());
             run.sandbox = Some("workspaceWrite".into());
+            run.network = Some(false);
             run.sandbox_starts = true;
             run.settings[2] = json!("user");
             let change = FileChange {
@@ -1462,11 +2092,33 @@ mod tests {
             };
             let within = matches!(run.access(&subject, &json!({})), Access::Within(_));
             let sandbox = run.sandbox_state() == Sandbox::Active;
-            (warned, sandbox, run.approver() == Approver::User, within)
+            let user = run.approver() == Approver::User;
+            let mut out = Vec::new();
+            let mut sink = Sink {
+                run: RunId(1),
+                out: &mut out,
+            };
+            run.thread = Some("thread-1".into());
+            let refused = json!({"threadId": "thread-1", "turnId": "turn-1",
+                "item": {"id": "item-1", "type": "fileChange", "changes": [], "status": "declined"}});
+            run.items.insert(
+                "item-1".into(),
+                ("turn-1".into(), ItemKind::FileChange { changes: vec![] }),
+            );
+            run.notification(&mut sink, "item/completed", &refused);
+            let not_run = out.iter().any(|output| {
+                matches!(output, Output::Event(event)
+                    if matches!(event.body, Body::ItemEnded { end: ItemEnd::NotRun, .. }))
+            });
+            (warned, sandbox, user, within, not_run)
         };
-        assert_eq!(seen(None), (false, true, true, true));
-        assert_eq!(seen(Some(Limit::Sandbox)), (true, false, true, false));
-        assert_eq!(seen(Some(Limit::Approver)), (true, true, false, true));
-        assert_eq!(seen(Some(Limit::FileChange)), (true, true, true, false));
+        assert_eq!(seen(None), (false, true, true, true, true));
+        let without = |limit| seen(Some(limit));
+        assert_eq!(without(Limit::Sandbox), (true, false, true, false, true));
+        assert_eq!(without(Limit::Approver), (true, true, false, true, true));
+        assert_eq!(without(Limit::FileChange), (true, true, true, false, true));
+        // Nobody is warned about this one. The end of the edit says that it is unknown.
+        let refused = Limit::RefusedFileChange;
+        assert_eq!(without(refused), (false, true, true, true, false));
     }
 }

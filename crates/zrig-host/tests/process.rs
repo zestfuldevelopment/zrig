@@ -191,6 +191,15 @@ impl Provider for Plain {
     fn capabilities(&self) -> CapabilityRecord {
         Silent::default().record
     }
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        match self.does {
+            "reads by itself" => approvals == ApprovalPosture::AskToEdit,
+            // One that promises too much.
+            "asks nobody" => true,
+            // As an adapter that knows only the oldest one.
+            _ => approvals == ApprovalPosture::AskFirst,
+        }
+    }
     fn needs_callback(&self) -> bool {
         self.does == "callback"
     }
@@ -198,7 +207,7 @@ impl Provider for Plain {
         let heard = self.heard.to_str().unwrap().to_owned();
         let args = match self.does {
             // For a shell, because Rust cannot close its input without unsafe code.
-            "deaf" => {
+            "deaf" | "asks, then deaf" => {
                 let this = std::env::current_exe().unwrap();
                 let shell = ["-c", DEAF, this.to_str().unwrap()];
                 shell.into_iter().chain(HELPER).map(Into::into).collect()
@@ -222,6 +231,45 @@ impl Provider for Plain {
                 tells: true,
                 ..Silent::default()
             });
+        }
+        if self.does == "asks, then deaf" {
+            // What it does with the first thing that the program says.
+            let ready = zrig_provider::Body::SessionReady {
+                session: None,
+                resumed: false,
+                provider_version: None,
+                sandbox: zrig_provider::Sandbox::Inactive,
+                approver: zrig_provider::Approver::User,
+            };
+            let choice = zrig_provider::Choice {
+                id: "allow".into(),
+                label: "Allow".into(),
+                allows: true,
+                scope: zrig_provider::Scope::Once,
+                ends_turn: false,
+            };
+            let approval = zrig_provider::Approval {
+                subject: zrig_provider::Subject::OtherTool {
+                    name: "tool".into(),
+                    input: String::new(),
+                },
+                access: zrig_provider::Access::Within(zrig_provider::Basis::NoSandbox),
+                choices: vec![choice],
+            };
+            let request = zrig_provider::Request {
+                id: "a".into(),
+                turn: None,
+                item: None,
+                reason: None,
+                ask: zrig_provider::Ask::Approval(approval),
+            };
+            let silent = Silent {
+                closes_answers: true,
+                ..Silent::default()
+            };
+            let says = [ready, zrig_provider::Body::RequestOpened(request)];
+            silent.next.borrow_mut().extend(says.map(plain::event));
+            return Box::new(silent);
         }
         Box::new(Silent {
             loud: true,
@@ -255,6 +303,8 @@ impl Test {
         bridge: fn(RunId, &CapabilityRecord) -> B,
     ) -> Self {
         let directory = root.path().join("s");
+        let project = root.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let disk = FsDisk::open(&directory).unwrap();
         let host: Host<Session, _> =
             Host::open(disk, random_ids(), Limits::default(), 1000).unwrap();
@@ -267,15 +317,17 @@ impl Test {
             },
             bridge,
             open: OpenSession {
-                cwd: root.path().to_owned(),
+                cwd: project,
                 resume: (does == "resumes").then(|| "its session".into()),
                 approvals: match does {
-                    "resumes" => ApprovalPosture::ProviderDefault,
+                    "asks nobody" => ApprovalPosture::ProviderDefault,
+                    "reads by itself" | "must not read" => ApprovalPosture::AskToEdit,
                     _ => ApprovalPosture::AskFirst,
                 },
                 trusted_workspace: false,
             },
             label: "Test provider".into(),
+            directory: (does == "resumes").then(|| "~/its folder".into()),
             // Short only where the provider never answers. Any other one may take its
             // time to start on a slow machine.
             limits: match does {
@@ -289,7 +341,7 @@ impl Test {
                     exit: 300,
                     ..Default::default()
                 },
-                "deaf" => run::Limits {
+                "deaf" | "asks, then deaf" => run::Limits {
                     exit: 300,
                     ..Default::default()
                 },
@@ -611,7 +663,9 @@ async fn a_provider_that_cannot_start_is_reported() {
 async fn a_run_begins_with_what_its_adapter_is_told() {
     for (does, mode, continues) in [
         ("echo", Some(RunMode::Edits), false),
-        ("resumes", None, true),
+        ("resumes", Some(RunMode::Edits), true),
+        ("reads by itself", Some(RunMode::ReadsAndEdits), false),
+        ("asks nobody", None, false),
     ] {
         let test = Test::start_as(does, "no-such-program".into()).await;
         let mut view = test.view();
@@ -619,7 +673,52 @@ async fn a_run_begins_with_what_its_adapter_is_told() {
             .await;
         let run = test.stop().await.0.run.unwrap();
         assert_eq!((run.mode, run.continues.is_some()), (mode, continues));
+        // As the host was told, and not the path that the provider gets.
+        assert_eq!(
+            run.directory.as_deref(),
+            continues.then_some("~/its folder")
+        );
     }
+}
+
+/// RIG-AUTH-003: only the adapter knows what a posture means for its provider.
+#[tokio::test]
+async fn nothing_starts_with_a_posture_that_the_adapter_does_not_name() {
+    refuses("must not read", "zrig can't keep to this session's mode").await;
+    let test = Test::start("reads by itself").await;
+    let mut view = test.view();
+    view.until("a run", |replica, _| is_ready(replica.state(), 1))
+        .await;
+    let (state, _) = test.stop().await;
+    assert!(has_ended(&state, 1));
+}
+
+/// RIG-AUTH-003: whatever the adapter promises, a mode that no view can show never reaches a
+/// provider.
+#[tokio::test]
+async fn a_mode_that_is_not_known_as_safe_is_refused() {
+    refuses(
+        "asks nobody",
+        "does not know this session's mode as a safe one",
+    )
+    .await;
+}
+
+/// Also when somebody asks for another run.
+async fn refuses(does: &'static str, why: &str) {
+    let test = Test::start(does).await;
+    let mut view = test.view();
+    for number in [1, 2] {
+        view.until("the end", |replica, _| has_ended(replica.state(), number))
+            .await;
+        let run = view.replica.as_ref().unwrap().state().run.clone().unwrap();
+        assert_eq!(run.reason, Some(RunEnd::NotStarted), "{does}");
+        let detail = run.detail.unwrap();
+        assert!(detail.contains(why), "{detail}");
+        test.hosted.start_run();
+    }
+    let (_, heard) = test.stop().await;
+    assert_eq!(heard, [""; 0]);
 }
 
 /// Whatever is wrong, a person who stops the host gets the terminal back.
@@ -738,6 +837,38 @@ async fn a_message_that_cannot_be_written_never_counts_as_sent() {
     let (state, _) = test.stop().await;
     let unresolved = DispatchStatus::Unresolved;
     assert_eq!(sent(&state), [("hello".to_owned(), unresolved)]);
+}
+
+/// The same for an answer: it is neither sent nor was the request closed by it.
+/// RIG-CMD-004.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_answer_that_cannot_be_written_stays_unresolved() {
+    let root = tempfile::tempdir().unwrap();
+    let test = Test::start_in(root, "asks, then deaf", "/bin/sh".into(), |run, record| {
+        Bridge::new(run, record)
+    })
+    .await;
+    let mut view = test.view();
+    let asked = |state: &State| state.requests.first().and_then(|r| r.decision.clone());
+    view.until("the request", |replica, _| {
+        !replica.state().requests.is_empty()
+    })
+    .await;
+    let body = support::answer(view.replica.as_ref().unwrap(), "opt_1_1");
+    view.commands.send(view.command("c1", body)).unwrap();
+    view.until("the end", |replica, _| {
+        let status = asked(replica.state()).and_then(|d| Some(d.dispatch?.status));
+        assert!(
+            !matches!(status, Some(DispatchStatus::Sent | DispatchStatus::Closed)),
+            "{status:?}"
+        );
+        has_ended(replica.state(), 1)
+    })
+    .await;
+    let (state, _) = test.stop().await;
+    let status = asked(&state).and_then(|d| Some(d.dispatch?.status));
+    assert_eq!(status, Some(DispatchStatus::Unresolved));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

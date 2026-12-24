@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use zrig_core::proto::*;
-use zrig_core::{ResyncReason, Sync, offered, tools_may_run};
+use zrig_core::{ResyncReason, Sync, is_understood, offered, tools_may_run};
 
 use crate::answered;
 use crate::client::Client;
@@ -149,6 +149,7 @@ pub(crate) fn reason_words(reason: &Reason) -> String {
         Reason::StaleRevision => "the request changed",
         Reason::OperationChanged => "the operation changed",
         Reason::NotAnswerable => "it cannot be answered here",
+        Reason::UnsupportedRequest => "this version of zrig does not know all of it",
         Reason::InvalidAnswer => "the answer is not valid",
         Reason::CatchingUp => "catching up",
         Reason::Gap => "events are missing",
@@ -324,9 +325,13 @@ fn sync_banner(page: Page, out: &mut Vec<Row>, sync: &Sync, received: bool) {
             CloseReason::Revoked => {
                 "! REVOKED: this client's access was removed. Nothing can be sent."
             }
-            CloseReason::Unauthorized => "! REFUSED: the host does not know this device.",
+            CloseReason::Unauthorized => {
+                "! REFUSED: the host does not know this device. If it is on this computer, this \
+                 zrig cannot write to the host's folder, for example in a sandbox or a container."
+            }
             CloseReason::UnsupportedSchema => {
-                "! INCOMPATIBLE: the host speaks a newer protocol. Upgrade zrig."
+                "! INCOMPATIBLE: the host is from another version of zrig. If you have just \
+                 updated zrig, end the host and start it again. Otherwise update zrig."
             }
             CloseReason::TooSlow => "! CLOSED: this client fell too far behind.",
             CloseReason::HostStopping => "! CLOSED: the host is stopping. Trying to reconnect.",
@@ -357,14 +362,19 @@ pub struct Here {
 
 impl Here {
     /// The way to a new provider run. Not every host is one that the commands
-    /// end, and the new provider starts without what the last one knew.
-    fn way_to_start_over(&self) -> Option<String> {
+    /// reach, and the new provider starts without what the last one knew. A run that has
+    /// `ended` makes room for another in the same host. One that hangs does not.
+    fn way_to_start_over(&self, ended: bool) -> Option<String> {
         let (stop, start) = self.start_over.as_ref()?;
+        let (stop, start) = (text::inline(stop), text::inline(start));
+        let steps = if ended {
+            format!("leave, then run `{start}` again")
+        } else {
+            format!("leave, run `{stop}`, then `{start}`")
+        };
         Some(format!(
-            "If `zrig` started this host, you can start over: leave, run `{}`, then `{}`. The \
-             new start doesn't know this conversation.",
-            text::inline(stop),
-            text::inline(start)
+            "If `zrig` started this host, you can start over: {steps}. The new start doesn't \
+             know this conversation."
         ))
     }
 
@@ -420,7 +430,7 @@ fn run_banners(
                 if current {
                     let mut words =
                         "! The provider has not finished starting. It may still do so.".to_string();
-                    if let Some(way) = here.way_to_start_over() {
+                    if let Some(way) = here.way_to_start_over(false) {
                         words = format!("{words} {way}");
                     }
                     page.say(out, Style::Alert, &words);
@@ -455,7 +465,7 @@ fn run_banners(
                     page.quote(out, "  ", &text::lines(detail), true);
                 }
                 // Heard from a view that is not current, it may be long done.
-                if current && let Some(way) = here.way_to_start_over() {
+                if current && let Some(way) = here.way_to_start_over(true) {
                     page.say(out, Style::Alert, &format!("! {way}"));
                 }
             }
@@ -896,6 +906,17 @@ pub(crate) fn request_rows(
         ""
     };
     page.line(&mut out, Style::Chrome, &format!("{kind}{changed}{known}:"));
+    let whole = is_understood(request);
+    // Before the rest, which reads as if it were all.
+    if !whole {
+        let words = if refused == Some(&Reason::UnsupportedRequest) {
+            "! This version of zrig does not know all of this request, so it cannot be \
+             answered here. A newer version can answer it."
+        } else {
+            "! This version of zrig does not know all of this request."
+        };
+        page.say(&mut out, Style::Alert, words);
+    }
     match &request.ask {
         Ask::Approval {
             operation,
@@ -921,18 +942,21 @@ pub(crate) fn request_rows(
                     page.say(&mut out, Style::Alert, words);
                 }
             }
-            // The basis given may be one that the run's sandbox no longer bears out.
-            let stale = refused == Some(&Reason::ExpandsAccess);
-            let asked_by = asking_run(state, request);
-            grant_rows(
-                page,
-                &mut out,
-                &request.ask,
-                access,
-                stale,
-                options.len(),
-                asked_by,
-            );
+            // What is missing may be what the access hangs on.
+            if whole {
+                // The basis given may be one that the run's sandbox no longer bears out.
+                let stale = refused == Some(&Reason::ExpandsAccess);
+                let asked_by = asking_run(state, request);
+                grant_rows(
+                    page,
+                    &mut out,
+                    request,
+                    access,
+                    stale,
+                    options.len(),
+                    asked_by,
+                );
+            }
         }
         Ask::Question { questions } => {
             for (i, question) in questions.iter().enumerate() {
@@ -1022,13 +1046,13 @@ pub(crate) fn is_tested(provider: &RunProvider) -> bool {
 fn grant_rows(
     page: Page,
     out: &mut Vec<Row>,
-    ask: &Ask,
+    request: &Request,
     access: &Option<Access>,
     stale: bool,
     asked: usize,
     asked_by: Option<&Run>,
 ) {
-    let offered = offered(ask);
+    let offered = offered(&request.ask);
     match access {
         Some(Access::Expands) => page.say(
             out,
@@ -1037,12 +1061,16 @@ fn grant_rows(
              allowed. The host declines it.",
         ),
         None => unknown_access_rows(page, out, asked_by),
-        Some(Access::Other(_)) => page.say(
-            out,
-            Style::Alert,
-            "! The reason it gives for adding no access is not one this version knows, so it \
-             cannot be allowed. The host declines it.",
-        ),
+        Some(Access::Other(_)) => {
+            let words = if request.status == RequestStatus::Pending {
+                "! This version of zrig does not know what allowing it adds to the provider's \
+                 access, so it cannot be allowed here. A newer version may be able to allow it."
+            } else {
+                "! This version of zrig does not know what allowing it adds to the provider's \
+                 access."
+            };
+            page.say(out, Style::Alert, words);
+        }
         Some(_) if stale => page.say(
             out,
             Style::Alert,

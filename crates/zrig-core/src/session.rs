@@ -1031,7 +1031,7 @@ fn refusal(
     if !is_clear(ask) {
         return Some((WithdrawReason::NotAnswerable, None));
     }
-    let reason = match project::check_ask(run, ask) {
+    let reason = match project::check_waits(run, ask) {
         Ok(()) => return None,
         Err(Reason::ExpandsAccess) => WithdrawReason::ExpandsAccess,
         Err(_) => WithdrawReason::NotAnswerable,

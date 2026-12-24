@@ -15,7 +15,8 @@
 //! use.
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,9 +24,10 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zrig_provider::{
-    ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
+    ApprovalPosture, Approver, Body, Connection, Input, OpenSession, Output, Provider, RunId,
+    Sandbox,
 };
 use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
@@ -35,10 +37,26 @@ mod agents;
 #[cfg(unix)]
 #[path = "sandbox/file_changes.rs"]
 mod file_changes;
+// The hook is a shell command.
+#[cfg(unix)]
+#[path = "sandbox/hooks.rs"]
+mod hooks;
+#[path = "sandbox/network.rs"]
+mod network;
+// Uses `sh` and links. The mode is not offered on Windows.
+#[cfg(unix)]
+#[path = "sandbox/reads.rs"]
+mod reads;
+#[path = "sandbox/refused.rs"]
+mod refused;
 #[path = "sandbox/resume.rs"]
 mod resume;
+#[path = "sandbox/reviewer.rs"]
+mod reviewer;
 #[path = "support/stand_in.rs"]
 mod stand_in;
+#[path = "sandbox/tools_off.rs"]
+mod tools_off;
 
 use Outcome::{Ran, Refused, Stopped};
 use Who::{Child as InChild, Main};
@@ -112,6 +130,11 @@ struct Script {
     child_thread: Option<String>,
     /// Codex offered the model a tool that starts an agent.
     agents_offered: bool,
+    /// What Codex has asked the service for, other than the model's answers.
+    asked_for: BTreeSet<String>,
+    /// The tools that Codex offered the model last, with their descriptions. A thread
+    /// that goes on keeps its older lists, which then hold no longer.
+    tools: String,
     /// What each agent was told about each of its own calls.
     outcomes: Outcomes,
     /// Everything the model was sent last.
@@ -120,13 +143,21 @@ struct Script {
 
 impl Script {
     fn answer(&mut self, request: &Value) -> Answer {
+        if let Some(asked) = request["asked_for"].as_str() {
+            self.asked_for.insert(asked.into());
+            return Vec::new();
+        }
         let thread = request["client_metadata"]["thread_id"].as_str();
         let thread = thread.expect("thread ID").to_owned();
         // Codex lists the tools in one of two places, depending on the model.
         let input = request["input"].as_array().into_iter().flatten();
         let listed = input.filter(|item| item["type"] == "additional_tools");
-        let mut tools = listed.chain([&request["tools"]]);
-        self.agents_offered |= tools.any(|tools| tools.to_string().contains("spawn_agent"));
+        let lists: Vec<_> = listed
+            .chain([&request["tools"]])
+            .map(Value::to_string)
+            .collect();
+        self.agents_offered |= lists.iter().any(|tools| tools.contains("spawn_agent"));
+        self.tools = lists[lists.len().saturating_sub(2)..].concat();
         if self.main_thread.is_none() {
             self.main_thread = Some(thread.clone());
         } else if self.main_thread.as_ref() != Some(&thread) && self.child_thread.is_none() {
@@ -230,6 +261,7 @@ struct Codex {
     messages: Receiver<Value>,
     waiting: VecDeque<Value>,
     next_id: u64,
+    home: PathBuf,
 }
 
 impl Drop for Codex {
@@ -239,22 +271,49 @@ impl Drop for Codex {
     }
 }
 
+/// Where a Codex with this folder writes its errors, to show if it goes silent.
+const ERRORS: &str = "stderr.log";
+
+fn errors(home: &Path) -> fs::File {
+    let mut log = fs::OpenOptions::new();
+    log.create(true).append(true);
+    log.open(home.join(ERRORS)).expect("log")
+}
+
+/// What is left to tell about a Codex that sent nothing more: whether it still runs, and
+/// the end of what it wrote about errors. The folder and everything in it are made up.
+fn silent(child: &mut Child, home: &Path) -> String {
+    // A process that is ending has a moment to do so.
+    std::thread::sleep(Duration::from_secs(1));
+    let ended = child.try_wait();
+    let said = fs::read(home.join(ERRORS)).unwrap_or_default();
+    let said = String::from_utf8_lossy(&said);
+    let mut last: Vec<_> = said.lines().rev().take(40).collect();
+    last.reverse();
+    format!("process {ended:?}, its errors:\n{}", last.join("\n"))
+}
+
 impl Codex {
-    fn spawn(home: &Path) -> Child {
+    fn spawn(home: &Path, args: &[OsString]) -> Child {
         Command::new("codex")
-            .arg("app-server")
+            .args(args)
             .env("CODEX_HOME", home)
             .env_remove("OPENAI_API_KEY")
             .env_remove("CODEX_API_KEY")
+            // Nothing listens there, so Codex itself reaches only the stand-in.
+            .envs(
+                ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"].map(|name| (name, "http://127.0.0.1:9")),
+            )
+            .env("NO_PROXY", "127.0.0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(errors(home))
             .spawn()
             .expect("codex starts")
     }
 
     fn start(home: &Path) -> Self {
-        let mut child = Self::spawn(home);
+        let mut child = Self::spawn(home, &["app-server".into()]);
         let input = child.stdin.take().expect("stdin");
         let output = BufReader::new(child.stdout.take().expect("stdout"));
         let (sender, messages) = channel();
@@ -272,6 +331,7 @@ impl Codex {
             messages,
             waiting: VecDeque::new(),
             next_id: 0,
+            home: home.to_owned(),
         };
         let info = json!({"clientInfo": {"name": "zrig-test", "version": "0"}});
         codex.request("initialize", &info);
@@ -289,7 +349,7 @@ impl Codex {
         let id = self.next_id;
         self.send(&json!({"id": id, "method": method, "params": params}));
         loop {
-            let message = self.messages.recv_timeout(STEP).expect("a reply");
+            let message = self.receive("a reply");
             if message["id"] == id && message.get("method").is_none() {
                 assert!(message.get("error").is_none(), "{method}: {message}");
                 return message["result"].clone();
@@ -299,10 +359,14 @@ impl Codex {
     }
 
     fn next(&mut self) -> Value {
-        self.waiting.pop_front().unwrap_or_else(|| {
-            self.messages
-                .recv_timeout(STEP)
-                .expect("a message before the turn ends")
+        let waiting = self.waiting.pop_front();
+        waiting.unwrap_or_else(|| self.receive("a message before the turn ends"))
+    }
+
+    fn receive(&mut self, awaited: &str) -> Value {
+        self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
+            let left = silent(&mut self.child, &self.home);
+            panic!("no {awaited} ({why})\n{left}")
         })
     }
 }
@@ -786,6 +850,22 @@ fn open_with_the_adapter(case: &Case) -> Vec<Body> {
     Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))
 }
 
+/// The adapter as the probe uses it: also where nothing shows that the sandbox holds.
+fn examining() -> zrig_provider_codex::Codex {
+    zrig_provider_codex::Codex {
+        examines: true,
+        ..zrig_provider_codex::Codex::default()
+    }
+}
+
+/// Something private for the sessions in which it does not matter which place that is.
+fn hiding(case: &Case, mut codex: zrig_provider_codex::Codex) -> zrig_provider_codex::Codex {
+    let private = case.root.join("private");
+    fs::create_dir_all(&private).expect("folder");
+    codex.private = vec![private];
+    codex
+}
+
 /// Codex behind the adapter, asking first, as a host runs it.
 struct Adapted {
     connection: Box<dyn Connection>,
@@ -793,6 +873,7 @@ struct Adapted {
     input: ChildStdin,
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
+    home: PathBuf,
 }
 
 impl Drop for Adapted {
@@ -814,7 +895,18 @@ impl Adapted {
     }
 
     fn open(case: &Case, codex: &zrig_provider_codex::Codex, open: &OpenSession) -> Self {
-        let mut child = Codex::spawn(&case.home);
+        Self::started_as(case, codex, codex, open)
+    }
+
+    /// `starts` gives the command line, and `codex` judges what comes of it.
+    fn started_as(
+        case: &Case,
+        starts: &zrig_provider_codex::Codex,
+        codex: &zrig_provider_codex::Codex,
+        open: &OpenSession,
+    ) -> Self {
+        let launch = starts.launch(open, None).expect("a program");
+        let mut child = Codex::spawn(&case.home, &launch.args);
         let input = child.stdin.take().expect("stdin");
         let mut stdout = child.stdout.take().expect("stdout");
         let (sender, output) = channel();
@@ -835,6 +927,7 @@ impl Adapted {
             input,
             output,
             out,
+            home: case.home.clone(),
         }
     }
 
@@ -846,7 +939,12 @@ impl Adapted {
         loop {
             for output in std::mem::take(&mut self.out) {
                 match output {
-                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Write(bytes) => {
+                        if let Err(why) = self.input.write_all(&bytes) {
+                            let left = silent(&mut self.child, &self.home);
+                            panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
+                        }
+                    }
                     Output::Event(event) => {
                         done |= last(&event.body);
                         events.push(event.body);
@@ -859,7 +957,10 @@ impl Adapted {
                 return events;
             }
             let bytes = self.output.recv_timeout(STEP);
-            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            let bytes = bytes.unwrap_or_else(|why| {
+                let left = silent(&mut self.child, &self.home);
+                panic!("Codex went silent ({why}): {events:?}\n{left}")
+            });
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }

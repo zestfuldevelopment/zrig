@@ -25,7 +25,7 @@ use zrig_core::proto::{
     RequestStatus, RunStatus, SessionId, State, Submit, TurnOutcome,
 };
 use zrig_core::{Session, Sync};
-use zrig_host::demo::{Scripted, play};
+use zrig_host::demo::{Scripted, play, play_told};
 use zrig_host::host::{Host, Ids, Input, Limits};
 use zrig_host::process::{Hosted, Setup};
 use zrig_host::run;
@@ -38,12 +38,12 @@ pub const PROVIDER: &str = "play-the-provider";
 /// The same for a session that a person uses, which plays the demo host's turn
 /// for every message, as `zrig` does.
 pub const PLAIN_PROVIDER: &str = "play-the-plain-provider";
-/// One that plays the demo host's turn and never acknowledges an interrupt, or
-/// does so after the milliseconds that follow.
-const DEAF_PROVIDER: &str = "play-a-deaf-provider";
-const SLOW_PROVIDER: &str = "play-a-provider-that-stops-after-";
+/// One that plays the demo host's turn, and is told when to go on with it and
+/// when to acknowledge an interrupt.
+const TOLD_PROVIDER: &str = "play-a-provider-that-is-told";
 /// Those whose turn asks at once, for a request that something then happens to.
 const WAITING_PROVIDER: &str = "play-a-waiting-provider";
+const HOLDING_PROVIDER: &str = "play-a-provider-that-holds-its-turn";
 const ENDING_PROVIDER: &str = "play-a-provider-that-ends-its-turn";
 const UNHEEDING_PROVIDER: &str = "play-an-unheeding-provider";
 /// One whose turn only talks, and runs a command meanwhile.
@@ -55,13 +55,13 @@ const LINKED_PROVIDER: &str = "play-the-linked-provider";
 pub fn is_provider(word: &str) -> bool {
     word == PROVIDER
         || word == PLAIN_PROVIDER
-        || word == DEAF_PROVIDER
+        || word == TOLD_PROVIDER
         || word == WAITING_PROVIDER
+        || word == HOLDING_PROVIDER
         || word == ENDING_PROVIDER
         || word == UNHEEDING_PROVIDER
         || word == TALKING_PROVIDER
         || word == LINKED_PROVIDER
-        || word.starts_with(SLOW_PROVIDER)
 }
 /// The device that stands for the phone.
 const PHONE: &str = "phone";
@@ -73,7 +73,13 @@ const TERMINAL: &str = zrig_host::listen::LOCAL_DEVICE;
 /// Plays the script on standard input and output, and returns the exit code.
 pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i32, String> {
     let pace = Duration::from_millis(pace_ms);
-    let asks = [WAITING_PROVIDER, ENDING_PROVIDER, UNHEEDING_PROVIDER].contains(&word);
+    let asks = [
+        WAITING_PROVIDER,
+        HOLDING_PROVIDER,
+        ENDING_PROVIDER,
+        UNHEEDING_PROVIDER,
+    ]
+    .contains(&word);
     if asks {
         // It exits when the demo says so, whatever it is doing.
         let exit = ending::exit_file(&record);
@@ -95,19 +101,17 @@ pub fn play_the_provider(word: &str, record: PathBuf, pace_ms: u64) -> Result<i3
         if word == UNHEEDING_PROVIDER {
             plan.on_interrupt = OnInterrupt::Ignore;
         }
-        plan
-    } else {
-        let mut plan = zrig_host::demo::plan(pace);
-        if word == DEAF_PROVIDER {
-            plan.on_interrupt = OnInterrupt::Ignore;
-        } else if let Some(after) = word.strip_prefix(SLOW_PROVIDER) {
-            let after: u64 = after.parse().map_err(|_| "not a number of milliseconds")?;
-            plan.on_interrupt = OnInterrupt::Ack {
-                after: after * 1000,
-                late: 0,
-            };
+        if word == HOLDING_PROVIDER {
+            script::hold(&mut plan);
         }
         plan
+    } else if word == TOLD_PROVIDER {
+        let mut told = interrupt::heard(&record);
+        let plan = script::told(pace);
+        let code = play_told(plan, Some(record), Some(&mut told));
+        return code.map_err(|error| error.to_string());
+    } else {
+        zrig_host::demo::plan(pace)
     };
     play(plan, Some(record)).map_err(|error| error.to_string())
 }
@@ -174,23 +178,14 @@ impl Stage {
         Self::open_with(program, LINKED_PROVIDER, pace, Duration::ZERO, limits)
     }
 
-    /// The stage of a session whose provider acknowledges an interrupt late or
-    /// never, on a host that waits `news` to hear of what it sent.
-    fn open_interrupted(
-        program: &Path,
-        pace: Duration,
-        acknowledges: Option<Duration>,
-        news: Duration,
-    ) -> Result<Self, String> {
-        let provider = match acknowledges {
-            Some(after) => format!("{SLOW_PROVIDER}{}", after.as_millis()),
-            None => DEAF_PROVIDER.into(),
-        };
+    /// The stage of a session whose provider is told when to acknowledge an
+    /// interrupt, with a host that waits this long for news of what it sent.
+    fn open_interrupted(program: &Path, pace: Duration, news: Duration) -> Result<Self, String> {
         let limits = run::Limits {
             news: u64::try_from(news.as_millis()).map_err(|error| error.to_string())?,
             ..run::Limits::default()
         };
-        Self::open_with(program, &provider, pace, Duration::ZERO, limits)
+        Self::open_with(program, TOLD_PROVIDER, pace, Duration::ZERO, limits)
     }
 
     /// The stage of a session whose turn asks for one approval at once.
@@ -201,6 +196,7 @@ impl Stage {
     ) -> Result<Self, String> {
         let provider = match provider {
             ending::Provider::Waits => WAITING_PROVIDER,
+            ending::Provider::Holds => HOLDING_PROVIDER,
             ending::Provider::EndsTurn => ENDING_PROVIDER,
             ending::Provider::Deaf => UNHEEDING_PROVIDER,
         };
@@ -599,6 +595,9 @@ fn serve(
     record: &Path,
     launch: &Launch,
 ) -> Result<Hosted, String> {
+    // Of its own, because a host starts nothing where its files are.
+    let project = root.join("project");
+    std::fs::create_dir_all(&project).map_err(|error| error.to_string())?;
     let setup = Setup {
         provider: Scripted {
             program: launch.program.clone(),
@@ -613,12 +612,13 @@ fn serve(
         },
         bridge: Bridge::new,
         open: OpenSession {
-            cwd: root.to_owned(),
+            cwd: project,
             resume: None,
             approvals: ApprovalPosture::AskFirst,
             trusted_workspace: false,
         },
         label: "Scripted provider".into(),
+        directory: None,
         limits: launch.limits,
     };
     runtime

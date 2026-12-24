@@ -11,19 +11,23 @@ use std::fs;
 use std::path::PathBuf;
 use zrig_provider::{
     Access, Answer, ApprovalPosture, Approver, Basis, Body, Checker, ChoiceId, Connection, Event,
-    Exit, Input, ItemEnd, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
+    Exit, Input, ItemEnd, ItemId, Level, OpId, OpenSession, Operation, Output, Probed, Provider,
     ProviderSessionId, Rejection, RequestClose, RunId, Sandbox, Scope, Subject, Support,
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION};
 
 #[path = "replay/links.rs"]
 mod links;
+#[path = "replay/reads.rs"]
+mod reads;
 #[path = "support/recording.rs"]
 mod recording;
 #[path = "replay/work.rs"]
 mod work;
 
-use recording::{fixtures, with_sandbox_check};
+use recording::{
+    all_off, fixtures, servers_off, with_network, with_sandbox_check, with_settings_check,
+};
 
 /// Where tests may write, with no link in the path. On Windows a drive is written as
 /// people write it.
@@ -35,11 +39,27 @@ fn resolved_tmp() -> PathBuf {
     usual.map(PathBuf::from).unwrap_or(path)
 }
 
+/// A folder that Codex must not read.
+fn private() -> PathBuf {
+    let folder = resolved_tmp().join("private");
+    fs::create_dir_all(&folder).expect("folder");
+    folder
+}
+
 /// On the tested host, so results do not depend on where the tests run.
 fn codex() -> Codex {
     Codex {
         host: TESTED_HOST.into(),
+        private: vec![private()],
         ..Codex::default()
+    }
+}
+
+/// As the probe opens a session: also where nothing shows that the sandbox holds.
+fn examining() -> Codex {
+    Codex {
+        examines: true,
+        ..codex()
     }
 }
 
@@ -144,7 +164,9 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
                 !written.is_empty(),
                 "the trace has a host message we did not send: {message}"
             );
-            assert_eq!(written.remove(0), *message);
+            let mut sent = written.remove(0);
+            name_nobody(&mut sent, message);
+            assert_eq!(sent, *message);
         }
     }
     assert_eq!(
@@ -155,12 +177,78 @@ fn replay(trace: &str, chunk: usize) -> Vec<Event> {
     events
 }
 
-/// The recordings are from before the adapter turned agents off. This setting, with
-/// exactly this value, is all that may be new in what it sends.
+/// The recordings are from before the adapter turned agents and the network off. These
+/// settings, with exactly these values, are all that may be new in what it sends.
+///
+/// A session that goes on names its policy since it can have been in another mode.
 fn as_recorded(message: &mut Value) {
-    let config = message.pointer_mut("/params/config");
-    if let Some(config) = config.and_then(Value::as_object_mut) {
+    let resumes = message["method"] == "thread/resume";
+    let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(config) = params.get_mut("config").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let network = config.remove("sandbox_workspace_write");
+    assert_eq!(network, Some(json!({"network_access": false})));
+    if config.is_empty() {
+        // Codex's own policy, for which the adapter had no other setting.
+        params.remove("config");
+    } else {
         assert_eq!(config.remove("agents"), Some(json!({"enabled": false})));
+        if resumes {
+            assert_eq!(params.remove("approvalPolicy"), Some(json!("untrusted")));
+        }
+    }
+}
+
+/// The same for who decides. Sessions that did not ask first named nobody then.
+fn name_nobody(sent: &mut Value, recorded: &Value) {
+    let opens = ["thread/start", "thread/resume"].map(Value::from);
+    if opens.contains(&sent["method"]) && recorded["params"].get("approvalsReviewer").is_none() {
+        let params = sent["params"].as_object_mut().expect("an object");
+        assert_eq!(params.remove("approvalsReviewer"), Some(json!("user")));
+    }
+}
+
+/// The oldest recording is from before the probe kept who decides. Its first reply got
+/// the field by hand on 2026-12-22, and its second one still lacks it. Every other
+/// recording has it.
+fn with_reviewer(name: &str, trace: String) -> String {
+    if name != "expand-access-marked" {
+        return trace;
+    }
+    let complete = |line: &str| {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        let opened = line["provider"]["result"]["thread"].is_object();
+        if opened && line["provider"]["result"]["approvalsReviewer"].is_null() {
+            line["provider"]["result"]["approvalsReviewer"] = json!("user");
+        }
+        line.to_string()
+    };
+    let lines: Vec<String> = trace.lines().map(complete).collect();
+    lines.join("\n")
+}
+
+/// A new one does not compile until it is listed here.
+fn every_mode() -> [ApprovalPosture; 3] {
+    use ApprovalPosture::{AskFirst, AskToEdit, ProviderDefault};
+    let all = [AskFirst, AskToEdit, ProviderDefault];
+    for mode in all {
+        match mode {
+            AskFirst | AskToEdit | ProviderDefault => {}
+        }
+    }
+    all
+}
+
+/// The policy and the sandbox with which a session in this mode opens.
+fn agreed(mode: ApprovalPosture) -> (&'static str, &'static str) {
+    match mode {
+        ApprovalPosture::AskToEdit => ("on-request", "readOnly"),
+        ApprovalPosture::AskFirst | ApprovalPosture::ProviderDefault => {
+            ("untrusted", "workspaceWrite")
+        }
     }
 }
 
@@ -175,7 +263,12 @@ fn traces() -> Vec<(String, String)> {
                 .strip_suffix(".jsonl")?
                 .to_owned();
             let trace = fs::read_to_string(&path).expect("trace");
-            (!name.ends_with(".events")).then(|| (name, with_sandbox_check(&trace)))
+            (!name.ends_with(".events")).then(|| {
+                let trace = with_network(&name, &trace);
+                let trace = with_settings_check(&with_sandbox_check(&trace));
+                let trace = with_reviewer(&name, trace);
+                (name, trace)
+            })
         })
         .collect();
     traces.sort();
@@ -205,6 +298,46 @@ fn rig_prv_001_traces_replay_to_the_expected_events() {
             .replace("\r\n", "\n");
         assert_eq!(actual, expected, "{name}");
     }
+}
+
+/// The host shortens a long output, and needs all of it to show people its end
+/// (RIG-REN-001).
+#[test]
+fn a_long_output_is_passed_on_in_full() {
+    let log: String = (0..40_000).map(|n| format!("caf\u{e9} {n}\n")).collect();
+    let trace = fs::read_to_string(fixtures().join("expand-access.jsonl")).expect("trace");
+    let mut lines = Vec::new();
+    let mut command = None;
+    for line in with_settings_check(&with_sandbox_check(&trace)).lines() {
+        let mut line: Value = serde_json::from_str(line).expect("trace line");
+        if line["provider"]["method"] == "item/commandExecution/outputDelta" {
+            let item = line["provider"]["params"]["itemId"].as_str().expect("item");
+            command = Some(ItemId::from(item));
+            for piece in log.split_inclusive("999\n") {
+                line["provider"]["params"]["delta"] = piece.into();
+                lines.push(line.to_string());
+            }
+            continue;
+        }
+        let whole = line.pointer_mut("/provider/params/item/aggregatedOutput");
+        if let Some(whole) = whole.filter(|whole| whole.is_string()) {
+            *whole = log.as_str().into();
+        }
+        lines.push(line.to_string());
+    }
+    let command = command.expect("a command that printed something");
+    let (mut pieces, mut whole) = (String::new(), None);
+    for event in replay(&lines.join("\n"), 65_536) {
+        match event.body {
+            Body::ItemOutput { item, text } if item == command => pieces.push_str(&text),
+            Body::ItemEnded { item, text, .. } if item == command => whole = text,
+            _ => {}
+        }
+    }
+    // Compared without printing them.
+    assert!(pieces == log, "{} bytes in pieces", pieces.len());
+    let length = whole.as_ref().map(String::len);
+    assert!(whole == Some(log), "{length:?} bytes as a whole");
 }
 
 #[test]
@@ -275,12 +408,20 @@ fn traces_hold_only_synthetic_values() {
     }
 }
 
-/// Feeds messages and returns the events and the messages written. The sandbox check
-/// succeeds and is left out.
+/// Feeds messages and returns the events and the messages written. The checks of the
+/// settings and of the sandbox succeed and are left out.
 fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<Value>) {
     let (mut events, mut written) = (Vec::new(), Vec::new());
     for message in messages {
         let (mut seen, mut sent) = feed_exactly(connection, message);
+        if sent.last().is_some_and(is_settings_check) {
+            sent.retain(|sent| !is_settings_check(sent));
+            for answer in all_off() {
+                let (more, opens) = feed_exactly(connection, &answer);
+                seen.extend(more);
+                sent.extend(opens);
+            }
+        }
         if sent.last().is_some_and(is_sandbox_check) {
             sent.pop();
             let (more, held) = feed_exactly(connection, &sandbox_check(json!({"exitCode": 0})));
@@ -293,10 +434,95 @@ fn feed(connection: &mut dyn Connection, messages: &[Value]) -> (Vec<Body>, Vec<
     (events, written)
 }
 
+/// Before Codex has said its version, nobody knows which evidence counts. Everything that
+/// a recording has, and the same without a thread's ID, comes here before that answer.
+#[test]
+fn rig_auth_003_nothing_counts_as_tested_before_codex_has_said_its_version() {
+    for host in [TESTED_HOST, "windows-x86_64"] {
+        for (name, trace) in traces() {
+            let mut codex = codex();
+            codex.host = host.into();
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume: None,
+                approvals: ApprovalPosture::AskFirst,
+                trusted_workspace: false,
+            };
+            let mut connection = work::connect(&codex, RunId(1), &open);
+            assert_eq!(codex.capabilities().host, host);
+            connection.start(&mut Vec::new());
+            for line in trace.lines() {
+                let line: Value = serde_json::from_str(line).expect("JSON");
+                let message = &line["provider"];
+                if message.is_null() || message["result"]["userAgent"].is_string() {
+                    continue;
+                }
+                let mut unnamed = message.clone();
+                if let Some(params) = unnamed["params"].as_object_mut() {
+                    params.remove("threadId");
+                }
+                for message in [message, &unnamed] {
+                    // Taken as the answer to `initialize` otherwise, which it is not.
+                    if message["id"] == 1 && message.get("method").is_none() {
+                        continue;
+                    }
+                    for event in feed_exactly(&mut *connection, message).0 {
+                        let says = matches!(
+                            event,
+                            Body::SessionReady { .. }
+                                | Body::LimitsChanged { .. }
+                                | Body::CapabilitiesChanged { .. }
+                                | Body::RequestOpened(_)
+                                | Body::ItemEnded {
+                                    end: ItemEnd::NotRun,
+                                    ..
+                                }
+                        );
+                        assert!(!says, "{name} on {host}: {event:?}");
+                    }
+                    let record = connection.capabilities();
+                    assert_eq!(record.host, host, "{name}");
+                    assert!(!record.is_fully_observed(), "{name}");
+                    let support = record.support_by_capability();
+                    assert!(support.values().all(|s| *s != Support::Supported), "{name}");
+                    for limit in [
+                        zrig_provider::Limit::Sandbox,
+                        zrig_provider::Limit::Approver,
+                        zrig_provider::Limit::FileChange,
+                    ] {
+                        assert!(!record.holds(limit), "{name}: {limit:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Only the question about the person's MCP servers is answered and left out.
 fn feed_exactly(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
+    let (mut events, mut written) = feed_only(connection, message);
+    if written.last().is_some_and(is_servers_check) {
+        written.pop();
+        let (more, sent) = feed_only(connection, &servers_off(&[]));
+        events.extend(more);
+        written.extend(sent);
+    }
+    (events, written)
+}
+
+fn feed_only(connection: &mut dyn Connection, message: &Value) -> (Vec<Body>, Vec<Value>) {
     let mut out = Vec::new();
     connection.receive(Input::Stdout(format!("{message}\n").into_bytes()), &mut out);
     split(out)
+}
+
+fn is_settings_check(message: &Value) -> bool {
+    let method = message["method"].as_str().unwrap_or_default();
+    ["config/read", "experimentalFeature/list"].contains(&method)
+}
+
+fn is_servers_check(message: &Value) -> bool {
+    message["method"] == json!("mcpServerStatus/list")
 }
 
 fn is_sandbox_check(message: &Value) -> bool {
@@ -366,8 +592,13 @@ fn running_as(
 }
 
 fn opened(policy: &str, sandbox: &str) -> Value {
-    json!({"id": 3, "result": {"thread": {"id": "thread-1"}, "approvalPolicy": policy,
-        "sandbox": {"type": sandbox}, "approvalsReviewer": "user", "cwd": "/work"}})
+    let mut reply = json!({"id": 3, "result": {"thread": {"id": "thread-1"},
+        "approvalPolicy": policy, "sandbox": {"type": sandbox, "networkAccess": false},
+        "approvalsReviewer": "user", "cwd": "/work"}});
+    if (policy, sandbox) == agreed(ApprovalPosture::AskToEdit) {
+        reply["result"]["activePermissionProfile"] = json!({"id": "zrig-reads"});
+    }
+    reply
 }
 
 /// What the adapter says when it knows that a request stays in the sandbox.
@@ -502,6 +733,106 @@ fn an_unexpected_exit_closes_everything_and_names_the_cut_line() {
             ..
         }]
     ));
+}
+
+/// Codex answers a message a moment before its turn begins, and refuses an interrupt until
+/// then. The session offers one as soon as it knows the turn.
+#[test]
+fn rig_cmd_003_an_interrupt_waits_until_its_turn_has_begun() {
+    let stop = |turn: &str| Operation::Interrupt { turn: turn.into() };
+    let about = |method: &str, status: &str| {
+        json!({"method": method, "params": {"threadId": "thread-1",
+            "turn": {"id": "turn-2", "status": status}}})
+    };
+    let refused = |events: &[Body], ops: &[&str]| {
+        let not_active = |body: &Body| match body {
+            Body::OpRejected { op, reason, .. } => {
+                assert_eq!(*reason, Rejection::TurnNotActive);
+                Some(op.0.clone())
+            }
+            _ => None,
+        };
+        let found: Vec<_> = events.iter().filter_map(not_active).collect();
+        assert_eq!(found, ops, "{events:?}");
+    };
+    // Codex has named the turn, and it has not begun. Two people want to stop it.
+    let named = || {
+        let mut connection = running(1, TESTED_VERSION);
+        feed(
+            &mut *connection,
+            &[json!({"method": "turn/completed",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1", "status": "completed"}}})],
+        );
+        let text = "hello".into();
+        let (_, written) = operate(&mut *connection, "say", Operation::Submit { text });
+        let (early, _) = operate(&mut *connection, "too early", stop("turn-2"));
+        refused(&early, &["too early"]);
+        let answer = json!({"id": written[0]["id"], "result": {"turn": {"id": "turn-2"}}});
+        feed(&mut *connection, &[answer]);
+        for op in ["one", "two"] {
+            let nothing = operate(&mut *connection, op, stop("turn-2"));
+            assert_eq!(nothing, (vec![], vec![]));
+        }
+        let (other, _) = operate(&mut *connection, "other", stop("turn-1"));
+        refused(&other, &["other"]);
+        connection
+    };
+
+    let mut connection = named();
+    let (events, written) = feed(&mut *connection, &[about("turn/started", "inProgress")]);
+    let turn = "turn-2".into();
+    assert_eq!(events, [Body::TurnStarted { turn }]);
+    let sent: Vec<_> = written
+        .iter()
+        .map(|m| (&m["method"], &m["params"]))
+        .collect();
+    let interrupt = (
+        &json!("turn/interrupt"),
+        &json!({"threadId": "thread-1", "turnId": "turn-2"}),
+    );
+    assert_eq!(sent, [interrupt, interrupt]);
+    let replies: Vec<_> = written
+        .iter()
+        .map(|m| json!({"id": m["id"], "result": {}}))
+        .collect();
+    let (events, _) = feed(&mut *connection, &replies);
+    let taken = |op: &str| Body::OpAcknowledged {
+        op: op.into(),
+        turn: None,
+    };
+    assert_eq!(events, [taken("one"), taken("two")]);
+
+    // The turn ends without a beginning, the session closes, or Codex exits.
+    let mut connection = named();
+    let (events, written) = feed(&mut *connection, &[about("turn/completed", "failed")]);
+    refused(&events, &["one", "two"]);
+    assert!(written.is_empty(), "{written:?}");
+    let (events, _) = operate(&mut *connection, "late", stop("turn-2"));
+    refused(&events, &["late"]);
+
+    // Codex's answer comes only after that end. Nothing is left to wait for.
+    let mut connection = running(1, TESTED_VERSION);
+    let text = "hello".into();
+    let (_, written) = operate(&mut *connection, "say", Operation::Submit { text });
+    let answer = json!({"id": written[0]["id"], "result": {"turn": {"id": "turn-2"}}});
+    feed(
+        &mut *connection,
+        &[about("turn/completed", "failed"), answer],
+    );
+    let (events, _) = operate(&mut *connection, "late", stop("turn-2"));
+    refused(&events, &["late"]);
+
+    let mut connection = named();
+    let (events, _) = operate(&mut *connection, "close", Operation::Shutdown);
+    refused(&events, &["one", "two"]);
+    let (events, written) = feed(&mut *connection, &[about("turn/started", "inProgress")]);
+    refused(&events, &[]);
+    assert!(written.is_empty(), "{written:?}");
+
+    let mut connection = named();
+    let mut out = Vec::new();
+    connection.receive(Input::Exited(Exit { code: None }), &mut out);
+    refused(&split(out).0, &["one", "two"]);
 }
 
 #[test]
@@ -822,6 +1153,41 @@ fn rig_auth_003_a_session_that_asks_first_turns_agents_off() {
     }
 }
 
+/// Whatever the person's own configuration allows, and also when a session goes on.
+#[test]
+fn rig_auth_003_every_session_has_the_network_switched_off() {
+    for approvals in every_mode() {
+        for resume in [None, Some("thread-1")] {
+            let mut connection = connect(1, resume, approvals);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (_, written) = feed(&mut *connection, &[agent]);
+            let open = written.last().expect("a thread is opened");
+            let config = &open["params"]["config"];
+            // Codex takes the one or the other. What the second one stands for is on its
+            // command line.
+            if approvals == ApprovalPosture::AskToEdit {
+                assert_eq!(config["sandbox_workspace_write"], Value::Null, "{open}");
+                assert_eq!(config["default_permissions"], "zrig-reads", "{open}");
+                let open = OpenSession {
+                    cwd: "/work".into(),
+                    resume: resume.map(ProviderSessionId::from),
+                    approvals,
+                    trusted_workspace: false,
+                };
+                let args = codex().launch(&open, None).expect("a program").args;
+                let named = args.last().and_then(|arg| arg.to_str()).expect("UTF-8");
+                let off =
+                    r#"permissions.zrig-reads={extends=":read-only",network={enabled=false},"#;
+                assert!(named.starts_with(off), "{named}");
+            } else {
+                let network = &config["sandbox_workspace_write"];
+                assert_eq!(*network, json!({"network_access": false}), "{open}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_choice_with_an_unknown_meaning_is_not_offered() {
     let mut connection = running(1, TESTED_VERSION);
@@ -1053,6 +1419,7 @@ fn a_session_that_will_not_ask_first_does_not_open() {
 #[test]
 fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
     let asks = "did not agree to ask";
+    let limits = "did not agree to the sandbox";
     for (host, policy, sandbox, expected) in [
         (
             "windows-x86_64",
@@ -1067,7 +1434,9 @@ fn rig_auth_003_a_read_only_sandbox_is_named_as_the_reason_for_closing() {
             "offered only a read-only sandbox",
         ),
         ("windows-x86_64", "never", "readOnly", asks),
-        ("windows-x86_64", "untrusted", "dangerFullAccess", asks),
+        ("windows-x86_64", "untrusted", "dangerFullAccess", limits),
+        (TESTED_HOST, "untrusted", "dangerFullAccess", limits),
+        (TESTED_HOST, "never", "dangerFullAccess", asks),
         ("windows-x86_64", "never", "workspaceWrite", asks),
     ] {
         let open = OpenSession {
@@ -1189,7 +1558,13 @@ fn the_sandbox_is_active_only_where_it_was_probed() {
         (TESTED_VERSION, "dangerFullAccess", Sandbox::Unknown),
         ("0.180.0", "workspaceWrite", Sandbox::Unknown),
     ] {
-        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::ProviderDefault,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&examining(), RunId(1), &open);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
         let (events, _) = feed(&mut *connection, &[agent, opened("on-request", sandbox)]);
@@ -1299,6 +1674,85 @@ fn rig_auth_003_a_change_altered_after_it_was_shown_is_declined() {
     assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
 }
 
+/// RIG-CMD-003. Codex does not say how an edit ends when its turn is interrupted. It counts
+/// as not run only if Codex had asked, was never told yes, and this was seen to hold.
+#[test]
+fn rig_cmd_003_an_edit_ends_with_its_interrupted_turn() {
+    let (yes, no, stop) = (Some("c0"), Some("c2"), Some("c1"));
+    let (seen, asks) = (TESTED_VERSION, "untrusted");
+    for (version, policy, is_asked, answer, status, expected) in [
+        (seen, asks, true, None, "interrupted", Some(ItemEnd::NotRun)),
+        (seen, asks, true, no, "interrupted", Some(ItemEnd::NotRun)),
+        (seen, asks, true, stop, "interrupted", Some(ItemEnd::NotRun)),
+        // It may have begun, and Codex says the same in both cases.
+        (seen, asks, true, yes, "interrupted", Some(ItemEnd::Ended)),
+        (seen, asks, false, None, "interrupted", Some(ItemEnd::Ended)),
+        (
+            seen,
+            "on-request",
+            true,
+            None,
+            "interrupted",
+            Some(ItemEnd::Ended),
+        ),
+        (
+            seen,
+            "never",
+            false,
+            None,
+            "interrupted",
+            Some(ItemEnd::Ended),
+        ),
+        // Never seen, so it stays open.
+        (seen, asks, true, None, "completed", None),
+        (seen, asks, true, None, "failed", None),
+        ("0.0.1", asks, true, None, "interrupted", None),
+    ] {
+        let what = format!("{version} {policy} {is_asked} {answer:?} {status}");
+        let posture = ApprovalPosture::ProviderDefault;
+        let mut connection = running_as(1, version, posture, policy, "workspaceWrite");
+        let mut started = file_item(json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+            "diff": "one"}]));
+        started["method"] = json!("item/started");
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let item = started["params"]["item"]["id"].clone();
+        let mut shown = vec![started];
+        if is_asked {
+            shown.push(
+                json!({"id": 0, "method": "item/fileChange/requestApproval", "params": {
+                "threadId": "thread-1", "turnId": "turn-1", "itemId": item}}),
+            );
+        }
+        let (events, _) = feed(&mut *connection, &shown);
+        let asked = |body: &Body| matches!(body, Body::RequestOpened(_));
+        assert_eq!(events.iter().any(asked), is_asked, "{what}: {events:?}");
+        if let Some(choice) = answer {
+            let (_, written) = operate(&mut *connection, "answer", choose("1-1", choice));
+            assert_eq!(written.len(), 1, "{what}");
+        }
+        let over = json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+            "turn": {"id": "turn-1", "status": status}}});
+        let (events, _) = feed(&mut *connection, &[over]);
+        let at = |wanted: &dyn Fn(&Body) -> bool| events.iter().position(wanted);
+        let ended = at(&|body| matches!(body, Body::ItemEnded { .. }));
+        let end = ended.map(|at| match &events[at] {
+            Body::ItemEnded { end, .. } => *end,
+            _ => unreachable!(),
+        });
+        assert_eq!(end, expected, "{what}: {events:?}");
+        // Nobody is told in between that it is still running.
+        let turn = at(&|body| matches!(body, Body::TurnEnded { .. }));
+        assert!(ended.is_none_or(|at| Some(at) < turn), "{what}: {events:?}");
+        // If Codex says more after all, that is not lost silently.
+        let (late, _) = feed(&mut *connection, &[completed]);
+        let is_end = |body: &Body| matches!(body, Body::ItemEnded { .. });
+        assert_eq!(late.iter().any(is_end), expected.is_none(), "{what}");
+        assert!(!late.is_empty(), "{what}");
+    }
+}
+
 /// A command goes on after its turn. For a status that the adapter does not know, it has
 /// ended, and nobody knows how. The policy makes no difference.
 #[test]
@@ -1324,6 +1778,68 @@ fn rig_cmd_003_a_command_ends_as_its_status_says() {
                 _ => None,
             });
             assert_eq!(ends.collect::<Vec<_>>(), [expected], "{policy}, {status}");
+        }
+    }
+}
+
+/// That a declined change did nothing was seen on these systems with this version. What
+/// Codex says about a command is its own word, and passed on as it is.
+#[test]
+fn rig_cmd_003_a_declined_change_is_not_run_only_where_that_was_seen() {
+    for (host, version, expected) in [
+        ("linux-aarch64", TESTED_VERSION, ItemEnd::NotRun),
+        ("macos-aarch64", TESTED_VERSION, ItemEnd::NotRun),
+        ("linux-x86_64", TESTED_VERSION, ItemEnd::NotRun),
+        ("windows-x86_64", TESTED_VERSION, ItemEnd::NotRun),
+        ("windows-aarch64", TESTED_VERSION, ItemEnd::Ended),
+        ("macos-x86_64", TESTED_VERSION, ItemEnd::Ended),
+        (TESTED_HOST, "0.180.0", ItemEnd::Ended),
+        ("linux-x86_64", "0.180.0", ItemEnd::Ended),
+    ] {
+        let mut codex = codex();
+        codex.host = host.into();
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&codex, RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let change = json!({"id": "item-1", "type": "fileChange", "changes": []});
+        let command = json!({"id": "item-2", "type": "commandExecution", "command": "make"});
+        let item = |method: &str, item: &Value, status: &str| {
+            let mut item = item.clone();
+            item["status"] = json!(status);
+            json!({"method": method, "params": {"threadId": "thread-1", "turnId": "turn-1",
+                "item": item}})
+        };
+        let (events, _) = feed(
+            &mut *connection,
+            &[
+                json!({"id": 1, "result": {"userAgent": format!("zrig/{version} (test)")}}),
+                opened("untrusted", "workspaceWrite"),
+                json!({"method": "turn/started",
+                    "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+                item("item/started", &change, "inProgress"),
+                item("item/completed", &change, "declined"),
+                item("item/started", &command, "inProgress"),
+                item("item/completed", &command, "declined"),
+            ],
+        );
+        let ends = events.iter().filter_map(|event| match event {
+            Body::ItemEnded { end, .. } => Some(*end),
+            _ => None,
+        });
+        let ends: Vec<_> = ends.collect();
+        assert_eq!(ends, [expected, ItemEnd::NotRun], "{version} on {host}");
+        // Where only this was seen, nothing else follows from it.
+        if !TESTED_HOSTS.contains(&host) {
+            let record = connection.capabilities();
+            assert!(!record.is_fully_observed(), "{host}");
+            assert!(!record.fully_observed_on().contains(host), "{host}");
+            let mut support = record.support_by_capability().into_values();
+            assert!(support.all(|s| s == Support::Unknown), "{host}");
         }
     }
 }
@@ -1769,6 +2285,9 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
                 check(out)
             };
             receive(&json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}));
+            for answer in all_off() {
+                receive(&answer);
+            }
             let mut open = opened("untrusted", "workspaceWrite");
             open["result"]["sandbox"] = same["sandboxPolicy"].clone();
             receive(&open);
@@ -1790,7 +2309,13 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
             let out = receive(change);
             assert_eq!(out.last(), Some(&Output::CloseInput), "{change}");
             let (events, written) = split(out);
-            assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+            let [Body::Notice { message, .. }] = &events[..] else {
+                panic!("{events:?}")
+            };
+            // The last but one changes only the folder.
+            let folder = *change == changes[changes.len() - 2];
+            assert_eq!(message.contains("changed the folder"), folder, "{change}");
+            assert_eq!(message.contains("approval or sandbox"), !folder, "{change}");
             assert_eq!(
                 written,
                 [json!({"id": 0, "result": {"decision": "cancel"}})]
@@ -1800,6 +2325,58 @@ fn rig_auth_003_changed_settings_end_the_run_whatever_the_posture() {
             assert!(split(receive(&approval(json!(1), json!({})))).1.is_empty());
             let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
             assert!(matches!(events[..], [Body::OpRejected { .. }]) && written.is_empty());
+        }
+    }
+}
+
+/// Codex may report settings before it has answered which conversation this is.
+#[test]
+fn rig_auth_003_settings_reported_before_the_session_opens_count_too() {
+    let (ours, other) = (json!("thread-1"), json!("thread-2"));
+    for approvals in every_mode() {
+        let (policy, sandbox) = agreed(approvals);
+        let profile = opened(policy, sandbox)["result"]["activePermissionProfile"].clone();
+        let update = |thread: Value, reviewer: &str| {
+            json!({"method": "thread/settings/updated", "params": {"threadId": thread,
+                "threadSettings": {"approvalPolicy": policy, "approvalsReviewer": reviewer,
+                    "cwd": "/work", "activePermissionProfile": profile,
+                    "sandboxPolicy": {"type": sandbox, "networkAccess": false}}}})
+        };
+        for (early, opens) in [
+            (update(ours.clone(), "user"), true),
+            (update(ours.clone(), "auto_review"), false),
+            (update(Value::Null, "auto_review"), false),
+            (update(other.clone(), "auto_review"), true),
+        ] {
+            let mut connection = connect(1, None, approvals);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (events, _) = feed(&mut *connection, &[agent, early.clone()]);
+            assert!(events.is_empty(), "{early}: {events:?}");
+
+            let mut out = Vec::new();
+            let reply = format!("{}\n", opened(policy, sandbox));
+            connection.receive(Input::Stdout(reply.into_bytes()), &mut out);
+            assert_eq!(!out.contains(&Output::CloseInput), opens, "{early}");
+            let (events, written) = split(out);
+            if !opens {
+                assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+                assert!(written.is_empty(), "{written:?}");
+            }
+            // The question about the MCP servers comes first, where there is one.
+            let answers = match approvals {
+                ApprovalPosture::AskFirst => vec![],
+                _ => vec![servers_off(&[])],
+            };
+            let checked = sandbox_check(json!({"exitCode": 0}));
+            let answers = if opens { answers } else { vec![] };
+            let answers = [answers, vec![checked]].concat();
+            let mut events = Vec::new();
+            for answer in answers {
+                events.extend(feed_only(&mut *connection, &answer).0);
+            }
+            let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+            assert_eq!(events.iter().any(ready), opens, "{early}: {events:?}");
         }
     }
 }
@@ -1823,54 +2400,149 @@ fn rig_auth_003_access_is_not_called_safe_after_the_sandbox_was_reported_unknown
     );
 }
 
+/// Since 0.180.0 Codex has a subagent decide in some sessions if nobody is named.
 #[test]
-fn rig_auth_003_a_session_where_codex_reviews_for_the_user_does_not_open() {
-    for reviewer in [
+fn rig_auth_003_every_session_names_the_user_and_opens_only_with_them() {
+    let others = [
         json!("auto_review"),
         json!("guardian_subagent"),
+        json!("someone"),
         Value::Null,
-    ] {
-        let mut connection = connect(1, None, ApprovalPosture::AskFirst);
-        connection.start(&mut Vec::new());
-        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
-        let (_, written) = feed(&mut *connection, &[agent]);
-        let start = written.last().expect("thread/start");
-        assert_eq!(start["params"]["approvalsReviewer"], "user");
-        let mut open = opened("untrusted", "workspaceWrite");
-        open["result"]["approvalsReviewer"] = reviewer;
-        let (events, _) = feed(&mut *connection, &[open]);
-        assert!(matches!(events[..], [Body::Notice { .. }]), "{events:?}");
+    ];
+    for approvals in every_mode() {
+        let (policy, sandbox) = agreed(approvals);
+        for resume in [None, Some("thread-1")] {
+            for reviewer in others.iter().chain([&json!("user")]) {
+                let mut connection = connect(1, resume, approvals);
+                connection.start(&mut Vec::new());
+                let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+                let (_, written) = feed(&mut *connection, &[agent]);
+                let open = written.last().expect("a thread is opened");
+                assert_eq!(open["params"]["approvalsReviewer"], "user", "{open}");
+                let mut reply = opened(policy, sandbox);
+                reply["result"]["approvalsReviewer"] = reviewer.clone();
+                let (events, _) = feed(&mut *connection, &[reply]);
+                let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                let label = format!("{approvals:?} {resume:?} {reviewer}: {events:?}");
+                if reviewer == "user" {
+                    assert!(events.iter().any(ready), "{label}");
+                } else {
+                    let [Body::Notice { message, .. }] = &events[..] else {
+                        panic!("{label}")
+                    };
+                    assert!(message.contains("that you decide"), "{label}");
+                }
+            }
+        }
     }
 }
 
+/// An app or an organisation can have somebody else decide although the session names the
+/// user. Codex's events then are the only sign.
 #[test]
-fn the_user_is_named_as_approver_only_when_codex_says_so() {
-    for (version, reviewer, expected) in [
-        (TESTED_VERSION, json!("user"), Approver::User),
-        (TESTED_VERSION, json!("auto_review"), Approver::Provider),
-        (
-            TESTED_VERSION,
-            json!("guardian_subagent"),
-            Approver::Provider,
-        ),
-        (TESTED_VERSION, json!("someone"), Approver::Unknown),
-        (TESTED_VERSION, Value::Null, Approver::Unknown),
-        // Not probed.
-        ("0.180.0", json!("user"), Approver::Unknown),
+fn rig_auth_003_a_review_by_somebody_else_ends_the_session_at_any_time() {
+    for approvals in every_mode() {
+        let (policy, sandbox) = agreed(approvals);
+        // Written out, so that taking one off the adapter's list fails here.
+        for method in [
+            "item/autoApprovalReview/started",
+            "item/autoApprovalReview/completed",
+            "autoApprovalReview/strictReviewRequired",
+            "guardianWarning",
+        ] {
+            for thread in [Some("thread-1"), Some("thread-2"), None] {
+                // Before the session is open, while its sandbox is checked, and in a turn
+                // with an open request.
+                for before in [1, 2, 5] {
+                    let label = format!("{approvals:?} {method} {thread:?} {before}");
+                    let mut connection = connect(1, None, approvals);
+                    connection.start(&mut Vec::new());
+                    let messages = [
+                        json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}}),
+                        opened(policy, sandbox),
+                        json!({"method": "turn/started", "params": {"threadId": "thread-1",
+                            "turn": {"id": "turn-1"}}}),
+                        json!({"method": "item/started", "params": {"threadId": "thread-1",
+                            "turnId": "turn-1", "item": {"id": "command-1",
+                                "type": "commandExecution", "command": "make"}}}),
+                        approval(json!(0), json!({})),
+                    ];
+                    let (events, _) = feed(&mut *connection, &messages[..before]);
+                    let asked = |body: &Body| matches!(body, Body::RequestOpened(_));
+                    assert_eq!(events.iter().any(asked), before == 5, "{label}: {events:?}");
+
+                    let review = json!({"method": method, "params": {"threadId": thread}});
+                    let mut out = Vec::new();
+                    let line = format!("{review}\n{review}\n");
+                    connection.receive(Input::Stdout(line.into_bytes()), &mut out);
+                    let closes = out.iter().filter(|output| **output == Output::CloseInput);
+                    assert_eq!(closes.count(), 1, "{label}");
+                    let (events, written) = split(out);
+                    // Said once, and never as something unknown.
+                    let [Body::Notice { level, message }] = &events[..] else {
+                        panic!("{label}: {events:?}");
+                    };
+                    assert_eq!(*level, Level::Warning);
+                    assert!(message.contains("decide instead of you"), "{message}");
+                    assert!(message.contains("may already have allowed"), "{message}");
+                    let cancelled = json!({"id": 0, "result": {"decision": "cancel"}});
+                    let expected = if before == 5 { vec![cancelled] } else { vec![] };
+                    assert_eq!(written, expected, "{label}");
+
+                    // It does not open afterwards, and nothing can be answered.
+                    let (events, _) = feed(&mut *connection, &messages[1..2]);
+                    let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+                    assert!(!events.iter().any(ready), "{label}: {events:?}");
+                    let (events, written) = operate(&mut *connection, "late", choose("1-1", "c0"));
+                    assert!(matches!(events[..], [Body::OpRejected { .. }]), "{label}");
+                    assert!(written.is_empty(), "{label}");
+                }
+            }
+        }
+    }
+}
+
+/// The reviewer's own words are shown too.
+#[test]
+fn rig_auth_003_a_reviewers_warning_is_shown_before_the_session_ends() {
+    let mut connection = running(1, TESTED_VERSION);
+    let warning = json!({"method": "guardianWarning",
+        "params": {"threadId": "thread-1", "message": "refused by the reviewer"}});
+    let (events, _) = feed(&mut *connection, &[warning]);
+    let said: Vec<_> = events
+        .iter()
+        .map(|body| match body {
+            Body::Notice { message, .. } => message.as_str(),
+            _ => panic!("{events:?}"),
+        })
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!(said[0], "refused by the reviewer");
+    assert!(said[1].contains("the session was closed"), "{said:?}");
+}
+
+#[test]
+fn the_user_is_named_as_approver_only_on_a_probed_version() {
+    for (version, expected) in [
+        (TESTED_VERSION, Approver::User),
+        ("0.180.0", Approver::Unknown),
     ] {
-        let mut connection = connect(1, None, ApprovalPosture::ProviderDefault);
+        let open = OpenSession {
+            cwd: "/work".into(),
+            resume: None,
+            approvals: ApprovalPosture::ProviderDefault,
+            trusted_workspace: false,
+        };
+        let mut connection = work::connect(&examining(), RunId(1), &open);
         connection.start(&mut Vec::new());
         let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
-        let mut open = opened("on-request", "workspaceWrite");
-        open["result"]["approvalsReviewer"] = reviewer.clone();
+        let open = opened("on-request", "workspaceWrite");
         let (events, _) = feed(&mut *connection, &[agent, open]);
-        let Some(Body::SessionReady { approver, .. }) = events
-            .iter()
-            .find(|e| matches!(e, Body::SessionReady { .. }))
-        else {
-            panic!("{events:?}")
-        };
-        assert_eq!(*approver, expected, "{version} {reviewer}");
+        let approver = events.iter().find_map(|event| match event {
+            Body::SessionReady { approver, .. } => Some(*approver),
+            _ => None,
+        });
+        assert_eq!(approver, Some(expected), "{version}: {events:?}");
     }
 }
 
@@ -1879,7 +2551,12 @@ fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<V
     let open = OpenSession {
         cwd: "/work".into(),
         resume: None,
-        approvals: ApprovalPosture::ProviderDefault,
+        // It opens with no other sandbox.
+        approvals: if sandbox == "workspaceWrite" {
+            ApprovalPosture::AskFirst
+        } else {
+            ApprovalPosture::ProviderDefault
+        },
         trusted_workspace: false,
     };
     let mut codex = codex();
@@ -1887,11 +2564,315 @@ fn checking(host: &str, sandbox: &str) -> (Box<dyn Connection>, Vec<Body>, Vec<V
     let mut connection = work::connect(&codex, RunId(1), &open);
     connection.start(&mut Vec::new());
     let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}});
-    feed_exactly(&mut *connection, &agent);
+    feed(&mut *connection, &[agent]);
     let submit = Operation::Submit { text: "hi".into() };
     operate(&mut *connection, "early", submit);
     let (events, written) = feed_exactly(&mut *connection, &opened("untrusted", sandbox));
     (connection, events, written)
+}
+
+/// Codex can run these without asking, so zrig switches them off, and no session opens
+/// unless Codex says that each of them is.
+#[test]
+fn rig_auth_003_no_session_opens_with_a_tool_that_asks_nobody() {
+    use ApprovalPosture::{AskFirst, AskToEdit, ProviderDefault};
+    let modes = [AskFirst, AskToEdit, ProviderDefault];
+    for (mode, resume) in modes
+        .into_iter()
+        .flat_map(|m| [(m, None), (m, Some("thread-1"))])
+    {
+        let answered = |answers: &[Value]| {
+            let mut connection = connect(1, resume, mode);
+            connection.start(&mut Vec::new());
+            let text = "hello".into();
+            operate(&mut *connection, "early", Operation::Submit { text });
+            let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+            let (_, written) = feed_exactly(&mut *connection, &agent);
+            let asks = written.iter().filter(|sent| is_settings_check(sent));
+            assert!(asks.count() == 2 && connection.opening(), "{written:?}");
+            let mut out = Vec::new();
+            for answer in answers {
+                let answer = format!("{answer}\n").into_bytes();
+                connection.receive(Input::Stdout(answer), &mut out);
+            }
+            (out, connection.opening())
+        };
+        let [search, features] = all_off();
+        for both in [
+            [search.clone(), features.clone()],
+            [features.clone(), search.clone()],
+        ] {
+            let (out, opening) = answered(&both[..1]);
+            assert!(opening && out.is_empty(), "one answer is enough: {out:?}");
+            let (out, opening) = answered(&both);
+            let (events, written) = split(out);
+            let opens = |message: &Value| {
+                let method = message["method"].as_str().unwrap_or_default();
+                method.starts_with("thread/")
+            };
+            assert!(opening && events.is_empty(), "{events:?}");
+            assert!(written.len() == 1 && opens(&written[0]), "{written:?}");
+        }
+
+        // An answer to one question says nothing about the other.
+        let mut swapped = [features.clone(), search.clone()];
+        swapped[0]["id"] = json!("settings-check");
+        swapped[1]["id"] = json!("features-check");
+        let mut answers = swapped.to_vec();
+        for id in ["settings-check", "features-check"] {
+            answers.extend([
+                json!({"id": id, "error": {"code": -32601, "message": "SECRET"}}),
+                json!({"id": id, "result": {"config": "SECRET", "data": "SECRET"}}),
+                json!({"id": id}),
+            ]);
+        }
+        for other in [json!("live"), json!("cached"), json!(false), Value::Null] {
+            let mut answer = search.clone();
+            answer["result"]["config"] = json!({"web_search": other,
+                "mcp_servers": {"own": {"env": {"TOKEN": "SECRET"}}}});
+            answers.push(answer);
+        }
+        for at in 0..recording::FEATURES.len() {
+            for other in [json!(true), json!("false"), Value::Null] {
+                let mut answer = features.clone();
+                answer["result"]["data"][at]["enabled"] = other;
+                answers.push(answer);
+            }
+            let mut answer = features.clone();
+            answer["result"]["data"][at]["name"] = json!("SECRET");
+            answers.push(answer);
+        }
+        for answer in answers {
+            let good = if answer["id"] == "settings-check" {
+                &features
+            } else {
+                &search
+            };
+            for both in [
+                [answer.clone(), good.clone()],
+                [good.clone(), answer.clone()],
+            ] {
+                let (out, opening) = answered(&both);
+                assert!(!opening && out.contains(&Output::CloseInput), "{answer}");
+                assert!(!format!("{out:?}").contains("SECRET"), "{out:?}");
+                let (events, written) = split(out);
+                assert!(written.is_empty(), "{answer}: {written:?}");
+                let says = |body: &&Body| {
+                    matches!(body, Body::Notice { level: Level::Warning, message }
+                        if message.contains("could not make sure"))
+                };
+                let refused = |body: &Body| matches!(body, Body::OpRejected { .. });
+                assert_eq!(events.iter().filter(says).count(), 1, "{events:?}");
+                assert!(events.iter().any(refused), "{answer}: {events:?}");
+            }
+        }
+    }
+}
+
+/// zrig sets one of them by its older name too, and Codex warns about that. Nobody can do
+/// anything about it, so only other names are passed on.
+#[test]
+fn a_warning_about_a_setting_of_zrigs_own_is_not_shown() {
+    let (mut connection, ..) = checking("windows-x86_64", "readOnly");
+    let warning = |name: &str, other: &str| {
+        let summary =
+            format!("`[features].{name}` is deprecated. Use `[features].{other}` instead.");
+        json!({"method": "deprecationNotice", "params": {"summary": summary, "details": null}})
+    };
+    let (events, _) = feed(&mut *connection, &[warning("connectors", "apps")]);
+    assert!(events.is_empty(), "{events:?}");
+    let (events, _) = feed(&mut *connection, &[warning("collab", "multi_agent")]);
+    assert!(
+        matches!(&events[..], [Body::Notice { message, .. }] if message.contains("collab")),
+        "{events:?}"
+    );
+}
+
+/// Codex gets these on its command line, where they come before the person's own settings.
+#[test]
+fn rig_auth_003_every_session_starts_with_these_tools_off() {
+    for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        for resume in [None, Some("thread-1".into())] {
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume: resume.map(ProviderSessionId),
+                approvals,
+                trusted_workspace: false,
+            };
+            let launch = codex().launch(&open, None).expect("a program");
+            let off = [
+                "web_search=\"disabled\"",
+                "features.apps=false",
+                "features.plugins=false",
+                "features.image_generation=false",
+                "features.connectors=false",
+                "features.multi_agent_v2=false",
+                "features.multi_env_copy_file=false",
+            ];
+            let mut expected = vec!["app-server", "--listen", "stdio://"];
+            expected.extend(off.into_iter().flat_map(|off| ["-c", off]));
+            assert_eq!(launch.args, expected);
+        }
+    }
+}
+
+/// RIG-AUTH-003. Where Codex runs commands without asking, no turn starts unless its sandbox
+/// is known to hold them. That depends on what Codex reports, whatever the host asked for.
+#[test]
+fn rig_auth_003_a_session_that_does_not_ask_needs_a_sandbox_that_holds() {
+    let (work, full) = ("workspaceWrite", "dangerFullAccess");
+    let (yes, no) = (json!(true), json!(false));
+    let (starts, fails) = (json!({"exitCode": 0}), json!({"exitCode": 1}));
+    let (seen, here) = (TESTED_VERSION, TESTED_HOST);
+    // The version, the host, what Codex reports, the answer to the sandbox check, and why
+    // the session closes, if it does.
+    let cases = [
+        (seen, here, "on-request", work, &no, &starts, None),
+        (seen, here, "on-request", "readOnly", &no, &starts, None),
+        (seen, here, "never", work, &no, &starts, None),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &yes,
+            &starts,
+            Some("use the network"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &Value::Null,
+            &starts,
+            Some("did not say"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            work,
+            &no,
+            &fails,
+            Some("could not see its sandbox start"),
+        ),
+        (
+            seen,
+            here,
+            "on-request",
+            full,
+            &no,
+            &starts,
+            Some("without a sandbox"),
+        ),
+        (
+            seen,
+            here,
+            "never",
+            full,
+            &no,
+            &starts,
+            Some("without a sandbox"),
+        ),
+        (
+            "0.0.1",
+            here,
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("Codex 0.0.1 on"),
+        ),
+        (
+            seen,
+            "linux-x86_64",
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("on linux-x86_64"),
+        ),
+        (
+            seen,
+            "windows-x86_64",
+            "on-request",
+            work,
+            &no,
+            &starts,
+            Some("on windows-x86_64"),
+        ),
+        // It asks before every command, so an unknown sandbox only means that nothing can
+        // be allowed.
+        (seen, here, "untrusted", work, &yes, &starts, None),
+        (seen, here, "untrusted", work, &no, &fails, None),
+        (seen, "linux-x86_64", "untrusted", work, &no, &starts, None),
+        ("0.0.1", here, "untrusted", work, &no, &starts, None),
+    ];
+    for (version, host, policy, sandbox, network, check, why) in cases {
+        for resume in [None, Some("thread-1".into())] {
+            let what = format!("{version} {host} {policy} {sandbox} {network} {check} {resume:?}");
+            let codex = Codex {
+                host: host.into(),
+                ..codex()
+            };
+            let open = OpenSession {
+                cwd: "/work".into(),
+                resume,
+                approvals: ApprovalPosture::ProviderDefault,
+                trusted_workspace: false,
+            };
+            let mut connection = work::connect(&codex, RunId(1), &open);
+            connection.start(&mut Vec::new());
+            let agent = json!({"id": 1, "result": {"userAgent": format!("zrig/{version}")}});
+            feed(&mut *connection, &[agent]);
+            // The person was quicker than Codex.
+            let submit = |text: &str| Operation::Submit { text: text.into() };
+            operate(&mut *connection, "early", submit("hi"));
+            let mut reply = opened(policy, sandbox);
+            reply["result"]["sandbox"]["networkAccess"] = network.clone();
+            let (mut events, mut written) = feed_exactly(&mut *connection, &reply);
+            if written.iter().any(is_sandbox_check) {
+                let (more, then) = feed_exactly(&mut *connection, &sandbox_check(check.clone()));
+                events.extend(more);
+                written.extend(then);
+            }
+            let is_ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+            let early =
+                |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
+            let said = events.iter().any(|body| {
+                matches!(body, Body::Notice { level: Level::Warning, message }
+                    if message.contains("So the session was closed")
+                        && why.is_some_and(|why| message.contains(why)))
+            });
+            assert_eq!(said, why.is_some(), "{what}: {events:?}");
+            assert_eq!(
+                events.iter().any(is_ready),
+                why.is_none(),
+                "{what}: {events:?}"
+            );
+            assert_eq!(
+                events.iter().any(early),
+                why.is_some(),
+                "{what}: {events:?}"
+            );
+            // Nothing that starts a turn goes out, not now and not later.
+            let (_, later) = operate(&mut *connection, "late", submit("again"));
+            written.extend(later);
+            let turns = written.iter().filter(|message| is_turn_start(message));
+            assert_eq!(
+                turns.count(),
+                if why.is_some() { 0 } else { 2 },
+                "{what}: {written:?}"
+            );
+            // Nobody reads "you can still talk to Codex" about a session that is over.
+            let talk = |body: &Body| matches!(body, Body::Notice { message, .. } if message.contains("still talk"));
+            assert!(
+                why.is_none() || !events.iter().any(talk),
+                "{what}: {events:?}"
+            );
+        }
+    }
 }
 
 fn is_turn_start(message: &Value) -> bool {
@@ -2075,6 +3056,86 @@ fn a_run_that_ends_while_it_opens_is_not_opening() {
     assert!(!connection.opening());
 }
 
+/// With the network a command can reach more than the sandbox shows, so nothing counts as
+/// inside it.
+#[test]
+fn rig_auth_003_a_sandbox_with_the_network_is_unknown() {
+    // A session that reads by itself doesn't open with such a sandbox: see `reads`.
+    for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::ProviderDefault] {
+        for kind in ["workspaceWrite", "readOnly"] {
+            for (network, warning) in [
+                (json!(false), None),
+                (json!(true), Some("lets commands use the network")),
+                (Value::Null, Some("did not say whether commands")),
+                (json!("restricted"), Some("did not say whether commands")),
+            ] {
+                if kind == "readOnly" && approvals == ApprovalPosture::AskFirst {
+                    continue; // Closed for another reason.
+                }
+                let label = format!("{approvals:?} {kind} {network}");
+                let mut connection = connect(1, None, approvals);
+                connection.start(&mut Vec::new());
+                let mut open = opened("untrusted", kind);
+                open["result"]["sandbox"]["networkAccess"] = network.clone();
+                let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+                let (events, _) = feed(&mut *connection, &[agent, open.clone()]);
+                let state = events.iter().find_map(|body| match body {
+                    Body::SessionReady { sandbox, .. } => Some(*sandbox),
+                    _ => None,
+                });
+                let expected = match warning {
+                    None => Sandbox::Active,
+                    Some(_) => Sandbox::Unknown,
+                };
+                assert_eq!(state, Some(expected), "{label}: {events:?}");
+                let warnings: Vec<_> = events
+                    .iter()
+                    .filter_map(|body| match body {
+                        Body::Notice {
+                            level: Level::Warning,
+                            message,
+                        } => Some(message),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(warnings.len(), usize::from(warning.is_some()), "{label}");
+                for message in warnings {
+                    assert!(message.contains(warning.unwrap_or_default()), "{message}");
+                    assert!(message.contains("cannot approve anything"), "{message}");
+                }
+
+                let turn = json!({"method": "turn/started",
+                    "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+                let added = json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+                    "diff": "one"}]);
+                let messages = [turn, file_item(added), file_request()];
+                let (events, _) = feed(&mut *connection, &messages);
+                let Some(Body::RequestOpened(request)) = events.last() else {
+                    panic!("{label}: {events:?}")
+                };
+                let expected = if warning.is_none() && approvals == ApprovalPosture::AskFirst {
+                    within()
+                } else {
+                    Access::Unknown
+                };
+                let access = &request.approval().expect("an approval").access;
+                assert_eq!(*access, expected, "{label}");
+
+                // Whatever it was, a change ends the session.
+                let mut settings = json!({"approvalPolicy": "untrusted",
+                    "approvalsReviewer": "user", "cwd": "/work",
+                    "sandboxPolicy": open["result"]["sandbox"]});
+                settings["sandboxPolicy"]["networkAccess"] = json!(network != json!(true));
+                let changed = json!({"method": "thread/settings/updated",
+                    "params": {"threadId": "thread-1", "threadSettings": settings}});
+                let mut out = Vec::new();
+                connection.receive(Input::Stdout(format!("{changed}\n").into_bytes()), &mut out);
+                assert_eq!(out.last(), Some(&Output::CloseInput), "{label}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
     for (host, sandbox) in [
@@ -2094,5 +3155,124 @@ fn the_sandbox_is_checked_only_where_a_command_can_show_it() {
             )
         };
         assert!(events.iter().any(ready), "{events:?}");
+    }
+}
+
+/// A hook of the user's own can let Codex edit without a request. Nobody then has to
+/// believe that they approved it.
+#[test]
+fn rig_auth_003_an_edit_that_codex_did_not_ask_about_is_named() {
+    let asks = "untrusted";
+    // Which request names the edit, if any: one that can be answered, one before the edit
+    // is known, or one that the adapter refuses at once.
+    let (never, open, early, refused) = (0, 1, 2, 3);
+    for (policy, request, status, said) in [
+        (asks, never, "completed", Some("Codex made this edit")),
+        (asks, never, "failed", Some("Codex tried this edit")),
+        // A hook refused it, so nothing was changed.
+        (asks, never, "declined", None),
+        (asks, open, "completed", None),
+        (asks, open, "failed", None),
+        (asks, early, "completed", None),
+        (asks, refused, "completed", None),
+        // Here Codex edits without asking anyway.
+        ("on-request", never, "completed", None),
+        ("never", never, "completed", None),
+    ] {
+        let what = format!("{policy} {request} {status}");
+        let posture = ApprovalPosture::ProviderDefault;
+        let mut connection = running_as(1, TESTED_VERSION, posture, policy, "workspaceWrite");
+        let started = file_item(json!([{"path": "/work/a.txt", "kind": {"type": "add"},
+            "diff": "one"}]));
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!(status);
+        let mut unknown = file_request();
+        unknown["method"] = json!("item/new/requestApproval");
+        let messages = match request {
+            0 => vec![started, completed],
+            1 => vec![started, file_request(), completed],
+            2 => vec![file_request(), started, completed],
+            _ => vec![started, unknown, completed],
+        };
+        let (events, _) = feed(&mut *connection, &messages);
+        let notices = notices(&events);
+        assert_eq!(
+            notices.len(),
+            usize::from(said.is_some()),
+            "{what}: {events:?}"
+        );
+        let Some(said) = said else { continue };
+        assert!(notices[0].starts_with(said), "{what}: {notices:?}");
+        // Right at the edit, after its end.
+        let [.., Body::ItemEnded { .. }, Body::Notice { level, .. }] = &events[..] else {
+            panic!("{what}: {events:?}")
+        };
+        assert_eq!(*level, Level::Warning, "{what}");
+    }
+}
+
+fn notices(events: &[Body]) -> Vec<&str> {
+    let mut said = Vec::new();
+    for body in events {
+        if let Body::Notice { message, .. } = body {
+            said.push(message.as_str());
+        }
+    }
+    said
+}
+
+/// Where such an edit went is said too, if that is not an ordinary place in the project.
+#[test]
+fn rig_auth_003_an_edit_without_a_request_names_an_unusual_place() {
+    const MADE: &str = "Codex made this edit without asking you";
+    const HOOK: &str = "A hook of your own may have allowed it.";
+    let changes = |paths: &[&str]| {
+        let change = |path: &&str| json!({"path": path, "kind": {"type": "add"}, "diff": "x"});
+        Value::from(paths.iter().map(change).collect::<Vec<_>>())
+    };
+    let into = "/work/.git/hooks/b";
+    for (changes, expected) in [
+        (changes(&["/work/a"]), format!("{MADE}: /work/a. {HOOK}")),
+        (
+            changes(&["/x/a"]),
+            format!("{MADE}: /x/a. {HOOK} Outside the project: /x/a."),
+        ),
+        (
+            changes(&["/work/../a"]),
+            format!("{MADE}: /work/../a. {HOOK} Outside the project: /work/../a."),
+        ),
+        // Both paths of a move count.
+        (
+            moving(into),
+            format!("{MADE}: /work/a, {into}. {HOOK} In .git: {into}."),
+        ),
+        (
+            changes(&["/work/sub/.GIT/b"]),
+            format!("{MADE}: /work/sub/.GIT/b. {HOOK} In .git: /work/sub/.GIT/b."),
+        ),
+        // The unusual ones are named even if they come last.
+        (
+            changes(&["/work/a", "/work/b", "/work/c", "/work/d", into, "/x/a"]),
+            format!(
+                "{MADE}: /work/a, /work/b, /work/c and 3 more. {HOOK} Outside the project: \
+                 /x/a. In .git: {into}."
+            ),
+        ),
+        // Files that cannot be shown.
+        (json!("new"), format!("{MADE}. {HOOK}")),
+    ] {
+        let mut connection = running(1, TESTED_VERSION);
+        let started = file_item(changes);
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let (events, _) = feed(&mut *connection, &[started, completed]);
+        // The recordings' folder is another one here, also inside a sentence.
+        let real = resolved_tmp().join("replay-work").display().to_string();
+        assert_eq!(
+            notices(&events).join("\n").replace(&real, "/work"),
+            expected
+        );
     }
 }

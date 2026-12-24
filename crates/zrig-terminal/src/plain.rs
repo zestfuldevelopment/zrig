@@ -600,7 +600,10 @@ impl Plain {
         let page = self.page;
         if let Some(reason) = self.client.unanswerable(request) {
             // The request's own rows explain why nothing can be granted.
-            if !matches!(reason, Reason::ExpandsAccess | Reason::NotAnswerable) {
+            if !matches!(
+                reason,
+                Reason::ExpandsAccess | Reason::NotAnswerable | Reason::UnsupportedRequest
+            ) {
                 let words = format!("* Answering is off: {}.", reason_words(&reason));
                 page.line(rows, Style::Alert, &words);
             }

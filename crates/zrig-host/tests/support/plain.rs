@@ -31,6 +31,8 @@ pub struct Silent {
     /// Its program says when it works on a turn and when it opens the session, in the words
     /// [`TURN`] and [`OPEN`].
     pub tells: bool,
+    /// Says that an answer closed its request, as it writes it.
+    pub closes_answers: bool,
     /// What it does with its next input.
     pub next: Rc<RefCell<Vec<Output>>>,
 }
@@ -54,6 +56,7 @@ impl Default for Silent {
             forgets_the_exit: false,
             expects_receipts: false,
             tells: false,
+            closes_answers: false,
             next: Rc::default(),
         }
     }
@@ -88,6 +91,11 @@ impl Connection for Silent {
         };
         if let Some(line) = line {
             out.push(Output::Write(line.into_bytes()));
+            if let (Operation::Answer { request, .. }, true) = (&operation, self.closes_answers) {
+                let close = RequestClose::AfterAnswer;
+                let request = request.clone();
+                out.push(event(Body::RequestClosed { request, close }));
+            }
             if !self.expects_receipts {
                 out.push(event(Body::OpSent { op }));
             }
@@ -205,8 +213,14 @@ pub fn session_ready() -> Output {
 /// Knows only what these tests need.
 pub struct Words;
 
-/// There is only one.
+/// The item `i`.
 pub const ITEM: Name = Name(1);
+
+/// The items `i1`, `i2` and so on have names of their own.
+fn name(item: &ItemId) -> Name {
+    let number = item.to_string()[1..].parse::<u64>();
+    Name(ITEM.0 + number.unwrap_or(0))
+}
 
 impl Bridge for Words {
     fn started(&mut self) -> Vec<Signal> {
@@ -234,20 +248,25 @@ impl Bridge for Words {
             Body::OpSent { op } => dispatch(op, DispatchStatus::Sent),
             Body::OpAcknowledged { op, .. } => dispatch(op, DispatchStatus::Acknowledged),
             Body::Notice { message, .. } => vec![notice(&message)],
-            Body::ItemStarted { kind, .. } => {
+            Body::ItemStarted { item, kind, .. } => {
                 let ItemKind::OtherTool { name: text, .. } = kind else {
                     panic!("{kind:?}");
                 };
                 vec![Signal::ItemStarted {
-                    item: ITEM,
+                    item: name(&item),
                     turn: None,
                     kind: zrig_proto::ItemKind::Tool,
                     text,
                     operation: None,
                 }]
             }
-            Body::ItemOutput { text, .. } => vec![Signal::ItemOutput { item: ITEM, text }],
-            Body::ItemEnded { end, text, .. } => {
+            Body::ItemOutput { item, text } => {
+                let item = name(&item);
+                vec![Signal::ItemOutput { item, text }]
+            }
+            Body::ItemEnded {
+                item, end, text, ..
+            } => {
                 let (outcome, stopped_by) = match end {
                     ItemEnd::Completed => (ItemOutcome::Completed, None),
                     ItemEnd::Cancelled(StoppedBy::Person) => {
@@ -257,7 +276,7 @@ impl Bridge for Words {
                     end => panic!("{end:?}"),
                 };
                 vec![Signal::ItemEnded {
-                    item: ITEM,
+                    item: name(&item),
                     outcome,
                     stopped_by,
                     text,
@@ -265,6 +284,8 @@ impl Bridge for Words {
                 }]
             }
             Body::RunEnded { exit, .. } => vec![ended(exit.code.map(i64::from))],
+            // The run itself looks at them, and nothing here tells a session.
+            Body::TurnStarted { .. } | Body::TurnEnded { .. } => vec![],
             body => panic!("{body:?}"),
         }
     }

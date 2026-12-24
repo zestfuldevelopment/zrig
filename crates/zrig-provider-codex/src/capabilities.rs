@@ -16,6 +16,11 @@ pub const TESTED_HOST: &str = "linux-aarch64";
 /// an account can have `auto_review` as its default. The adapter asks for `user` and
 /// closes the session if Codex reports anything else.
 pub const TESTED_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
+/// Where `tests/sandbox/reads.rs` showed that a command can read, and neither write nor use
+/// the network. All are [`TESTED_HOSTS`] too.
+pub const READING_HOSTS: [&str; 2] = [TESTED_HOST, "macos-aarch64"];
+/// Where only [`Limit::RefusedFileChange`] is relied on. No request can be allowed there.
+const REFUSING_HOSTS: [&str; 2] = ["linux-x86_64", "windows-x86_64"];
 
 pub(crate) fn record() -> CapabilityRecord {
     let entries = [
@@ -119,7 +124,11 @@ pub(crate) fn record() -> CapabilityRecord {
             )
         })
         .collect();
-    let observed = TESTED_HOSTS.map(|host| {
+    let on = |host: &str| Probed {
+        provider_version: TESTED_VERSION.into(),
+        host: host.into(),
+    };
+    let tested = TESTED_HOSTS.map(|host| {
         let mut entries = entries.clone();
         if host != TESTED_HOST {
             for entry in entries.values_mut() {
@@ -130,13 +139,21 @@ pub(crate) fn record() -> CapabilityRecord {
             }
         }
         Observation {
-            on: Probed {
-                provider_version: TESTED_VERSION.into(),
-                host: host.into(),
-            },
+            on: on(host),
             entries,
-            limits: [Limit::Sandbox, Limit::Approver, Limit::FileChange].into(),
+            limits: [
+                Limit::Sandbox,
+                Limit::Approver,
+                Limit::FileChange,
+                Limit::RefusedFileChange,
+            ]
+            .into(),
         }
+    });
+    let refusing = REFUSING_HOSTS.map(|host| Observation {
+        on: on(host),
+        entries: BTreeMap::new(),
+        limits: [Limit::RefusedFileChange].into(),
     });
     CapabilityRecord {
         adapter: "codex".into(),
@@ -144,7 +161,7 @@ pub(crate) fn record() -> CapabilityRecord {
         transport: "app-server stdio".into(),
         provider_version: TESTED_VERSION.into(),
         host: TESTED_HOST.into(),
-        observed: observed.into(),
+        observed: tested.into_iter().chain(refusing).collect(),
         entries,
     }
 }

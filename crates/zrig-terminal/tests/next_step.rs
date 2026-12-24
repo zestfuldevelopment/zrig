@@ -9,8 +9,8 @@ use common::*;
 use zrig_terminal::zrig_core::proto::*;
 use zrig_terminal::{App, Here, Plain};
 
-const STEP: &str = "If `zrig` started this host, you can start over: leave, run `zrig stop`, \
-                    then `zrig`. The new start doesn't know this conversation.";
+const STEP: &str = "If `zrig` started this host, you can start over: leave, then run \
+                    `zrig` again. The new start doesn't know this conversation.";
 const AGAIN: &str = "send your message again";
 const LOST: &str = "The turn was lost: what it did last is unknown. Check what it changed";
 
@@ -118,14 +118,21 @@ fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
         start_over: Some((stop.into(), start.into())),
         ..Here::default()
     };
+    // Once the run has ended, and while it hangs.
     let cases = [
         (
             told("zrig stop", "zrig"),
-            Some("run `zrig stop`, then `zrig`."),
+            Some([
+                "leave, then run `zrig` again.",
+                "leave, run `zrig stop`, then `zrig`.",
+            ]),
         ),
         (
             told("zrig demo stop", "zrig demo"),
-            Some("run `zrig demo stop`, then `zrig demo`."),
+            Some([
+                "leave, then run `zrig demo` again.",
+                "leave, run `zrig demo stop`, then `zrig demo`.",
+            ]),
         ),
         (Here::default(), None),
     ];
@@ -138,7 +145,7 @@ fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
         (slow, "It may still do so."),
     ];
     for (here, named) in cases {
-        for (state, what) in &states {
+        for (nth, (state, what)) in states.iter().enumerate() {
             let mut app = App::new(client(), (72, 32)).here(here.clone());
             let mut printer = Plain::new(client(), 72).here(here.clone());
             let mut rows = Vec::new();
@@ -149,7 +156,7 @@ fn rig_life_001_the_commands_are_the_ones_the_view_was_handed() {
             for said in [said(&mut app), words(&rows.join(" "))] {
                 assert!(said.contains(what), "{said}");
                 match named {
-                    Some(named) => assert!(said.contains(named), "{said}"),
+                    Some(named) => assert!(said.contains(named[nth]), "{said}"),
                     None => {
                         assert!(!said.contains("start over"), "{said}");
                         assert!(!said.contains("run `zrig"), "{said}");

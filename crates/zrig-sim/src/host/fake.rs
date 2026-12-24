@@ -136,10 +136,17 @@ impl Fake {
         }
         if !self.ready {
             // Some cannot start, and say why.
-            self.fails = more.is_multiple_of(32);
+            self.fails = more.is_multiple_of(16);
             if self.fails {
                 let text = "cannot start".into();
-                return say(Signal::Notice { text });
+                return say(match more / 16 % 4 {
+                    // Most say a limit, because a notice can come from elsewhere too.
+                    0 => Signal::Notice { text },
+                    _ => Signal::Limit {
+                        text,
+                        resets_at: None,
+                    },
+                });
             }
             self.ready = true;
             return say(self.says_ready(more));
@@ -238,13 +245,17 @@ impl Fake {
                 item: Name(more % (self.items + 1) + 1),
                 text: "x".repeat((more % 90) as usize),
             }),
-            18 | 19 => say(Signal::ItemEnded {
-                item: Name(more % (self.items + 1) + 1),
-                outcome: ItemOutcome::Completed,
-                stopped_by: None,
-                text: more.is_multiple_of(2).then(|| "done".into()),
-                exit_code: None,
-            }),
+            // Also for one that has ended, and then often in another way.
+            18 | 19 => {
+                let (outcome, stopped_by) = ending(more / 64);
+                say(Signal::ItemEnded {
+                    item: Name(more % (self.items + 1) + 1),
+                    outcome,
+                    stopped_by,
+                    text: more.is_multiple_of(2).then(|| "done".into()),
+                    exit_code: (more / 1024).is_multiple_of(2).then_some((more % 3) as i64),
+                })
+            }
             20 => say(match more % 4 {
                 0 => Signal::Notice {
                     text: "note".into(),
@@ -316,6 +327,22 @@ fn exited() -> Signal {
     }
 }
 
+/// Every outcome of the protocol, some of them with what stopped the item.
+fn ending(roll: u64) -> (ItemOutcome, Option<StoppedBy>) {
+    match roll % 11 {
+        0 | 1 => (ItemOutcome::Completed, None),
+        2 => (ItemOutcome::Failed, None),
+        3 => (ItemOutcome::Cancelled, None),
+        4 => (ItemOutcome::Cancelled, Some(StoppedBy::Person)),
+        5 => (ItemOutcome::Cancelled, Some(StoppedBy::TimeLimit)),
+        6 => (ItemOutcome::Cancelled, Some(StoppedBy::Unknown)),
+        7 => (ItemOutcome::NotRun, None),
+        8 => (ItemOutcome::NotRun, Some(StoppedBy::Person)),
+        9 => (ItemOutcome::Ended, None),
+        _ => (ItemOutcome::Unresolved, None),
+    }
+}
+
 fn ready(more: u64, continues: bool) -> Signal {
     let support = |n: u64| match more / n % 8 {
         0 => Support::Unsupported,
@@ -366,6 +393,12 @@ fn ask(roll: u64) -> Ask {
     }
     if !(roll / 64).is_multiple_of(4) {
         options.push(option("deny", Deny, Scope::Once));
+    }
+    if (roll / 512).is_multiple_of(8) {
+        // A denial can then have the ID of a grant, and so can another grant.
+        let taken = options[(roll / 4096) as usize % options.len()].id.clone();
+        let effect = [Deny, Allow][(roll / 32768) as usize % 2];
+        options.push(option(taken.as_str(), effect, Scope::Once));
     }
     Ask::Approval {
         operation: Operation::Command {

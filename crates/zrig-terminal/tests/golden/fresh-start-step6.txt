@@ -1,7 +1,7 @@
 zrig · connected · idle · ‹Fake provider› · ‹~/work/kiwi›
 ! The provider exited.
-! If `zrig` started this host, you can start over: leave, run `zrig
-  stop`, then `zrig`. The new start doesn't know this conversation.
+! If `zrig` started this host, you can start over: leave, then run
+  `zrig` again. The new start doesn't know this conversation.
 you:
 │ Call the project Kiwi.
 assistant:

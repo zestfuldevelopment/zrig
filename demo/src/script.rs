@@ -3,7 +3,8 @@
 //! which those steps send their messages.
 
 use std::time::Duration;
-use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, Plan, Step};
+use zrig_provider_fake::OnInterrupt;
+use zrig_provider_fake::process::{About, Act, Ask, AskItem, During, NEVER, Plan, Step};
 
 /// How often a step about conflicting answers needs a request.
 pub const CASES: usize = 5;
@@ -85,6 +86,33 @@ pub fn asking(pace: Duration, ends_turn: bool) -> Plan {
         }),
         step(Act::Text("That was the last step.".into())),
     ]];
+    plan
+}
+
+/// Each turn stops once its command runs. It goes on if the provider is told to, and
+/// ends if it is interrupted.
+pub fn hold(plan: &mut Plan) {
+    for turn in &mut plan.turns {
+        let run = turn
+            .iter()
+            .position(|step| matches!(step.act, Act::Run { .. }));
+        let hold = Step {
+            delay: 0,
+            act: Act::Hold,
+        };
+        turn.insert(run.map_or(0, |run| run + 1), hold);
+    }
+}
+
+/// The demo host's provider, which is told what to do once `make test` runs: when to
+/// go on with its turn, and when to acknowledge an interrupt.
+pub fn told(pace: Duration) -> Plan {
+    let mut plan = zrig_host::demo::plan(pace);
+    plan.on_interrupt = OnInterrupt::Ack {
+        after: NEVER,
+        late: 0,
+    };
+    hold(&mut plan);
     plan
 }
 

@@ -5,19 +5,45 @@ use zrig_core::proto::{
     SessionId, SessionRestarted, Snapshot, State,
 };
 use zrig_core::{Replica, Sync};
-use zrig_sim::replica::{self, Link};
+use zrig_sim::replica::{self, Counts, Link};
 
+/// What must occur on each kind of link.
+const SITUATIONS: [&str; 13] = [
+    "an answer is possible",
+    "an answer is possible, and the client does not know the sandbox state",
+    "catching up",
+    "events are missing",
+    "it expands access, or might",
+    "its turn or run is over or interrupted",
+    "live",
+    "only a no is possible",
+    "the client does not know all of it",
+    "the connection is gone",
+    "the request cannot be answered here",
+    "the state cannot be continued",
+    "the viewer cannot act at all",
+];
+
+/// No seed breaks a rule, and together they reach every situation.
 fn holds(link: Link) {
     let mut found = std::collections::BTreeMap::new();
+    let mut counts = Counts::new();
     for seed in 0..1_000 {
-        for (rule, detail) in replica::run(seed, link) {
+        let (breaches, seen) = replica::run(seed, link);
+        for (rule, detail) in breaches {
             found.entry(rule).or_insert((seed, detail));
+        }
+        for (what, count) in seen {
+            *counts.entry(what).or_default() += count;
         }
     }
     for (rule, (seed, detail)) in &found {
         eprintln!("{rule:?}, seed {seed}: {detail}\n");
     }
     assert!(found.is_empty(), "{link:?}: see the breaches above");
+    let missing = SITUATIONS.iter();
+    let missing = missing.filter(|what| !counts.contains_key(**what));
+    assert_eq!(missing.collect::<Vec<_>>(), Vec::<&&str>::new(), "{link:?}");
 }
 
 #[test]

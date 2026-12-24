@@ -330,6 +330,32 @@ func everySharedEventSurvivesARewrite() throws {
     }
 }
 
+@Test("RIG-AUTH-003: this version gets a request's digest exactly when it knows all that is asked")
+func digestsOfSharedRequests() throws {
+    var known: [Bool: Int] = [:]
+    for fixture in try load() {
+        for value in fixture.events where value["kind"] == .string("request.opened") {
+            guard let raw = value["body"]?["ask"], let ask = try? raw.decode(Ask.self) else { continue }
+            let sent = try #require(try value["body"]?["digest"]?.decode(WireString.self))
+            #expect(raw.digest == sent, "\(fixture.name)")
+            let whole = try JSONValue(encoding: ask) == raw
+            #expect((ask.digest == sent) == whole, "\(fixture.name)")
+            known[whole, default: 0] += 1
+        }
+    }
+    #expect(known[true] != nil && known[false] != nil)
+}
+
+@Test("RIG-AUTH-003: every reader works out the same digest from what it has read")
+func sharedDigests() throws {
+    for line in try wire("digests").joined() {
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        try #require(parts.count == 2)
+        let ask = try json(parts[1]).decode(Ask.self)
+        #expect(ask.digest == WireString(parts[0]), "\(line)")
+    }
+}
+
 /// The lines of a raw-text file, in the groups that empty lines separate.
 private func wire(_ name: String) throws -> [[String]] {
     let file = try #require(directory).appendingPathComponent("wire/\(name).txt")
@@ -373,6 +399,16 @@ func sharedRawText() throws {
             #expect(!frames[..<index].contains(one), "\(group[index])")
         }
     }
+}
+
+@Test("RIG-AUTH-003: each mode has the word that the shared example shows")
+func eachModeHasTheWordOfTheExample() throws {
+    let example = try #require(try load().first { $0.name == "fresh-start" })
+    let modes = try example.events.compactMap { event -> RunMode? in
+        guard try text(event["session"]) == "ses_1", try text(event["kind"]) == "run.starting" else { return nil }
+        return try event["body"]?["mode"]?.decode(RunMode.self)
+    }
+    #expect(modes == [.edits, .readsAndEdits, .sandbox, RunMode(rawValue: "something new")])
 }
 
 // The table that says how text from outside is drawn, here as in the terminal.

@@ -113,6 +113,7 @@ impl Client {
             Err(
                 reason @ (Reason::ExpandsAccess
                 | Reason::NotAnswerable
+                | Reason::UnsupportedRequest
                 | Reason::Unsupported
                 | Reason::Interrupted
                 | Reason::TurnEnded

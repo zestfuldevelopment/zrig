@@ -59,7 +59,7 @@ public enum ToolState: Equatable, Sendable {
 
 extension SessionState {
     /// Adds up the turns. Nil before one has ended, because what it lacks may still come:
-    /// a view then says nothing about usage.
+    /// a view then says that the usage is not known yet.
     public var totalUsage: TotalUsage? {
         guard turns.contains(where: { $0.outcome != nil }) else { return nil }
         return TotalUsage(

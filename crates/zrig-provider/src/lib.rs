@@ -105,6 +105,10 @@ pub enum ApprovalPosture {
     ProviderDefault,
     /// Ask before anything the provider does not consider known-safe.
     AskFirst,
+    /// Ask before every edit. Commands run without asking, in a sandbox that cannot write and
+    /// has no network. So the provider can read by itself, also outside the workspace. Every
+    /// request for more than that is refused.
+    AskToEdit,
 }
 
 /// How to start the provider process. The host performs the launch.
@@ -143,6 +147,13 @@ impl std::fmt::Debug for Callback {
 pub trait Provider {
     /// What this adapter supports, before a process has reported its version.
     fn capabilities(&self) -> CapabilityRecord;
+
+    /// Whether this adapter keeps what the posture promises, on this host. A host starts
+    /// nothing with one that the adapter does not name here, because an adapter may treat a
+    /// posture that it does not know like the user's own configuration.
+    fn can_run(&self, approvals: ApprovalPosture) -> bool {
+        approvals == ApprovalPosture::AskFirst
+    }
 
     /// Whether the host must serve a [`Callback`] for each run.
     fn needs_callback(&self) -> bool {

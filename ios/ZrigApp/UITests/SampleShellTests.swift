@@ -60,6 +60,59 @@ final class SampleShellTests: XCTestCase {
         attach(app, named: "sample-unchecked")
     }
 
+    /// RIG-AUTH-003, RIG-EVT-003: a request that this app does not know in full says so, and
+    /// offers nothing to answer it with. What is known of it still shows.
+    @MainActor
+    func testARequestOfANewerHostCannotBeAnswered() {
+        let app = launch("--sample-newer-host")
+
+        let unknown = "This version of zrig does not know all of this request"
+        let elsewhere = "\(unknown), so it cannot be answered here. A newer version can answer it."
+        // The last has been answered in another view.
+        for (request, words) in [("r1", elsewhere), ("r2", elsewhere), ("r3", "\(unknown).")] {
+            let note = app.staticTexts.matching(identifier: "incomplete-\(request)").firstMatch
+            XCTAssertTrue(note.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(note.label, words)
+        }
+        let decision = app.staticTexts.matching(identifier: "decision-r3").firstMatch
+        XCTAssertEqual(decision.label, "Allow, chosen by Terminal")
+        XCTAssertTrue(app.staticTexts["cargo test"].exists)
+        XCTAssertTrue(app.staticTexts["Which profile?"].exists)
+        // Nothing to answer with, and no word about the access.
+        for prefix in ["option-", "choice-", "answer-", "refused-"] {
+            let found = NSPredicate(format: "identifier BEGINSWITH %@", prefix)
+            XCTAssertEqual(app.descendants(matching: .any).matching(found).count, 0, prefix)
+        }
+        // Stopping the turn does not wait for it.
+        XCTAssertTrue(app.buttons["interrupt"].isEnabled)
+        attach(app, named: "sample-newer-host")
+    }
+
+    /// RIG-AUTH-003, RIG-EVT-003: a reason about the access that this app does not know leaves
+    /// only the denial, and the card says why.
+    @MainActor
+    func testANewReasonAboutTheAccessLeavesOnlyTheDenial() {
+        let app = launch("--sample-new-access")
+
+        let deny = app.buttons["option-r1-deny"]
+        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        XCTAssertTrue(deny.isEnabled)
+        XCTAssertFalse(app.buttons["option-r1-allow"].isEnabled)
+        let refused = app.staticTexts.matching(identifier: "refused-r1").firstMatch
+        let unknown = "This version of zrig does not know what allowing this adds to the provider's access"
+        XCTAssertEqual(
+            refused.label,
+            "\(unknown), so it cannot be allowed here. A newer version may be able to allow it.")
+        attach(app, named: "sample-new-access")
+
+        deny.tap()
+        let decision = app.staticTexts.matching(identifier: "decision-r1").firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 5))
+        XCTAssertEqual(decision.label, "Deny, chosen by Phone")
+        // No version can allow it any more.
+        XCTAssertEqual(refused.label, "\(unknown).")
+    }
+
     @MainActor
     func testQuestionNeedsAChoiceBeforeItCanBeAnswered() {
         let app = launch("--sample")

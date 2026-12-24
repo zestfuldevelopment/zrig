@@ -4,8 +4,9 @@ use super::*;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use zrig_provider::Request;
+use zrig_provider::{ItemKind, Request};
 
 /// A workspace with a file `a`, a folder `sub` and a place outside it.
 struct Place(PathBuf);
@@ -54,27 +55,29 @@ impl Place {
         changes: Value,
         reason: Option<&str>,
     ) -> (Box<dyn Connection>, Request) {
-        self.asks_in(cwd, None, changes, reason)
+        self.asks_in(ApprovalPosture::AskFirst, cwd, None, changes, reason)
     }
 
     fn asks_in(
         &self,
+        approvals: ApprovalPosture,
         cwd: &str,
         resume: Option<&str>,
         changes: Value,
         reason: Option<&str>,
     ) -> (Box<dyn Connection>, Request) {
+        let (policy, sandbox) = agreed(approvals);
         let open = OpenSession {
             cwd: self.at(cwd),
             resume: resume.map(Into::into),
-            approvals: ApprovalPosture::AskFirst,
+            approvals,
             trusted_workspace: false,
         };
         let mut connection = codex().connect(RunId(1), &open);
         connection.start(&mut Vec::new());
         let messages = [
             json!({"id": 1, "result": {"userAgent": format!("zrig/{TESTED_VERSION}")}}),
-            opened("untrusted", "workspaceWrite"),
+            opened(policy, sandbox),
             json!({"method": "turn/started",
                 "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
             json!({"method": "item/started", "params": {"threadId": "thread-1",
@@ -302,7 +305,13 @@ fn rig_auth_003_a_workspace_replaced_by_a_link_before_a_resume_is_unknown() {
     let resumes = || {
         let change = json!([{"path": place.at("work/a"), "kind": {"type": "update"},
             "diff": "x"}]);
-        let (_, request) = place.asks_in("work", Some("thread-1"), change, None);
+        let (_, request) = place.asks_in(
+            ApprovalPosture::AskFirst,
+            "work",
+            Some("thread-1"),
+            change,
+            None,
+        );
         request.approval().expect("approval").access.clone()
     };
     assert_eq!(resumes(), within());
@@ -412,4 +421,158 @@ fn rig_auth_003_an_approval_is_not_sent_once_the_target_of_a_move_leads_elsewher
         matches!(&events[..], [Body::OpRejected { .. }]),
         "{events:?}"
     );
+}
+
+/// An edit that Codex made without a request (RIG-AUTH-003). The path alone would look
+/// as if it stayed in the project.
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_edit_without_a_request_says_that_a_path_is_a_link() {
+    let place = Place::new();
+    place.link("outside/o", "away");
+    let open = OpenSession {
+        cwd: place.at("work"),
+        resume: None,
+        approvals: ApprovalPosture::AskFirst,
+        trusted_workspace: false,
+    };
+    for (name, link) in [("away", true), ("a", false)] {
+        let mut connection = codex().connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let path = place.at("work").join(name);
+        let started = file_item(json!([{"path": path, "kind": {"type": "update"},
+            "diff": "x"}]));
+        let mut completed = started.clone();
+        completed["method"] = json!("item/completed");
+        completed["params"]["item"]["status"] = json!("completed");
+        let mut opened = opened("untrusted", "workspaceWrite");
+        opened["result"]["cwd"] = json!(place.at("work"));
+        let agent = format!("zrig/{TESTED_VERSION} (test)");
+        let messages = [
+            json!({"id": 1, "result": {"userAgent": agent}}),
+            opened,
+            json!({"method": "turn/started",
+                "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}}),
+            started,
+            completed,
+        ];
+        let (events, _) = feed(&mut *connection, &messages);
+        let said = notices(&events);
+        let last = said.last().expect("a notice");
+        assert!(last.contains("without asking you"), "{said:?}");
+        assert_eq!(last.contains("goes through a link"), link, "{said:?}");
+    }
+}
+
+/// Something can put a link in the way after the answer was checked. zrig looks again when
+/// the edit has ended, also one that an interrupt cut off (RIG-AUTH-003).
+#[cfg(unix)]
+#[test]
+fn rig_auth_003_an_allowed_edit_is_looked_at_again() {
+    for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::AskToEdit] {
+        for (status, allow, swap, warns) in [
+            ("completed", true, true, true),
+            ("failed", true, true, true),
+            ("interrupted", true, true, true),
+            ("completed", true, false, false),
+            ("declined", false, true, false),
+        ] {
+            let label = format!("{approvals:?} {status} {allow} {swap}");
+            let place = Place::new();
+            let path = place.at("work/sub/n");
+            let change = json!([{"path": path, "kind": {"type": "add"}, "diff": "x"}]);
+            let (mut connection, request) =
+                place.asks_in(approvals, "work", None, change.clone(), None);
+            let approval = request.approval().expect("approval");
+            assert_eq!(approval.access, within(), "{label}");
+            let mut choices = approval.choices.iter();
+            let choice = choices.find(|choice| choice.allows == allow && !choice.ends_turn);
+            let answer = Operation::Answer {
+                request: request.id.clone(),
+                answer: Answer::Choice(choice.expect("a choice").id.clone()),
+            };
+            let (events, written) = operate(&mut *connection, "answer", answer);
+            assert_eq!((events.len(), written.len()), (0, 1), "{label}");
+            if swap {
+                fs::remove_dir(place.at("work/sub")).expect("folder");
+                place.link("outside", "sub");
+            }
+            let end = if status == "interrupted" {
+                json!({"method": "turn/completed", "params": {"threadId": "thread-1",
+                    "turn": {"id": "turn-1", "status": status}}})
+            } else {
+                json!({"method": "item/completed", "params": {"threadId": "thread-1",
+                    "turnId": "turn-1", "item": {"id": "file-1", "type": "fileChange",
+                        "changes": change, "status": status}}})
+            };
+            let (events, _) = feed(&mut *connection, &[end]);
+            let said = notices(&events);
+            assert_eq!(said.len(), usize::from(warns), "{label}: {events:?}");
+            for message in said {
+                let words = ["looked again", "work/sub/n", "goes through a link"];
+                let all = words.iter().all(|word| message.contains(word));
+                assert!(all, "{label}: {message}");
+            }
+        }
+    }
+}
+
+/// Codex asks for no picture, so the person has to see which one it was, and where.
+#[test]
+fn rig_auth_003_a_picture_from_elsewhere_is_named() {
+    let place = Place::new();
+    let opens = |approvals, path: &Path| {
+        let (policy, sandbox) = agreed(approvals);
+        let open = OpenSession {
+            cwd: place.at("work"),
+            resume: None,
+            approvals,
+            trusted_workspace: false,
+        };
+        let mut connection = codex().connect(RunId(1), &open);
+        connection.start(&mut Vec::new());
+        let mut reply = opened(policy, sandbox);
+        reply["result"]["cwd"] = json!(place.at("work"));
+        let agent = json!({"id": 1, "result": {"userAgent": "zrig/0.179.0"}});
+        feed(&mut *connection, &[agent, reply]);
+        let turn = json!({"method": "turn/started",
+            "params": {"threadId": "thread-1", "turn": {"id": "turn-1"}}});
+        let item = json!({"method": "item/started", "params": {"threadId": "thread-1",
+            "turnId": "turn-1", "item": {"type": "imageView", "id": "item-1", "path": path}}});
+        let (events, _) = feed(&mut *connection, &[turn, item]);
+        let shown = events.iter().any(|body| {
+            matches!(body, Body::ItemStarted { kind: ItemKind::OtherTool { name, input }, .. }
+                if name == "imageView" && Path::new(input) == path)
+        });
+        assert!(shown, "{events:?}");
+        let mut notices = events.into_iter().filter_map(|body| match body {
+            Body::Notice { message, .. } => Some(message),
+            _ => None,
+        });
+        let notice = notices.next();
+        assert_eq!(notices.next(), None);
+        notice
+    };
+    let outside = "This picture is outside the project, and Codex opens it without asking: ";
+    let unknown = "zrig can't tell whether this picture is in the project, and Codex opens it \
+                   without asking: ";
+    let mut cases = vec![
+        ("work/a", None),
+        ("work/sub/../a", None),
+        ("outside/o", Some(outside)),
+        ("work/../outside/o", Some(outside)),
+        ("work/gone", Some(unknown)),
+    ];
+    #[cfg(unix)]
+    {
+        place.link("outside", "away");
+        cases.push(("work/away/o", Some(outside)));
+    }
+    for (path, expected) in cases.drain(..) {
+        let path = place.at(path);
+        let expected = expected.map(|words| format!("{words}{}", path.display()));
+        for approvals in [ApprovalPosture::AskFirst, ApprovalPosture::AskToEdit] {
+            assert_eq!(opens(approvals, &path), expected, "{approvals:?}");
+        }
+    }
 }

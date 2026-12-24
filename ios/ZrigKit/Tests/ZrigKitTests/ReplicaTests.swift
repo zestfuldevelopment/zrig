@@ -12,7 +12,7 @@ private func event(
         """
         {"kind":"event","body":{"schema":0,"session":"ses_1","ends_commit":\(ends),
         "cursor":{"incarnation":"\(incarnation)","sequence":\(sequence)},"id":"\(id ?? "e\(sequence)")",
-        "at":\(at),"kind":"\(kind)","skippable":\(skippable),"body":\(body)}}
+        "at":\(at),"kind":"\(kind)","skippable":\(skippable),"body":\(try withDigest(body))}}
         """)
 }
 
@@ -385,7 +385,7 @@ func requestAfterInterrupt() throws {
 
 @Test(
     "A request that widens access, or may, is blocked as expands_access",
-    arguments: [#""access":"expands","#, #""access":"later_basis","#, #""access":"probed_case","#, ""])
+    arguments: [#""access":"expands","#, #""access":"probed_case","#, ""])
 func wideningIsRefused(member: String) throws {
     var replica = try waitingForApproval()
     replica.receive(
@@ -551,6 +551,27 @@ func accessFitsSandbox(access: String, sandbox: String?, counts: Bool) throws {
     guard case .approval(let approval) = replica.state.requests.last?.ask else { throw CancellationError() }
     #expect(approval.staysWithin(replica.state.run) == counts)
     #expect(replica.checkpoint(for: phone).allows(.decide(RequestID("req_2")!, revision: 1)) == counts)
+}
+
+@Test(
+    "RIG-AUTH-003: a reason about access that is new to this app leaves only the denial",
+    arguments: [("harmless", true, true), ("harmless", false, false), ("expands", true, false)])
+func newAccess(access: String, canDeny: Bool, open: Bool) throws {
+    var replica = try waitingForApproval(sandbox: "active")
+    let deny = #",{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}"#
+    let ask = #"""
+        {"kind":"approval","operation":{"kind":"command","command":"ls"},"access":"\#(access)",
+        "options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}\#(canDeny ? deny : "")]}
+        """#
+    let digest = try json(ask).digest.text
+    let body = #"{"request":"req_2","revision":1,"digest":"\#(digest)","ask":\#(ask)}"#
+    replica.receive(try event(7, kind: "request.opened", body: body))
+    guard case .approval(let approval) = replica.state.requests.last?.ask else { throw CancellationError() }
+    #expect(approval.options.map(approval.offers) == (canDeny ? [false, true] : [false]))
+    let decide = SessionAction.decide(RequestID("req_2")!, revision: 1)
+    let controls = replica.controls(for: phone)
+    #expect(controls.actions.contains(decide) == open)
+    #expect(controls.blocked.contains { $0.action == decide && $0.reason == .expandsAccess } != open)
 }
 
 @Test("RIG-EVT-005: a command names the fence of the state it was made from")

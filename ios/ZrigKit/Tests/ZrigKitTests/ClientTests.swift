@@ -120,15 +120,13 @@ private struct Peer {
     }
 
     /// A session with one pending approval.
-    func history(head: Int = 5, command: String = "ls", digest: String = "d") throws {
+    func history(head: Int = 5, command: String = "ls") throws {
         try attached(head: head)
         try event(1, "session.created", "{}")
         try event(2, "actor.admitted", #"{"actor":"act_phone","label":"Phone","can":["submit","decide","interrupt"]}"#)
         try event(3, "run.starting", #"{"run":1,"label":"r"}"#)
         try event(4, "run.ready", #"{"run":1,"capabilities":{}}"#)
-        try event(
-            5, "request.opened",
-            #"{"request":"req_1","revision":1,"digest":"\#(digest)","ask":{"kind":"approval","operation":{"kind":"command","command":"\#(command)"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
+        try event(5, "request.opened", asking(for: command))
     }
 
     func drop() { pipe.toClient.finish() }
@@ -172,7 +170,13 @@ private struct Harness {
 
 private let request = RequestID("req_1")!
 private let decide = SessionAction.decide(request, revision: 1)
-private let allow = SessionIntent.decide(request, revision: 1, digest: "d", answer: .option(OptionID("allow")!))
+/// The approval in `history`, with the digest that a host gives it.
+private func asking(for command: String) throws -> String {
+    try withDigest(
+        #"{"request":"req_1","revision":1,"digest":"d","ask":{"kind":"approval","operation":{"kind":"command","command":"\#(command)"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false}]}}"#)
+}
+private let digest = try! json(asking(for: "ls"))["ask"]!.digest
+private let allow = SessionIntent.decide(request, revision: 1, digest: digest, answer: .option(OptionID("allow")!))
 
 @Test("RIG-EVT-001: a dropped connection attaches again from the last applied event", .timeLimit(.minutes(1)))
 func reconnectReplaysMissing() async throws {
@@ -210,7 +214,7 @@ func resendsAfterReconnect() async throws {
     await harness.client.send(allow, on: live.view)
     await harness.client.send(allow, on: live.view)
     let command = try await first.expect("command")
-    #expect(command["body"]?["digest"] == .string("d"))
+    #expect(command["body"]?["digest"] == .string(digest.text))
     first.drop()
 
     var second = try await harness.connection()
@@ -280,7 +284,7 @@ func allowStaysWithItsCommand() async throws {
     _ = try await second.welcome()
     try second.attached(head: 4)
     _ = try await second.nextAttach()
-    try second.history(command: "rm -r build", digest: "d2")
+    try second.history(command: "rm -r build")
     let changed = try await harness.until { $0.attaches == 3 && $0.view.sync == .live }
     #expect(changed.notices.map(\.outcome) == [nil])
     #expect(changed.view.allows(decide))

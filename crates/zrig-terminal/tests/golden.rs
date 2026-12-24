@@ -297,7 +297,6 @@ fn checkpoints() -> Vec<(&'static str, Vec<HostFrame>, bool)> {
     state.turns = vec![turn()];
     let mut ask = approval();
     ask.id = id("req-3");
-    ask.digest = "digest-req-3-1".into();
     if let Ask::Approval { access, .. } = &mut ask.ask {
         *access = None;
     }

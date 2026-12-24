@@ -19,13 +19,28 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use zrig_host::program::Exactly;
 
 /// Everybody holds the lock on what a host says only for a moment.
 const PATIENCE: Duration = Duration::from_secs(10);
+
+/// The file that this process was started from. The first call notes it, so that an update
+/// after that counts.
+pub fn this_zrig() -> &'static Exactly {
+    static THIS: LazyLock<Exactly> =
+        LazyLock::new(|| Exactly::of(std::env::current_exe().ok().as_deref()));
+    &THIS
+}
+
+/// Another file can be another version, which goes by other rules for a provider.
+pub fn is_this_zrig(one: &Exactly) -> bool {
+    !one.as_str().is_empty() && one == this_zrig()
+}
 
 /// What the host that runs now says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,9 +55,37 @@ pub struct Host {
     /// What it was started for: the digest that it has compared with its session.
     #[serde(default)]
     pub serves: String,
+    /// Which zrig it is. An earlier one does not say so.
+    #[serde(default)]
+    pub zrig: Exactly,
     /// How often somebody has said stop here, to this host or to any before it.
     #[serde(default)]
     pub stops: u64,
+    /// Its last run, if that has ended and no other has been asked for.
+    #[serde(default)]
+    pub over: Option<Over>,
+    /// What somebody has asked for, until the host takes it up.
+    #[serde(default)]
+    pub again: Option<Again>,
+}
+
+/// A run of a host that goes on without a provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Over {
+    pub run: u64,
+    /// Such as "exited with code 1".
+    pub how: String,
+    /// Its cause, or the last warning before it, on one line. It can come from the provider.
+    pub said: Option<String>,
+    /// What the host has found as the provider's program.
+    pub program: Option<String>,
+}
+
+/// Another run, after this one and with this program.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Again {
+    pub run: u64,
+    pub program: Exactly,
 }
 
 /// What becomes of a host that wants a directory.
@@ -83,7 +126,10 @@ impl Hold {
             phone: false,
             stop: false,
             serves: serves.to_owned(),
+            zrig: this_zrig().clone(),
             stops,
+            over: None,
+            again: None,
         })?;
         Ok(Taken::Its(Self {
             directory: directory.to_owned(),
@@ -102,6 +148,18 @@ impl Hold {
 
     pub fn is_asked_to_stop(&self) -> io::Result<bool> {
         Ok(current(&self.directory)?.is_some_and(|host| host.id == self.id && host.stop))
+    }
+
+    pub fn has_run(&self, over: Option<Over>) -> io::Result<()> {
+        change(&self.directory, &self.id, |host| host.over = over)?;
+        Ok(())
+    }
+
+    /// Each request for another run is given out once.
+    pub fn is_asked_for_a_run(&self) -> io::Result<Option<Again>> {
+        let mut again = None;
+        change(&self.directory, &self.id, |host| again = host.again.take())?;
+        Ok(again)
     }
 }
 
@@ -150,6 +208,11 @@ pub fn stop(directory: &Path) -> io::Result<Option<String>> {
 pub fn make_way(directory: &Path, id: &str, since: u64) -> io::Result<bool> {
     change(directory, id, |host| host.stop |= host.stops == since)?;
     Ok(stops(directory)? == since)
+}
+
+/// Asks this one host for another run. False if it has ended, whether another one runs or not.
+pub fn ask_for_a_run(directory: &Path, id: &str, again: Again) -> io::Result<bool> {
+    change(directory, id, |host| host.again = Some(again))
 }
 
 /// False if the host with this ID does not run.
@@ -282,6 +345,13 @@ pub(crate) mod tests {
         (Root { _files, _alone }, directory)
     }
 
+    fn again() -> Again {
+        Again {
+            run: 1,
+            program: Exactly::of(None),
+        }
+    }
+
     /// As a host that somebody has started just now.
     pub(crate) fn take(directory: &Path) -> Option<Hold> {
         take_since(directory, stops(directory).unwrap())
@@ -350,6 +420,7 @@ pub(crate) mod tests {
             killed.is_ready(true).unwrap();
             assert_eq!(stop(&directory).unwrap().as_ref(), Some(&killed.id));
             assert!(killed.is_asked_to_stop().unwrap());
+            assert!(ask_for_a_run(&directory, &killed.id, again()).unwrap());
             assert!(take(&directory).is_none(), "it has it");
             // Nothing is cleaned up, as after a kill.
             drop(killed);
@@ -358,6 +429,7 @@ pub(crate) mod tests {
             let host = current(&directory).unwrap().unwrap();
             assert_eq!(host.id, next.id);
             assert!(!host.ready && !host.phone && !host.stop, "{host:?}");
+            assert_eq!((host.over, host.again), (None, None));
         }
     }
 
@@ -370,7 +442,34 @@ pub(crate) mod tests {
         assert!(make_way(&directory, &id, 0).unwrap(), "nobody runs");
         let second = take(&directory).unwrap();
         assert!(make_way(&directory, &id, 0).unwrap(), "another runs");
+        assert!(!ask_for_a_run(&directory, &id, again()).unwrap());
         assert!(!second.is_asked_to_stop().unwrap());
+        assert_eq!(second.is_asked_for_a_run().unwrap(), None);
+    }
+
+    /// RIG-LIFE-001: a host takes up each request once, and forgets nothing else.
+    #[test]
+    fn a_request_for_a_run_is_taken_up_once() {
+        let (_root, directory) = directory();
+        let host = take(&directory).unwrap();
+        host.is_ready(true).unwrap();
+        let over = Over {
+            run: 1,
+            how: "exited".into(),
+            said: None,
+            program: None,
+        };
+        host.has_run(Some(over.clone())).unwrap();
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        for _ in 0..2 {
+            assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
+            assert!(stop(&directory).unwrap().is_some());
+            assert_eq!(host.is_asked_for_a_run().unwrap(), Some(again()));
+            assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        }
+        let said = current(&directory).unwrap().unwrap();
+        assert!(said.ready && said.phone && said.stop, "{said:?}");
+        assert_eq!(said.over, Some(over));
     }
 
     /// Somebody was killed while they wrote, which leaves only the new file cut off.

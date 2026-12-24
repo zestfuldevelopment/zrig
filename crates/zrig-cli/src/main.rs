@@ -16,8 +16,9 @@ use background::NoPhone;
 use zrig_core::proto::{CommandId, SessionId};
 use zrig_terminal::{Here, Session};
 
-const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] [--yes] [--plain]
-       zrig [--program <path>] [--phone] [--yes] [--plain]
+const USAGE: &str = "usage: zrig --provider <name> [<option>...] [--plain]
+       zrig [<option>...] [--plain]
+       zrig new --provider <name> [<option>...] [--plain]
        zrig stop [--yes] [<folder>]
        zrig phone [<folder>]
        zrig list
@@ -31,15 +32,24 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
            work with Codex in this folder. The folder keeps its session, so
            from then on `zrig` alone returns to it. Ctrl-Q leaves the view,
            and the session goes on
+  new      start over in this folder, also with another provider. The older
+           session stays on this computer
   stop     end the host of this folder's session, or of another folder's. The
            session is kept
-  list     show every session: whether it runs, its provider and its folder
+  list     show every session: whether it runs, its provider, its folder and
+           its number there
   move     after a folder was renamed: go on with its session here. Asks first
            if another folder has the old name now
   phone    say which file tells a phone how to reach this folder's session
   demo     see a scripted session. No AI takes part, and nothing is run
   attach   follow and answer the session of another host on this computer
 
+options:
+  --mode     what the provider may do. The session keeps it
+             reads_and_edits: it reads files by itself, also outside the project,
+             and asks before each edit. An older session gets this only after a
+             yes at a terminal, and a new one with --yes only by its name
+             edits: it asks before each edit, and zrig refuses all its commands
   --program  the whole path of the provider's program, if it is not on PATH
              or is inside the project. The session keeps it
   --phone    let a phone on this computer connect, until the host stops
@@ -53,15 +63,24 @@ const USAGE: &str = "usage: zrig --provider <name> [--program <path>] [--phone] 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Go {
     provider: Option<String>,
+    mode: Option<String>,
     program: Option<PathBuf>,
     phone: bool,
     /// Start the provider without waiting for Enter.
     yes: bool,
 }
 
+impl Go {
+    /// The mode that somebody has named, if there is one of this name.
+    fn mode(&self) -> Option<sessions::Mode> {
+        sessions::Mode::named(self.mode.as_deref()?)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Go(Go),
+    New(Go),
     /// Whether also if another folder has replaced that one.
     Stop(Option<PathBuf>, bool),
     Phone(Option<PathBuf>),
@@ -86,6 +105,7 @@ fn parse(mut args: Vec<OsString>) -> Option<(Command, bool)> {
         ["attach", _] => Some(Command::Attach((&args[1]).into())),
         [] => Some(Command::Go(Go::default())),
         [first, ..] if first.starts_with("--") && first != "--help" => go(&args).map(Command::Go),
+        ["new", ..] => go(&args[1..]).map(Command::New),
         _ => None,
     };
     if let Some(command) = shows {
@@ -128,6 +148,7 @@ fn go(args: &[OsString]) -> Option<Go> {
             "--provider" if go.provider.is_none() => {
                 go.provider = Some(args.next()?.to_str()?.to_owned());
             }
+            "--mode" if go.mode.is_none() => go.mode = Some(args.next()?.to_str()?.to_owned()),
             "--program" if go.program.is_none() => go.program = Some(args.next()?.into()),
             _ => return None,
         }
@@ -136,6 +157,8 @@ fn go(args: &[OsString]) -> Option<Go> {
 }
 
 fn main() -> ExitCode {
+    // Before anything else, so that an update from now on counts.
+    hold::this_zrig();
     // First: a process started as the scripted provider plays and ends here.
     zrig_host::demo::play_if_asked();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -148,6 +171,7 @@ fn main() -> ExitCode {
     };
     let done = match command {
         Command::Go(go) => projects::go(go, plain),
+        Command::New(go) => projects::new(go, plain),
         Command::Stop(folder, yes) => projects::stop(folder.as_deref(), yes),
         Command::Phone(folder) => projects::phone(folder.as_deref()),
         Command::List => projects::list(),
@@ -325,24 +349,43 @@ mod tests {
                 program: program.map(PathBuf::from),
                 phone,
                 yes: false,
+                mode: None,
             })
         };
         let yes = Command::Go(Go {
             yes: true,
             ..Go::default()
         });
+        let in_mode = |mode: &str| {
+            Command::Go(Go {
+                mode: Some(mode.to_owned()),
+                yes: true,
+                ..Go::default()
+            })
+        };
         let a = || PathBuf::from("a");
+        let new = |provider: Option<&str>| {
+            Command::New(Go {
+                provider: provider.map(str::to_owned),
+                ..Go::default()
+            })
+        };
         for (line, command, plain) in [
             ("", go(None, None, false), false),
             ("--plain", go(None, None, false), true),
             ("--phone", go(None, None, true), false),
             ("--yes", yes, false),
+            ("--yes --mode edits", in_mode("edits"), false),
+            // Whether there is such a mode is not for the reader of the line.
+            ("--mode other --yes", in_mode("other"), false),
             ("--provider codex", go(Some("codex"), None, false), false),
             (
                 "--phone --program /p --provider codex --plain",
                 go(Some("codex"), Some("/p"), true),
                 true,
             ),
+            ("new --provider codex --plain", new(Some("codex")), true),
+            ("new", new(None), false),
             ("stop", Command::Stop(None, false), false),
             ("stop a", Command::Stop(Some(a()), false), false),
             ("stop --yes", Command::Stop(None, true), false),
@@ -365,12 +408,17 @@ mod tests {
             "--provider",
             "--provider codex --provider codex",
             "--program",
+            "--mode",
+            "--mode edits --mode edits",
             "--phone --phone",
             "--yes --yes",
             "stop a --yes",
             "stop --yes --yes",
             "phone --yes",
             "--provider codex stop",
+            "--provider codex new",
+            "new codex",
+            "new --provider",
             "stop --plain",
             "stop a b",
             "move",

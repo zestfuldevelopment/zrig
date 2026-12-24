@@ -1,7 +1,6 @@
 zrig · connected · waiting for an answer · ‹Fake provider›
 ! The provider may approve actions itself, without asking.
 ! NO SANDBOX: whatever is allowed runs with your own access.
-command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
 approval needed (2 of 5):
@@ -22,8 +21,9 @@ approval needed (5 of 5):
 command:
 │ make install
 ! NO SANDBOX: whatever is allowed runs with your own access.
-! The reason it gives for adding no access is not one this version
-  knows, so it cannot be allowed. The host declines it.
+! This version of zrig does not know what allowing it adds to the
+  provider's access, so it cannot be allowed here. A newer version may
+  be able to allow it.
 == your answer to the approval (1 of 5) ==
   [1] (allow once)
   [2] (deny)
@@ -34,7 +34,7 @@ Ctrl-C/Ctrl-Q leave · Tab answer · Ctrl-O details
 {"kind":"decide","request":"req_1","revision":2}
 {"kind":"decide","request":"req_3","revision":1}
 {"kind":"decide","request":"req_4","revision":1}
+{"kind":"decide","request":"req_5","revision":1}
 --- blocked ---
 {"kind":"submit","reason":"not_permitted"}
 {"kind":"decide","request":"req_2","revision":1,"reason":"expands_access"}
-{"kind":"decide","request":"req_5","revision":1,"reason":"expands_access"}
