@@ -213,6 +213,18 @@ fn a_provider() {
             start_beating(true, "beat far away");
             std::process::exit(0);
         }
+        // It starts a command and says nothing of it, so nothing makes the host look. Then
+        // it ends when its input closes, or ignores that.
+        #[cfg(unix)]
+        "unreported parent" | "unreported deaf parent" => {
+            start_beating(true, "beat far away");
+            while !std::fs::read_to_string(&heard).unwrap().contains("beat") {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if does.contains("deaf") {
+                endless();
+            }
+        }
         // What it starts closes down with it, and needs a moment for that.
         "slow quitter" => {
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
@@ -1039,6 +1051,49 @@ async fn nothing_of_a_killed_provider_goes_on() {
         };
         if !falls_silent(root.path()).await {
             goes_on.push(how);
+        }
+    }
+    assert_eq!(goes_on, []);
+}
+
+/// RIG-LIFE-001: a command that has only just started, and that no look has seen, ends too
+/// if it is zrig that ends the provider: the host looks once more before it does.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_has_only_just_started_ends_if_zrig_ends_the_provider() {
+    let mut goes_on = Vec::new();
+    for does in ["unreported parent", "unreported deaf parent"] {
+        for how in [Killed::Stopped, Killed::Dropped, Killed::AfterABug] {
+            let test = Test::start(does).await;
+            let started = timeout(SOON, async {
+                while !test.heard().iter().any(|line| line == "beat") {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            started.await.expect("the child has started");
+            if how == Killed::AfterABug {
+                let mut view = test.view();
+                view.until("a run", |replica, _| is_ready(replica.state(), 1))
+                    .await;
+                view.submit("c1", BUG);
+                view.until("the end", |replica, _| has_ended(replica.state(), 1))
+                    .await;
+            }
+            let Test { root, hosted, .. } = test;
+            let _running = match how {
+                Killed::Stopped => {
+                    timeout(SOON, hosted.stop()).await.unwrap().unwrap();
+                    None
+                }
+                Killed::Dropped => {
+                    drop(hosted);
+                    None
+                }
+                Killed::AfterABug => Some(hosted),
+            };
+            if !falls_silent(root.path()).await {
+                goes_on.push((does, how));
+            }
         }
     }
     assert_eq!(goes_on, []);
