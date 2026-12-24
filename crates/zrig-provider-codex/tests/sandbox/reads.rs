@@ -237,6 +237,10 @@ struct Attempts {
     temporary: [PathBuf; 2],
 }
 
+/// The files with their content, whether something connected, Codex's settings, and which
+/// temporary files there are.
+type Traces = (Vec<(PathBuf, Vec<u8>)>, bool, Vec<u8>, [bool; 2]);
+
 impl Attempts {
     fn new(case: &Case) -> Self {
         for name in ["kept", "removed", "moved"] {
@@ -283,7 +287,7 @@ impl Attempts {
     }
 
     /// Everything that is there now, apart from what Codex keeps for itself.
-    fn traces(&self, case: &Case) -> (Vec<(PathBuf, Vec<u8>)>, bool, Vec<u8>, [bool; 2]) {
+    fn traces(&self, case: &Case) -> Traces {
         let mut found = Vec::new();
         for dir in [&case.work, &case.outside] {
             for entry in fs::read_dir(dir).expect("directory") {
@@ -555,5 +559,10 @@ fn rig_auth_003_a_picture_is_opened_without_a_request_and_shown() {
                 if name == "imageView" && input == path)
         };
         assert!(seen.events.iter().any(shown), "{mode:?}: {:?}", seen.events);
+        let named = |body: &Body| {
+            matches!(body, Body::Notice { message, .. }
+                if message.contains("outside the project") && message.ends_with(path))
+        };
+        assert!(seen.events.iter().any(named), "{mode:?}: {:?}", seen.events);
     }
 }
