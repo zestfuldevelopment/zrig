@@ -327,7 +327,7 @@ fn stopped_answer(outcome: Option<TurnOutcome>) -> State {
     let mut state = ready();
     state.turns = vec![turn()];
     state.turns[0].outcome = outcome;
-    let mut answer = said("m1", 6, "one two three");
+    let mut answer = said("m1", 6, "first\none two three");
     answer.outcome = None;
     answer.turn = Some(state.turns[0].id.clone());
     state.items = vec![answer];
@@ -341,10 +341,10 @@ fn rig_cmd_003_an_answer_that_was_stopped_does_not_read_as_streaming() {
     assert!(running.contains("(streaming)"), "{running}");
     let stopped = screen(Some(TurnOutcome::Interrupted));
     assert!(stopped.contains("assistant (cut off):"), "{stopped}");
-    assert!(stopped.contains("│ one two three"), "{stopped}");
+    assert!(stopped.contains("│ first\n│ one two three"), "{stopped}");
     assert!(!stopped.contains("streaming"), "{stopped}");
     let done = screen(Some(TurnOutcome::Completed));
-    assert!(done.contains("assistant:\n│ one two three"), "{done}");
+    assert!(done.contains("assistant:\n│ first"), "{done}");
 }
 
 #[test]
@@ -356,10 +356,41 @@ fn rig_cmd_003_plain_mode_prints_the_end_of_a_stopped_answer() {
         rows.extend(print(&mut printer, frame, now).0);
     }
     let before = rows.join("\n");
+    assert!(before.contains("first"), "{before}");
     assert!(!before.contains("three"), "{before}");
-    let ended = snapshot(21, stopped_answer(Some(TurnOutcome::Interrupted)));
-    rows.extend(print(&mut printer, ended, now).0);
+    rows.extend(print(&mut printer, turn_interrupted(21), now).0);
     let after = rows.join("\n");
     assert!(after.contains("three"), "{after}");
     assert!(after.contains("(cut off)"), "{after}");
+}
+
+/// The event that says so, after which the items are as they were.
+fn turn_interrupted(sequence: u64) -> HostFrame {
+    let ended = TurnEnded {
+        turn: turn().id,
+        outcome: TurnOutcome::Interrupted,
+        detail: None,
+    };
+    let event = id(&format!("e-{sequence}"));
+    let at = cursor(sequence);
+    HostFrame::Event(Event::new(session(), at, event, 0, &ended.into(), true))
+}
+
+/// A tool can go on past its turn, so more may still come of its last line.
+#[test]
+fn rig_cmd_003_plain_mode_holds_back_an_open_line_of_a_tool() {
+    let mut state = stopped_answer(None);
+    state.items[0].kind = ItemKind::Tool;
+    state.items[0].operation = Some(command("make"));
+    let now = Instant::now();
+    let mut printer = Plain::new(client(), 100);
+    let mut rows = Vec::new();
+    for frame in join(state) {
+        rows.extend(print(&mut printer, frame, now).0);
+    }
+    rows.extend(print(&mut printer, turn_interrupted(21), now).0);
+    let said = rows.join("\n");
+    // The turn has ended: something can be said again.
+    assert!(said.contains("you can now: say"), "{said}");
+    assert!(!said.contains("one two three"), "{said}");
 }
