@@ -390,16 +390,20 @@ fn rig_auth_003_no_mcp_server_runs_where_codex_reads_by_itself() {
     // This model gets the tools of a server in its list, and finds none by a search.
     let before = before.replace(SEARCHES, "gpt-5.2");
     let marker = case.outside.join("started");
-    let own = |required: &str| {
-        let program = if cfg!(windows) {
+    // A server that is a program, which leaves a mark when it is started.
+    let leaves = |mark: &Path| {
+        if cfg!(windows) {
             format!(
                 "command = \"cmd\"\nargs = [\"/c\", \"echo x>{}\"]",
-                marker.display()
+                mark.display()
             )
             .replace('\\', "/")
         } else {
-            format!("command = \"touch\"\nargs = [{:?}]", marker)
-        };
+            format!("command = \"touch\"\nargs = [{mark:?}]")
+        }
+    };
+    let own = |required: &str| {
+        let program = leaves(&marker);
         let own = format!(
             "{before}\n[mcp_servers.\"with.dot\"]\nurl = {service:?}\n{required}\
              [mcp_servers.program]\n{program}\n{required}"
@@ -475,7 +479,8 @@ fn rig_auth_003_no_mcp_server_runs_where_codex_reads_by_itself() {
             let now = fs::read_to_string(&config).expect("configuration");
             let added = format!(
                 "{now}\n[mcp_servers.later_url]\nurl = {service:?}\n\
-                 [mcp_servers.later]\ncommand = \"touch\"\nargs = [{later:?}]\n"
+                 [mcp_servers.later]\n{}\n",
+                leaves(&later)
             );
             fs::write(&config, added).expect("configuration");
             for _ in 0..2 {
