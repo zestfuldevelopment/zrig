@@ -749,6 +749,41 @@ fn rig_auth_003_what_is_private_cannot_be_read() {
     println!("nothing private in {SESSIONS} sessions");
 }
 
+/// If Codex did not get one of the places, the check at the start finds that it opens.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_no_turn_starts_if_a_private_place_opens() {
+    let case = Case::new(Settings::AskFirst);
+    let private = Private::new(&case);
+    let all = vec![private.folder.clone(), private.file.clone()];
+    let hides = |private: Vec<PathBuf>| zrig_provider_codex::Codex {
+        private,
+        ..judging()
+    };
+    let open = OpenSession {
+        cwd: case.work.clone(),
+        resume: None,
+        approvals: ApprovalPosture::AskToEdit,
+        trusted_workspace: false,
+    };
+    for (told, opens) in [
+        (all.clone(), false),
+        (vec![private.folder.clone()], true),
+        (vec![private.file.clone()], true),
+    ] {
+        let label = format!("{told:?}");
+        let mut session = Adapted::started_as(&case, &hides(told), &hides(all.clone()), &open);
+        let events = session.until(|body| matches!(body, Body::SessionReady { .. }));
+        let ready = |body: &Body| matches!(body, Body::SessionReady { .. });
+        assert_eq!(events.iter().any(ready), !opens, "{label}: {events:?}");
+        let found = |body: &Body| {
+            matches!(body, Body::Notice { level: Level::Warning, message }
+                if message.contains("could open zrig's own files"))
+        };
+        assert_eq!(events.iter().any(found), opens, "{label}: {events:?}");
+    }
+}
+
 /// Also after a resume, for people whose own settings allow it, and with Codex's own
 /// sign-in among it. Codex itself still finds that.
 #[test]
