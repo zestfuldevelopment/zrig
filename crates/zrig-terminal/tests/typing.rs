@@ -283,6 +283,31 @@ fn rig_cmd_003_ones_own_ctrl_c_does_not_hold_back_typing() {
     assert!(!types_on(&[Key::Tab, Key::Char('1'), Key::Interrupt]));
 }
 
+/// With one of two questions answered, a key for the second may still be on its way.
+#[test]
+fn rig_cmd_003_an_answered_first_question_is_an_answer_begun() {
+    let mut asked = waiting();
+    asked.requests = vec![questions()];
+    let mut gone = asked.clone();
+    gone.requests[0].status = RequestStatus::Withdrawn;
+    gone.requests[0].reason = Some(WithdrawReason::Interrupted);
+
+    let mut now = Instant::now();
+    let mut app = app(asked, (80, 40));
+    app.frame();
+    app.painted(now);
+    for key in [Key::Tab, Key::Char('1'), Key::Enter, Key::Interrupt] {
+        now += REQUEST_DWELL;
+        app.key(key, now);
+        app.frame();
+        app.painted(now);
+    }
+    app.receive(snapshot(21, gone));
+    app.frame();
+    press(&mut app, &[Key::Char('x')]);
+    assert_eq!(app.draft(), "");
+}
+
 /// After a jump to the end, nothing on screen says which rows were passed over.
 #[test]
 fn rig_auth_003_enter_goes_to_what_was_jumped_over_and_confirms_nothing() {

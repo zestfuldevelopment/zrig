@@ -365,8 +365,10 @@ impl App {
     /// `Ctrl-C` here on its turn, and had not begun to answer it. No key of theirs is then
     /// still on its way to it.
     fn given_up(&self, id: &RequestId) -> bool {
-        let answering = self.focus.as_ref() == Some(id)
-            && (!self.picking.selected.is_empty() || !self.picking.typed.is_empty());
+        let begun = !self.picking.selected.is_empty()
+            || !self.picking.typed.is_empty()
+            || !self.picking.answers.is_empty();
+        let answering = self.focus.as_ref() == Some(id) && begun;
         let request = self.client.state().requests.iter().find(|r| r.id == *id);
         request.is_some_and(|r| {
             r.turn.is_some()

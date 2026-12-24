@@ -496,8 +496,7 @@ fn run_banners(
             }
         }
         // Also once the run has ended: it is how the session is kept.
-        let (style, words) = mode_words(run.mode.as_ref());
-        page.say(out, style, &words);
+        out.extend(mode_rows(page, state));
         if run.status != RunStatus::Ended {
             let said =
                 run.sandbox.is_some() || (unknown_sandbox(state) && !can.says_unknown_sandbox);
@@ -648,6 +647,16 @@ fn interrupt_rows(
             page.say(out, Style::Alert, &format!("  {ways}"));
         }
     }
+}
+
+/// The rows of the line that says in what mode the latest run was started.
+pub(crate) fn mode_rows(page: Page, state: &State) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if let Some(run) = &state.run {
+        let (style, words) = mode_words(run.mode.as_ref());
+        page.say(&mut rows, style, &words);
+    }
+    rows
 }
 
 /// What the latest run's mode says about how much it does unasked (RIG-AUTH-003). The words
