@@ -40,7 +40,7 @@ Not probed: Windows, macOS, Linux x86-64, WebSocket and Unix socket transports, 
 
 11. **The model may ask again after a refusal.** After a refused retry or escalation it asked for the same command again in 2 of 4 runs. A host that refuses by default must expect repeats.
 12. **Withdrawing a request reads as a denial.** Codex has no reply that means nobody decided. The adapter sends `decline`, which leaves the turn running. Sent just after an interrupt it did no harm: the request closed once and the command did not run.
-13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both. It refuses a change with a missing or unknown field, because it could not show the whole change.
+13. **A file change can also move the file.** The destination is in `move_path`. The adapter shows both paths and checks both, also for [links](#which-file-an-edit-reaches). It refuses a change with a missing or unknown field, because it could not show the whole change.
 14. **A file change may be altered after it is announced.** The schema has `item/fileChange/patchUpdated`, which no probe received. If it changes something a user was already shown, the adapter declines the request.
 15. **Token updates can repeat.** Codex sent the same update twice in some interrupted turns, and after a resume it sent the old run's last update again. The adapter compares the running total and drops both. In 96 updates, input included cached tokens and the total was input plus output.
 16. **Codex downloads by itself, and that can outlive the session.** With a new `CODEX_HOME` it fetches a list of plugins from GitHub with `git`. No message to the client mentioned it (4 runs, read unreduced). zrig's users have this too. Observed with the stand-in on Linux ARM64:
@@ -90,7 +90,7 @@ Observed with codex-cli 0.179.0 on Linux ARM64, using the settings the adapter s
 
 In the earlier probes the model always gave a reason, so they missed this. Until 2026-12-22 the adapter reported a request without a reason as staying inside. It now reports every command as unknown.
 
-**File changes are not affected.** The same method covered adding, updating, deleting and moving files, by the patch tool and by a shell call that asked to leave the sandbox (20 cases, 1 run each; 18 arrived as file changes). Every one of those requests listed the paths. A change through a link that leaves the workspace always failed. The only two that wrote outside listed the outside path, which the adapter reports as unknown. The other two cases combined a patch with another shell command. They arrived as commands, so they are unknown too.
+**File changes are not affected.** The same method covered adding, updating, deleting and moving files, by the patch tool and by a shell call that asked to leave the sandbox (20 cases, 1 run each; 18 arrived as file changes). Every one of those requests listed the paths. A change through a symbolic link to a folder outside the workspace always failed, but [other links need care](#which-file-an-edit-reaches). The only two that wrote outside listed the outside path, which the adapter reports as unknown. The other two cases combined a patch with another shell command. They arrived as commands, so they are unknown too.
 
 **To repeat it,** give Codex a `CODEX_HOME` with only a `config.toml` that names a [custom model provider][config] at a local address, and run the `approve` probe. The provider answers `POST /v1/responses` with one `exec_command` call and then a message:
 
@@ -105,6 +105,25 @@ wire_api = "responses"
 ```
 
 **A possible way to tell.** With the experimental opt-in and `experimentalRawEvents`, Codex sends the model's own call, including `require_escalated`, before the request (1 run each way). The adapter does not use it. The generated schema calls the option "for internal use only (e.g. Codex Cloud)", only `thread/start` accepts it, and after `thread/resume` no such call arrived (1 run with the option set again, 1 without).
+
+### Which file an edit reaches
+
+A request to change files shows paths. **Codex follows links, so a path does not say by itself which file changes.** An ordinary file changed exactly as shown, but a path that is a link can reach another file, in the workspace or outside it. Codex's request says nothing about links. Observed with codex-cli 0.179.0 on Linux ARM64, asking first, with the stand-in and no account.
+
+So the adapter looks at each file before it says that an edit stays within the limits:
+
+- **Every part of the path below the workspace** must be an ordinary folder or file, or not exist yet. With a symbolic link anywhere in it, the access is unknown.
+- **A file with more than one hard link** is unknown too. Some package managers create these, so some harmless edits cannot be approved.
+- **What cannot be checked** is unknown. On Windows the number of hard links is not checked, so that covers every existing file there.
+- **One such file is enough** to make the whole request unknown. The request's reason then says why.
+- **The workspace's own path** may go through a link. The adapter resolves it once, when the session starts, and a workspace that later leads elsewhere makes every edit unknown.
+- **The check is made again before an approval is sent.** If the path now leads elsewhere, the approval is not sent, and the host declines the request.
+
+**Known limit:** a link that is created between that last check and Codex's write is not noticed. When asking first, a command that Codex runs could do that only if something had allowed the command. Other programs on the computer could do it at any time.
+
+These checks hold only for sessions that ask first. In a session that works in the sandbox, Codex changes files without a request, wherever its sandbox lets it write.
+
+**That includes `/tmp`.** With a writable workspace, a command wrote there without a request. The same holds for the user's temporary directory, according to the sandbox settings that Codex reports. "Works in the sandbox" therefore does not mean "changes only the workspace".
 
 ### The user's own rules and hooks let commands out unasked
 
@@ -174,7 +193,7 @@ The adapter reports `expands` when a known marker is present. It reports `within
 
 In one run of `refuse-access` Codex used an escalation where a retry was expected. The prefix check alone would have missed it. The adapter reported unknown.
 
-An allowed file change through a link that leaves the workspace failed, and nothing was written outside (2 runs).
+An allowed file change through a symbolic link to a folder outside the workspace failed, and nothing was written outside (2 runs). [Other links are different](#which-file-an-edit-reaches).
 
 ### Does the sandbox start?
 
@@ -209,7 +228,7 @@ If the command fails, the adapter reports the sandbox as unknown, treats no requ
 
 ### What a user can still allow
 
-**Only file changes in the workspace,** when the host refuses `expands` and `unknown` by default. In a session that asks first, that rules out every shell command, because commands are [never known to stay inside](#a-request-that-hides-that-it-leaves-the-sandbox).
+**Only changes to ordinary files in the workspace,** when the host refuses `expands` and `unknown` by default. In a session that asks first, that rules out every shell command, because commands are [never known to stay inside](#a-request-that-hides-that-it-leaves-the-sandbox).
 
 The table shows what happened when the adapter still reported plain commands as staying inside. Observed with codex-cli 0.179.0:
 
@@ -224,7 +243,7 @@ The table shows what happened when the adapter still reported plain commands as 
 
 The first column is two runs of each task through the adapter. In "fails, then refused", the first request can be allowed, the command fails inside the sandbox, and the request that follows is a retry or an escalation. The other columns are one run each, sent to App Server directly. There, every request that appeared would be refused.
 
-So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. How M1 should run commands is an open decision (ZRIG-3).
+So approving edits stays useful. Running commands, committing, installing packages from the network and writing elsewhere cannot be approved through zrig when it asks first. For M1, John decided on 2026-12-23 that a session either asks about edits, or runs commands in the sandbox without asking.
 
 On another version or host every request is unknown, so none can be allowed. The adapter then says which version is installed and which were checked, and the capability record holds both. Running 17 recorded scenarios took 80 seconds here. Some behaviour varies between runs, so a new version also needs repeats and a review of the changed traces.
 
@@ -319,6 +338,14 @@ A local stand-in for the model can make Codex send real approval requests, witho
 ```sh
 cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored
 ```
+
+The part that approving edits rests on can run alone, in about 20 s:
+
+```sh
+cargo test --locked -p zrig-provider-codex --test sandbox -- --ignored file_changes
+```
+
+Each case prints what was shown, whether zrig called it within the limits, and what changed. A failure that starts with `NOT CHECKED` means that the case did not take place, for example because the sandbox did not start or Codex never made the call. These cases need Linux or macOS. They passed on Linux ARM64 and on Ubuntu 24.04, ARM64 and x86-64 (5 of 5 runs each, [run 51509934432](https://github.com/zestfuldevelopment/zrig/actions/runs/51509934432)). They have not run on macOS.
 
 With any other version installed, each test stops before it tries anything. To check a new version, first change the pinned version on a branch, as [the page on CI](../ci.md#the-codex-workflow) describes. The tests also stop if Cargo's target directory is in `/tmp` or the system's temporary directory, because the sandbox lets commands write there.
 

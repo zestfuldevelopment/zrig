@@ -16,6 +16,11 @@ use zrig_provider::{
 };
 use zrig_provider_codex::{Codex, TESTED_HOST, TESTED_VERSION};
 
+// Uses symbolic and hard links.
+#[cfg(unix)]
+#[path = "replay/links.rs"]
+mod links;
+
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }

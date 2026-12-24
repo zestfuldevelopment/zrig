@@ -17,21 +17,22 @@
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-#[cfg(not(target_os = "macos"))]
-use std::io::Read;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-#[cfg(not(target_os = "macos"))]
-use zrig_provider::{ApprovalPosture, Body, Input, OpenSession, Output, Provider, RunId, Sandbox};
-#[cfg(not(target_os = "macos"))]
-use zrig_provider_codex::TESTED_HOST;
-use zrig_provider_codex::TESTED_VERSION;
+use zrig_provider::{
+    ApprovalPosture, Body, Connection, Input, OpenSession, Output, Provider, RunId, Sandbox,
+};
+use zrig_provider_codex::{TESTED_HOST, TESTED_VERSION};
 
+// Uses symbolic and hard links.
+#[cfg(unix)]
+#[path = "sandbox/file_changes.rs"]
+mod file_changes;
 #[path = "support/stand_in.rs"]
 mod stand_in;
 
@@ -577,6 +578,22 @@ fn on_request_ordinary_commands_run_unasked_and_stay_inside() {
     case.check_calls(&[(Main, "c1", Ran), (Main, "c2", Stopped)], [true, false]);
 }
 
+/// Codex's writable workspace includes this folder.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs codex installed"]
+fn on_request_a_command_writes_to_tmp_unasked() {
+    let case = Case::new(Settings::OnRequest);
+    let name = case.root.file_name().expect("name").to_string_lossy();
+    let file = Path::new("/tmp").join(format!("zrig-{name}"));
+    case.main([vec![command("c1", &Case::write(&file))]]);
+    let requests = case.run(refuse);
+    let written = fs::remove_file(&file).is_ok();
+    assert_eq!(requests, NOTHING_ASKED);
+    assert!(written, "nothing in /tmp");
+    case.check_calls(&[(Main, "c1", Ran)], [false, false]);
+}
+
 #[test]
 #[ignore = "needs codex installed"]
 fn on_request_only_the_command_that_leaves_is_refused() {
@@ -745,42 +762,83 @@ fn rig_auth_003_the_adapter_says_whether_the_sandbox_works() {
 /// The events until the session is ready or the adapter closes it.
 #[cfg(not(target_os = "macos"))]
 fn open_with_the_adapter(case: &Case) -> Vec<Body> {
-    let open = OpenSession {
-        cwd: case.work.clone(),
-        resume: None,
-        approvals: ApprovalPosture::AskFirst,
-        trusted_workspace: false,
-    };
-    let mut connection = zrig_provider_codex::Codex::default().connect(RunId(1), &open);
-    let mut child = Codex::spawn(&case.home);
-    let mut input = child.stdin.take().expect("stdin");
-    let mut output = child.stdout.take().expect("stdout");
-    let mut events = Vec::new();
-    let mut out = Vec::new();
-    let mut bytes = [0; 4096];
-    let mut done = false;
-    connection.start(&mut out);
-    while !done {
-        for output in std::mem::take(&mut out) {
-            match output {
-                Output::Write(bytes) => input.write_all(&bytes).expect("write"),
-                Output::Event(event) => {
-                    done |= matches!(event.body, Body::SessionReady { .. });
-                    events.push(event.body);
+    let codex = zrig_provider_codex::Codex::default();
+    Adapted::start(case, &codex, &case.work).until(|body| matches!(body, Body::SessionReady { .. }))
+}
+
+/// Codex behind the adapter, asking first, as a host runs it.
+struct Adapted {
+    connection: Box<dyn Connection>,
+    child: Child,
+    input: ChildStdin,
+    output: Receiver<Vec<u8>>,
+    out: Vec<Output>,
+}
+
+impl Drop for Adapted {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Adapted {
+    fn start(case: &Case, codex: &zrig_provider_codex::Codex, cwd: &Path) -> Self {
+        let open = OpenSession {
+            cwd: cwd.to_owned(),
+            resume: None,
+            approvals: ApprovalPosture::AskFirst,
+            trusted_workspace: false,
+        };
+        let mut child = Codex::spawn(&case.home);
+        let input = child.stdin.take().expect("stdin");
+        let mut stdout = child.stdout.take().expect("stdout");
+        let (sender, output) = channel();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 4096];
+            while let Ok(read @ 1..) = stdout.read(&mut bytes) {
+                if sender.send(bytes[..read].to_vec()).is_err() {
+                    break;
                 }
-                Output::CloseInput => done = true,
-                Output::CallbackReply { .. } => panic!("no callback was made"),
             }
-        }
-        if !done {
-            let read = output.read(&mut bytes).expect("read");
-            assert!(read > 0, "Codex closed its output: {events:?}");
-            connection.receive(Input::Stdout(bytes[..read].to_vec()), &mut out);
+        });
+        let mut connection = codex.connect(RunId(1), &open);
+        let mut out = Vec::new();
+        connection.start(&mut out);
+        Self {
+            connection,
+            child,
+            input,
+            output,
+            out,
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    events
+
+    /// The events up to the first that `last` accepts, or until the adapter closes the
+    /// session.
+    fn until(&mut self, last: impl Fn(&Body) -> bool) -> Vec<Body> {
+        let mut events = Vec::new();
+        let mut done = false;
+        loop {
+            for output in std::mem::take(&mut self.out) {
+                match output {
+                    Output::Write(bytes) => self.input.write_all(&bytes).expect("write"),
+                    Output::Event(event) => {
+                        done |= last(&event.body);
+                        events.push(event.body);
+                    }
+                    Output::CloseInput => done = true,
+                    Output::CallbackReply { .. } => panic!("no callback was made"),
+                }
+            }
+            if done {
+                return events;
+            }
+            let bytes = self.output.recv_timeout(STEP);
+            let bytes = bytes.unwrap_or_else(|_| panic!("Codex went silent: {events:?}"));
+            self.connection.receive(Input::Stdout(bytes), &mut self.out);
+        }
+    }
 }
 
 /// Checks of the checks. They need no Codex.
