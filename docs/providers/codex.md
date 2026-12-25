@@ -511,9 +511,9 @@ Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and
 
 #### Other programs' command lines and variables
 
-**On a Mac a command can read them,** and keys can be there. What it reads goes to OpenAI. So on a Mac a new session keeps `edits`, an older one isn't asked to change over, and the mode is had only by `--mode reads_and_edits`. zrig then says so before the start and in the session. Observed with a made-up key in another program's environment (5 runs of 5 on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51692199408)): `ps` showed nothing inside the sandbox, and asking the system did. The same call returns the program's command line. `tests/sandbox/reads.rs` expects both, and fails if a later version of Codex closes this.
+**On a Mac a command can read them,** and keys can be there. What it reads goes to OpenAI. So on a Mac a new session keeps `edits`, an older one isn't asked to change over, and the mode is had only by `--mode reads_and_edits`. zrig then says so before the start and in the session. Observed with made-up keys, one in another program's environment and one on its command line: a command in the sandbox read both (5 runs of 5 on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51696810875)). For the environment, `ps` showed nothing inside the sandbox, and asking the system did. `tests/sandbox/reads.rs` expects this, and fails if a later version of Codex closes it.
 
-On Linux a command saw neither, searching every process that `/proc` showed it, with a made-up key in each place that the same lines found without the sandbox. That rests on Codex giving its sandbox a `/proc` of its own. Where it can't, as can happen in a container, it goes on with the computer's (read in its source, not tried), and command lines would be visible there.
+On Linux a command saw neither, searching every process that `/proc` showed it, with a made-up key in each place that the same lines found without the sandbox (5 runs each on GitHub's ARM64 and x86-64 machines, in the same run). That rests on Codex giving its sandbox a `/proc` of its own. Where it can't, as can happen in a container, it goes on with the computer's (read in its source, not tried), and command lines would be visible there.
 
 ### Other systems
 
