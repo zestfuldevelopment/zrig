@@ -343,6 +343,16 @@ fn start_beating(quiet: bool, how: &str) {
 const HELD: Duration = Duration::from_secs(40);
 const BURST: usize = 200_000;
 
+/// Whether a tracer watches this run, as in a build whose programs are recorded. Reading
+/// and ending processes then takes many times as long.
+fn is_traced() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mut tracer = status
+        .lines()
+        .filter_map(|it| it.strip_prefix("TracerPid:"));
+    tracer.any(|it| it.trim() != "0")
+}
+
 const HELPER: [&str; 4] = ["--ignored", "--exact", "--nocapture", "a_provider"];
 
 /// Closes its input, says so, and goes on.
@@ -562,7 +572,8 @@ impl Test {
             items.iter().any(|item| item.text == COMMAND)
         })
         .await;
-        sleep(Duration::from_millis(200)).await;
+        // The look is over long before this. Under a tracer it took up to 0.9 s, not 20 ms.
+        sleep(Duration::from_millis(if is_traced() { 3000 } else { 200 })).await;
         let heard = self.root.path().join("heard");
         let mut file = std::fs::OpenOptions::new();
         let mut file = file.append(true).open(heard).unwrap();
@@ -831,11 +842,9 @@ async fn a_provider_that_hangs_holds_nobody_up() {
         .await;
     let began = Instant::now();
     let (state, heard) = test.stop().await;
-    assert!(
-        began.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        began.elapsed()
-    );
+    // Well under `HELD` either way. Under a tracer a stop took over 5 s.
+    let at_most = Duration::from_secs(if is_traced() { 20 } else { 5 });
+    assert!(began.elapsed() < at_most, "{:?}", began.elapsed());
     assert_eq!(heard, ["start"]);
     assert!(has_ended(&state, 1));
     assert!(
