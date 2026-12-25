@@ -850,12 +850,20 @@ mod tests {
         let script = format!(
             "trap '{on_term}' TERM; echo ready >> \"$0\"; while :; do /bin/sleep 0.05; done"
         );
-        // `setsid` gives the shell a session of its own, which then counts as the provider's.
-        let mut command = Command::new(if in_the_session { "setsid" } else { "/bin/sh" });
-        if in_the_session {
-            command.arg("/bin/sh");
-        }
-        let command = command.args(["-c", &script]).arg(&said);
+        // In a session of its own, which then counts as the provider's.
+        let mut command = if in_the_session {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            let helper = "left::tests::a_shell_that_leads_a_session";
+            command.args([helper, "--exact", "--nocapture"]);
+            command.env("ZRIG_TEST_SCRIPT", &script);
+            command.env("ZRIG_TEST_SAID", &said);
+            command.stdout(Stdio::null());
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &script]).arg(&said);
+            command
+        };
         let mut child = command.spawn().unwrap();
         while !said.exists() {
             std::thread::sleep(PAUSE);
@@ -879,6 +887,21 @@ mod tests {
         let status = child.wait().unwrap();
         assert!(!status.success() || on_term.contains("exit 0"), "{status}");
         (std::fs::read_to_string(&said).unwrap(), apart, took)
+    }
+
+    /// The process of [`end_one_that`] that leads a session. It becomes the shell. Among
+    /// the other tests, it does nothing.
+    #[test]
+    fn a_shell_that_leads_a_session() {
+        use std::os::unix::process::CommandExt;
+        let Some(script) = std::env::var_os("ZRIG_TEST_SCRIPT") else {
+            return;
+        };
+        rustix::process::setsid().unwrap();
+        let said = std::env::var_os("ZRIG_TEST_SAID").unwrap();
+        let mut shell = Command::new("/bin/sh");
+        let failed = shell.arg("-c").arg(script).arg(said).exec();
+        panic!("{failed}");
     }
 
     #[test]
