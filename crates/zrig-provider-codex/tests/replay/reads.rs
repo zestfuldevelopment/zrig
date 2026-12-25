@@ -239,7 +239,7 @@ fn rig_auth_003_a_session_says_where_commands_see_other_programs() {
             panic!("{host}: {events:?}");
         };
         assert_eq!(
-            message.contains("other programs' variables"),
+            message.contains("command lines and variables"),
             sees,
             "{message}"
         );

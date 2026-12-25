@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::{READS, shows_variables};
+use crate::{READS, shows_other_programs};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -855,9 +855,9 @@ impl CodexConnection {
         }
         // What `zrig` says before a start reaches only the person at that terminal.
         if self.open.approvals == ApprovalPosture::AskToEdit {
-            let variables = if shows_variables(&self.host) {
-                " A command can read other programs' variables, where keys can be. That goes \
-                 to OpenAI too."
+            let variables = if shows_other_programs(&self.host) {
+                " A command can read other programs' command lines and variables, where keys \
+                 can be. That goes to OpenAI too."
             } else {
                 ""
             };

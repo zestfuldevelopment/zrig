@@ -46,7 +46,7 @@ options:
              and asks before each edit. An older session gets this only after a
              yes at a terminal, and a new one with --yes only by its name.
              On a Mac only by its name: a command can then see other
-             programs' variables
+             programs' command lines and variables
              edits: it asks before each edit, and zrig refuses all its commands
   --program  the whole path of the provider's program, if it is not on PATH
              or is inside the project. The session keeps it

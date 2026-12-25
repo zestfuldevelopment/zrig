@@ -16,7 +16,7 @@ use zrig_provider::{
     ApprovalPosture, Callback, CapabilityRecord, Connection, Exit, LaunchSpec, OpenSession,
     Provider, RunId, SignIn, current_host,
 };
-use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION, shows_variables};
+use zrig_provider_codex::{Codex, TESTED_HOSTS, TESTED_VERSION, shows_other_programs};
 
 use crate::background;
 use crate::sessions::{Mode, Session};
@@ -106,9 +106,9 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
                 ),
                 own,
             ];
-            if shows_variables(&here) {
+            if shows_other_programs(&here) {
                 // After what is kept out.
-                rows.splice(2..2, VARIABLES.map(str::to_owned));
+                rows.splice(2..2, OTHER_PROGRAMS.map(str::to_owned));
             }
             rows
         }
@@ -135,9 +135,9 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
 }
 
 /// Said where a command that the provider runs by itself can see more than files.
-const VARIABLES: [&str; 2] = [
-    "  A command can read other programs' variables, where keys can be.",
-    "  That goes to OpenAI too.",
+const OTHER_PROGRAMS: [&str; 2] = [
+    "  A command can read other programs' command lines and variables, where keys",
+    "  can be. That goes to OpenAI too.",
 ];
 
 /// Whether the provider can read by itself in `folder`: its adapter can keep what this
@@ -148,10 +148,10 @@ pub fn can_read(provider: &str, folder: &Path) -> bool {
 }
 
 /// The mode of a new session: that in which the provider reads by itself, where it can.
-/// Where a command then also sees other programs' variables, only somebody who names that
-/// mode gets it.
+/// Where a command then also sees what other programs were started with, only somebody who
+/// names that mode gets it.
 pub fn new_mode(provider: &str, folder: &Path) -> Mode {
-    if can_read(provider, folder) && !shows_variables(&current_host()) {
+    if can_read(provider, folder) && !shows_other_programs(&current_host()) {
         Mode::ReadsAndEdits
     } else {
         Mode::Edits
@@ -322,8 +322,8 @@ pub fn what_changes(provider: &str) -> Vec<String> {
         "  What it reads goes to OpenAI. Your MCP servers are off then, and it can't".into(),
         "  open zrig's own files or common places for keys.".into(),
     ];
-    if shows_variables(&current_host()) {
-        rows.extend(VARIABLES.map(str::to_owned));
+    if shows_other_programs(&current_host()) {
+        rows.extend(OTHER_PROGRAMS.map(str::to_owned));
     }
     rows.push(format!(
         "  As before: {provider} asks you before each edit."
