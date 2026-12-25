@@ -52,6 +52,8 @@ actor SampleSession: SessionSource {
     /// A session with that many messages and steps, and before all of them an open
     /// request and a tool that has not ended (ZRIG-125).
     private let history: Int
+    /// After the history, a question that is still open.
+    private let question: Bool
     /// An answered request whose command is that long.
     private let longCommand: LongCommand?
 
@@ -66,8 +68,9 @@ actor SampleSession: SessionSource {
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
         unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false,
         newAccess: Bool = false, scripts: Bool = false, lasting: Bool = false,
-        history: Int = 0, longCommand: LongCommand? = nil
+        history: Int = 0, question: Bool = false, longCommand: LongCommand? = nil
     ) {
+        self.question = question
         self.newAccess = newAccess
         self.newer = newer
         self.scripts = scripts
@@ -104,20 +107,21 @@ actor SampleSession: SessionSource {
 
     /// An update every tenth of a second, for a minute and a half.
     private func stream() async {
-        // Behind a long history it is new messages that come, and after a while, so
-        // that somebody can have gone back to read.
-        if history > 0 {
-            try? await Task.sleep(for: .seconds(8))
-            for n in 1...120 {
-                try? await Task.sleep(for: .milliseconds(100))
-                message("new\(n)", "New \(n).")
-                publish()
-            }
-            return
-        }
         for _ in 0..<900 {
             try? await Task.sleep(for: .milliseconds(100))
             event("item.delta", #"{"item":"m3","text":"."}"#)
+            publish()
+        }
+    }
+
+    /// Behind a long history, at a time the test chooses: the tool that was
+    /// still running ends, and 120 messages come.
+    func grow() async {
+        event("item.ended", #"{"item":"running","outcome":"completed","exit_code":0,"text":"Watched."}"#)
+        publish()
+        for n in 1...120 {
+            try? await Task.sleep(for: .milliseconds(100))
+            message("new\(n)", "New \(n).")
             publish()
         }
     }
@@ -226,6 +230,11 @@ actor SampleSession: SessionSource {
             } else {
                 message("h\(n)", "Step \(n).")
             }
+        }
+        if question {
+            open(
+                "r2",
+                #"{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}"#)
         }
     }
 

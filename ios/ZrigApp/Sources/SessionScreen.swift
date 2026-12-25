@@ -48,6 +48,11 @@ struct SessionScreen: View {
     @State private var window = ListWindow()
     /// The tool cards that have been unfolded.
     @State private var unfolded: Set<ItemID> = []
+    /// What the person answered or unfolded while it was on screen only because
+    /// it was open. It stays when it is open no longer.
+    @State private var kept: Set<String> = []
+    /// Whether the end of the list is in sight.
+    @State private var atEnd = true
     /// For VoiceOver, where reading goes on after more entries were added.
     @AccessibilityFocusState private var voiceOver: String?
 
@@ -56,15 +61,20 @@ struct SessionScreen: View {
             .sorted { $0.sequence < $1.sequence }
     }
 
-    /// A line of the list: an entry, or the word that some are left out here.
+    /// A line of the list. All are one `ForEach`, so that an entry which moves in
+    /// or out of the row stays the same view, with what was chosen and typed on it.
     private enum Line: Identifiable {
-        case entry(Entry)
+        /// `outside` the row, where it is shown only because of what it is.
+        case entry(Entry, outside: Bool)
         case leftOut(String)
+        /// The button that leads on to newer entries, and the last one before it.
+        case later(Int, after: String)
 
         var id: String {
             switch self {
-            case .entry(let entry): entry.id
+            case .entry(let entry, _): entry.id
             case .leftOut(let id): id
+            case .later: "later"
             }
         }
     }
@@ -72,9 +82,10 @@ struct SessionScreen: View {
     private func onScreen(_ entries: [Entry]) -> ListWindow.Shown {
         let open = view.state.itemsAlwaysShown
         return window.shown(entries.map(\.sequence)) { index in
+            if kept.contains(entries[index].id) { return true }
             switch entries[index] {
-            case .item(let item): open.contains(item.id)
-            case .request(let request): request.status == .pending
+            case .item(let item): return open.contains(item.id)
+            case .request(let request): return request.status == .pending
             }
         }
     }
@@ -85,7 +96,7 @@ struct SessionScreen: View {
         view.state.items.filter { unfolded.contains($0.id) }.map(\.sequence)
     }
 
-    private func unfolding(_ item: Item) -> Binding<Bool> {
+    private func unfolding(_ item: Item, _ entry: String, outside: Bool) -> Binding<Bool> {
         Binding(
             get: { unfolded.contains(item.id) },
             set: { open in
@@ -93,8 +104,12 @@ struct SessionScreen: View {
                     // What is about to be read stays where it is.
                     window.hold(sequences())
                     unfolded.insert(item.id)
+                    if outside { kept.insert(entry) }
                 } else {
                     unfolded.remove(item.id)
+                    // The end may be in sight all along, and then nothing else
+                    // says that the row can go on.
+                    if atEnd { window.reachedEnd(sequences(), keeping: unfoldedSequences()) }
                 }
             })
     }
@@ -128,6 +143,13 @@ struct SessionScreen: View {
                     .id(model.update.history)
             }
             .defaultScrollAnchor(.bottom)
+            // Outside the content that another history replaces: inside it, the
+            // change would never be seen.
+            .onChange(of: model.update.history) {
+                window.reset()
+                unfolded = []
+                kept = []
+            }
             // With the box full and the keyboard up there is little room to read in.
             // A drag gives it back, and what was typed stays in the box.
             .scrollDismissesKeyboard(.interactively)
@@ -154,11 +176,12 @@ struct SessionScreen: View {
     private func list(_ scroll: ScrollViewProxy) -> some View {
         let entries = timeline
         let shown = onScreen(entries)
-        var lines: [Line] = shown.above.map { .entry(entries[$0]) }
+        var lines: [Line] = shown.above.map { .entry(entries[$0], outside: true) }
         if !shown.above.isEmpty && shown.earlier > 0 { lines.append(.leftOut("left-out-above")) }
-        lines += shown.row.map { .entry(entries[$0]) }
+        lines += shown.row.map { .entry(entries[$0], outside: false) }
         if !shown.below.isEmpty && shown.later > 0 { lines.append(.leftOut("left-out-below")) }
-        let below: [Line] = shown.below.map { .entry(entries[$0]) }
+        if shown.later > 0 { lines.append(.later(shown.later, after: entries[shown.row.upperBound - 1].id)) }
+        lines += shown.below.map { .entry(entries[$0], outside: true) }
         return VStack(alignment: .leading, spacing: 12) {
             if shown.earlier > 0 {
                 Button("Show earlier (\(shown.earlier) more)") {
@@ -170,19 +193,7 @@ struct SessionScreen: View {
                 .accessibilityIdentifier("earlier")
             }
             ForEach(lines) { line in
-                row(line)
-            }
-            if shown.later > 0 {
-                Button("Show later (\(shown.later) more)") {
-                    let last = entries[shown.row.upperBound - 1].id
-                    window.goLater(entries.map(\.sequence))
-                    keep(last, at: .bottom, scroll)
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("later")
-            }
-            ForEach(below) { line in
-                row(line)
+                row(line, scroll)
             }
             ForEach(view.state.unsupported, id: \.first) { unsupported in
                 Label {
@@ -203,37 +214,44 @@ struct SessionScreen: View {
                         guard let seen = marker.bounds(of: .scrollView) else { return true }
                         return seen.maxY + 40 >= marker.size.height
                     },
-                    action: { atEnd in
-                        if atEnd {
+                    action: { inSight in
+                        atEnd = inSight
+                        if inSight {
                             window.reachedEnd(sequences(), keeping: unfoldedSequences())
                         } else {
                             window.hold(sequences())
                         }
                     })
         }
-        .onChange(of: model.update.history) {
-            window.reset()
-            unfolded = []
-        }
     }
 
     @ViewBuilder
-    private func row(_ line: Line) -> some View {
+    private func row(_ line: Line, _ scroll: ScrollViewProxy) -> some View {
         switch line {
+        case .later(let count, let last):
+            Button("Show later (\(count) more)") {
+                window.goLater(sequences())
+                keep(last, at: .bottom, scroll)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("later")
         case .leftOut:
             Text("Some entries are left out here.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-        case .entry(let entry):
+        case .entry(let entry, let outside):
             Group {
                 switch entry {
                 case .item(let item):
                     ItemRow(
                         item: item, state: view.state.toolState(item), current: view.isCurrent,
-                        unfolded: unfolding(item))
+                        unfolded: unfolding(item, entry.id, outside: outside))
                 case .request(let request):
-                    RequestCard(request: request, view: view, send: model.send)
+                    RequestCard(request: request, view: view) { intent in
+                        if outside { kept.insert(entry.id) }
+                        model.send(intent)
+                    }
                 }
             }
             .accessibilityFocused($voiceOver, equals: line.id)

@@ -128,8 +128,9 @@ release build has no way to reach a host.
 - The transcript holds the newest 50 entries, and says how many are not shown.
   "Show earlier" adds 50 and keeps the place; a row holds at most 150, and "Show
   later" leads back. An open request, what it is about, and a tool that may still
-  be running are shown however old they are. While somebody has gone back or
-  unfolded a card, new entries take nothing away. The list is a plain one: a lazy
+  be running are shown however old they are, and one that was answered or
+  unfolded there stays. While somebody has gone back or has a card unfolded, new
+  entries take nothing away. The list is a plain one: a lazy
   list stopped answering for minutes over a long command and over a long history
   (ZRIG-125).
 - Dragging the transcript down puts the keyboard away. What was typed stays. With

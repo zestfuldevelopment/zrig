@@ -48,6 +48,15 @@ final class LongSessionTests: XCTestCase {
         XCTAssertFalse(allow.isEnabled, "Allow is on although nobody has seen it")
         reach(allow, in: app) { $0.swipeDown(velocity: .fast) }
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: allow)], timeout: 10)
+        // Answered, it is open no longer, and its card still says what was chosen.
+        allow.tap()
+        XCTAssertTrue(app.staticTexts["decision-r1"].waitForExistence(timeout: 30), "the answered request left")
+        // So does a tool that ends while somebody reads it.
+        card("make watch", in: app).tap()
+        app.buttons["sample-grow"].tap()
+        let later = app.buttons.matching(NSPredicate(format: "label == 'Show later (20 more)'")).firstMatch
+        XCTAssertTrue(answers(later))
+        XCTAssertTrue(app.staticTexts["Watched."].exists, "the tool that ended left")
         assertNotBusy(app, "200 entries")
     }
 
@@ -71,20 +80,56 @@ final class LongSessionTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Step 1999."].exists)
         XCTAssertEqual(app.buttons["later"].label, "Show later (100 more)")
         XCTAssertTrue(app.buttons["option-r1-allow"].exists)
+        // Another history starts at its newest entries again.
+        app.buttons["sample-history"].tap()
+        let again = app.buttons.matching(NSPredicate(format: "label == 'Show earlier (1,950 more)'")).firstMatch
+        XCTAssertTrue(answers(again), "the place in the old history was kept")
         assertNotBusy(app, "2,000 entries")
     }
 
     @MainActor
     func testNewMessagesTakeNothingAwayFromAReader() {
-        let app = launch(["--sample-history-200-growing"])
+        let app = launch(["--sample-history-200"])
         card("make step-200", in: app).tap()
         let output = app.staticTexts["Done."]
         XCTAssertTrue(output.waitForExistence(timeout: 10))
-        // The sample waits, then adds 120 messages. The row takes 100 of them.
+        // Of 120 new messages the row takes 100.
+        app.buttons["sample-grow"].tap()
         let later = app.buttons.matching(NSPredicate(format: "label == 'Show later (20 more)'")).firstMatch
         XCTAssertTrue(later.waitForExistence(timeout: 120))
         XCTAssertTrue(app.staticTexts["Step 151."].exists)
         XCTAssertTrue(output.exists)
+    }
+
+    @MainActor
+    func testFoldingACardAgainLetsTheNewestBeFollowed() {
+        let app = launch(["--sample-history-200"])
+        let step = card("make step-200", in: app)
+        step.tap()
+        let output = app.staticTexts["Done."]
+        XCTAssertTrue(output.waitForExistence(timeout: 10))
+        step.tap()
+        XCTAssertTrue(output.waitForNonExistence(timeout: 10))
+        app.buttons["sample-grow"].tap()
+        XCTAssertTrue(answers(app.staticTexts["New 120."]), "the newest are not followed")
+        XCTAssertFalse(app.buttons["later"].exists)
+    }
+
+    @MainActor
+    func testAHalfGivenAnswerStaysWhileItsCardMoves() {
+        let app = launch(["--sample-history-200-question"])
+        let answer = app.buttons["answer-r2"]
+        app.buttons["choice-r2-release"].tap()
+        XCTAssertTrue(answer.isEnabled)
+        // Three steps back the question is newer than the row, and still there.
+        let earlier = app.buttons["earlier"]
+        for first in [103, 53, 3] {
+            reach(earlier, in: app) { $0.swipeDown(velocity: .fast) }
+            earlier.tap()
+            XCTAssertTrue(answers(app.staticTexts["Step \(first)."]))
+        }
+        XCTAssertTrue(app.buttons["later"].exists)
+        XCTAssertTrue(answer.isEnabled, "what was chosen is gone")
     }
 
     @MainActor
