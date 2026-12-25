@@ -131,8 +131,8 @@ release build has no way to reach a host.
   be running are shown however old they are, and one that was answered or
   unfolded there stays. While somebody has gone back or has a card unfolded, new
   entries take nothing away. The list is a plain one: a lazy
-  list stopped answering for minutes over a long command and over a long history
-  (ZRIG-125).
+  list stopped answering for minutes over a long command, and for 47 seconds in
+  one run over a long history (ZRIG-125).
 - Dragging the transcript down puts the keyboard away. What was typed stays. With
   the phone on its side there can be no transcript left to drag, so a button
   beside Send does it too.
