@@ -1607,11 +1607,15 @@ fn until(what: &str, mut is_so: impl FnMut() -> bool) {
 /// In how many commands `zrig` has named the folder. After that it knows of every stop
 /// that was there before.
 fn named(home: &Home) -> usize {
+    // With `--yes`, which is how these commands run, that is the first thing it says.
+    having_said(home, "zrig: the folder is ")
+}
+
+/// How many of the commands that have run here have said this.
+fn having_said(home: &Home, words: &str) -> usize {
     let files = fs::read_dir(&home.0).unwrap().map(|it| it.unwrap().path());
     let said = files.filter_map(|file| fs::read_to_string(file).ok());
-    // With `--yes`, which is how these commands run, that is the first thing it says.
-    said.filter(|it| it.contains("zrig: the folder is "))
-        .count()
+    said.filter(|it| it.contains(words)).count()
 }
 
 /// How often somebody has said stop to the only session.
@@ -2537,9 +2541,13 @@ fn after_a_host_of_another_zrig_the_rules_are_said() {
 
     let host = in_the_place_of_a_host(&home, false, false);
     std::thread::scope(|scope| {
-        let before = named(&home);
+        // Not at its first words: the host has to be there still when it looks for one.
+        let has_looked = || having_said(&home, "is from another version of zrig");
+        let before = has_looked();
         let opens = scope.spawn(|| home.zrig(&folder, &[]));
-        until("it waits", || named(&home) > before);
+        until("it has looked", || has_looked() > before);
+        // It says that before it asks the host for anything, which shows nowhere.
+        a_moment();
         drop(host);
         let said = opens.join().unwrap();
         assert!(said.good, "{}", said.err);
