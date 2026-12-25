@@ -581,7 +581,6 @@ async fn codex_reads_by_itself_in_a_new_session() {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn codex_can_not_read_keys_or_the_files_of_zrig() {
-    use std::os::unix::fs::PermissionsExt;
     check_version();
     if !reads_here() {
         return;
@@ -597,8 +596,7 @@ async fn codex_can_not_read_keys_or_the_files_of_zrig() {
     // It is Codex itself, and says which process that is.
     let program = place.root.join("says");
     let words = "#!/bin/sh\necho $$ > \"$0.pid\"\nexec codex \"$@\"\n";
-    fs::write(&program, words).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    programs::script(&program, words, 0o700);
     let program = program.to_str().unwrap();
     place.zrig(&project, &["--provider", "codex", "--program", program]);
     let mut view = place.attach(&project);
