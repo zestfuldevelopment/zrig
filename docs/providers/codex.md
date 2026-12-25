@@ -453,9 +453,9 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and a sandbox that can't write, and otherwise asks for the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
 
-**The session says so itself.** Each run in this mode, new or resumed, puts a notice into the session before its first turn: Codex reads files and pictures by itself, also outside the project, it asks before each edit, its commands and its picture tool can't open zrig's own files or common places for keys, and how many MCP servers of theirs are off. So somebody who looks at the session later or from a phone learns it too. No view shows the mode all the time yet, and in a long session the notice can be far up.
+**The session says so itself.** Each run in this mode, new or resumed, puts a notice into the session before its first turn: Codex reads files and pictures by itself, also outside the project, it asks before each edit, its commands and its picture tool can't open zrig's own files or common places for keys, and how many MCP servers of theirs are off. On a Mac it also says that commands can read other programs' variables. So somebody who looks at the session later or from a phone learns it too. No view shows the mode all the time yet, and in a long session the notice can be far up.
 
-**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`). So far that is Linux ARM64 and macOS ARM64, with 0.179.0. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
+**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`). So far that is Linux ARM64 and macOS ARM64, with 0.179.0. A new session gets it unnamed only on Linux ARM64, [not on a Mac](#other-programs-variables). With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
 
 | What Codex does | What happened |
 | --- | --- |
@@ -484,8 +484,6 @@ The test runs each of those commands without the sandbox first, where they all s
 | The person's settings say full access, or have a profile that opens the place and the network, also under the same name | Failed, new and resumed (1 session each) |
 | Codex's own sign-in file is one of the places | A command couldn't read it. Codex itself was still signed in, with a made-up key |
 
-A command also did not get the variables of another program of the person's, where keys can be: not through `/proc` on Linux ARM64 (1 run, with a made-up key that the same line showed without the sandbox).
-
 **zrig checks this itself before the first turn.** Codex runs a test command in the sandbox it was started with. It has to be able to open the project and none of the private places. It opens them without reading or printing anything. Only the command's exit code counts: 0 if the project opened and every private place failed to. A missing answer, or any other one, closes the session, because Codex can leave out a part of what a command prints. The session also closes if no place is named, if one doesn't exist or isn't given by its real path, or if the project lies in one. It also closes if Codex doesn't name this profile for the session, because a session that goes on could have other settings than the process.
 
 **OpenAI calls permission profiles a beta** that may change. zrig uses them because they are documented and need no experimental interface, and because the mode doesn't start if they stop working. The name of the profile in Codex's answer (`activePermissionProfile`) is a field that OpenAI marks as experimental. zrig only reads it, and without it the mode doesn't start either.
@@ -509,7 +507,13 @@ A command also did not get the variables of another program of the person's, whe
 
 **On a Mac** Codex sometimes left out the first line that a short command printed (seen 3 times, in the logs of two sessions with 10 commands each). What the command did was the same.
 
-Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and Windows keep the old mode.
+Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and Windows keep the old mode, and so does a Mac unless the new one is named.
+
+#### Other programs' variables
+
+**On a Mac a command can read them,** and keys can be there. What it reads goes to OpenAI. Observed with a made-up key in another program's environment (5 runs of 5 on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51692199408)): `ps` showed nothing inside the sandbox, and asking the system did. So on a Mac a new session keeps `edits`, an older one isn't asked to change over, and the mode is had only by `--mode reads_and_edits`. zrig then says so before the start and in the session. `tests/sandbox/reads.rs` expects this, and fails if a later version of Codex closes it.
+
+On Linux a command did not get them through `/proc` (5 runs each on GitHub's ARM64 and x86-64 machines, in the same run).
 
 ### Other systems
 

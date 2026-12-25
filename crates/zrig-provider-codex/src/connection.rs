@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::READS;
+use crate::{READS, shows_variables};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -855,12 +855,18 @@ impl CodexConnection {
         }
         // What `zrig` says before a start reaches only the person at that terminal.
         if self.open.approvals == ApprovalPosture::AskToEdit {
+            let variables = if shows_variables(&self.host) {
+                " A command can read other programs' variables, where keys can be. That goes \
+                 to OpenAI too."
+            } else {
+                ""
+            };
             sink.emit(Body::Notice {
                 level: Level::Info,
                 message: format!(
                     "Codex reads files and pictures by itself, .env files too, also outside the \
                      project. It asks before each edit. Its commands and its picture tool can't open zrig's own \
-                     files or common places for keys.{}",
+                     files or common places for keys.{variables}{}",
                     match self.servers.values().filter(|on| **on).count() {
                         0 => String::new(),
                         1 => " Your MCP server is off in this session.".into(),

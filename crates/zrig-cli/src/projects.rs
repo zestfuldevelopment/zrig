@@ -563,7 +563,7 @@ fn has_read(mut offer: Offer, stops: impl FnOnce() -> io::Result<u64>) -> io::Re
 /// Fails for a mode whose promises can't be kept with this provider on this system, or in
 /// this folder.
 fn can_be_kept(mode: Mode, provider: &str, folder: &Path) -> io::Result<()> {
-    if mode == Mode::Edits || mode == providers::new_mode(provider, folder) {
+    if mode == Mode::Edits || providers::can_read(provider, folder) {
         return Ok(());
     }
     let provider = providers::name(provider);

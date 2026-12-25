@@ -143,8 +143,8 @@ impl Home {
         Said { good, out, err }
     }
 
-    /// In the mode that a new session gets at a terminal, unless `more` names one. Here
-    /// nobody is at one, so it has to be named.
+    /// In the mode in which the provider reads by itself, where that can be had, unless
+    /// `more` names one. A script has to name it.
     fn start(&self, folder: &Path, more: &[&str]) -> Said {
         let program = program();
         let mode = ["--mode", "reads_and_edits"];
@@ -565,11 +565,36 @@ fn a_no_changes_nothing() {
     assert_eq!(fs::read(&file).unwrap(), before);
 }
 
-/// Whether a new session with Codex gets the mode in which it reads by itself here. The
-/// tests of the adapter say where that is true.
+/// Whether the mode in which Codex reads by itself can be had here. The tests of the adapter
+/// say where that is true.
 fn reads_here() -> bool {
     use zrig_provider::Provider;
     zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
+}
+
+/// Whether a command then sees other programs' variables too, as on a Mac.
+fn shows_variables() -> bool {
+    zrig_provider_codex::shows_variables(&zrig_provider::current_host())
+}
+
+/// Whether a new session with Codex gets that mode without anybody naming it.
+fn reads_by_default() -> bool {
+    reads_here() && !shows_variables()
+}
+
+/// The rows that zrig says before a start in that mode.
+fn reads() -> Vec<&'static str> {
+    let mut rows = READS.to_vec();
+    if shows_variables() {
+        rows.splice(
+            2..2,
+            [
+                "  A command can read other programs' variables, where keys can be.",
+                "  That goes to OpenAI too.",
+            ],
+        );
+    }
+    rows
 }
 
 const READS: [&str; 6] = [
@@ -614,7 +639,7 @@ fn the_words_before_the_start_are_true_on_this_computer() {
     terminal.keys(CTRL_Q);
     terminal.until("the session goes on");
     terminal.wait();
-    let mode = if reads_here() {
+    let mode = if reads_by_default() {
         "reads_and_edits"
     } else {
         "edits"
@@ -634,7 +659,12 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
     let said = home.zrig(&home.folder("app"), &start);
     assert!(said.good, "{}", said.err);
     assert!(said.err.contains(&asks_first()), "{}", said.err);
-    assert_eq!(said.err.contains(NOT_BY_YES), reads_here(), "{}", said.err);
+    assert_eq!(
+        said.err.contains(NOT_BY_YES),
+        reads_by_default(),
+        "{}",
+        said.err
+    );
     assert_eq!(home.mode(), "edits");
 
     let home = Home::new("named");
@@ -648,7 +678,7 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
     let home = Home::new("both");
     let folder = home.folder("app");
     let said = home.start(&folder, &["--mode", "reads_and_edits"]);
-    assert!(said.err.contains(&READS.join("\n")), "{}", said.err);
+    assert!(said.err.contains(&reads().join("\n")), "{}", said.err);
     assert!(!said.err.contains(NOT_BY_YES), "{}", said.err);
     assert_eq!(home.mode(), "reads_and_edits");
     // It is said only where a session is made.
@@ -659,7 +689,7 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
 
 /// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
 #[test]
-fn what_is_read_before_a_start_has_six_rows_and_a_question() {
+fn what_is_read_before_a_start_is_a_few_rows_and_a_question() {
     if !reads_here() {
         return;
     }
@@ -667,12 +697,14 @@ fn what_is_read_before_a_start_has_six_rows_and_a_question() {
     let folder = home.folder("app");
     let program = program();
     let arguments = ["--provider", "codex", "--program", &program];
-    let terminal = home.terminal_of(80, &folder, &arguments);
+    let named = ["--mode", "reads_and_edits"];
+    let terminal = home.terminal_of(80, &folder, &[&arguments[..], &named].concat());
     let shown = terminal.until("Press Enter to go on");
     let rows: Vec<&str> = shown.lines().map(str::trim_end).collect();
     assert!(rows[0].starts_with("zrig: start Codex in ~"), "{shown}");
-    assert_eq!(rows[1..7], READS, "{shown}");
-    assert!(rows[7].starts_with("  Program:"), "{shown}");
+    let end = 1 + reads().len();
+    assert_eq!(rows[1..end], reads(), "{shown}");
+    assert!(rows[end].starts_with("  Program:"), "{shown}");
     terminal.keys("\u{3}");
 }
 
@@ -692,10 +724,29 @@ fn an_older_session(name: &str) -> (Home, PathBuf) {
     (home, folder)
 }
 
+/// RIG-AUTH-003: where a command would see other programs' variables, nobody is asked to
+/// change over. Whoever names the mode still gets the question.
+#[test]
+fn an_older_session_is_asked_nothing_where_commands_see_more() {
+    if !reads_here() || !shows_variables() {
+        return;
+    }
+    let (home, folder) = an_older_session("unasked");
+    let terminal = home.terminal(&folder, &[]);
+    let shown = terminal.until("Press Enter to go on");
+    assert!(!shown.contains(OTHER_WAY), "{shown}");
+    terminal.keys("\u{3}");
+    drop(terminal);
+    let terminal = home.terminal(&folder, &["--mode", "reads_and_edits"]);
+    let shown = terminal.until(OTHER_WAY);
+    assert!(shown.contains("other programs' variables"), "{shown}");
+    terminal.keys("\u{3}");
+}
+
 /// RIG-AUTH-003: what a session may do changes only after a yes, and only when it starts.
 #[test]
 fn an_older_session_reads_by_itself_only_after_a_yes() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     let (home, folder) = an_older_session("reads");
@@ -752,7 +803,7 @@ fn an_older_session_reads_by_itself_only_after_a_yes() {
 /// RIG-AUTH-003: any word but yes leaves the session as it is, and zrig asks this once.
 #[test]
 fn an_older_session_goes_on_as_it_was_after_a_no() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     let (home, folder) = an_older_session("keeps");
@@ -819,14 +870,16 @@ fn only_a_person_changes_the_mode_of_an_older_session() {
     home.zrig(&folder, &["stop"]).says("stopped");
     assert_eq!(fs::read(&file).unwrap(), before);
     // None of this was an answer.
-    home.terminal(&folder, &[]).until(OTHER_WAY);
+    if reads_by_default() {
+        home.terminal(&folder, &[]).until(OTHER_WAY);
+    }
 }
 
 /// RIG-AUTH-003, RIG-SES-003: two windows, and one changes the mode while the other waits.
 /// What the other one has agreed to is not what would start then.
 #[test]
 fn a_yes_to_the_old_mode_does_not_start_the_new_one() {
-    if !reads_here() {
+    if !reads_by_default() {
         return;
     }
     for (first, second) in [("yes\r", "no\r"), ("no\r", "yes\r")] {

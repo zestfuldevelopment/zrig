@@ -221,6 +221,31 @@ fn rig_auth_003_no_turn_starts_unless_every_mcp_server_is_off() {
     }
 }
 
+/// On a Mac a command sees more than files, and the session has to say that too.
+#[test]
+fn rig_auth_003_a_session_says_where_commands_see_other_programs() {
+    for (host, sees) in [("linux-aarch64", false), ("macos-aarch64", true)] {
+        let codex = Codex {
+            host: host.into(),
+            ..codex()
+        };
+        let reply = opened("on-request", "readOnly");
+        let (mut events, _) = opens(&codex, TESTED_VERSION, &reply, 0);
+        events.retain(|body| {
+            matches!(body, Body::Notice { message, .. }
+                if message.starts_with("Codex reads files and pictures by itself"))
+        });
+        let [Body::Notice { message, .. }] = &events[..] else {
+            panic!("{host}: {events:?}");
+        };
+        assert_eq!(
+            message.contains("other programs' variables"),
+            sees,
+            "{message}"
+        );
+    }
+}
+
 /// A session that isn't at this computer's terminal shows only what the adapter says.
 #[test]
 fn rig_auth_003_a_session_says_what_its_mcp_servers_may_do() {

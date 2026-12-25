@@ -208,7 +208,8 @@ impl Place {
     }
 
     fn zrig(&self, folder: &Path, arguments: &[&str]) {
-        // What a new session gets at a terminal. A script has to name it.
+        // The mode in which Codex reads by itself, where that can be had. A script has to
+        // name it.
         let is_new = arguments.contains(&"--provider") && !arguments.contains(&"--mode");
         let reads = is_new && reads_here();
         let mut view = Process::new(env!("CARGO_BIN_EXE_zrig"))
