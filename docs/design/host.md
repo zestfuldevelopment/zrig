@@ -86,7 +86,7 @@ The host also does this for a position in an earlier incarnation. Otherwise a co
 | Time without news about a dispatch | 30 seconds | It is `unresolved`. What the provider says later still counts. |
 | Time for a turn to end after an interrupt | 10 seconds | The session says that the turn goes on, and a person can try again. The provider is told nothing. |
 | Time for a provider to exit after it was asked to | 5 seconds | It is killed |
-| Time that a stop of the host waits for the provider's thread | 11 seconds | The host stops without it. The next start records the run as `lost`. |
+| Time that a stop of the host waits for the provider's thread | 18 seconds | The host stops without it. The next start records the run as `lost`. |
 
 **A provider can send an output in pieces, as a whole or both.** It counts once, with what the session shows of it in the end. The errors of a build are at the end of its log, so more of the end stays than of the beginning. No character is cut in two, and no line if one ends near the cut.
 
@@ -131,23 +131,53 @@ A state larger than 64 MiB is not compacted and the log grows. Not handled yet:
 | Is too fast for the host | Its thread waits, and the full pipe slows it down |
 | Loses its host, short of a kill of the host | It is killed |
 
-**A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 11 seconds at most. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
+**A stop always comes back from a provider.** An adapter that panics while the host stops does not hold it up. One that is stuck does so for 18 seconds at most. `zrig stop`, and a `zrig` that waits for an old host to go, say after 3 seconds that they are still waiting. Its process is not killed then, but its input closes when the host's process ends. Only the host's own thread is waited for without a limit, until its last write to the disk is done.
 
-**The host also ends what a provider has started,** whether the provider was killed or has exited by itself. An example is a download that it began in the background. The person isn't told, and nobody can choose yet to let something finish. The table says what the host can't reach. That goes on, also after `zrig stop`.
+**The host also ends what a provider has started,** whether the provider was killed or has exited by itself. An example is a download that it began in the background. Nobody can choose yet to let something finish.
 
-| | How | What it doesn't reach |
+**zrig never ends what you may have started yourself.** A command of the provider can start a server, and you can then work in it. So a process of a run is ended only for one of two reasons (`src/tree.rs`):
+
+- **It is in the provider's session.** On Unix the provider leads a session of its own, and what it starts stays in it until it makes another one.
+- **It hangs on the provider by its parents:** its parent, or the parent of that one, and so on, is the provider.
+
+**Except for what has given somebody a terminal.** A program of the run that has started a session with a terminal of its own, such as a `tmux` server that a command still runs, or an editor with a terminal in it, is left with all under it. The terminals that the provider itself makes for its commands don't count.
+
+**The host looks while the provider runs,** because the children of a provider that is gone have other parents. It looks when a command starts or ends, every second while a turn runs or something of a command is there, and before it ends the provider. While nothing runs, it doesn't look. Once the provider is gone, also because zrig has ended it, what the last look found is ended, if it still has the parent that it had then, or if that was one of the provider's own. What was started since, and what had already left its parents, is left, except as follows.
+
+**While a command runs, everything in its session belongs to it, however the end comes:** after a crash and after `zrig stop` alike. So if a command had a session of its own at the last look, all that is in that session is ended, also what the command has started since, because its shell can end with the provider before anybody looks. What has a session of its own and has left its parents stays, and so does what is left of a command that had already ended. The session says that these may still be running, with their names.
+
+In a rare case that ends something that was meant to go on: a `server &` whose shell ends in the same second as the provider. And if the command's number has passed to another session whose leader has gone too, zrig can't tell the two apart. The system would have to go round all its numbers within that second.
+
+**So a command that had only just started can go on** if the provider is killed or crashes by itself before a look has seen it, up to a second after its start. The session then says that something may still be running. Before zrig itself ends the provider, it looks once more. If the host is killed, its guard looks when it hears of that, which can be too late.
+
+**The name of a run ends nothing.** Each run has one, `ZRIG_RUN`, which everything that the provider starts inherits, also what you start inside one of its programs. By it, zrig notices what it has left. The session then says that something may still be running, with the names of the programs.
+
+**Each is asked to end first.** It gets `SIGTERM`, so that for example an editor can save what it holds, and `SIGKILL` if it is still there: a second later in the provider's session, and 5 seconds later outside it. The provider's own process group is killed at once. Right before each signal, the host looks again whether it is still the same process, because its number can have passed to another one. On Linux a handle makes sure that the signal goes to the process that was looked at. macOS has none, but gives out numbers in order up to 99999, so a number doesn't come back within that moment.
+
+**Some of what is ended, you may care about:** a program that a running command opened, such as an editor that the command waits for, or a browser that a development server has started, with the tabs that you have opened in it since. So the session says when zrig has ended anything outside the provider's session, with the names of up to three programs, and you know why yours has closed. It doesn't say it on Windows, and nobody hears it of what the guard ends.
+
+| | What is ended | What goes on |
 | --- | --- | --- |
-| Unix | The provider leads a process group of its own, and the host kills the whole group. After an exit it does so before it collects the exit status, because until then the group's ID can't pass to somebody else. | A process that has made a group or a session of its own |
-| Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. | A process that somebody else starts for the provider, such as a service |
+| Unix | What is in the provider's session or hangs on the provider, as above (`src/left.rs`) | What has left the provider's parents and session, such as a server or `ssh-agent`, also a command's `server &` once its shell has ended. What a service starts for the run, such as with `docker run -d`, `systemd-run` or `at`, or a program that was running already |
+| Windows | The provider starts paused, is put into a job object and only then runs, so everything that it starts is in the job. The host ends the job. **That is more than on Unix:** also a server or a browser that a command has left open | What somebody else starts for the provider, such as a service |
 
-**If the host itself crashes,** Windows ends the job, and with it the provider and all that it started. On Unix the provider's input closes, and it is up to the provider to exit. What it started can go on there.
+If the provider has exited by itself, what it has started first gets a second to close down. On Windows the second passes all the same, unless the host itself killed it.
 
-Observed with Codex 0.179.0 and a stand-in for the model, on Linux and on an ARM64 Mac (ZRIG-110). Each command that Codex runs has a group of its own, so the host's kill doesn't reach it:
+**When zrig says that something may still be running.** The session says it after a run if something of it is there, or nobody can look. `zrig stop` prints the same words. A program that zrig may not signal, such as one of another user, is one that is still there, and is not said to have been ended. On Linux that also counts a program whose environment the system doesn't show, such as `ssh-agent`, if it was started during the run and its parents don't say where it came from. A program that has removed `ZRIG_RUN` from its environment and left its parents between two looks isn't noticed. zrig keeps a note beside each session from before a provider starts until the host or its guard can tell that nothing is left. So the next `zrig` says it, also if the host and the guard were both killed. A later run can tell only about itself, so a note that was there before one stays: from then on `zrig` says it before every new start of that session.
 
-- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds. A command that had started a session of its own went on.
-- **If Codex itself is killed on a Mac, its running command can go on,** and nobody sees it any more. In 10 runs each, one that prints nothing went on every time, and so did one that had printed everything before. One that printed again after the kill ended every time. The same is to be expected if Codex crashes there, or if the host has to kill it. On Linux the command ended with Codex.
+**On macOS, zrig says it before every new start of a session.** With System Integrity Protection on, which is how Macs are delivered, Apple's kernel leaves out the environment of the system's own programs, such as `/bin/sh`, when another process asks for it (`sysctl_procargsx` in `bsd/kern/kern_sysctl.c` of XNU). So zrig can't tell that nothing is left. Which process hangs on which is in the process list, which the protection doesn't restrict, so ending doesn't depend on it. Both are read from Apple's source and not tried on such a Mac.
 
-The process gets only the environment variables that its adapter names.
+**If the host itself is killed or crashes,** Windows ends the job, and with it the provider and all that it started. On Unix a second `zrig` process stands beside the host as its guard. The host tells it of each run, and of what its last look has found. A pipe tells the guard when the host has gone, and then it ends what the host would have ended. It doesn't look for Codex's own variable (below). It ends itself after that, also after `zrig stop`. If the guard is killed, the host starts another one. If both are killed at the same moment, nobody ends anything. Only the hosts that `zrig` starts have a guard. The provider's input closes too, so one that hides its environment, as Codex does on Linux, still learns that it has to exit.
+
+Observed with Codex 0.179.0 and a stand-in for the model (ZRIG-110, ZRIG-118). Each command that Codex runs has a session of its own:
+
+- After `zrig stop`, and after the host was killed, Codex ended its command itself, within about 0.3 seconds, on Linux and on an ARM64 Mac.
+- **If Codex itself is killed, a command that prints nothing can go on** unless zrig ends it. On a Mac it did so in 10 of 10 runs. On Linux the command's shell ended, but a program that the shell had started went on. With the rules above it ended on Linux ARM64 with each of four `shell_environment_policy` settings, if Codex was killed 1.5 seconds after the command had started. Killed at once, it went on in some runs, and the session said so. Without ending all in the session of a command that was seen, a program that the command's shell had started went on, because nobody had seen it. Not observed on a Mac with these rules.
+- **Codex can keep `ZRIG_RUN` from its commands,** if the person's settings give them a smaller environment. So the host starts Codex with an argument that sets it for every command (`Provider::hand_on`). That changes nothing in the person's files, and variables that they set themselves stay. It is enough for `inherit` and `exclude`, but not for `include_only`, which Codex applies last. Which process is ended doesn't depend on it.
+- For that case Codex's own variable helps, which has the session's ID and comes after all filters (`Provider::sign`). If a process has it after the end, the session says that something may still be running. The host doesn't end that process, because the same session can be open in another Codex.
+- **An MCP server gets neither variable from Codex,** but stays in Codex's session. One that ignores that its input closes ended after Codex was killed, after the host was killed, and after `zrig stop`.
+
+The process gets only the environment variables that its adapter names, and `ZRIG_RUN` on Unix.
 
 **Only a mode that has a name and that the adapter keeps to is started (RIG-AUTH-003).** The host refuses a mode that no view could show, whatever the adapter says, such as one that is left to the user's own configuration. Then it asks the adapter whether it can run the session's mode on this computer. If not, the run ends without a start and says so. An adapter that doesn't know a mode could otherwise treat it like the user's own configuration, which may let anything run. Tests: `a_mode_that_is_not_known_as_safe_is_refused` and `nothing_starts_with_a_posture_that_the_adapter_does_not_name` in `tests/process.rs`.
 
@@ -187,7 +217,7 @@ The tests are `tests/run.rs` for one run without I/O, `tests/opening.rs` for a p
 **Not covered:**
 
 - A provider that calls back, such as Claude Code, is refused.
-- On Unix, a process that has left the provider's group goes on after the provider has ended.
+- On Unix, a process that has made a session of its own goes on after the provider has ended, if the host can't see the run's name on it.
 - The provider's `PATH` keeps the folders in the project, because its tools can be there. If the provider is a script, its interpreter, such as `node`, can come from such a folder too.
 - A user cannot set the path of a provider's program yet.
 - What the provider writes to its standard error is discarded.
@@ -286,9 +316,9 @@ client  {"kind":"shown","body":{}}
 - This comes first on a Unix socket, where the endpoint is the path of the session directory without links, and right after the proof on a named pipe. The loopback listener doesn't have it.
 - The host looks for a plain file with that name, removes it, and only then hears the session protocol. The nonce is for one connection, and the limit of 5 seconds includes this step. Until then the host says nothing about the session.
 - The folder is private, and `endpoint.json` names it as `shown`. On Linux it is in the user's runtime folder (`XDG_RUNTIME_DIR`), if that is private and not in a folder for temporary files. Otherwise, and on every other system, it is `shown` in the session directory. The host makes it anew at its start and removes it at its end.
-- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in such a folder, and none among its own files.
+- If the project holds that folder or the session directory, no provider starts, and the run says why. Otherwise a command could put itself between a client and the host, or change the session's files. The home folder usually holds them. `zrig` makes no session in a folder that holds the session directories, and none among its own files. If a project holds only the folder that clients show themselves in, a session is made, and the run says why nothing started.
 - A host can also refuse at the first step. The view then hears the reason, like any other.
-- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result.
+- So a client lets in only itself: the name says which socket it talks to. For that it resolves the links in the path once and uses only the result. If that path is too long for a socket, `zrig` says so before it starts a host, and what to do: another `XDG_STATE_HOME` for a new session, and a shorter path for zrig's folder for one that is there already.
 - A `zrig` in a container needs that folder too, not only the session directory, and both at the same path as outside. If one of them doesn't fit, the view says that it was refused.
 - An earlier zrig, on either side, is recognised, and the view says that the versions differ.
 
@@ -299,6 +329,7 @@ Tests: `whoever_cannot_write_beside_the_host_is_refused`, `a_client_answers_only
 - With network access, a command in a sandbox may reach other programs of the user that run things for it. What they run is outside of the sandbox. So this step alone is not enough: while commands have network access, zrig must count the sandbox as unknown.
 - The same goes for a sandbox that the user's own settings, or the provider, let write where zrig has its files. That includes a session directory in a folder for temporary files.
 - A key in a file, such as the phone's, can be read by every command of a provider. `zrig --phone` says so.
+- Whoever can connect to the socket can keep new views out by connecting again and again. They get in nowhere themselves, views that are in already stay, and `zrig stop` still works, because it doesn't use the socket.
 
 ### Closing
 

@@ -24,7 +24,7 @@ const SEARCHES: &str = "gpt-6.3-astra";
 const OWN: [&str; 2] = [
     "web_search = \"live\"\n",
     "apps = true\nplugins = true\nimage_generation = true\nconnectors = true\nimagegenext = true\n\
-     standalone_web_search = true\nmulti_agent_v2 = true\nenable_request_compression = false\n\
+     multi_agent_v2 = true\nenable_request_compression = false\n\
      [apps._default]\nenabled = true\n[analytics]\nenabled = false\n",
 ];
 
@@ -171,7 +171,13 @@ fn every_way() -> Vec<ApprovalPosture> {
 }
 
 fn offers_none(model: &str, approvals: ApprovalPosture) {
-    let case = signed_in(model);
+    // The third form of web search takes the place of the plain one, so only some sessions
+    // ask for it. Each form is then offered to one of them before zrig's switches.
+    let case = if approvals == ApprovalPosture::ProviderDefault {
+        signed_in_with(model, &format!("standalone_web_search = true\n{}", OWN[1]))
+    } else {
+        signed_in(model)
+    };
     let thread = offers_all(&case, model);
     for resume in [None, Some(ProviderSessionId(thread))] {
         let label = format!("{model}, {approvals:?}, resumed {}", resume.is_some());

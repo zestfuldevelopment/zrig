@@ -28,6 +28,8 @@ zrig-provider-fake = { path = "../zrig-provider-fake", optional = true }
 zrig-store = { path = "../zrig-store" }
 
 [target.'cfg(unix)'.dependencies]
+# A session of its own for the provider, by which everything that it has started is found.
+process-wrap = { version = "11.1", default-features = false, features = ["process-session", "tokio1"] }
 rustix = { version = "1", features = ["fs", "process"] }
 # To notice that a provider has exited without collecting its exit status.
 tokio = { version = "1", features = ["signal"] }

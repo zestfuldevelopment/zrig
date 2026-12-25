@@ -45,6 +45,8 @@ const ARGUMENTS: [&str; 16] = [
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 struct Received {
     program: PathBuf,
+    /// What the host has put in front of the adapter's arguments.
+    handed_on: Vec<String>,
     arguments: Vec<String>,
     folder: PathBuf,
     variables: BTreeMap<String, String>,
@@ -79,6 +81,10 @@ impl Provider for Recording {
             ],
         })
     }
+    /// A test program takes this too, but only before the `--`.
+    fn hand_on(&self, name: &str, value: &str) -> Vec<std::ffi::OsString> {
+        vec!["--skip".into(), format!("{name}={value}").into()]
+    }
     fn connect(&self, _: RunId, _: &OpenSession) -> Box<dyn Connection> {
         Box::new(Silent::default())
     }
@@ -87,9 +93,13 @@ impl Provider for Recording {
 #[test]
 #[ignore = "helper process"]
 fn a_recorder() {
+    let mut handed_on: Vec<_> = std::env::args().skip(1).collect();
+    let first = handed_on.iter().position(|one| one == "--ignored").unwrap();
+    let arguments = handed_on.split_off(first).split_off(4);
     let received = Received {
         program: std::env::current_exe().unwrap(),
-        arguments: std::env::args().skip(5).collect(),
+        handed_on,
+        arguments,
         folder: std::env::current_dir().unwrap(),
         variables: std::env::vars().collect(),
     };
@@ -147,6 +157,12 @@ async fn rig_plat_002_a_provider_receives_exactly_what_its_adapter_said() {
         for name in ["SystemRoot", "NoDefaultCurrentDirectoryInExePath"] {
             assert!(variables.remove(name).is_none() || cfg!(windows), "{name}");
         }
+        // The host finds by it what the provider has started. Windows has a job for that.
+        let run = variables.remove("ZRIG_RUN");
+        assert_eq!(run.is_some(), cfg!(unix));
+        // The adapter can hand it on in arguments, which come before all others.
+        let handed_on = run.map(|run| ["--skip".to_owned(), format!("ZRIG_RUN={run}")]);
+        assert_eq!(received.handed_on, handed_on.map_or(vec![], Vec::from));
         // The loader of macOS adds this one.
         variables.remove("__CF_USER_TEXT_ENCODING");
         let expected = [

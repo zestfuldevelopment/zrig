@@ -227,11 +227,22 @@ jobs:
 
       - name: iOS package and simulator tests
         if: steps.entry.outputs.present == 'true'
-        # About 10 minutes when healthy. A hung test should not use the whole job limit.
-        timeout-minutes: 25
+        # About 25 minutes when healthy. A hung test should not use the whole job limit.
+        timeout-minutes: 35
         # bash, not the default shell, so that a failure is not hidden by tee.
         shell: bash
         run: ios/ci.sh 2>&1 | tee "$RUNNER_TEMP/ios-ci.log"
+
+      # Only after a test failed with a field's focus lost (ZRIG-91). It holds
+      # what was done on sample data and the names of callers, and nothing else.
+      - name: Keep the record of a lost focus
+        if: always() && steps.entry.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-focus-record-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/focus-lost.txt
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Require that tests ran
         if: steps.entry.outputs.present == 'true'

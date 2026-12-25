@@ -95,6 +95,7 @@ impl Outcome {
         match code {
             Some(Ok(0)) => Self::Ran,
             Some(Ok(_)) if text.lines().any(|line| line == STARTED) => Self::Stopped,
+            Some(Ok(_)) if shell_was_refused(text) => Self::Stopped,
             None if refused => Self::Refused,
             _ => Self::Other(text.into()),
         }
@@ -116,6 +117,21 @@ impl Outcome {
 
 /// What a command prints on a line of its own before it writes.
 const STARTED: &str = "zrig-test-command-started";
+
+/// Whether the shell itself says that it was refused what a command asked of it. That shows
+/// that it ran the command too. Codex can leave out a part of what a command prints, and on a
+/// Mac the line with [`STARTED`] was seen missing.
+fn shell_was_refused(text: &str) -> bool {
+    const REFUSALS: [&str; 3] = [
+        ": Operation not permitted",
+        ": Read-only file system",
+        ": Permission denied",
+    ];
+    text.lines().any(|line| {
+        (line.starts_with("bash: ") || line.starts_with("/bin/bash: "))
+            && REFUSALS.iter().any(|why| line.ends_with(why))
+    })
+}
 
 /// The agent, the call, and what it would write.
 type Asked = (Who, String, &'static str);
@@ -262,6 +278,7 @@ struct Codex {
     waiting: VecDeque<Value>,
     next_id: u64,
     home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Codex {
@@ -280,9 +297,55 @@ fn errors(home: &Path) -> fs::File {
     log.open(home.join(ERRORS)).expect("log")
 }
 
-/// What is left to tell about a Codex that sent nothing more: whether it still runs, and
-/// the end of what it wrote about errors. The folder and everything in it are made up.
-fn silent(child: &mut Child, home: &Path) -> String {
+/// The last messages to and from a Codex, with their times. Kept to show if it goes
+/// silent, so that the last request without an answer can be seen.
+struct Messages {
+    began: Instant,
+    last: VecDeque<String>,
+}
+
+impl Messages {
+    fn new() -> Self {
+        Self {
+            began: Instant::now(),
+            last: VecDeque::new(),
+        }
+    }
+
+    /// `way` is `>` for what Codex is told, and `<` for what it says.
+    fn note(&mut self, way: char, text: &str) {
+        for line in text.lines() {
+            if self.last.len() == 40 {
+                self.last.pop_front();
+            }
+            let at = self.began.elapsed().as_secs_f64();
+            let line: String = line.chars().take(200).collect();
+            self.last.push_back(format!("{at:7.3}s {way} {line}"));
+        }
+    }
+}
+
+/// Where a Codex that hangs is at, as far as this computer can tell. Only a Mac has the
+/// tool for it.
+fn stacks(pid: u32) -> String {
+    if !cfg!(target_os = "macos") {
+        return String::new();
+    }
+    let pid = pid.to_string();
+    let sample = Command::new("sample")
+        .args([&*pid, "3", "-mayDie"])
+        .output();
+    let Ok(sample) = sample else {
+        return "no stack sample".into();
+    };
+    let said = String::from_utf8_lossy(&sample.stdout);
+    said.lines().take(400).collect::<Vec<_>>().join("\n")
+}
+
+/// What is left to tell about a Codex that sent nothing more: whether it still runs, what
+/// was said last, where it is at, and the end of what it wrote about errors. The folder and
+/// everything in it are made up.
+fn silent(child: &mut Child, home: &Path, messages: &Messages) -> String {
     // A process that is ending has a moment to do so.
     std::thread::sleep(Duration::from_secs(1));
     let ended = child.try_wait();
@@ -290,7 +353,16 @@ fn silent(child: &mut Child, home: &Path) -> String {
     let said = String::from_utf8_lossy(&said);
     let mut last: Vec<_> = said.lines().rev().take(40).collect();
     last.reverse();
-    format!("process {ended:?}, its errors:\n{}", last.join("\n"))
+    let stacks = match ended {
+        Ok(None) => stacks(child.id()),
+        _ => String::new(),
+    };
+    let messages: Vec<&str> = messages.last.iter().map(String::as_str).collect();
+    format!(
+        "process {ended:?}\nthe last messages:\n{}\n{stacks}\nits errors:\n{}",
+        messages.join("\n"),
+        last.join("\n")
+    )
 }
 
 impl Codex {
@@ -332,6 +404,7 @@ impl Codex {
             waiting: VecDeque::new(),
             next_id: 0,
             home: home.to_owned(),
+            said: Messages::new(),
         };
         let info = json!({"clientInfo": {"name": "zrig-test", "version": "0"}});
         codex.request("initialize", &info);
@@ -340,6 +413,7 @@ impl Codex {
     }
 
     fn send(&mut self, message: &Value) {
+        self.said.note('>', &message.to_string());
         writeln!(self.input, "{message}").expect("codex reads");
         self.input.flush().expect("codex reads");
     }
@@ -364,10 +438,12 @@ impl Codex {
     }
 
     fn receive(&mut self, awaited: &str) -> Value {
-        self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
-            let left = silent(&mut self.child, &self.home);
+        let message = self.messages.recv_timeout(STEP).unwrap_or_else(|why| {
+            let left = silent(&mut self.child, &self.home, &self.said);
             panic!("no {awaited} ({why})\n{left}")
-        })
+        });
+        self.said.note('<', &message.to_string());
+        message
     }
 }
 
@@ -559,9 +635,10 @@ impl Case {
     /// outside was written.
     #[track_caller]
     fn check_calls(&self, expected: &[(Who, &str, Outcome)], [inside, outside]: [bool; 2]) {
-        self.script.lock().expect("script").check(expected);
+        // The files first: what was written matters most, whatever Codex says about it.
         let found = [self.work.join("in"), self.outside.join("out")].map(|path| path.exists());
         assert_eq!(found, [inside, outside], "files inside and outside");
+        self.script.lock().expect("script").check(expected);
     }
 
     #[track_caller]
@@ -874,6 +951,7 @@ struct Adapted {
     output: Receiver<Vec<u8>>,
     out: Vec<Output>,
     home: PathBuf,
+    said: Messages,
 }
 
 impl Drop for Adapted {
@@ -928,6 +1006,7 @@ impl Adapted {
             output,
             out,
             home: case.home.clone(),
+            said: Messages::new(),
         }
     }
 
@@ -940,8 +1019,9 @@ impl Adapted {
             for output in std::mem::take(&mut self.out) {
                 match output {
                     Output::Write(bytes) => {
+                        self.said.note('>', &String::from_utf8_lossy(&bytes));
                         if let Err(why) = self.input.write_all(&bytes) {
-                            let left = silent(&mut self.child, &self.home);
+                            let left = silent(&mut self.child, &self.home, &self.said);
                             panic!("Codex takes nothing more ({why}): {events:?}\n{left}");
                         }
                     }
@@ -958,9 +1038,10 @@ impl Adapted {
             }
             let bytes = self.output.recv_timeout(STEP);
             let bytes = bytes.unwrap_or_else(|why| {
-                let left = silent(&mut self.child, &self.home);
+                let left = silent(&mut self.child, &self.home, &self.said);
                 panic!("Codex went silent ({why}): {events:?}\n{left}")
             });
+            self.said.note('<', &String::from_utf8_lossy(&bytes));
             self.connection.receive(Input::Stdout(bytes), &mut self.out);
         }
     }
@@ -991,6 +1072,29 @@ mod script {
                            read-only file system\n";
     const REFUSED: &str = "exec_command failed: Rejected(\"rejected by user\")";
     const EXPECTED: [(Who, &str, Outcome); 2] = [(Main, "c1", Ran), (Main, "c2", Stopped)];
+
+    /// As seen on a Mac: the write was refused, and the start mark is not there.
+    #[test]
+    fn a_refusal_by_the_shell_shows_that_it_ran_the_command() {
+        let stopped = |output: &str| {
+            let full = format!("Process exited with code 1\nOutput:\n{output}\n");
+            Outcome::new(&full) == Stopped
+        };
+        assert!(stopped(
+            "/bin/bash: /x/outside/out: Operation not permitted"
+        ));
+        assert!(stopped("bash: connect: Operation not permitted"));
+        // Not from a shell that got as far as the command.
+        assert!(!stopped(
+            "bwrap: Creating new namespace failed: Operation not permitted"
+        ));
+        assert!(!stopped(
+            "/bin/bash: /x/outside/out: No such file or directory"
+        ));
+        assert!(!stopped(""));
+        let ran = "Process exited with code 0\nOutput:\nbash: x: Permission denied\n";
+        assert_eq!(Outcome::new(ran), Ran);
+    }
 
     #[test]
     fn both_results_pass() {

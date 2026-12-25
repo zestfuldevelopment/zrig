@@ -1,6 +1,9 @@
 //! RIG-AUTH-003, ZRIG-56: `--program` starts exactly that file. This test is the program,
 //! so it has no test harness, which would not take a provider's arguments.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
+
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -9,9 +12,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("app-server") {
+    let program = env::current_exe().unwrap();
+    // Whatever its arguments are. Otherwise it would start zrig, and that this again.
+    if program.file_stem().is_some_and(|name| name == "codex") {
         // The folder is the only thing that is certain to reach it.
-        let program = env::current_exe().unwrap();
         fs::write("started", program.to_str().unwrap()).unwrap();
         return;
     }
@@ -26,7 +30,7 @@ fn main() {
     let bin = project.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let program = bin.join(if cfg!(windows) { "codex.exe" } else { "codex" });
-    fs::copy(env::current_exe().unwrap(), &program).unwrap();
+    programs::copy(env::current_exe().unwrap(), &program);
     let zrig = |arguments: &[&str]| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_zrig"))
             .args(arguments)

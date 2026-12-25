@@ -455,9 +455,9 @@ Not tried: an agent that starts another one, several at once, and how often a re
 
 In this mode Codex looks around without asking, and asks before every edit. The adapter names the policy `on-request` and a sandbox that can't write, and otherwise asks for the same as when asking first: the project as untrusted, no helper agents, no network and the user as the one who decides. If Codex reports anything else, the session closes before the first turn.
 
-**The session says so itself.** Each run in this mode, new or resumed, puts a notice into the session before its first turn: Codex reads files and pictures by itself, also outside the project, it asks before each edit, its commands and its picture tool can't open zrig's own files or common places for keys, and how many MCP servers of theirs are off. So somebody who looks at the session later or from a phone learns it too. No view shows the mode all the time yet, and in a long session the notice can be far up.
+**The session says so itself.** Each run in this mode, new or resumed, puts a notice into the session before its first turn: Codex reads files and pictures by itself, also outside the project, it asks before each edit, its commands and its picture tool can't open zrig's own files or common places for keys, and how many MCP servers of theirs are off. On a Mac it also says that commands can read other programs' command lines and variables. So somebody who looks at the session later or from a phone learns it too. No view shows the mode all the time yet, and in a long session the notice can be far up.
 
-**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`). So far that is Linux ARM64 and macOS ARM64, with 0.179.0. With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
+**The sandbox replaces the question, so it has to hold.** The mode exists only where all of the following was seen (`READING_HOSTS`). So far that is Linux ARM64 and macOS ARM64, with 0.179.0. A new session gets it unnamed only on Linux ARM64, [not on a Mac](#other-programs-command-lines-and-variables). With another version, on another system, or if the test command doesn't start in the sandbox, the session closes before the first turn. Observed with the stand-in, new and resumed, for a person without settings of their own, with full access and the network in their settings, and with a named permission profile (`tests/sandbox/reads.rs`):
 
 | What Codex does | What happened |
 | --- | --- |
@@ -475,7 +475,7 @@ The test runs each of those commands without the sandbox first, where they all s
 
 **Observed** with 0.179.0 on Linux ARM64 and the stand-in, with two made-up servers, one a program and one at an address, and one of the names with a dot: where Codex asks first, both were used. Where it reads by itself, new and resumed, also with `required = true`, the program was not started, nothing contacted the address and the model got no tool of theirs (`tests/sandbox/tools_off.rs`). The start text does not say how many servers there are: Codex can only be asked once it runs, `codex mcp list` contacts the servers that have an address, and zrig does not read the user's configuration itself. The session says the number.
 
-**What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
+**What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read, `.env` files in the project included. Limiting that to the project is not part of this mode.
 
 **Some places are kept out of its reach:** zrig's own files, which include the logs of all sessions, and what else the host names in `Codex::private`, such as common places for keys. Codex has [permission profiles][permissions] for that. The adapter starts Codex with one that extends the read-only sandbox and sets each of these places to `deny`. It gives the profile on the command line (`-c`), so it holds for this one process and nobody's configuration changes. Codex takes either a profile or the older sandbox settings, so this mode sends no `sandbox`. Observed with the stand-in on the same three systems (`tests/sandbox/reads.rs`):
 
@@ -495,7 +495,11 @@ The test runs each of those commands without the sandbox first, where they all s
 - **A second name.** A private file with a hard link outside these places can be read there (1 run each in 6 set-ups). A command in the sandbox can't create one.
 - **Copies** that the person has made elsewhere, and any other secret on the computer.
 - **What comes later.** Only places that exist when Codex starts are closed.
+- **The Keychain on a Mac.** A command got nothing from a keychain made for the test, asked through the list of keychains and by its file (1 run on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51692199408)). Other programs than `security` were not tried.
+- **Other programs on this computer.** A command can't connect to another program's socket, so it doesn't reach the password store or an SSH agent that way. That is Codex's sandbox; zrig doesn't claim that it stops every kind of message to a program on this computer.
 - **What an MCP server can read.** In this mode Codex does not start them. Whatever else starts them on this computer can read these places.
+
+**Without `PATH` the mode did not start on Ubuntu.** Where the person's `shell_environment_policy` leaves `PATH` out of a command's environment (`inherit = "none"`, or an `include_only` without it), Codex's sandbox did not start: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. zrig's check then fails and closes the session before the first turn. The message says to run `zrig stop` and then `zrig --mode edits`, and names this setting as one known reason. Observed with 0.179.0 on Ubuntu 24.04, ARM64, with the stand-in, 1 run each. With `inherit = "core"` the session opened.
 
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
 
@@ -505,7 +509,13 @@ The test runs each of those commands without the sandbox first, where they all s
 
 **On a Mac** Codex sometimes left out the first line that a short command printed (seen 3 times, in the logs of two sessions with 10 commands each). What the command did was the same.
 
-Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and Windows keep the old mode.
+Not seen: a real model in this mode, and a Mac with an account. Linux x86-64 and Windows keep the old mode, and so does a Mac unless the new one is named.
+
+#### Other programs' command lines and variables
+
+**On a Mac a command can read them,** and keys can be there. What it reads goes to OpenAI. So on a Mac a new session keeps `edits`, an older one isn't asked to change over, and the mode is had only by `--mode reads_and_edits`. zrig then says so before the start and in the session. Observed with made-up keys, one in another program's environment and one on its command line: a command in the sandbox read both (5 runs of 5 on GitHub's macOS ARM64, [run](https://github.com/zestfuldevelopment/zrig/actions/runs/51696810875)). For the environment, `ps` showed nothing inside the sandbox, and asking the system did. `tests/sandbox/reads.rs` expects this, and fails if a later version of Codex closes it.
+
+On Linux a command saw neither, searching every process that `/proc` showed it, with a made-up key in each place that the same lines found without the sandbox (5 runs each on GitHub's ARM64 and x86-64 machines, in the same run). That rests on Codex giving its sandbox a `/proc` of its own. Where it can't, as can happen in a container, it goes on with the computer's. A command then reads other programs' command lines, though not their variables: seen by the reviewer with `codex sandbox` 0.179.0 on Linux ARM64, with a stand-in for a container, not a real one. zrig's check doesn't notice this, and says nothing about it before the start.
 
 ### Other systems
 

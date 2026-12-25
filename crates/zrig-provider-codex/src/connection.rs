@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use crate::READS;
+use crate::{READS, shows_other_programs};
 use zrig_provider::{
     Access, Answer, Approval, ApprovalPosture, Approver, Ask, Basis, Body, CallbackReply,
     CapabilityRecord, Choice, ChoiceId, Connection, Event, Exit, FileChange, Frame, Input, ItemEnd,
@@ -45,6 +45,9 @@ pub const REVIEW_EVENTS: [&str; 4] = [
     "guardianWarning",
 ];
 
+/// How to go on where no session opens in the mode in which Codex reads by itself. The
+/// session is in that mode already, and a host keeps its mode, so it is stopped first.
+const WAY_ON: &str = " After `zrig stop`, you can go on with `zrig --mode edits`.";
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
@@ -511,9 +514,15 @@ impl CodexConnection {
                     self.profile = profile(result);
                     let agreed = limits(self.open.approvals).is_none() || self.keeps_limits();
                     if self.settings[2] != "user" || !agreed {
+                        // Not where it is about who decides: the older mode needs that too.
+                        let mut message = self.refusal().to_owned();
+                        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+                        if reads && self.settings[2] == "user" {
+                            message += WAY_ON;
+                        }
                         sink.emit(Body::Notice {
                             level: Level::Warning,
-                            message: self.refusal().into(),
+                            message,
                         });
                         return self.close(sink);
                     }
@@ -570,7 +579,8 @@ impl CodexConnection {
                 return;
             }
             "zrig could not make sure that your MCP servers are off, so the session was closed. \
-             They can run without asking you, and could pass on what Codex reads by itself."
+             They can run without asking you, and could pass on what Codex reads by itself. \
+             After `zrig stop`, you can go on with `zrig --mode edits`."
         } else {
             let is_off = |name: &&str| {
                 let mut all = result["data"].as_array().into_iter().flatten();
@@ -758,17 +768,29 @@ impl CodexConnection {
             return None;
         }
         if self.open.approvals == ApprovalPosture::AskToEdit && !self.can_hide_private() {
-            return Some(
+            return Some(format!(
                 "Codex would read files here without asking, and zrig could not keep it away from \
-                 zrig's own files and your keys. So the session was closed before the first turn."
-                    .into(),
-            );
+                 zrig's own files and your keys. So the session was closed before the first \
+                 turn.{WAY_ON}"
+            ));
         }
         if self.sandbox_state() == Sandbox::Active {
             return None;
         }
         let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
         let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        // Where it reads by itself, there is a way on, and the person has to be told it. The
+        // session is in that mode already, and a host keeps its mode, so it is stopped first.
+        let only_the_check = limited && self.network == Some(false) && self.holds(Limit::Sandbox);
+        if reads && !self.reads_private && only_the_check {
+            return Some(
+                "The check of Codex's sandbox didn't pass, so zrig didn't start it in this mode. \
+                 After `zrig stop`, `zrig --mode edits` starts without it. One known reason: Codex \
+                 settings that leave `PATH` out of the environment of commands \
+                 (`shell_environment_policy`)."
+                    .into(),
+            );
+        }
         let why = if reads && self.reads_private {
             "a test command could open zrig's own files or your keys".into()
         } else if !limited {
@@ -786,9 +808,11 @@ impl CodexConnection {
         } else {
             "zrig could not see its sandbox start on this computer".into()
         };
+        // Every update of Codex ends here, until that version has been checked.
+        let way_on = if reads { WAY_ON } else { "" };
         Some(format!(
             "Codex would run commands here without asking, and {why}. So the session was closed \
-             before the first turn."
+             before the first turn.{way_on}"
         ))
     }
 
@@ -831,12 +855,18 @@ impl CodexConnection {
         }
         // What `zrig` says before a start reaches only the person at that terminal.
         if self.open.approvals == ApprovalPosture::AskToEdit {
+            let variables = if shows_other_programs(&self.host) {
+                " A command can read other programs' command lines and variables, where keys \
+                 can be. That goes to OpenAI too."
+            } else {
+                ""
+            };
             sink.emit(Body::Notice {
                 level: Level::Info,
                 message: format!(
-                    "Codex reads files and pictures by itself, also outside the project. It asks \
-                     before each edit. Its commands and its picture tool can't open zrig's own \
-                     files or common places for keys.{}",
+                    "Codex reads files and pictures by itself, .env files too, also outside the \
+                     project. It asks before each edit. Its commands and its picture tool can't open zrig's own \
+                     files or common places for keys.{variables}{}",
                     match self.servers.values().filter(|on| **on).count() {
                         0 => String::new(),
                         1 => " Your MCP server is off in this session.".into(),

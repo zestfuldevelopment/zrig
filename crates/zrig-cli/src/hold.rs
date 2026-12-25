@@ -77,8 +77,19 @@ pub struct Over {
     pub how: String,
     /// Its cause, or the last warning before it, on one line. It can come from the provider.
     pub said: Option<String>,
+    /// Something that the provider had started may still be running. An earlier zrig didn't
+    /// look.
+    #[serde(default = "nobody_knows")]
+    pub left: bool,
+    /// What the session says of that.
+    #[serde(default)]
+    pub left_words: Option<String>,
     /// What the host has found as the provider's program.
     pub program: Option<String>,
+}
+
+fn nobody_knows() -> bool {
+    true
 }
 
 /// Another run, after this one and with this program.
@@ -155,10 +166,12 @@ impl Hold {
         Ok(())
     }
 
-    /// Each request for another run is given out once.
+    /// Each request for another run is given out once, and none after somebody has said stop.
     pub fn is_asked_for_a_run(&self) -> io::Result<Option<Again>> {
         let mut again = None;
-        change(&self.directory, &self.id, |host| again = host.again.take())?;
+        change(&self.directory, &self.id, |host| {
+            again = host.again.take().filter(|_| !host.stop);
+        })?;
         Ok(again)
     }
 }
@@ -457,16 +470,23 @@ pub(crate) mod tests {
             run: 1,
             how: "exited".into(),
             said: None,
+            left: false,
+            left_words: None,
             program: None,
         };
         host.has_run(Some(over.clone())).unwrap();
         assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         for _ in 0..2 {
             assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
-            assert!(stop(&directory).unwrap().is_some());
             assert_eq!(host.is_asked_for_a_run().unwrap(), Some(again()));
             assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         }
+        // Whichever of the two came first, no provider starts any more.
+        assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
+        assert!(stop(&directory).unwrap().is_some());
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
+        assert!(ask_for_a_run(&directory, &host.id, again()).unwrap());
+        assert_eq!(host.is_asked_for_a_run().unwrap(), None);
         let said = current(&directory).unwrap().unwrap();
         assert!(said.ready && said.phone && said.stop, "{said:?}");
         assert_eq!(said.over, Some(over));

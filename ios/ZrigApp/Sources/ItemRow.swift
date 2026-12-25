@@ -51,6 +51,8 @@ private struct OperationText: View {
         Text(verbatim: Shown.inStoredOrder(shown))
             // What VoiceOver reads is without the marks that order the drawing.
             .accessibilityLabel(Text(verbatim: shown))
+            // So that a test notices a card that draws an operation some other way.
+            .accessibilityIdentifier("stored-order")
     }
 }
 
