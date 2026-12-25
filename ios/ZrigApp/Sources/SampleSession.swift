@@ -49,17 +49,34 @@ actor SampleSession: SessionSource {
     /// The command can also be allowed for longer, which takes more words to say,
     /// and no question follows it.
     private let lasting: Bool
+    /// A session with that many messages and steps, and before all of them an open
+    /// request and a tool that has not ended (ZRIG-125).
+    private let history: Int
+    /// After the history, a question that is still open.
+    private let question: Bool
+    /// An answered request whose command is that long.
+    private let longCommand: LongCommand?
+
+    struct LongCommand {
+        var length: Int
+        /// One word with no space in it, or many short lines.
+        var unbroken: Bool
+    }
 
     init(
         revoked: Bool = false, idle: Bool = false, vanishing: Bool = false, streaming: Bool = false,
         unsettled: Bool = false, disconnected: Bool = false, ended: Bool = false,
         unchecked: Bool = false, foreign: Bool = false, refusing: Bool = false, newer: Bool = false,
-        newAccess: Bool = false, scripts: Bool = false, lasting: Bool = false
+        newAccess: Bool = false, scripts: Bool = false, lasting: Bool = false,
+        history: Int = 0, question: Bool = false, longCommand: LongCommand? = nil
     ) {
+        self.question = question
         self.newAccess = newAccess
         self.newer = newer
         self.scripts = scripts
         self.lasting = lasting
+        self.history = history
+        self.longCommand = longCommand
         self.refusing = refusing
         self.foreign = foreign
         self.ended = ended
@@ -93,6 +110,18 @@ actor SampleSession: SessionSource {
         for _ in 0..<900 {
             try? await Task.sleep(for: .milliseconds(100))
             event("item.delta", #"{"item":"m3","text":"."}"#)
+            publish()
+        }
+    }
+
+    /// Behind a long history, at a time the test chooses: the tool that was
+    /// still running ends, and 120 messages come.
+    func grow() async {
+        event("item.ended", #"{"item":"running","outcome":"completed","exit_code":0,"text":"Watched."}"#)
+        publish()
+        for n in 1...120 {
+            try? await Task.sleep(for: .milliseconds(100))
+            message("new\(n)", "New \(n).")
             publish()
         }
     }
@@ -143,6 +172,8 @@ actor SampleSession: SessionSource {
         if refusing { return refuseStop() }
         if newAccess { return askWithNewAccess() }
         if scripts { return otherScripts() }
+        if history > 0 { return longHistory() }
+        if let longCommand { return answered(longCommand) }
         if streaming {
             event("item.added", #"{"item":"m3","turn":"trn_1","kind":"agent_message","text":"Streaming"}"#)
             return
@@ -173,6 +204,59 @@ actor SampleSession: SessionSource {
             sending = true
             replica.disconnected()
         }
+    }
+
+    private static func approval(_ command: String) -> String {
+        #"{"kind":"approval","operation":{"kind":"command","command":"\#(command)"},"access":"no_marker","options":[{"id":"allow","label":"Allow","effect":"allow","scope":"once","ends_turn":false},{"id":"deny","label":"Deny","effect":"deny","scope":"once","ends_turn":false}]}"#
+    }
+
+    private func message(_ id: String, _ text: String) {
+        event("item.added", #"{"item":"\#(id)","turn":"trn_1","kind":"agent_message","text":"\#(text)"}"#)
+    }
+
+    private func command(_ id: String, _ command: String) {
+        event(
+            "item.added",
+            #"{"item":"\#(id)","turn":"trn_1","kind":"tool","text":"","operation":{"kind":"command","command":"\#(command)"}}"#)
+    }
+
+    private func longHistory() {
+        open("r1", Self.approval("make release"))
+        command("running", "make watch")
+        for n in 1...history {
+            if n % 2 == 0 {
+                command("h\(n)", "make step-\(n)")
+                event("item.ended", #"{"item":"h\#(n)","outcome":"completed","exit_code":0,"text":"Done."}"#)
+            } else {
+                message("h\(n)", "Step \(n).")
+            }
+        }
+        if question {
+            open(
+                "r2",
+                #"{"kind":"question","questions":[{"id":"q1","prompt":"Which profile?","options":["debug","release"],"free_text":false,"multiple":false,"secret":false}]}"#)
+        }
+    }
+
+    private func answered(_ long: LongCommand) {
+        let whole =
+            long.unbroken
+            ? "make install " + String(repeating: "a", count: long.length)
+            : String(repeating: #"cp -r build/part /srv/demo/part && echo done\n"#, count: long.length / 40 + 1)
+        message("m1", "Installing.")
+        for step in ["t1", "t2", "t3"] {
+            command(step, "make \(step)")
+            event("item.ended", #"{"item":"\#(step)","outcome":"completed","exit_code":0,"text":"Done."}"#)
+        }
+        // A cut may not leave half an escape behind.
+        var shown = String(whole.prefix(long.length))
+        if shown.hasSuffix("\\") { shown.removeLast() }
+        open("r1", Self.approval(shown + "…"))
+        event(
+            "request.decided",
+            #"{"request":"r1","revision":1,"answer":{"kind":"option","option":"allow"},"by":"act_phone","command":"c_old"}"#)
+        message("m2", "It is installed.")
+        event("turn.ended", #"{"turn":"trn_1","outcome":"completed"}"#)
     }
 
     /// `testAToolSaysHowItEnded` has the words that belong to these.

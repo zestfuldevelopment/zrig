@@ -9,6 +9,19 @@ struct ZrigApp: App {
         private static let vanishing = SampleSession(vanishing: true)
         @State private var withdrawTaps = 0
         @State private var historyTaps = 0
+        @State private var growTaps = 0
+
+        /// The long history of `--sample-history-200`, with `-question` for an open
+        /// question after it. The tests' buttons act on it.
+        private static let long: SampleSession? = {
+            for argument in ProcessInfo.processInfo.arguments where argument.hasPrefix("--sample-history-") {
+                let parts = argument.dropFirst("--sample-history-".count).split(separator: "-")
+                if let size = parts.first.flatMap({ Int($0) }) {
+                    return SampleSession(history: size, question: parts.last == "question")
+                }
+            }
+            return nil
+        }()
 
         init() { MainThreadWatch.start() }
     #endif
@@ -44,6 +57,21 @@ struct ZrigApp: App {
                                 .accessibilityIdentifier("sample-history")
                                 .accessibilityValue("tapped \(historyTaps)")
                             }
+                        } else if let long = Self.long {
+                            HStack {
+                                Button("Grow") {
+                                    growTaps += 1
+                                    Task { await long.grow() }
+                                }
+                                .accessibilityIdentifier("sample-grow")
+                                .accessibilityValue("tapped \(growTaps)")
+                                Button("New history") {
+                                    historyTaps += 1
+                                    Task { await long.changeHistory() }
+                                }
+                                .accessibilityIdentifier("sample-history")
+                                .accessibilityValue("tapped \(historyTaps)")
+                            }
                         }
                     }
                 #endif
@@ -67,6 +95,14 @@ struct ZrigApp: App {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--sample") {
             return SampleSession()
+        }
+        if let long { return long }
+        // For example --sample-command-words-1024 or --sample-command-unbroken-16384.
+        for argument in arguments where argument.hasPrefix("--sample-command-") {
+            let parts = argument.dropFirst("--sample-command-".count).split(separator: "-")
+            if parts.count == 2, let length = Int(parts[1]) {
+                return SampleSession(longCommand: .init(length: length, unbroken: parts[0] == "unbroken"))
+            }
         }
         if arguments.contains("--sample-unchecked") {
             return SampleSession(unchecked: true)

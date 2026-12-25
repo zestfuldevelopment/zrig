@@ -168,7 +168,9 @@ jobs:
   ios:
     name: ios
     runs-on: macos-26
-    timeout-minutes: 45
+    # Both test steps at their limits, so that the job limit does not cut off the
+    # second one and its records.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -227,11 +229,25 @@ jobs:
 
       - name: iOS package and simulator tests
         if: steps.entry.outputs.present == 'true'
-        # About 10 minutes when healthy. A hung test should not use the whole job limit.
-        timeout-minutes: 25
+        # About 25 minutes when healthy. A hung test should not use the whole job limit.
+        timeout-minutes: 35
         # bash, not the default shell, so that a failure is not hidden by tee.
         shell: bash
+        # The tests of long sessions take 7 minutes and have the next step.
+        env:
+          ZRIG_SKIP_TESTS: ZrigAppUITests/LongSessionTests
         run: ios/ci.sh 2>&1 | tee "$RUNNER_TEMP/ios-ci.log"
+
+      - name: iOS UI tests of long sessions
+        # Also after a failure above, so that one does not hide another.
+        if: ${{ !cancelled() && steps.entry.outputs.present == 'true' }}
+        # About 10 minutes when healthy.
+        timeout-minutes: 20
+        shell: bash
+        env:
+          ZRIG_TESTS: ZrigAppUITests/LongSessionTests
+          ZRIG_PART: -long
+        run: ios/scripts/sim-test.sh 2>&1 | tee "$RUNNER_TEMP/ios-long.log"
 
       # Only after a test failed with a field's focus lost (ZRIG-91). It holds
       # what was done on sample data and the names of callers, and nothing else.
@@ -240,7 +256,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-focus-record-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/focus-lost.txt
+          path: |
+            ${{ runner.temp }}/focus-lost.txt
+            ${{ runner.temp }}/focus-lost-long.txt
           if-no-files-found: ignore
           retention-days: 3
 
@@ -249,7 +267,9 @@ jobs:
         shell: bash
         run: |
           xcrun xcresulttool get test-results summary --path ios/.build/ZrigApp.xcresult > "$RUNNER_TEMP/ui-summary.json"
-          python3 -I .github/scripts/require-ios-tests.py "$RUNNER_TEMP/ios-ci.log" "$RUNNER_TEMP/ui-summary.json"
+          xcrun xcresulttool get test-results summary --path ios/.build/ZrigApp-long.xcresult > "$RUNNER_TEMP/ui-summary-long.json"
+          python3 -I .github/scripts/require-ios-tests.py "$RUNNER_TEMP/ios-ci.log" \
+            "$RUNNER_TEMP/ui-summary.json" "$RUNNER_TEMP/ui-summary-long.json"
           # The shared fixtures replayed inside the simulator (RIG-REN-001), and not
           # only the copy with a checkpoint changed, which is meant to fail.
           grep -E '^fixtures=[1-9][0-9]* checkpoints=[1-9][0-9]* device=iPhone.* from=v0$' ios/.build/replay.txt
@@ -264,9 +284,11 @@ jobs:
                   if d["name"] == "zrig-m0":
                       print("device:", d["name"], d.get("deviceTypeIdentifier"), "runtime:", runtime)
           '
-          result=ios/.build/ZrigApp.xcresult
-          if [ -d "$result" ]; then
-            xcrun xcresulttool get test-results summary --path "$result"
-          else
-            echo "no result bundle"
-          fi
+          for result in ios/.build/ZrigApp.xcresult ios/.build/ZrigApp-long.xcresult; do
+            echo "$result"
+            if [ -d "$result" ]; then
+              xcrun xcresulttool get test-results summary --path "$result"
+            else
+              echo "no result bundle"
+            fi
+          done
