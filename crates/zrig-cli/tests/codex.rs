@@ -1004,7 +1004,7 @@ async fn tool_server_goes_on(how: &str) -> bool {
     match how {
         "codex" => end(codex),
         "host" => end(host),
-        _ => place.zrig(&project, &["stop"]),
+        _ => drop(place.zrig(&project, &["stop"])),
     }
     let until = Instant::now() + Duration::from_secs(6);
     loop {

@@ -190,16 +190,17 @@ pub fn new(go: Go, plain: bool) -> io::Result<()> {
 /// What a person may still expect of a session that is about to become an older one.
 fn left_behind(session: &Session) -> Vec<String> {
     let number = session.about.number;
+    let mut words: Vec<String> = still_running(session).into_iter().collect();
     let state = match background::look(&session.directory) {
         Ok(state) => state.unwrap_or_default(),
         Err(why) => {
-            return vec![format!(
+            words.push(format!(
                 "it is not known whether a request in session {number} was left without an \
                  answer, because the session cannot be read: {why}"
-            )];
+            ));
+            return words;
         }
     };
-    let mut words = Vec::new();
     match unanswered(&state) {
         0 => {}
         1 => words.push(format!(
@@ -216,6 +217,24 @@ fn left_behind(session: &Session) -> Vec<String> {
         ));
     }
     words
+}
+
+/// Whether something that the provider of this session had started may still be running. A
+/// new session would never say it (RIG-LIFE-001, RIG-AUTH-003).
+fn still_running(session: &Session) -> Option<String> {
+    let number = session.about.number;
+    match background::left_behind(&session.directory) {
+        Ok(Some(said)) => Some(format!(
+            "in session {number}: {}",
+            harmless(&said).trim_end_matches('.')
+        )),
+        Ok(None) => background::may_be_left(&session.directory)
+            .then(|| format!("something that session {number} had started may still be running")),
+        Err(why) => Some(format!(
+            "it is not known whether something that session {number} had started is still \
+             running: {why}"
+        )),
+    }
 }
 
 /// How many requests the last run left open. A host that stopped has withdrawn them, and
