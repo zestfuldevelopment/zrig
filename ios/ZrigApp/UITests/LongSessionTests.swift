@@ -57,7 +57,7 @@ final class LongSessionTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Step \(first)."].isHittable, "the place was not kept")
             first -= 50
         }
-        XCTAssertEqual(earlier.label, "Show earlier (1750 more)")
+        XCTAssertEqual(earlier.label, "Show earlier (1,750 more)")
         // No longer than its limit: what is newest has made room.
         XCTAssertFalse(app.staticTexts["Step 1999."].exists)
         XCTAssertEqual(app.buttons["later"].label, "Show later (100 more)")
@@ -115,7 +115,11 @@ final class LongSessionTests: XCTestCase {
 
     @MainActor
     private func reach(_ element: XCUIElement, in app: XCUIApplication, by swipe: (XCUIElement) -> Void) {
-        for _ in 0..<30 where !element.isHittable { swipe(transcript(app)) }
+        var swipes = 0
+        while !element.isHittable, swipes < 30 {
+            swipe(transcript(app))
+            swipes += 1
+        }
         XCTAssertTrue(element.isHittable)
     }
 }
