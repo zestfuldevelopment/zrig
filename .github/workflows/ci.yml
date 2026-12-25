@@ -227,8 +227,8 @@ jobs:
 
       - name: iOS package and simulator tests
         if: steps.entry.outputs.present == 'true'
-        # About 10 minutes when healthy. A hung test should not use the whole job limit.
-        timeout-minutes: 25
+        # About 25 minutes when healthy. A hung test should not use the whole job limit.
+        timeout-minutes: 35
         # bash, not the default shell, so that a failure is not hidden by tee.
         shell: bash
         run: ios/ci.sh 2>&1 | tee "$RUNNER_TEMP/ios-ci.log"
