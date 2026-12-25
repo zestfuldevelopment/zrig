@@ -93,10 +93,9 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
     match mode {
         // Offered only where all of this was checked, see `new_mode`.
         Mode::ReadsAndEdits => vec![
-            "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI."
-                .into(),
-            "  Not zrig's own files or common places for keys. MCP servers: off, on in edits."
-                .into(),
+            "  Reading: unasked, also outside the project. Pictures and .env files too.".into(),
+            "  All goes to OpenAI. Not zrig's own files or common places for keys.".into(),
+            "  MCP servers: off, on in edits.".into(),
             format!(
                 "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
                  session ends."
@@ -294,7 +293,9 @@ pub fn what_changes(provider: &str) -> Vec<String> {
     let provider = name(provider);
     vec![
         format!("zrig: {provider} can't read text files in this session. A newer way lets it."),
-        format!("  New: {provider} reads without asking, also outside the project."),
+        format!(
+            "  New: {provider} reads without asking, also outside the project, .env files too."
+        ),
         "  What it reads goes to OpenAI. Your MCP servers are off then, and it can't".into(),
         "  open zrig's own files or common places for keys.".into(),
         format!("  As before: {provider} asks you before each edit."),

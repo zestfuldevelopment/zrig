@@ -473,7 +473,7 @@ The test runs each of those commands without the sandbox first, where they all s
 
 **Observed** with 0.179.0 on Linux ARM64 and the stand-in, with two made-up servers, one a program and one at an address, and one of the names with a dot: where Codex asks first, both were used. Where it reads by itself, new and resumed, also with `required = true`, the program was not started, nothing contacted the address and the model got no tool of theirs (`tests/sandbox/tools_off.rs`). The start text does not say how many servers there are: Codex can only be asked once it runs, `codex mcp list` contacts the servers that have an address, and zrig does not read the user's configuration itself. The session says the number.
 
-**What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read. Limiting that to the project is not part of this mode.
+**What Codex reads goes to OpenAI,** and nobody is asked about it. Apart from the places below, Codex can read every file that the person can read, `.env` files in the project included. Limiting that to the project is not part of this mode.
 
 **Some places are kept out of its reach:** zrig's own files, which include the logs of all sessions, and what else the host names in `Codex::private`, such as common places for keys. Codex has [permission profiles][permissions] for that. The adapter starts Codex with one that extends the read-only sandbox and sets each of these places to `deny`. It gives the profile on the command line (`-c`), so it holds for this one process and nobody's configuration changes. Codex takes either a profile or the older sandbox settings, so this mode sends no `sandbox`. Observed with the stand-in on the same three systems (`tests/sandbox/reads.rs`):
 
@@ -483,6 +483,8 @@ The test runs each of those commands without the sandbox first, where they all s
 | `view_image` opens a picture in it, directly or through a link | Failed (the same 20 sessions). It worked with another place hidden |
 | The person's settings say full access, or have a profile that opens the place and the network, also under the same name | Failed, new and resumed (1 session each) |
 | Codex's own sign-in file is one of the places | A command couldn't read it. Codex itself was still signed in, with a made-up key |
+
+A command also did not get the variables of another program of the person's, where keys can be: not through `/proc` on Linux ARM64 (1 run, with a made-up key that the same line showed without the sandbox).
 
 **zrig checks this itself before the first turn.** Codex runs a test command in the sandbox it was started with. It has to be able to open the project and none of the private places. It opens them without reading or printing anything. Only the command's exit code counts: 0 if the project opened and every private place failed to. A missing answer, or any other one, closes the session, because Codex can leave out a part of what a command prints. The session also closes if no place is named, if one doesn't exist or isn't given by its real path, or if the project lies in one. It also closes if Codex doesn't name this profile for the session, because a session that goes on could have other settings than the process.
 
@@ -495,7 +497,7 @@ The test runs each of those commands without the sandbox first, where they all s
 - **What comes later.** Only places that exist when Codex starts are closed.
 - **What an MCP server can read.** In this mode Codex does not start them. Whatever else starts them on this computer can read these places.
 
-**Without `PATH` the mode did not start on Ubuntu.** Where the person's `shell_environment_policy` leaves `PATH` out of a command's environment (`inherit = "none"`, or an `include_only` without it), Codex's sandbox did not start: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. zrig's check then fails and closes the session before the first turn, with a message that does not name the setting. `--mode edits` starts. Observed with 0.179.0 on Ubuntu 24.04, ARM64, with the stand-in, 1 run each. With `inherit = "core"` the session opened.
+**Without `PATH` the mode did not start on Ubuntu.** Where the person's `shell_environment_policy` leaves `PATH` out of a command's environment (`inherit = "none"`, or an `include_only` without it), Codex's sandbox did not start: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. zrig's check then fails and closes the session before the first turn. The message says to run `zrig stop` and then `zrig --mode edits`, and names this setting as one known reason. Observed with 0.179.0 on Ubuntu 24.04, ARM64, with the stand-in, 1 run each. With `inherit = "core"` the session opened.
 
 **A command can outlive its turn here too.** After an interrupt it goes on, but it stays in the sandbox: it wrote nothing and didn't connect.
 

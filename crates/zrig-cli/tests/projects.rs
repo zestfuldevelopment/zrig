@@ -572,9 +572,10 @@ fn reads_here() -> bool {
     zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
-const READS: [&str; 5] = [
-    "  Reading, pictures too: unasked, also outside the project. All goes to OpenAI.",
-    "  Not zrig's own files or common places for keys. MCP servers: off, on in edits.",
+const READS: [&str; 6] = [
+    "  Reading: unasked, also outside the project. Pictures and .env files too.",
+    "  All goes to OpenAI. Not zrig's own files or common places for keys.",
+    "  MCP servers: off, on in edits.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Project's AGENTS.md: only if Codex opens it.",
     "  Your own Codex rules and hooks can let edits and commands through unasked.",
@@ -595,7 +596,7 @@ fn asks_first() -> String {
         "  Pictures: opened unasked, also outside the project. They go to OpenAI.",
         "  Codex's web search, apps, plugins and image generation are off.",
         "  MCP servers you've set up in Codex can run without asking.",
-        READS[4],
+        READS[5],
     ]
     .join("\n")
 }
@@ -658,7 +659,7 @@ fn yes_alone_does_not_let_a_provider_read_by_itself() {
 
 /// RIG-AUTH-003, RIG-REN-001: more than this nobody reads before every start.
 #[test]
-fn what_is_read_before_a_start_has_five_rows_and_a_question() {
+fn what_is_read_before_a_start_has_six_rows_and_a_question() {
     if !reads_here() {
         return;
     }
@@ -670,8 +671,8 @@ fn what_is_read_before_a_start_has_five_rows_and_a_question() {
     let shown = terminal.until("Press Enter to go on");
     let rows: Vec<&str> = shown.lines().map(str::trim_end).collect();
     assert!(rows[0].starts_with("zrig: start Codex in ~"), "{shown}");
-    assert_eq!(rows[1..6], READS, "{shown}");
-    assert!(rows[6].starts_with("  Program:"), "{shown}");
+    assert_eq!(rows[1..7], READS, "{shown}");
+    assert!(rows[7].starts_with("  Program:"), "{shown}");
     terminal.keys("\u{3}");
 }
 
@@ -2426,7 +2427,7 @@ fn a_host_of_another_zrig_is_not_asked_for_a_run() {
 
     const WORDS: &str = "is from another version of zrig";
     // Every computer's rules have this, in each mode.
-    const RULES: &str = READS[4];
+    const RULES: &str = READS[5];
     let shown = home.run(&folder, &[]);
     assert!(shown.good && shown.err.contains(WORDS), "{}", shown.err);
     assert!(!shown.err.contains(RULES), "{}", shown.err);
@@ -2467,7 +2468,7 @@ fn after_a_host_of_another_zrig_the_rules_are_said() {
     let has_rules = |said: &str| {
         let (before, after) = said.split_once(ENDED).unwrap();
         assert!(before.contains("is from another version of zrig"), "{said}");
-        assert!(!before.contains(READS[4]), "{said}");
+        assert!(!before.contains(READS[5]), "{said}");
         for row in asks_first().lines() {
             assert!(after.contains(row), "{said}");
         }

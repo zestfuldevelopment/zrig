@@ -344,7 +344,7 @@ fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
             TESTED_VERSION,
             reply(json!(false)),
             1,
-            "could not see its sandbox start",
+            "`zrig --mode edits`",
         ),
     ] {
         let (events, written) = opens(&codex, version, &reply, check);
@@ -352,7 +352,7 @@ fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
         assert_eq!(events.iter().find_map(ready), None, "{why}: {events:?}");
         let said = |body: &Body| {
             matches!(body, Body::Notice { level: Level::Warning, message }
-                if message.contains(why) && message.contains("before the first turn"))
+                if message.contains(why) && closes(message))
         };
         assert!(events.iter().any(said), "{why}: {events:?}");
         let unsent = |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
@@ -602,7 +602,7 @@ fn rig_auth_003_a_missing_answer_does_not_mean_closed() {
         let (events, written) = feed_exactly(&mut *connection, &answer);
         assert!(!asks_for_a_turn(&written), "{result}: {written:?}");
         assert!(
-            warns(&events, "could not see its sandbox start"),
+            warns(&events, "`zrig --mode edits`"),
             "{result}: {events:?}"
         );
     }
@@ -647,10 +647,15 @@ fn rig_auth_003_the_check_finds_each_place_that_opens() {
     assert_eq!(runs(&gone("project"), closed()), Some(1));
 }
 
+/// Whether a warning says that no turn will start in this session.
+fn closes(message: &str) -> bool {
+    message.contains("before the first turn") || message.contains("didn't start it in this mode")
+}
+
 fn warns(events: &[Body], part: &str) -> bool {
     let warning = |body: &Body| {
         matches!(body, Body::Notice { level: Level::Warning, message }
-            if message.contains(part) && message.contains("before the first turn"))
+            if message.contains(part) && closes(message))
     };
     events.iter().any(warning)
 }
