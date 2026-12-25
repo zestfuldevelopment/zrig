@@ -4,21 +4,45 @@ import XCTest
 ///
 /// A layout that does not settle keeps the main thread at work. A runner's slow
 /// disk only makes it wait, sometimes for most of a minute. So an app that is
-/// slow to answer is waited for, and what fails a test is the processor time the
-/// main thread used in one silence, which the app's watch measures.
+/// slow to answer is waited for. What fails a test is the app's own word that its
+/// main thread used 20 s of processor time in one silence (`MainThreadWatch`), or
+/// no answer at all for minutes.
 final class LongSessionTests: XCTestCase {
-    /// In seconds of processor time. The lazy list took more than 90.
-    private static let busy = 20.0
     /// By the clock, for an app that has stopped altogether.
     private static let standstill: TimeInterval = 240
     private static let largest = [
         "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
     ]
 
+    /// What XCTest reports where the app answers nothing.
+    private static let silences = ["Failed to get matching snapshot", "main thread busy", "Timed out while"]
+
+    private nonisolated(unsafe) var busy: XCTDarwinNotificationExpectation?
+    /// While set, a report that the app is silent is no failure.
+    private nonisolated(unsafe) var patient = false
+    /// Set at the end of each test, so that one cut short does not pass.
+    private nonisolated(unsafe) var completed = false
+
     override func setUp() {
-        // What XCTest reports while the app is silent is expected, and is not to
-        // end the test.
         continueAfterFailure = true
+        busy = XCTDarwinNotificationExpectation(notificationName: "dev.zestful.zrig.mobile.busy")
+    }
+
+    override func tearDown() {
+        XCTAssertTrue(completed, "the test ended before its end")
+        if let busy {
+            XCTAssertEqual(
+                XCTWaiter().wait(for: [busy], timeout: 1), .timedOut,
+                "the main thread used too much processor time in one silence")
+        }
+    }
+
+    override func record(_ issue: XCTIssue) {
+        if patient && Self.silences.contains(where: { issue.compactDescription.contains($0) }) {
+            print("ZRIG-SILENT: \(issue.compactDescription)")
+            return
+        }
+        super.record(issue)
     }
 
     @MainActor
@@ -27,7 +51,7 @@ final class LongSessionTests: XCTestCase {
             // One that fails is enough, and each may take minutes to do so.
             guard swipePast(["--sample-command-\(command)"], command) else { return }
         }
-        _ = swipePast(["--sample-command-words-1024"] + Self.largest, "words-1024 at the largest size")
+        completed = swipePast(["--sample-command-words-1024"] + Self.largest, "words-1024 at the largest size")
     }
 
     @MainActor
@@ -57,7 +81,7 @@ final class LongSessionTests: XCTestCase {
         let later = app.buttons.matching(NSPredicate(format: "label == 'Show later (20 more)'")).firstMatch
         XCTAssertTrue(answers(later))
         XCTAssertTrue(app.staticTexts["Watched."].exists, "the tool that ended left")
-        assertNotBusy(app, "200 entries")
+        completed = true
     }
 
     @MainActor
@@ -84,7 +108,7 @@ final class LongSessionTests: XCTestCase {
         app.buttons["sample-history"].tap()
         let again = app.buttons.matching(NSPredicate(format: "label == 'Show earlier (1,950 more)'")).firstMatch
         XCTAssertTrue(answers(again), "the place in the old history was kept")
-        assertNotBusy(app, "2,000 entries")
+        completed = true
     }
 
     @MainActor
@@ -99,6 +123,7 @@ final class LongSessionTests: XCTestCase {
         XCTAssertTrue(later.waitForExistence(timeout: 120))
         XCTAssertTrue(app.staticTexts["Step 151."].exists)
         XCTAssertTrue(output.exists)
+        completed = true
     }
 
     @MainActor
@@ -113,6 +138,7 @@ final class LongSessionTests: XCTestCase {
         app.buttons["sample-grow"].tap()
         XCTAssertTrue(answers(app.staticTexts["New 120."]), "the newest are not followed")
         XCTAssertFalse(app.buttons["later"].exists)
+        completed = true
     }
 
     @MainActor
@@ -130,6 +156,7 @@ final class LongSessionTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["later"].exists)
         XCTAssertTrue(answer.isEnabled, "what was chosen is gone")
+        completed = true
     }
 
     @MainActor
@@ -138,7 +165,10 @@ final class LongSessionTests: XCTestCase {
         for swipe in 1...2 {
             let start = Date()
             patiently { transcript(app).swipeDown(velocity: .slow) }
-            guard assertNotBusy(app, name) else { return false }
+            guard answers(app.staticTexts["sample-notice"]) else {
+                XCTFail("\(name): no answer at all")
+                return false
+            }
             print("ZRIG-SIZE: \(name): swipe \(swipe) \(Date().timeIntervalSince(start)) s")
         }
         app.terminate()
@@ -146,17 +176,12 @@ final class LongSessionTests: XCTestCase {
     }
 
     /// While the app is silent XCTest gives up on a query and reports that. Here
-    /// that is no failure: what follows says whether the app answered, and what
-    /// kept it.
+    /// that is no failure: what follows says whether the app answered.
     @MainActor
     private func patiently<R>(_ work: () -> R) -> R {
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        options.issueMatcher = { issue in
-            ["Failed to get matching snapshot", "main thread busy", "Timed out while"]
-                .contains { issue.compactDescription.contains($0) }
-        }
-        return XCTExpectFailure("The app is silent", options: options, failingBlock: work)
+        patient = true
+        defer { patient = false }
+        return work()
     }
 
     /// Waits for `element`, which is to exist, until the standstill limit.
@@ -168,23 +193,6 @@ final class LongSessionTests: XCTestCase {
             repeat { found = element.waitForExistence(timeout: 10) } while !found && Date() < end
             return found
         }
-    }
-
-    @MainActor
-    @discardableResult
-    private func assertNotBusy(_ app: XCUIApplication, _ name: String) -> Bool {
-        let measure = app.descendants(matching: .any)["busiest"].firstMatch
-        guard answers(measure) else {
-            XCTFail("\(name): no answer at all")
-            return false
-        }
-        // The watch hands the app its number just after the silence ends.
-        Thread.sleep(forTimeInterval: 1)
-        let used = patiently { (measure.value as? String).flatMap(Double.init) }
-        print("ZRIG-CPU: \(name): \(used.map { "\($0)" } ?? "unread") s")
-        XCTAssertLessThan(
-            used ?? .infinity, Self.busy, "\(name): the main thread's processor time in one silence")
-        return (used ?? .infinity) < Self.busy
     }
 
     @MainActor

@@ -1,7 +1,6 @@
 #if DEBUG
     import Darwin
     import Foundation
-    import Observation
     import os
 
     /// Says in the system log when the main thread, which draws the screen and
@@ -13,10 +12,15 @@
     ///
     /// It also says how much processor time the main thread used while it was
     /// silent. Much of it is our code at work, such as a layout that does not
-    /// settle; little is a thread that waits, such as for a slow disk.
+    /// settle; little is a thread that waits, such as for a slow disk. When one
+    /// silence has used `busy`, it posts a notification that a UI test listens
+    /// for, while the silence lasts.
     enum MainThreadWatch {
         private static let limit = Duration.seconds(2)
         private static let step = 0.25
+        /// In seconds of processor time.
+        private static let busy = 20.0
+        private static let tooBusy = "dev.zestful.zrig.mobile.busy"
 
         /// Called on the main thread, which is the one that is watched.
         static func start() {
@@ -53,11 +57,20 @@
                     return now - usedBefore
                 }
                 func cpu(_ used: Double?) -> String { used.map { String(format: " cpu=%.1f", $0) } ?? "" }
+                var told = false
+                func tellIfBusy() {
+                    guard !told, let used = used(), used > busy else { return }
+                    told = true
+                    CFNotificationCenterPostNotification(
+                        CFNotificationCenterGetDarwinNotifyCenter(),
+                        CFNotificationName(tooBusy as CFString), nil, nil, true)
+                }
                 DispatchQueue.main.async { answer.signal() }
                 var next = limit
                 var said = false
                 while answer.wait(timeout: .now() + step) == .timedOut {
                     tick()
+                    tellIfBusy()
                     // Said again while it lasts, in case the app is closed first.
                     if clock.now - asked > next {
                         if !said { pauses += 1 }
@@ -67,12 +80,11 @@
                     }
                 }
                 tick()
+                tellIfBusy()
                 let took = clock.now - asked
                 if said || took > limit {
                     if !said { pauses += 1 }
-                    let busy = used()
-                    say("main answered pause=\(pauses) after=\(seconds(took))\(cpu(busy))")
-                    if let busy { Task { @MainActor in Silences.shared.saw(busy) } }
+                    say("main answered pause=\(pauses) after=\(seconds(took))\(cpu(used()))")
                 }
                 Thread.sleep(forTimeInterval: step)
                 tick()
@@ -96,18 +108,6 @@
         private static func seconds(_ duration: Duration) -> String {
             let parts = duration.components
             return String(format: "%.1f", Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
-        }
-    }
-
-    /// For a UI test on sample data: the most processor time the main thread used
-    /// in one of its silences.
-    @Observable @MainActor
-    final class Silences {
-        static let shared = Silences()
-        private(set) var busiest = 0.0
-
-        func saw(_ processorTime: Double) {
-            busiest = max(busiest, processorTime)
         }
     }
 #endif
