@@ -496,6 +496,7 @@ A command also did not get the variables of another program of the person's, whe
 - **Copies** that the person has made elsewhere, and any other secret on the computer.
 - **What comes later.** Only places that exist when Codex starts are closed.
 - **The Keychain on a Mac.** Not tried.
+- **Other programs on this computer.** A command can't connect to another program's socket, so it doesn't reach the password store or an SSH agent that way. That is Codex's sandbox; zrig doesn't claim that it stops every kind of message to a program on this computer.
 - **What an MCP server can read.** In this mode Codex does not start them. Whatever else starts them on this computer can read these places.
 
 **Without `PATH` the mode did not start on Ubuntu.** Where the person's `shell_environment_policy` leaves `PATH` out of a command's environment (`inherit = "none"`, or an `include_only` without it), Codex's sandbox did not start: `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`. zrig's check then fails and closes the session before the first turn. The message says to run `zrig stop` and then `zrig --mode edits`, and names this setting as one known reason. Observed with 0.179.0 on Ubuntu 24.04, ARM64, with the stand-in, 1 run each. With `inherit = "core"` the session opened.
