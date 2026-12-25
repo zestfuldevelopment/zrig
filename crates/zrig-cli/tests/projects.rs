@@ -1920,6 +1920,16 @@ fn another_zrig(home: &Home) -> PathBuf {
         .0
         .join(if cfg!(windows) { "zrig2.exe" } else { "zrig2" });
     let new = home.0.join("zrig2.new");
+    // Linux starts no file that is open for writing. A program that another test starts
+    // during a copy by this process gets the handle too, and has it until it runs. So on
+    // Unix a process of its own copies.
+    #[cfg(unix)]
+    {
+        let zrig = env!("CARGO_BIN_EXE_zrig");
+        let copied = Command::new("cp").arg(zrig).arg(&new).status();
+        assert!(copied.unwrap().success());
+    }
+    #[cfg(not(unix))]
     fs::copy(env!("CARGO_BIN_EXE_zrig"), &new).unwrap();
     fs::rename(new, &another).unwrap();
     another
