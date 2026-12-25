@@ -1034,15 +1034,13 @@ fn nobody_reads_by_itself_in_a_place_for_keys() {
 #[cfg(unix)]
 #[test]
 fn each_run_is_kept_out_of_the_places_for_keys_that_there_are() {
-    use std::os::unix::fs::PermissionsExt;
     if !reads_here() {
         return;
     }
     let home = Home::new("places");
     let (me, folder) = (home.folder("me"), home.folder("app"));
     let program = home.0.join("says");
-    fs::write(&program, "#!/bin/sh\necho \"$@\" > \"$0.said\"\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    programs::script(&program, "#!/bin/sh\necho \"$@\" > \"$0.said\"\n", 0o700);
     let closed = || {
         let said = fs::read_to_string(home.0.join("says.said")).unwrap();
         [".ssh", ".aws"].map(|name| {
