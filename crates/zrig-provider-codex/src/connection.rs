@@ -45,6 +45,9 @@ pub const REVIEW_EVENTS: [&str; 4] = [
     "guardianWarning",
 ];
 
+/// How to go on where no session opens in the mode in which Codex reads by itself. The
+/// session is in that mode already, and a host keeps its mode, so it is stopped first.
+const WAY_ON: &str = " After `zrig stop`, you can go on with `zrig --mode edits`.";
 /// The ID of the sandbox check. Other requests are numbered.
 const SANDBOX_CHECK: &str = "sandbox-check";
 
@@ -511,9 +514,15 @@ impl CodexConnection {
                     self.profile = profile(result);
                     let agreed = limits(self.open.approvals).is_none() || self.keeps_limits();
                     if self.settings[2] != "user" || !agreed {
+                        // Not where it is about who decides: the older mode needs that too.
+                        let mut message = self.refusal().to_owned();
+                        let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+                        if reads && self.settings[2] == "user" {
+                            message += WAY_ON;
+                        }
                         sink.emit(Body::Notice {
                             level: Level::Warning,
-                            message: self.refusal().into(),
+                            message,
                         });
                         return self.close(sink);
                     }
@@ -570,7 +579,8 @@ impl CodexConnection {
                 return;
             }
             "zrig could not make sure that your MCP servers are off, so the session was closed. \
-             They can run without asking you, and could pass on what Codex reads by itself."
+             They can run without asking you, and could pass on what Codex reads by itself. \
+             After `zrig stop`, you can go on with `zrig --mode edits`."
         } else {
             let is_off = |name: &&str| {
                 let mut all = result["data"].as_array().into_iter().flatten();
@@ -758,11 +768,11 @@ impl CodexConnection {
             return None;
         }
         if self.open.approvals == ApprovalPosture::AskToEdit && !self.can_hide_private() {
-            return Some(
+            return Some(format!(
                 "Codex would read files here without asking, and zrig could not keep it away from \
-                 zrig's own files and your keys. So the session was closed before the first turn."
-                    .into(),
-            );
+                 zrig's own files and your keys. So the session was closed before the first \
+                 turn.{WAY_ON}"
+            ));
         }
         if self.sandbox_state() == Sandbox::Active {
             return None;
@@ -798,9 +808,11 @@ impl CodexConnection {
         } else {
             "zrig could not see its sandbox start on this computer".into()
         };
+        // Every update of Codex ends here, until that version has been checked.
+        let way_on = if reads { WAY_ON } else { "" };
         Some(format!(
             "Codex would run commands here without asking, and {why}. So the session was closed \
-             before the first turn."
+             before the first turn.{way_on}"
         ))
     }
 

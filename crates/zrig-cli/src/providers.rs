@@ -94,7 +94,7 @@ pub fn rules(provider: &str, mode: Mode) -> Vec<String> {
         // Offered only where all of this was checked, see `new_mode`.
         Mode::ReadsAndEdits => vec![
             "  Reading: unasked, also outside the project. Pictures and .env files too.".into(),
-            "  All goes to OpenAI. Not zrig's own files or common places for keys.".into(),
+            "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.".into(),
             "  MCP servers: off, on in edits.".into(),
             format!(
                 "  Edits: {provider} asks you before each. If it isn't {TESTED_VERSION}, the \
@@ -228,6 +228,9 @@ impl Keys {
     /// Those that there are now, by their real paths, and each of them once.
     fn places(&self) -> Vec<PathBuf> {
         let real = self.0.iter().filter_map(|place| place.canonicalize().ok());
+        // A variable can name `/dev/null` to switch a file off. Closed to Codex, that would
+        // break its commands.
+        let real = real.filter(|place| place.is_file() || place.is_dir());
         let mut real: Vec<PathBuf> = real.collect();
         real.sort();
         real.dedup();
@@ -399,6 +402,15 @@ mod tests {
         // An empty variable is as good as none, and not the folder itself.
         let nothing = Keys::of(&root, None, |_| Some("".into()));
         assert_eq!(nothing.places(), [""; 0].map(PathBuf::from));
+    }
+
+    /// RIG-AUTH-003: a key is in a file or a folder.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_and_no_folder_is_not_kept_out() {
+        let null = |name: &str| (name == "KUBECONFIG").then(|| "/dev/null".into());
+        let places = Keys::of(Path::new("/"), None, null).places();
+        assert!(places.is_empty(), "{places:?}");
     }
 
     /// RIG-AUTH-003: also where a variable has moved it.

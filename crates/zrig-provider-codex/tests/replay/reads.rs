@@ -213,7 +213,8 @@ fn rig_auth_003_no_turn_starts_unless_every_mcp_server_is_off() {
             assert!(written.is_empty(), "{answer}: {written:?}");
             let says = |body: &Body| {
                 matches!(body, Body::Notice { level: Level::Warning, message }
-                    if message.contains("could not make sure that your MCP servers are off"))
+                    if message.contains("could not make sure that your MCP servers are off")
+                        && message.contains("`zrig --mode edits`"))
             };
             assert!(events.iter().any(says), "{answer}: {events:?}");
         }
@@ -352,7 +353,8 @@ fn rig_auth_003_no_turn_starts_unless_the_sandbox_is_known_to_hold() {
         assert_eq!(events.iter().find_map(ready), None, "{why}: {events:?}");
         let said = |body: &Body| {
             matches!(body, Body::Notice { level: Level::Warning, message }
-                if message.contains(why) && closes(message))
+                if message.contains(why) && closes(message)
+                    && message.contains("`zrig --mode edits`"))
         };
         assert!(events.iter().any(said), "{why}: {events:?}");
         let unsent = |body: &Body| matches!(body, Body::OpRejected { op, .. } if op.0 == "early");
