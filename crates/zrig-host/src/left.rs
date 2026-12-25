@@ -232,8 +232,10 @@ fn ended_of(
 /// What may still be running of a run, or of all runs if only their names are known. `Ok`
 /// if zrig can tell that nothing is.
 fn left(run: Option<(i32, u64, &Record)>, variable: &Variable) -> Result<(), Vec<String>> {
-    // What has just been ended is gone within milliseconds.
-    let until = Instant::now() + Duration::from_millis(200);
+    // What has just been ended is gone within milliseconds. A look can take longer than that
+    // by itself, as under a tracer, and what it saw can be gone by its end. So the time
+    // counts from the end of the first look, and there is always a second one.
+    let mut until = None;
     loop {
         let unknown = |_| Vec::new();
         let look = system::look().map_err(unknown)?;
@@ -250,6 +252,7 @@ fn left(run: Option<(i32, u64, &Record)>, variable: &Variable) -> Result<(), Vec
         if left.is_empty() {
             return Ok(());
         }
+        let until = *until.get_or_insert_with(|| Instant::now() + Duration::from_millis(200));
         if Instant::now() > until {
             let names = system::names(&left).into_iter().map(|(_, name)| name);
             return Err(shown(names.collect()));
