@@ -574,7 +574,7 @@ fn reads_here() -> bool {
 
 const READS: [&str; 6] = [
     "  Reading: unasked, also outside the project. Pictures and .env files too.",
-    "  All goes to OpenAI. Not zrig's own files or common places for keys.",
+    "  All goes to OpenAI. Kept out: zrig's own files, common places for keys.",
     "  MCP servers: off, on in edits.",
     "  Edits: Codex asks you before each. If it isn't 0.179.0, the session ends.",
     "  Commands: no writing, no network. Project's AGENTS.md: only if Codex opens it.",
