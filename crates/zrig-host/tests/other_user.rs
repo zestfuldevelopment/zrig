@@ -5,6 +5,8 @@
 //! `sudo -n -u nobody`. On Windows, `as_other.ps1` next to this file is one. CI
 //! runs it, see `docs/ci.md`.
 
+#[path = "support/programs.rs"]
+mod programs;
 mod support;
 
 use std::fs;
@@ -218,7 +220,7 @@ async fn another_user_gets_nothing_and_changes_nothing() {
     fs::create_dir(&theirs).unwrap();
     system::share(&theirs, true);
     let program = root.join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    programs::copy(std::env::current_exe().unwrap(), &program);
     system::share(&program, false);
 
     let session = root.join("session");

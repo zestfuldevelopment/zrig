@@ -2,6 +2,8 @@
 //! real provider takes part. The one that is named is this test program, which does not
 //! know the arguments and ends at once. That is enough for a host and its views.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
 #[path = "../../zrig-terminal/tests/common/pty.rs"]
 mod pty;
 
@@ -294,7 +296,7 @@ fn rig_auth_003_a_missing_program_is_named_before_anything_is_made() {
 
     // Another one only while nothing runs.
     let other = home.0.join("another");
-    fs::copy(program(), &other).unwrap();
+    programs::copy(program(), &other);
     let other = other.to_str().unwrap();
     home.zrig(&folder, &["--program", other])
         .refused(&["zrig stop"]);
@@ -463,9 +465,11 @@ fn nobody_is_asked_again_while_the_provider_runs() {
     let folder = home.folder("app");
     let program = home.0.join("stays");
     // It says nothing, and ends with its input.
-    fs::write(&program, "#!/bin/sh\nwhile read -r line; do :; done\n").unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-    fs::set_permissions(&program, mode).unwrap();
+    programs::script(
+        &program,
+        "#!/bin/sh\nwhile read -r line; do :; done\n",
+        0o700,
+    );
     let arguments = [
         "--provider",
         "codex",
@@ -2303,7 +2307,7 @@ fn a_yes_counts_after_the_program_has_moved() {
     let folder = home.folder("app");
     let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let [first, second] = ["empty", "empty2"].map(|path| home.folder(path).join(name));
-    fs::copy(std::env::current_exe().unwrap(), &first).unwrap();
+    programs::copy(std::env::current_exe().unwrap(), &first);
     let started = home.zrig(&folder, &["--provider", "codex"]);
     assert!(started.good, "{}", started.err);
     let session = home.kept().remove(0);
@@ -2336,15 +2340,13 @@ fn a_yes_counts_after_the_program_has_moved() {
 #[cfg(unix)]
 #[test]
 fn what_nobody_has_seen_to_end_is_said_before_the_next_start() {
-    use std::os::unix::fs::PermissionsExt;
     const EARLIER: &str = "Something that an earlier run had started may still be running.";
     let home = Home::new("note");
     let folder = home.folder("app");
     // A run that goes on until its input closes. One that has ended by itself would have
     // been seen to leave nothing.
     let program = home.0.join("provider");
-    fs::write(&program, "#!/bin/sh\nexec /bin/cat >/dev/null\n").unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    programs::script(&program, "#!/bin/sh\nexec /bin/cat >/dev/null\n", 0o755);
     let program = program.to_str().unwrap();
     let first = home.zrig(&folder, &["--provider", "codex", "--program", program]);
     assert!(first.good && !first.err.contains(EARLIER), "{}", first.err);
@@ -2388,10 +2390,12 @@ fn a_program_that_is_updated_after_the_question_is_not_started() {
     let program = home.0.join(if cfg!(windows) { "p.exe" } else { "p" });
     let update = || {
         let new = home.0.join("new");
-        fs::copy(std::env::current_exe().unwrap(), &new).unwrap();
+        programs::copy(std::env::current_exe().unwrap(), &new);
         // As a real update does. A copy keeps the old time on Windows, and a file that gets
         // a name which was just in use even gets the time at which the old one was made.
-        let file = fs::File::options().write(true).open(&new).unwrap();
+        // Only Windows needs the file open for writing to set it.
+        let mut options = fs::File::options();
+        let file = options.read(true).write(cfg!(windows)).open(&new).unwrap();
         file.set_modified(std::time::SystemTime::now()).unwrap();
         drop(file);
         // Windows does not write over a program that runs, but it lets it be moved away.
@@ -2439,17 +2443,7 @@ fn another_zrig(home: &Home) -> PathBuf {
         .0
         .join(if cfg!(windows) { "zrig2.exe" } else { "zrig2" });
     let new = home.0.join("zrig2.new");
-    // Linux starts no file that is open for writing. A program that another test starts
-    // during a copy by this process gets the handle too, and has it until it runs. So on
-    // Unix a process of its own copies.
-    #[cfg(unix)]
-    {
-        let zrig = env!("CARGO_BIN_EXE_zrig");
-        let copied = Command::new("cp").arg(zrig).arg(&new).status();
-        assert!(copied.unwrap().success());
-    }
-    #[cfg(not(unix))]
-    fs::copy(env!("CARGO_BIN_EXE_zrig"), &new).unwrap();
+    programs::copy(env!("CARGO_BIN_EXE_zrig"), &new);
     fs::rename(new, &another).unwrap();
     another
 }
@@ -2728,7 +2722,6 @@ fn processes(words: &[&str]) -> Vec<rustix::process::Pid> {
 #[test]
 fn what_a_provider_has_started_ends_with_the_host() {
     use rustix::process::{Signal, kill_process};
-    use std::os::unix::fs::PermissionsExt;
     for how in [
         "killed",
         "guard killed first",
@@ -2748,8 +2741,7 @@ fn what_a_provider_has_started_ends_with_the_host() {
              exec /bin/cat >/dev/null\n",
             beats.display()
         );
-        fs::write(&program, script).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        programs::script(&program, &script, 0o755);
         let count = || fs::read(&beats).map_or(0, |all| all.len());
         let within = |what: &str, is_so: &dyn Fn() -> bool| {
             let until = Instant::now() + Duration::from_secs(10);
