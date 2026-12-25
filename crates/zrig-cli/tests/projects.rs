@@ -3788,6 +3788,17 @@ fn no_provider_starts_in_a_project_that_holds_the_files_of_zrig() {
     said.says("stopped");
     let shows = "this session has stopped. Here, `zrig` shows it.";
     assert!(said.err.contains(shows), "{}", said.err);
+    // No start comes here, so what one would say is said all the same (RIG-LIFE-001).
+    let session = fs::read_dir(state.join("zrig").join("sessions")).unwrap();
+    let mut session = session.map(|it| it.unwrap().path());
+    let session = session.find(|it| it.is_dir()).unwrap();
+    let note = session.with_added_extension("unconfirmed");
+    fs::write(&note, "").unwrap();
+    let said = zrig(&folder, &["--plain"]);
+    let earlier = "Something that an earlier run had started may still be running.";
+    assert!(said.err.contains(earlier), "{}", said.err);
+    fs::remove_file(note).unwrap();
+    zrig(&folder, &["stop"]).says("stopped");
     // Another one can't be made beside it.
     let program = program();
     zrig(

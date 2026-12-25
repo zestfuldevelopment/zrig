@@ -153,9 +153,9 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
     open(next, go, &folder, plain, seen)
 }
 
-/// What somebody has seen of a stopped session before they are asked to start it.
 const MAY_BE_LEFT: &str = "zrig: Something that an earlier run had started may still be running.";
 
+/// What somebody has seen of a stopped session before they are asked to start it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Nothing,
@@ -416,7 +416,6 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
     // No host goes on that could tell about the run before this one.
     if let Next::Open(session) | Next::Take(session) = &next
         && !runs
-        && !only_read
         && background::may_be_left(&session.directory)
     {
         tell(MAY_BE_LEFT);
