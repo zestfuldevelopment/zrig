@@ -12,6 +12,7 @@ use zrig_provider::{
     Access, Answer as Reply, ItemEnd, ItemKind, Level, OpId, Operation, ProviderSessionId, Request,
     Subject,
 };
+use zrig_provider_codex::shows_variables;
 
 /// The adapter, judging as on a tested system, so that this shows the same on every one.
 fn judging() -> zrig_provider_codex::Codex {
