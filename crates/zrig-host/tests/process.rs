@@ -3,6 +3,8 @@
 
 #[path = "support/plain.rs"]
 mod plain;
+#[path = "support/programs.rs"]
+mod programs;
 mod support;
 
 use std::io::{BufRead, Write};
@@ -718,7 +720,7 @@ async fn a_program_that_is_replaced_before_the_session_opens_is_known_before_a_m
         let program = root.path().join("provider.exe");
         let this = std::env::current_exe().unwrap();
         if std::fs::hard_link(&this, &program).is_err() {
-            std::fs::copy(&this, &program).unwrap();
+            programs::copy(&this, &program);
         }
         let test = Test::start_in(root, "opens late", program.clone(), Bridge::new).await;
         let mut view = test.view();

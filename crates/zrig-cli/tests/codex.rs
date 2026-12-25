@@ -2,6 +2,8 @@
 //! installed Codex, with a local server in the place of the model. No account, key or
 //! model call, and a `CODEX_HOME` of its own.
 
+#[path = "../../zrig-host/tests/support/programs.rs"]
+mod programs;
 #[path = "../../zrig-host/tests/support/running.rs"]
 #[allow(dead_code)]
 mod running;
@@ -818,7 +820,6 @@ const SEEN: Duration = Duration::from_secs(2);
 /// may go on.
 #[cfg(unix)]
 async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bool) {
-    use std::os::unix::fs::PermissionsExt;
     let model = Model::start();
     let place = Place::new(&format!("quiet-{name}"), &model);
     let home = place.root.join("codex");
@@ -830,13 +831,9 @@ async fn codex_is_killed(name: &str, config: &str, after: Duration) -> (bool, bo
     fs::write(home.join("rules/default.rules"), rule).unwrap();
     let project = place.folder("app");
     let quiet = project.join("quiet");
-    fs::write(
-        &quiet,
-        // What ends it has to reach what the command's shell has started, too.
-        "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n",
-    )
-    .unwrap();
-    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+    // What ends it has to reach what the command's shell has started, too.
+    let text = "#!/bin/sh\n/usr/bin/touch early\n/bin/sh -c '/bin/sleep 10; /usr/bin/touch late'\n";
+    programs::script(&quiet, text, 0o755);
 
     place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
@@ -904,7 +901,6 @@ async fn no_command_goes_on_after_codex_was_killed() {
 #[tokio::test]
 #[ignore = "needs codex installed"]
 async fn zrig_stop_says_what_it_has_left() {
-    use std::os::unix::fs::PermissionsExt;
     check_version();
     let model = Model::start();
     let place = Place::new("left", &model);
@@ -916,8 +912,7 @@ async fn zrig_stop_says_what_it_has_left() {
     let quiet = project.join("quiet");
     // With `set -m` it has a group of its own, so Codex doesn't end it with the command.
     let server = "#!/bin/bash\nset -m\n/bin/sleep 23.5 </dev/null >/dev/null 2>&1 &\n";
-    fs::write(&quiet, server).unwrap();
-    fs::set_permissions(&quiet, fs::Permissions::from_mode(0o755)).unwrap();
+    programs::script(&quiet, server, 0o755);
 
     place.zrig(&project, &["--provider", "codex", "--mode", "edits"]);
     let mut view = place.attach(&project);
