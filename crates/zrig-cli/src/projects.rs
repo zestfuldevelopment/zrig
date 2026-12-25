@@ -154,6 +154,8 @@ pub fn go(go: Go, plain: bool) -> io::Result<()> {
 }
 
 /// What somebody has seen of a stopped session before they are asked to start it.
+const MAY_BE_LEFT: &str = "zrig: Something that an earlier run had started may still be running.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seen {
     Nothing,
@@ -183,6 +185,10 @@ fn read(session: &Session, plain: bool) -> io::Result<Option<Seen>> {
     };
     if show(stored, &session.about.folder, plain)? {
         return Ok(Some(Seen::All));
+    }
+    // The start, which would say it, does not come (RIG-LIFE-001, RIG-AUTH-003).
+    if background::may_be_left(&session.directory) {
+        tell(MAY_BE_LEFT);
     }
     tell("zrig: nothing was started. Here, `zrig` shows this session again.");
     Ok(None)
@@ -413,7 +419,7 @@ fn open(next: Next, go: Go, folder: &Path, plain: bool, seen: Seen) -> io::Resul
         && !only_read
         && background::may_be_left(&session.directory)
     {
-        tell("zrig: Something that an earlier run had started may still be running.");
+        tell(MAY_BE_LEFT);
     }
     let is_anothers = match (&next, &ended) {
         (_, Some(ended)) => ended.is_of_another_zrig,

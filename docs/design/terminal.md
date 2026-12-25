@@ -62,6 +62,7 @@ If the provider's program is not found, nothing is made, and the message says wh
 - **With `--yes`, `--provider`, `--program` or `--phone`** somebody has asked for a start, and goes to the question at once.
 - **If a host runs by then,** `zrig` joins it as always. A view that is open doesn't hear of one that starts later, so it says what was so when it read the session.
 - **A session without a turn** has nothing to show, and `zrig` goes to the question at once. So `zrig stop`, and leaving a view whose host has ended, say that `zrig` shows the session only where it will. If the session can't be read just then, as while a host is still stopping, they say only that it has stopped.
+- **What may still be running** of an earlier run is said also where nothing is started: after the printed session, and on leaving the view (RIG-LIFE-001).
 - **If events are lost,** what is left is not shown as if it were all. `zrig` says why, and asks as before. A last line that was cut off in the middle of writing is no loss: it was never confirmed, and it stays in the file.
 
 An older session of the folder can't be shown yet, nor the one of a folder that was replaced. In plain mode the conversation is printed again after a start.

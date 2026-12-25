@@ -3503,6 +3503,26 @@ fn zrig_new_says_what_may_still_be_running_of_the_old_session() {
     assert!(said.good && said.err.contains(of_second), "{}", said.err);
 }
 
+/// RIG-LIFE-001, RIG-AUTH-003: a session that is only shown gets no start, which would say
+/// it. So it is said with the session.
+#[test]
+fn a_session_that_is_only_shown_says_what_may_still_be_running() {
+    const EARLIER: &str = "Something that an earlier run had started may still be running.";
+    let home = Home::new("shown");
+    let folder = home.folder("app");
+    let session = home.with_a_conversation(&folder, false);
+    // As if nobody had seen the end of an earlier run.
+    let note = session.with_added_extension("unconfirmed");
+    fs::write(&note, "").unwrap();
+    let said = home.run(&folder, &[]);
+    said.says(STOPPED);
+    assert!(said.err.contains(EARLIER), "{}", said.err);
+    fs::remove_file(note).unwrap();
+    let said = home.run(&folder, &[]);
+    said.says(STOPPED);
+    assert!(!said.err.contains(EARLIER), "{}", said.err);
+}
+
 /// RIG-LIFE-001, RIG-AUTH-003: however a host ends, the next `zrig` says so if nobody has
 /// seen that nothing is left of its provider.
 #[cfg(unix)]
