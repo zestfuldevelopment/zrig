@@ -29,7 +29,7 @@ use zrig_provider::{
     ApprovalPosture, Approver, Body, Connection, Input, OpenSession, Output, Provider, RunId,
     Sandbox,
 };
-use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION, shows_variables};
+use zrig_provider_codex::{TESTED_HOSTS, TESTED_VERSION};
 
 #[path = "sandbox/agents.rs"]
 mod agents;
