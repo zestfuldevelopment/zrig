@@ -6,7 +6,9 @@
 mod capabilities;
 mod connection;
 
-pub use capabilities::{READING_HOSTS, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION, shows_variables};
+pub use capabilities::{
+    READING_HOSTS, TESTED_HOST, TESTED_HOSTS, TESTED_VERSION, shows_other_programs,
+};
 pub use connection::REVIEW_EVENTS;
 
 use std::ffi::OsString;

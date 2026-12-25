@@ -572,25 +572,25 @@ fn reads_here() -> bool {
     zrig_provider_codex::Codex::default().can_run(zrig_provider::ApprovalPosture::AskToEdit)
 }
 
-/// Whether a command then sees other programs' variables too, as on a Mac.
-fn shows_variables() -> bool {
-    zrig_provider_codex::shows_variables(&zrig_provider::current_host())
+/// Whether a command then sees what other programs were started with too, as on a Mac.
+fn shows_other_programs() -> bool {
+    zrig_provider_codex::shows_other_programs(&zrig_provider::current_host())
 }
 
 /// Whether a new session with Codex gets that mode without anybody naming it.
 fn reads_by_default() -> bool {
-    reads_here() && !shows_variables()
+    reads_here() && !shows_other_programs()
 }
 
 /// The rows that zrig says before a start in that mode.
 fn reads() -> Vec<&'static str> {
     let mut rows = READS.to_vec();
-    if shows_variables() {
+    if shows_other_programs() {
         rows.splice(
             2..2,
             [
-                "  A command can read other programs' variables, where keys can be.",
-                "  That goes to OpenAI too.",
+                "  A command can read other programs' command lines and variables, where keys",
+                "  can be. That goes to OpenAI too.",
             ],
         );
     }
@@ -724,11 +724,11 @@ fn an_older_session(name: &str) -> (Home, PathBuf) {
     (home, folder)
 }
 
-/// RIG-AUTH-003: where a command would see other programs' variables, nobody is asked to
+/// RIG-AUTH-003: where a command would see more of other programs, nobody is asked to
 /// change over. Whoever names the mode still gets the question.
 #[test]
 fn an_older_session_is_asked_nothing_where_commands_see_more() {
-    if !reads_here() || !shows_variables() {
+    if !reads_here() || !shows_other_programs() {
         return;
     }
     let (home, folder) = an_older_session("unasked");
@@ -739,7 +739,7 @@ fn an_older_session_is_asked_nothing_where_commands_see_more() {
     drop(terminal);
     let terminal = home.terminal(&folder, &["--mode", "reads_and_edits"]);
     let shown = terminal.until(OTHER_WAY);
-    assert!(shown.contains("other programs' variables"), "{shown}");
+    assert!(shown.contains("command lines and variables"), "{shown}");
     terminal.keys("\u{3}");
 }
 

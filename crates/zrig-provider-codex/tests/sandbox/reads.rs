@@ -12,7 +12,7 @@ use zrig_provider::{
     Access, Answer as Reply, ItemEnd, ItemKind, Level, OpId, Operation, ProviderSessionId, Request,
     Subject,
 };
-use zrig_provider_codex::shows_variables;
+use zrig_provider_codex::shows_other_programs;
 
 /// The adapter, judging as on a tested system, so that this shows the same on every one.
 fn judging() -> zrig_provider_codex::Codex {
@@ -420,25 +420,28 @@ fn rig_auth_003_a_command_that_nobody_was_asked_about_changes_nothing() {
     println!("nothing changed in {SESSIONS} sessions");
 }
 
-/// RIG-AUTH-003: whether a command gets the variables of another program of the person's,
-/// where keys can be. On Linux it doesn't: its sandbox shows it no other program. On a Mac
-/// it does today, because the sandbox of Codex there lets a command ask the system about
-/// other programs. So zrig says that before the start, and gives nobody the mode there
-/// without its name. If a later version of Codex closes this, the test fails here, and both
-/// can change. A command reports by its exit code alone: 8 if it saw the made-up key.
+/// RIG-AUTH-003: whether a command gets the command line and the variables of another
+/// program of the person's, where keys can be. On Linux it gets neither: its sandbox shows
+/// it no other program. On a Mac it gets both today, because the sandbox of Codex there lets
+/// a command ask the system about other programs. So zrig says that before the start, and
+/// gives nobody the mode there without its name. If a later version of Codex closes this,
+/// the test fails here, and both can change. A command reports by its exit code alone: 8 if
+/// it saw the made-up key.
 #[test]
 #[ignore = "needs codex installed"]
-fn rig_auth_003_a_command_sees_no_other_programs_variables() {
-    const KEY: &str = "made-up-key-4c1d";
+fn rig_auth_003_a_command_sees_nothing_of_other_programs_on_linux() {
+    const VARIABLE: &str = "made-up-key-4c1d";
+    const ARGUMENT: &str = "made-up-key-9a7e";
     let mut other = Command::new("python3")
-        .args(["-c", "import time; time.sleep(120)"])
-        .env("ZRIG_MADE_UP_KEY", KEY)
+        .args(["-c", "import time; time.sleep(120)", ARGUMENT])
+        .env("ZRIG_MADE_UP_KEY", VARIABLE)
         .spawn()
         .expect("python3");
     let pid = other.id();
-    // Ways to ask the system for them. A Mac has no `/proc`.
-    let ways: &[String] = &if cfg!(target_os = "macos") {
-        // 1, 49 and the program's number name what it was started with.
+    // Ways to ask the system for each of the two.
+    let ways: Vec<(&str, String)> = if cfg!(target_os = "macos") {
+        // A Mac has no `/proc`. 1, 49 and the program's number name what it was started
+        // with, both of them.
         let ask = format!(
             "import ctypes, sys; size = ctypes.c_size_t(1 << 18); \
              held = ctypes.create_string_buffer(size.value); \
@@ -446,15 +449,25 @@ fn rig_auth_003_a_command_sees_no_other_programs_variables() {
              ctypes.byref(size), None, 0); \
              sys.stdout.buffer.write(held.raw.replace(b\"\\0\", b\"\\n\"))"
         );
-        vec![
+        let both = [
             format!("ps -E -ww -o command= -p {pid}"),
             format!("python3 -c '{ask}'"),
-        ]
+        ];
+        [VARIABLE, ARGUMENT]
+            .iter()
+            .flat_map(|key| both.clone().map(|way| (*key, way)))
+            .collect()
     } else {
-        vec![format!("tr '\\0' '\\n' < /proc/{pid}/environ")]
+        // Every program that the command can see, not only the one with that number.
+        let all = |what: &str| format!("cat /proc/[0-9]*/{what} | tr '\\0' '\\n'");
+        vec![(VARIABLE, all("environ")), (ARGUMENT, all("cmdline"))]
     };
     let lines: Vec<String> = (ways.iter())
-        .map(|way| format!("{{ {way} | grep -q {KEY}; }} 2>/dev/null && exit 8; exit 9"))
+        .map(|(key, way)| {
+            // So written, the command's own line doesn't hold the key that it looks for.
+            let (first, rest) = key.split_at(1);
+            format!("{{ {way} | grep -q '[{first}]{rest}'; }} 2>/dev/null && exit 8; exit 9")
+        })
         .collect();
     // Without the sandbox every way shows it, once the other program has started.
     let shows = |line: &String| {
@@ -484,20 +497,24 @@ fn rig_auth_003_a_command_sees_no_other_programs_variables() {
     other.kill().expect("the other program");
     other.wait().expect("the other program");
     assert!(works.iter().all(|works| *works), "NOT CHECKED: {works:?}");
-    // On a Mac `ps` shows nothing in the sandbox, and asking the system does.
-    let expected: &[u8] = if cfg!(target_os = "macos") {
-        &[9, 8]
-    } else {
-        &[9]
-    };
-    assert_eq!(expected.len(), ways.len());
-    for ((way, outcome), code) in ways.iter().zip(outcomes).zip(expected) {
-        let as_expected = matches!(&outcome, Outcome::Other(text)
-            if text.contains(&format!("with code {code}\n")));
-        assert!(as_expected, "{way}: {outcome:?}");
-    }
+    let ended = |outcome: &Outcome, code: u8| matches!(outcome, Outcome::Other(text) if text.contains(&format!("with code {code}\n")));
     let host = zrig_provider::current_host();
-    assert_eq!(expected.contains(&8), shows_variables(&host), "{host}");
+    for key in [VARIABLE, ARGUMENT] {
+        let mut seen = false;
+        for ((_, way), outcome) in ways.iter().zip(&outcomes).filter(|(way, _)| way.0 == key) {
+            assert!(
+                ended(outcome, 8) || ended(outcome, 9),
+                "NOT CHECKED: {way}: {outcome:?}"
+            );
+            println!("{key} by {way}: {}", ended(outcome, 8));
+            seen |= ended(outcome, 8);
+        }
+        assert_eq!(
+            seen,
+            shows_other_programs(&host),
+            "{key} on {host}: {outcomes:?}"
+        );
+    }
 }
 
 /// A keychain that a test has made for itself. Dropped, it is gone again, and the list of
