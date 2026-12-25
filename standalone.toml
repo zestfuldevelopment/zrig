@@ -3,11 +3,12 @@
 # The build needs only Rust, Git and a C toolchain.
 #
 # Each command is an argument list and runs without a shell.
+# `--no-fail-fast`: a failed run names every test that failed. It fails all the same.
 version = 1
 
 build = [
   ["cargo", "build", "--workspace", "--locked"],
-  ["cargo", "test", "--workspace", "--locked"],
+  ["cargo", "test", "--workspace", "--locked", "--no-fail-fast"],
 ]
 
 # The program of the demonstration. It starts itself again as the scripted
