@@ -159,9 +159,9 @@ jobs:
       - name: Work with Codex through zrig
         run: |
           # One of the tests makes links, and is not built on Windows.
-          tests=8
+          tests=9
           # Four of them are only for Unix.
-          if [ "$RUNNER_OS" = Windows ]; then tests=4; fi
+          if [ "$RUNNER_OS" = Windows ]; then tests=5; fi
           cargo test --locked -p zrig-cli --test codex -- --ignored --show-output 2>&1 | tee "$RUNNER_TEMP/zrig.log"
           grep -Eq "^test result: ok\\. $tests passed" "$RUNNER_TEMP/zrig.log"
 

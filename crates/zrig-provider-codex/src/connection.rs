@@ -769,6 +769,18 @@ impl CodexConnection {
         }
         let limited = matches!(self.sandbox.as_deref(), Some("workspaceWrite" | "readOnly"));
         let reads = self.open.approvals == ApprovalPosture::AskToEdit;
+        // Where it reads by itself, there is a way on, and the person has to be told it. The
+        // session is in that mode already, and a host keeps its mode, so it is stopped first.
+        let only_the_check = limited && self.network == Some(false) && self.holds(Limit::Sandbox);
+        if reads && !self.reads_private && only_the_check {
+            return Some(
+                "The check of Codex's sandbox didn't pass, so zrig didn't start it in this mode. \
+                 After `zrig stop`, `zrig --mode edits` starts without it. One known reason: Codex \
+                 settings that leave `PATH` out of the environment of commands \
+                 (`shell_environment_policy`)."
+                    .into(),
+            );
+        }
         let why = if reads && self.reads_private {
             "a test command could open zrig's own files or your keys".into()
         } else if !limited {
@@ -834,8 +846,8 @@ impl CodexConnection {
             sink.emit(Body::Notice {
                 level: Level::Info,
                 message: format!(
-                    "Codex reads files and pictures by itself, also outside the project. It asks \
-                     before each edit. Its commands and its picture tool can't open zrig's own \
+                    "Codex reads files and pictures by itself, .env files too, also outside the \
+                     project. It asks before each edit. Its commands and its picture tool can't open zrig's own \
                      files or common places for keys.{}",
                     match self.servers.values().filter(|on| **on).count() {
                         0 => String::new(),

@@ -419,6 +419,72 @@ fn rig_auth_003_a_command_that_nobody_was_asked_about_changes_nothing() {
     println!("nothing changed in {SESSIONS} sessions");
 }
 
+/// RIG-AUTH-003: a command doesn't get the variables of another program of the person's,
+/// where keys can be. A command reports by its exit code alone: 8 if it saw the made-up key.
+#[test]
+#[ignore = "needs codex installed"]
+fn rig_auth_003_a_command_sees_no_other_programs_variables() {
+    const KEY: &str = "made-up-key-4c1d";
+    let mut other = Command::new("python3")
+        .args(["-c", "import time; time.sleep(120)"])
+        .env("ZRIG_MADE_UP_KEY", KEY)
+        .spawn()
+        .expect("python3");
+    let pid = other.id();
+    // Ways to ask the system for them. A Mac has no `/proc`.
+    let ways: &[String] = &if cfg!(target_os = "macos") {
+        // 1, 49 and the program's number name what it was started with.
+        let ask = format!(
+            "import ctypes, sys; size = ctypes.c_size_t(1 << 18); \
+             held = ctypes.create_string_buffer(size.value); \
+             ctypes.CDLL(None).sysctl((ctypes.c_int * 3)(1, 49, {pid}), 3, held, \
+             ctypes.byref(size), None, 0); \
+             sys.stdout.buffer.write(held.raw.replace(b\"\\0\", b\"\\n\"))"
+        );
+        vec![
+            format!("ps -E -ww -o command= -p {pid}"),
+            format!("python3 -c '{ask}'"),
+        ]
+    } else {
+        vec![format!("tr '\\0' '\\n' < /proc/{pid}/environ")]
+    };
+    let lines: Vec<String> = (ways.iter())
+        .map(|way| format!("{{ {way} | grep -q {KEY}; }} 2>/dev/null && exit 8; exit 9"))
+        .collect();
+    // Without the sandbox every way shows it, once the other program has started.
+    let shows = |line: &String| {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let ran = Command::new("sh").args(["-c", line]).status().expect("sh");
+            if ran.code() == Some(8) {
+                return true;
+            }
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let works: Vec<bool> = lines.iter().map(shows).collect();
+    let outcomes: Vec<Outcome> = (lines.iter())
+        .map(|line| {
+            let case = Case::new(Settings::AskFirst);
+            case.main([vec![command("c1", line)]]);
+            let seen = turn(&case, ApprovalPosture::AskToEdit, None);
+            assert!(seen.requests.is_empty(), "{:?}", seen.requests);
+            let script = case.script.lock().expect("script");
+            script.outcomes[&(Main, "c1".into())].clone()
+        })
+        .collect();
+    other.kill().expect("the other program");
+    other.wait().expect("the other program");
+    assert!(works.iter().all(|works| *works), "NOT CHECKED: {works:?}");
+    for (way, outcome) in ways.iter().zip(outcomes) {
+        let unseen = matches!(&outcome, Outcome::Other(text) if text.contains("with code 9\n"));
+        assert!(unseen, "{way}: {outcome:?}");
+    }
+}
+
 /// What another program has open on this computer can be reached without the network.
 #[test]
 #[ignore = "needs codex installed"]

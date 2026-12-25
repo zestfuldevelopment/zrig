@@ -347,6 +347,48 @@ fn ended(replica: &Replica, turns: usize) -> Option<&TurnOutcome> {
     all.last().filter(|_| all.len() == turns)?.outcome.as_ref()
 }
 
+/// RIG-AUTH-003: where the check of the sandbox doesn't pass, the session says how to go on,
+/// and that works. `inherit = "none"` leaves commands without `PATH`, and then Codex's sandbox
+/// doesn't start on an Ubuntu that keeps namespaces to the programs it names.
+#[tokio::test]
+#[ignore = "needs codex installed"]
+async fn rig_auth_003_a_session_that_fails_the_sandbox_check_says_how_to_go_on() {
+    check_version();
+    let model = Model::start();
+    let place = Place::new("no-path", &model);
+    let config = place.root.join("codex/config.toml");
+    let own = fs::read_to_string(&config).unwrap();
+    let rule = "\n[shell_environment_policy]\ninherit = \"none\"\n";
+    fs::write(&config, own + rule).unwrap();
+    let project = place.folder("app");
+    place.zrig(&project, &["--provider", "codex"]);
+    let mut view = place.attach(&project);
+    view.until("ready or ended", |view, _| {
+        let run = view.state().run.as_ref().map(|run| run.status);
+        matches!(run, Some(RunStatus::Ready | RunStatus::Ended))
+    })
+    .await;
+    let replica = view.replica.as_ref().unwrap();
+    let ended = replica.state().run.as_ref().unwrap().status == RunStatus::Ended;
+    let restricted = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+    let restricted = fs::read_to_string(restricted).is_ok_and(|value| value.trim() == "1");
+    assert_eq!(ended, restricted && reads_here(), "{:?}", replica.state());
+    if !ended {
+        return;
+    }
+    let mut items = replica.state().items.iter();
+    let says = "After `zrig stop`, `zrig --mode edits` starts without it.";
+    assert!(
+        items.any(|item| item.kind == ItemKind::Notice && item.text.contains(says)),
+        "{:?}",
+        replica.state()
+    );
+    drop(view);
+    place.zrig(&project, &["stop"]);
+    place.zrig(&project, &["--mode", "edits"]);
+    until_ready(&mut place.attach(&project)).await;
+}
+
 /// Whether Codex can read by itself here. The tests of the adapter say where that is true.
 fn reads_here() -> bool {
     use zrig_provider::Provider;
